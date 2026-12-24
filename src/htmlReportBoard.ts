@@ -1,5 +1,10 @@
 // HTML報告の先頭に出すボード。JavaScriptは使わず、CSSと`details`だけで組む。
-import { boardSections, plainText, type BoardKind } from './htmlReportBoardNotes';
+import {
+  boardSections,
+  plainText,
+  type BoardKind,
+  type BoardSection,
+} from './htmlReportBoardNotes';
 
 export interface BoardTask {
   /** `T01`の形。詳細は`#e-T01`にある。 */
@@ -10,6 +15,8 @@ export interface BoardTask {
   requestOmitted?: boolean | undefined;
   exampleLines?: readonly number[] | undefined;
   session?: { key: string; provider: string } | undefined;
+  /** 本文を切り詰めた回答で、切り詰める前に取り出した残り。 */
+  boardSections?: readonly BoardSection[] | undefined;
 }
 
 export interface BoardInput {
@@ -24,7 +31,8 @@ export interface BoardInput {
 
 interface Card {
   text: string;
-  taskId: string;
+  /** 無ければ、特定の記録ではなく現在の状況から取った項目。 */
+  taskId?: string;
   label?: string;
 }
 
@@ -106,7 +114,7 @@ function chatColumns(tasks: readonly BoardTask[]): Record<BoardKind, Column> {
     unverified: { cards: [], older: [], age: undefined },
   };
   for (const [age, task] of byTime(tasks).reverse().entries()) {
-    const sections = boardSections(task.result, task.exampleLines);
+    const sections = task.boardSections ?? boardSections(task.result, task.exampleLines);
     for (const { kind } of COLUMNS) {
       const matched = sections.filter((section) => section.kind === kind);
       if (matched.length === 0) continue;
@@ -153,10 +161,8 @@ function addPending(columns: Record<BoardKind, Column>, input: BoardInput): void
 /** runの進捗は、`タスク｜工程（実行中）`の行に未完了のタスクが並ぶ。 */
 function runColumns(input: BoardInput): Record<BoardKind, Column> {
   const columns = chatColumns([]);
-  const last = byTime(input.tasks).at(-1)?.id ?? '';
   for (const line of input.summary.split('\n')) {
-    if (/｜.+（(?:実行中|未完了)）$/u.test(line))
-      columns.todo.cards.push({ text: line, taskId: last });
+    if (/｜.+（(?:実行中|未完了)）$/u.test(line)) columns.todo.cards.push({ text: line });
   }
   return columns;
 }
@@ -192,9 +198,12 @@ export function renderBoard(input: BoardInput): string {
   addPending(columns, input);
 
   const card = ({ text, taskId, label }: Card) => {
-    const where = [sessionOf.get(taskId), taskId].filter(Boolean).join('・');
+    const where = taskId
+      ? [sessionOf.get(taskId), taskId].filter(Boolean).join('・')
+      : '現在の状況';
+    const target = taskId ? `e-${taskId}` : 'e-conclusion';
     return `<li class="bcard"><p>${label ? `<b>${escape(label)}</b> ` : ''}${escape(clip(text, CARD_TEXT_MAX))}</p>
-      <p class="src"><a href="#e-${escape(taskId)}">${escape(where)}</a></p></li>`;
+      <p class="src"><a href="#${escape(target)}">${escape(where)}</a></p></li>`;
   };
 
   const remaining = COLUMNS.map(({ kind, title, empty }) => {
@@ -214,7 +223,7 @@ export function renderBoard(input: BoardInput): string {
     return `<section class="bcol bcol-${kind}" aria-labelledby="b-${kind}">
       <h2 id="b-${kind}">${title}<span class="bcount">${cards.length}件</span></h2>
       ${note ? `<p class="bnote">${note}</p>` : ''}
-      ${cards.length ? `<ul>${cards.map(card).join('')}</ul>` : `<p class="bempty">${empty}</p>`}
+      ${cards.length ? `<ul>${cards.map(card).join('')}</ul>` : `<p class="bempty">${age === undefined ? empty : 'この種類の残りは「なし」と書かれています。'}</p>`}
       ${folded}</section>`;
   }).join('');
 

@@ -1,6 +1,7 @@
 // HTML報告のボードに出す「残り」を、回答の本文から取り出す。追加のAI呼び出しは行わない。
 
-export type BoardKind = 'ask' | 'todo' | 'unverified';
+export const BOARD_KINDS = ['ask', 'todo', 'unverified'] as const;
+export type BoardKind = (typeof BOARD_KINDS)[number];
 
 export interface BoardSection {
   kind: BoardKind;
@@ -14,7 +15,7 @@ const KINDS: readonly { kind: BoardKind; pattern: RegExp }[] = [
   {
     kind: 'ask',
     pattern:
-      /^(?:決めてほしい|判断してほしい|確認してほしい|判断が必要|判断待ち|確認待ち|回答待ち|お願い|次の判断)/u,
+      /^(?:決めてほしい|判断してほしい|確認してほしい|判断が必要|判断待ち|確認待ち|回答待ち|お願い(?:したいこと|事項)?$|次の判断)/u,
   },
   {
     kind: 'unverified',
@@ -34,32 +35,76 @@ const NOT_REMAINING = /^残り(?:時間|容量|枠|残量|トークン|コンテ
 /** 残課題の番号（Q01など）を付けて別に管理している見出し。二重に出さない。 */
 const NUMBERED = /^(?:残課題|未解決点|残作業|残った指摘|未実測の場面)$/u;
 
-const NOTHING =
-  /^(?:特に)?(?:なし|無し|無い|ない|ありません|該当なし|0件)(?:です)?(?:[。．（(].*)?$/u;
+/** 「残りの2件も修正しました」のように、見出し語で始まる文。残りの一覧の見出しではない。 */
+const SENTENCE = /(?:ます|ました|ません|です|だった|された|済み$|完了$)/u;
 
-const HEADING = /^\s*#{1,6}\s+(.+?)\s*#*\s*$/u;
-const BOLD_LINE = /^\s*\*\*([^*]+)\*\*\s*[:：]?\s*$/u;
-const LABEL = /^\s*(?:[-*+]\s+)?(?:\*\*)?([^*：:｜。、`]+?)(?:\*\*)?\s*[：:｜](?:\*\*)?\s*(.*)$/u;
+/** 「残っている作業はありません」のように、残りが無いことを見出しで述べたもの。 */
+const NOTHING_LABEL = /^残.*(?:ありません|なし|無し)$/u;
+
+/** 「なし。ただし…」のように続きがあるものは、項目として残す。 */
+const NOTHING =
+  /^(?:残り(?:の作業)?は)?(?:特に)?(?:なし|無し|ありません|該当なし|0件)(?:です)?[。．]?$/u;
+
+const BOLD_LINE = /^\*\*([^*]+)\*\*(?:[（(][^（()）]*[)）])?[:：]?$/u;
 const BULLET = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/u;
-const TABLE_RULE = /^\s*\|?\s*:?-{2,}/u;
+const TABLE_RULE = /^\|?\s*:?-{2,}/u;
+/** 1行が長い回答で照合に時間をかけないよう、ラベルはこの長さまでの間で探す。 */
+const LABEL_SEARCH_MAX = 80;
+const BOLD_LEVEL = 7;
+const LABEL_LEVEL = 8;
 
 /** カードの1行に使うため、Markdownの記号だけを外す。 */
 export function plainText(text: string): string {
   return text
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, '$1')
+    .replace(/!?\[([^\][]{0,300})\]\([^()]{0,500}\)/gu, '$1')
     .replace(/\*\*|`/gu, '')
     .replace(/\s+/gu, ' ')
     .trim();
 }
 
-function kindOf(label: string): BoardKind | undefined {
+interface Label {
+  kind: BoardKind;
+  isNothing: boolean;
+}
+
+function readLabel(label: string): Label | undefined {
+  // 先頭の番号や記号と、末尾の補足の括弧は見出し語に数えない。
   const text = plainText(label)
+    .replace(/^[^\p{L}]+/u, '')
+    .replace(/[（(].*$/u, '')
     .replace(/[：:]$/u, '')
     .trim();
   if (text.length > MAX_LABEL_LENGTH || NOT_REMAINING.test(text) || NUMBERED.test(text)) {
     return undefined;
   }
-  return KINDS.find(({ pattern }) => pattern.test(text))?.kind;
+  const kind = KINDS.find(({ pattern }) => pattern.test(text))?.kind;
+  if (!kind) return undefined;
+  if (NOTHING_LABEL.test(text)) return { kind, isNothing: true };
+  return SENTENCE.test(text) ? undefined : { kind, isNothing: false };
+}
+
+/** Markdownの見出しと、太字だけの行。`level`が小さいほど上位。 */
+function readHeading(line: string): { text: string; level: number } | undefined {
+  const marks = /^#{1,6}(?=\s)/u.exec(line)?.[0];
+  if (marks) return { text: line.slice(marks.length).trim(), level: marks.length };
+  const bold = BOLD_LINE.exec(line)?.[1];
+  return bold === undefined ? undefined : { text: bold, level: BOLD_LEVEL };
+}
+
+function readInlineLabel(line: string): (Label & { body: string }) | undefined {
+  const text = line.replace(/^[-*+]\s+/u, '');
+  const at = text.slice(0, LABEL_SEARCH_MAX).search(/[：:｜]/u);
+  if (at <= 0 || /[。、`]/u.test(text.slice(0, at))) return undefined;
+  const label = readLabel(text.slice(0, at));
+  return (
+    label && {
+      ...label,
+      body: text
+        .slice(at + 1)
+        .replace(/^\s*\*\*/u, '')
+        .trim(),
+    }
+  );
 }
 
 function tableCells(line: string): string {
@@ -90,8 +135,8 @@ function sectionItems(lines: readonly string[]): string[] {
       indent ??= depth;
       if (depth <= indent) bullets.push(bullet[2] ?? '');
     } else if (line.trimStart().startsWith('|')) {
-      const isHeader = TABLE_RULE.test(lines[index + 1] ?? '');
-      if (!isHeader && !TABLE_RULE.test(line)) rows.push(tableCells(line));
+      const isHeader = TABLE_RULE.test((lines[index + 1] ?? '').trim());
+      if (!isHeader && !TABLE_RULE.test(line.trim())) rows.push(tableCells(line));
     } else if (blank && (bullets.length > 0 || rows.length > 0) && !/^\s/u.test(line)) {
       // 一覧の後に空行を挟んで始まる文は、別の話題とみなす。
       break;
@@ -111,36 +156,45 @@ function sectionItems(lines: readonly string[]): string[] {
 export function boardSections(result: string, excluded: readonly number[] = []): BoardSection[] {
   const skipped = new Set(excluded);
   const sections: BoardSection[] = [];
-  let current: { kind: BoardKind; lines: string[] } | undefined;
+  // 小見出しごとに一覧が分かれるため、本文は小見出しの単位で持つ。
+  let current: { kind: BoardKind; level: number; blocks: string[][] } | undefined;
   const close = () => {
-    if (current?.lines.some((line) => line.trim())) {
-      sections.push({ kind: current.kind, items: sectionItems(current.lines) });
+    if (current?.blocks.some((lines) => lines.some((line) => line.trim()))) {
+      sections.push({ kind: current.kind, items: current.blocks.flatMap(sectionItems) });
     }
     current = undefined;
   };
   for (const [index, line] of result.split('\n').entries()) {
     if (skipped.has(index)) continue;
-    const heading = HEADING.exec(line)?.[1] ?? BOLD_LINE.exec(line)?.[1];
-    if (heading !== undefined) {
+    const text = line.trim();
+    const heading = readHeading(text);
+    if (heading) {
+      const label = readLabel(heading.text);
+      if (!label && current && heading.level > current.level) {
+        current.blocks.push([]);
+        continue;
+      }
       close();
-      const kind = kindOf(heading);
-      if (kind) current = { kind, lines: [] };
+      if (label?.isNothing) sections.push({ kind: label.kind, items: [] });
+      else if (label) current = { kind: label.kind, level: heading.level, blocks: [[]] };
       continue;
     }
-    if (/^\s*(?:-{3,}|\*{3,})\s*$/u.test(line)) {
+    if (/^(?:-{3,}|\*{3,})$/u.test(text)) {
       close();
       continue;
     }
-    const label = LABEL.exec(line);
-    const kind = label ? kindOf(label[1] ?? '') : undefined;
-    if (label && kind) {
+    const label = readInlineLabel(text);
+    if (label) {
       close();
-      const body = label[2]?.trim() ?? '';
-      if (body) sections.push({ kind, items: sectionItems([body]) });
-      else current = { kind, lines: [] };
+      if (label.body || label.isNothing) {
+        sections.push({
+          kind: label.kind,
+          items: label.isNothing ? [] : sectionItems([label.body]),
+        });
+      } else current = { kind: label.kind, level: LABEL_LEVEL, blocks: [[]] };
       continue;
     }
-    current?.lines.push(line);
+    current?.blocks.at(-1)?.push(line);
   }
   close();
   return sections;

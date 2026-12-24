@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import MarkdownIt from 'markdown-it';
 import { BOARD_STYLE, renderBoard } from './htmlReportBoard';
+import type { BoardSection } from './htmlReportBoardNotes';
 
 export interface RunQuestion {
   section: '残った指摘' | '未実測の場面';
@@ -11,6 +12,8 @@ export interface ReportEvent {
   id: string;
   /** 回答したセッション。keyは会話IDのハッシュで、元のIDは残さない。導入前の記録には無い。 */
   session?: { key: string; provider: string };
+  /** 本文を切り詰めた回答で、切り詰める前に取り出した残り。伏せ字は済んでいる。 */
+  boardSections?: BoardSection[];
   requestOmitted?: boolean;
   // 元の行番号を発生順に保持する。再マスクで消えた課題の番号は再利用しない。
   questionLines?: number[];
@@ -422,6 +425,7 @@ export function renderReport(
       requestOmitted: events[index]?.requestOmitted,
       exampleLines: events[index]?.exampleLines,
       session: events[index]?.session,
+      boardSections: events[index]?.boardSections,
     })),
     pending: record.pending,
     summary,

@@ -17,6 +17,7 @@ import {
   renderReport,
   type ReportEvent,
 } from './htmlReportRender';
+import { BOARD_KINDS, boardSections, type BoardSection } from './htmlReportBoardNotes';
 import { withFileLock } from './util/keyedStateFile';
 import { endsWithUserQuestion, lastProseLine } from './view/handoff';
 import { SerialQueue } from './orchestrator/serialQueue';
@@ -52,6 +53,30 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const sessionKey = (provider: string, id: string) => hash(JSON.stringify([provider, id]));
 export const runReportId = (id: string) => hash('run:' + id);
 
+const BOARD_ITEM_MAX = 300;
+const BOARD_SECTION_ITEMS_MAX = 30;
+
+/**
+ * 残りは回答の末尾に書かれやすい。本文を切り詰めるときは、伏せ字にした全文から先に取り出す。
+ * 切り詰めない回答では、描画のときに本文から取り出せるため保存しない。
+ */
+function keepBoardSections(
+  event: ReportEvent,
+  stored: string,
+  legacy: boolean,
+): BoardSection[] | undefined {
+  const full = event.boardSections ? '' : clean(event.result, Infinity, legacy);
+  if (!event.boardSections && full === stored) return undefined;
+  return (event.boardSections ?? boardSections(full, exampleLines(full))).map(
+    ({ kind, items }) => ({
+      kind,
+      items: items
+        .slice(0, BOARD_SECTION_ITEMS_MAX)
+        .map((item) => clean(item, BOARD_ITEM_MAX, legacy)),
+    }),
+  );
+}
+
 // 保存待ちのファイルに書く前と、旧版からの再生成時で同じ項目を伏せる。
 function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
   const chat = event.id.startsWith('chat:');
@@ -76,11 +101,13 @@ function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
   const lines = event.questionLines?.length
     ? event.questionLines
     : questionLines(result, chat ? 'chat' : 'run', examples);
+  const sections = chat ? keepBoardSections(event, result, legacy) : undefined;
   return {
     ...event,
     title,
     result,
     questionLines: lines,
+    ...(sections && { boardSections: sections }),
     ...(examples && { exampleLines: examples, incompleteLines }),
   };
 }
@@ -401,7 +428,18 @@ function isReportEvent(value: unknown): value is ReportEvent {
     (event.doneCount === undefined ||
       (Number.isSafeInteger(event.doneCount) && event.doneCount >= 0)) &&
     (event.runFinished === undefined || typeof event.runFinished === 'boolean') &&
-    (event.requestOmitted === undefined || typeof event.requestOmitted === 'boolean')
+    (event.requestOmitted === undefined || typeof event.requestOmitted === 'boolean') &&
+    (event.session === undefined ||
+      (typeof event.session?.key === 'string' && typeof event.session.provider === 'string')) &&
+    (event.boardSections === undefined ||
+      (Array.isArray(event.boardSections) &&
+        event.boardSections.every(
+          (section) =>
+            section &&
+            BOARD_KINDS.includes(section.kind) &&
+            Array.isArray(section.items) &&
+            section.items.every((item) => typeof item === 'string'),
+        )))
   );
 }
 
