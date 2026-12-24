@@ -1762,6 +1762,7 @@ ${chatStyles()}
 <body class="${densityBodyClass(options.density ?? DEFAULT_CHAT_DENSITY)} ${skinBodyClass(options.skin ?? DEFAULT_CHAT_SKIN)}${options.inputLock === true ? ' inputLocked' : ''}">
   <div id="lineageBanner" role="navigation" aria-label="会話の系列" hidden>
     <span id="lineageGeneration"></span>
+    <span id="lineageParentTitle" hidden></span>
     <button id="lineageParent" type="button" class="secondary" title="前のセッションの依頼と最後の応答をMission Controlで開きます">前のセッションの記録</button>
     <button id="lineageAll" type="button" class="secondary" title="最初の会話からの系列をMission Controlで開きます">系列全体</button>
   </div>

@@ -726,9 +726,17 @@ export function HistoryDialog(props: {
 
   return (
     <div class="help" role="dialog" aria-label="履歴" onKeyDown={onKeyDown}>
-      <div class="help-box history-box" style={{ maxHeight: '90vh', overflowY: 'auto' }}>
-        <h2>履歴（archive済み・会話記録が消えたものを含む）</h2>
-        <div class="history-filter">
+      <div
+        class={treeRoot === undefined ? 'help-box history-box' : 'help-box history-box lineage-box'}
+        style={{ maxHeight: '90vh', overflowY: 'auto' }}
+      >
+        <h2>
+          {treeRoot === undefined
+            ? '履歴（archive済み・会話記録が消えたものを含む）'
+            : '会話の系列'}
+        </h2>
+        {/* 年表の間は、一覧にしか効かない部品を隠す（Issue #2810）。入力した内容は残す */}
+        <div class="history-filter" hidden={treeRoot !== undefined}>
           <input
             ref={queryRef}
             class="text-input"
@@ -782,22 +790,27 @@ export function HistoryDialog(props: {
           />
         </div>
         {state.status === 'ok' ? (
-          <HistoryGroups
-            bridge={bridge}
-            items={items}
-            omitted={state.omitted}
-            checked={checked}
-            onClearChecked={clearChecked}
-            groupId={group?.id ?? ''}
-            onGroupChange={(next) => {
-              setGroup(next);
-              setCursor(0);
-            }}
-          />
+          <div hidden={treeRoot !== undefined}>
+            <HistoryGroups
+              bridge={bridge}
+              items={items}
+              omitted={state.omitted}
+              checked={checked}
+              onClearChecked={clearChecked}
+              groupId={group?.id ?? ''}
+              onGroupChange={(next) => {
+                setGroup(next);
+                setCursor(0);
+              }}
+            />
+          </div>
         ) : null}
         {state.status === 'loading' ? <p class="notice">履歴を取り寄せ中…</p> : null}
         {state.status === 'error' ? <p class="error">{state.error}</p> : null}
-        {bodyScope && state.status === 'ok' && filter.query.trim() !== '' ? (
+        {treeRoot === undefined &&
+        bodyScope &&
+        state.status === 'ok' &&
+        filter.query.trim() !== '' ? (
           <HistoryBodySearchStatus
             search={bodySearch}
             shortQuery={filter.query.trim().length < HISTORY_BODY_QUERY_MIN}
@@ -905,23 +918,25 @@ export function HistoryDialog(props: {
             </div>
           ))}
         </div>
-        {preview && preview.item.opening?.generation === selected?.opening?.generation && (
-          <HistoryPreview
-            text={preview.text}
-            query={bodyScope ? filter.query : ''}
-            hit={
-              bodyScope && preview.item.opening
-                ? bodySearch.hits.get(preview.item.opening.generation)
-                : undefined
-            }
-          />
-        )}
-        {matched.length > shown.length ? (
+        {treeRoot === undefined &&
+          preview &&
+          preview.item.opening?.generation === selected?.opening?.generation && (
+            <HistoryPreview
+              text={preview.text}
+              query={bodyScope ? filter.query : ''}
+              hit={
+                bodyScope && preview.item.opening
+                  ? bodySearch.hits.get(preview.item.opening.generation)
+                  : undefined
+              }
+            />
+          )}
+        {treeRoot === undefined && matched.length > shown.length ? (
           <p class="notice">
             ほか{String(matched.length - shown.length)}件あります。絞り込んでください。
           </p>
         ) : null}
-        {state.status === 'ok' && state.omitted > 0 ? (
+        {treeRoot === undefined && state.status === 'ok' && state.omitted > 0 ? (
           <p class="notice">
             件数が多いため、古い{String(state.omitted)}
             件のセッションは履歴に載せていません。handoffの本文はhandoff台帳（l）で探せます。
@@ -933,42 +948,52 @@ export function HistoryDialog(props: {
           </p>
         )}
         <div class="actions">
-          <button
-            type="button"
-            class="btn primary"
-            disabled={busy || shown[index] === undefined}
-            onClick={() => open(shown[index])}
-          >
-            {busy
-              ? '開いています…'
-              : selected?.opening?.status === 'running'
-                ? '復帰（Enter）'
-                : selected?.transcriptMissing === true
-                  ? 'handoffを見る（Enter）'
-                  : selected?.opening
-                    ? '履歴を開く（Enter）'
-                    : '再開（Enter）'}
-          </button>
-          {selected?.opening?.resumable && !selected.transcriptMissing && (
-            <button type="button" class="btn" disabled={busy} onClick={() => open(selected, true)}>
-              再開
-            </button>
-          )}
-          <button
-            type="button"
-            class="btn"
-            disabled={(shown[index]?.handoffCount ?? 0) === 0}
-            onClick={() => {
-              const item = shown[index];
-              if (item !== undefined) {
-                props.onShowHandoffs(item.threadId);
-              }
-            }}
-          >
-            handoffを見る
-          </button>
+          {/* 一覧の選択行に効くボタン。年表では、見ている会話と違う会話を開いてしまう */}
+          {treeRoot === undefined ? (
+            <>
+              <button
+                type="button"
+                class="btn primary"
+                disabled={busy || shown[index] === undefined}
+                onClick={() => open(shown[index])}
+              >
+                {busy
+                  ? '開いています…'
+                  : selected?.opening?.status === 'running'
+                    ? '復帰（Enter）'
+                    : selected?.transcriptMissing === true
+                      ? 'handoffを見る（Enter）'
+                      : selected?.opening
+                        ? '履歴を開く（Enter）'
+                        : '再開（Enter）'}
+              </button>
+              {selected?.opening?.resumable && !selected.transcriptMissing && (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={busy}
+                  onClick={() => open(selected, true)}
+                >
+                  再開
+                </button>
+              )}
+              <button
+                type="button"
+                class="btn"
+                disabled={(shown[index]?.handoffCount ?? 0) === 0}
+                onClick={() => {
+                  const item = shown[index];
+                  if (item !== undefined) {
+                    props.onShowHandoffs(item.threadId);
+                  }
+                }}
+              >
+                handoffを見る
+              </button>
+            </>
+          ) : null}
           <button type="button" class="btn" disabled={busy} onClick={props.onClose}>
-            閉じる（Esc）
+            {treeRoot === undefined ? '閉じる（Esc）' : '閉じる'}
           </button>
         </div>
       </div>

@@ -4193,6 +4193,12 @@ export function chatScript(
     const label = origin.kind === 'fork' ? '分岐した会話' : '引き継いだ会話';
     el('lineageGeneration').textContent =
       typeof origin.generation === 'number' ? origin.generation + '世代目（' + label + '）' : label;
+    // 前の会話の題名（Issue #2810）。長ければCSSで切り、全文はツールチップに出す
+    const title = typeof origin.parentTitle === 'string' ? origin.parentTitle : '';
+    const parent = el('lineageParentTitle');
+    parent.hidden = title === '';
+    parent.textContent = title === '' ? '' : '前の会話: ' + title;
+    parent.title = title;
   }
   el('lineageParent').addEventListener('click', () =>
     vscode.postMessage({ type: 'openLineage', focus: 'parent' }),

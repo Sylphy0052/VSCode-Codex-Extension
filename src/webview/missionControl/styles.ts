@@ -300,29 +300,52 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .history-list .row { grid-template-columns: auto auto minmax(0, 1fr) auto auto; }
 .history-list .row-sub { grid-column: 3 / 6; }
 .history-list .row-lineage { padding: 0 6px; font-size: 12px; }
-.history-tree { display: grid; gap: 4px; }
-.history-tree-bar { display: flex; gap: 6px; }
-.lineage-timeline, .lineage-timeline ol { margin: 0; padding: 0; list-style: none; }
-.lineage-timeline { max-height: 65vh; overflow: auto; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
-.lineage-section-head { position: sticky; top: 0; z-index: 1; width: 100%; border: 0; border-radius: 0; text-align: left; font-weight: 600; background: var(--vscode-sideBarSectionHeader-background, var(--vscode-editorWidget-background)); }
-.lineage-timeline li[data-lineage] { border-bottom: 1px solid var(--vscode-panel-border); }
-.lineage-timeline li[aria-current='true'] { background: var(--vscode-list-inactiveSelectionBackground); }
-.lineage-timeline li.unresolved .lineage-title { opacity: 0.7; font-style: italic; }
-.lineage-row { display: grid; gap: 2px; width: 100%; padding: 6px 8px; color: inherit; background: transparent; border: 0; font: inherit; text-align: left; cursor: pointer; }
+.history-box > [hidden] { display: none; }
+.help-box.lineage-box { box-sizing: border-box; min-width: 0; width: min(1100px, 94vw); grid-template-columns: minmax(0, 1fr); }
+.history-tree { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.history-tree-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.lineage-box .btn { min-height: 24px; }
+.lineage-query { flex: 1 1 240px; min-width: 0; min-height: 24px; }
+.lineage-count { color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
+/* 左が一覧、右が選んだ会話の詳細。幅が足りなければ1列にし、詳細は行の下に出す */
+.lineage-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.lineage-body.wide { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); height: 68vh; }
+.lineage-timeline { margin: 0; padding: 0; list-style: none; max-height: 68vh; overflow: auto; border: 1px solid var(--vscode-panel-border); border-radius: 4px; }
+.lineage-pane { overflow: auto; padding: 4px 16px 16px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; }
+/* 行の左の点と線は、記録に残った親子を表す。絞り込みで間が隠れたところでは線を切る */
+.lineage-step { position: relative; }
+.lineage-step::before { content: ''; position: absolute; left: 13px; top: 17px; bottom: calc(100% - 17px); border-left: 1px solid var(--vscode-descriptionForeground); opacity: 0.6; }
+.lineage-step.joined-before::before { top: 0; }
+.lineage-step.joined-after::before { bottom: 0; }
+.lineage-step::after { content: ''; position: absolute; left: 10px; top: 14px; width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-descriptionForeground); }
+.lineage-step[aria-current='true']::after { background: var(--vscode-focusBorder); outline: 2px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.lineage-step.selected { background: var(--vscode-list-inactiveSelectionBackground); }
+.lineage-step.selected > .lineage-row { box-shadow: inset 3px 0 0 var(--vscode-focusBorder); }
+.lineage-step.unresolved .lineage-title { font-style: italic; }
+.lineage-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; width: 100%; padding: 8px 10px 8px 28px; color: inherit; background: transparent; border: 0; font: inherit; line-height: 1.45; text-align: left; cursor: pointer; }
 .lineage-row:hover { background: var(--vscode-list-hoverBackground); }
-.lineage-row:focus-visible, .lineage-section-head:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-.lineage-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-.lineage-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.lineage-tag { padding: 0 4px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; font-size: 11px; white-space: nowrap; }
+.lineage-row:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.lineage-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; font-size: 12px; }
+.lineage-time { font-variant-numeric: tabular-nums; white-space: nowrap; opacity: 0.85; }
+.lineage-tag { padding: 0 5px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; font-size: 12px; }
 .lineage-tag.current { color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); }
-.lineage-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.lineage-item { display: grid; grid-template-columns: 7em minmax(0, 1fr) auto; gap: 6px; align-items: baseline; }
-.lineage-name, .lineage-source, .lineage-none { color: var(--vscode-descriptionForeground); font-size: 11px; }
-.lineage-row .lineage-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lineage-detail { display: grid; gap: 8px; margin: 0 8px 8px; padding: 8px; background: var(--vscode-textBlockQuote-background, transparent); border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-panel-border)); }
-.lineage-detail .lineage-text { max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lineage-title { overflow-wrap: anywhere; font-weight: 600; }
+.lineage-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; opacity: 0.85; }
+.lineage-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.lineage-gap { padding: 3px 10px 3px 28px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+.lineage-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; line-height: 1.6; }
+.lineage-step > .lineage-detail { padding: 0 10px 12px 28px; }
+.lineage-detail-title { margin: 8px 0 0; font-size: 1.15em; overflow-wrap: anywhere; }
+.lineage-facts { margin: 0; line-height: 1.7; font-size: 12px; opacity: 0.85; }
+.lineage-detail .notice { margin: 0; }
+.lineage-item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.lineage-name { font-weight: 600; }
+.lineage-source { font-size: 12px; font-weight: 400; opacity: 0.85; }
+.lineage-none { opacity: 0.85; font-style: italic; }
+.lineage-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.lineage-step > .lineage-detail .lineage-text { max-height: 40vh; overflow: auto; }
 .lineage-actions, .lineage-branches { display: flex; flex-wrap: wrap; gap: 6px; }
-.lineage-branches { padding: 0 8px 6px; }
+.lineage-branches { padding: 0 10px 8px 28px; }
 .lineage-branch { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .template-form { display: grid; gap: 8px; }
 .template-form label { display: grid; gap: 4px; }

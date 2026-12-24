@@ -54,6 +54,19 @@ describe.each(['codex', 'claude'] as const)('%sの会話の上部の帯（Issue 
     view.window.close();
   });
 
+  it('前の会話の題名は届いたときだけ、HTMLとして解釈せずに出す（Issue #2810）', () => {
+    const view = boot(provider);
+    const title = view.byId('lineageParentTitle');
+    view.origin({ kind: 'handoff', parentTitle: '<b>#2736</b> 実機確認' });
+    expect(title.hidden).toBe(false);
+    expect(title.textContent).toBe('前の会話: <b>#2736</b> 実機確認');
+    expect(title.title).toBe('<b>#2736</b> 実機確認');
+    view.origin({ kind: 'handoff' });
+    expect(title.hidden).toBe(true);
+    expect(title.textContent).toBe('');
+    view.window.close();
+  });
+
   it('2つの入口が、前のセッションと系列全体の行き先を送る', () => {
     const view = boot(provider);
     view.origin({ kind: 'handoff', generation: 2 });

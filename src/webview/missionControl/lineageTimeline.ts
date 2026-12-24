@@ -24,10 +24,10 @@ export interface LineageStep {
   branches: LineageBranch[];
 }
 
-/** 区切り1つ。`issue`が無いのは、先頭から番号の分かる会話までの間だけ。 */
-export interface LineageSection {
-  issue: number | undefined;
-  refs: string[];
+/** 絞り込みで隠れた、続いた会話の区間。`place`は、一致した会話から見た位置。 */
+export interface LineageGap {
+  hidden: number;
+  place: 'before' | 'between' | 'after';
 }
 
 /** 同じ親子に引き継ぎと分岐の両方があれば、引き継ぎを先に見る。 */
@@ -96,17 +96,47 @@ export function lineageSteps(through: string, edges: readonly McLineageEdge[]): 
   });
 }
 
-/** Issueの変わり目で区切る。番号の取れない会話は、前の区切りに入れる。 */
-export function lineageSections(
-  refs: readonly string[],
-  issueOf: (ref: string) => number | undefined,
-): LineageSection[] {
-  const sections: LineageSection[] = [];
-  for (const ref of refs) {
-    const issue = issueOf(ref);
-    const last = sections.at(-1);
-    if (last !== undefined && (issue === undefined || issue === last.issue)) last.refs.push(ref);
-    else sections.push({ issue, refs: [ref] });
+/** 絞り込みに一致した会話を経路の順に残し、隠れた区間を件数に置き換える。1件も一致しなければ空。 */
+export function lineageRows(
+  steps: readonly LineageStep[],
+  matches: (step: LineageStep) => boolean,
+): (LineageStep | LineageGap)[] {
+  const rows: (LineageStep | LineageGap)[] = [];
+  let hidden = 0;
+  let found = false;
+  for (const step of steps) {
+    if (!matches(step)) {
+      hidden += 1;
+      continue;
+    }
+    if (hidden > 0) rows.push({ hidden, place: found ? 'between' : 'before' });
+    rows.push(step);
+    hidden = 0;
+    found = true;
   }
-  return sections;
+  if (found && hidden > 0) rows.push({ hidden, place: 'after' });
+  return rows;
+}
+
+const normalize = (text: string): string => text.normalize('NFKC').toLowerCase();
+
+/** 空白で区切った語を、すべて含むか。大文字と小文字、全角と半角は区別しない。 */
+export function matchesLineageQuery(
+  query: string,
+  texts: readonly (string | undefined)[],
+): boolean {
+  const target = normalize(texts.filter((text) => text !== undefined).join('\n'));
+  return normalize(query)
+    .split(/\s+/u)
+    .every((word) => target.includes(word));
+}
+
+/**
+ * 引き継ぎ用プロンプトの冒頭。コードブロックの最初の見出し「# 継続」に続けて目印がある文だけを見る。
+ * 応答の途中に目印を引用した文は当てはまらない。
+ */
+const HANDOFF_PROMPT_HEAD = /^`{3,}markdown\s+# 継続 [^`]{0,200}?\sschema: handoff\/v1(?:\s|$)/u;
+
+export function startsWithHandoffPrompt(text: string): boolean {
+  return HANDOFF_PROMPT_HEAD.test(text);
 }

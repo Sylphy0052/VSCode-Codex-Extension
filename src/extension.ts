@@ -438,7 +438,12 @@ import {
 } from './view/sessionLinks';
 import type { LineageEntrySources } from './view/lineageEntries';
 import { lineageEntrySources } from './view/lineageSources';
-import { lineageOriginSources, readLineageOrigin } from './view/lineageOrigin';
+import {
+  cleanLineageTitle,
+  type LineageOriginSources,
+  lineageOriginSources,
+  readLineageOrigin,
+} from './view/lineageOrigin';
 import { recallLineage } from './view/lineageRecall';
 import { withLoopbackNoProxy } from './localInference/cliLaunch';
 import { listEndpointModels } from './localInference/endpointModels';
@@ -1193,7 +1198,21 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     },
   };
   // 会話の上部の帯に出す、前のセッションと世代番号（Issue #2742）
-  const lineageOrigins = lineageOriginSources(context.globalStorageUri.fsPath);
+  const lineageOrigins: LineageOriginSources = {
+    ...lineageOriginSources(context.globalStorageUri.fsPath),
+    title: async (provider, sessionId) => {
+      try {
+        const [found] = await (provider === 'claude' ? claudeStore : store).getSessions([
+          sessionId,
+        ]);
+        return cleanLineageTitle(found?.threadName);
+      } catch (e) {
+        // 題名が無くても帯は出せる
+        log.warn(`前のセッションの題名を読めませんでした: ${String(e)}`);
+        return undefined;
+      }
+    },
+  };
   const lineageOriginOf = (provider: 'codex' | 'claude') => (sessionId: string) =>
     readLineageOrigin(provider, sessionId, lineageOrigins).catch((e: unknown) => {
       log.warn(`前のセッションの記録を読めませんでした: ${String(e)}`);
