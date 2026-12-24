@@ -2,9 +2,9 @@
  * 会話の系列（Issue #2399）。1つの会話から、明示された記録だけをたどって親子の関係を集める。
  *
  * 記録は2つ: つながり記録（sessionLinks）の引き継ぎ・分岐と、CLIが残した分岐元
- * （Codexは履歴の行の`forkedFrom`、Antigravityは会話のDB）。題名や時刻からは推定しない。参照は`<provider>:<会話ID>`で扱い、
- * 記録に書かれたproviderが会話のproviderと違えば結ばない（つながり記録のファイル名は
- * providerを含まず、別のCLIの同じIDの会話を取り違えうるため）。
+ * （Codexは履歴の行の`forkedFrom`、Antigravityは会話のDB）。題名や時刻からは推定しない。
+ * 参照は`<provider>:<会話ID>`で扱い、記録に書かれたproviderが会話のproviderと違えば結ばない
+ * （つながり記録のファイル名はproviderを含まず、別のCLIの同じIDの会話を取り違えうるため）。
  */
 import type { McHistoryItem, McLineageEdge } from '../webview/missionControl/protocol';
 import { groupRefOf, isGroupRef } from './missionControlGroups';

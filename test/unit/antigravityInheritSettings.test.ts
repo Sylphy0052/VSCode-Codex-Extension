@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ExtensionContext } from 'vscode';
+import { window, type ExtensionContext } from 'vscode';
 
 import { AntigravityChats } from '../../src/antigravity/chat';
 import type { State } from '../../src/antigravity/protocol';
@@ -283,6 +283,26 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
     },
   );
 
+  it.each([
+    ['分岐元があれば応答の後に残す', 's1', [['antigravity', 's1', 's2']]],
+    ['IDの形でない分岐元は残さない', '../s1', []],
+  ])(
+    'ウィンドウを読み直して復元した会話: %s（Issue #2721）',
+    async (_name, branchedFrom, expected) => {
+      const [[, serializer] = []] = vi.mocked(window.registerWebviewPanelSerializer).mock.calls;
+      const panel = window.createWebviewPanel('', '', 1);
+      await serializer!.deserializeWebviewPanel(panel, {
+        cwd: 'test',
+        sessionId: 's2',
+        branchedFrom,
+      });
+      const state = await ready(0);
+      expect(links).toEqual([]);
+      await answer(0, 's2', state);
+      expect(links).toEqual(expected);
+    },
+  );
+
   it('「新しい会話」では親子を残さない（Issue #2721）', async () => {
     await openChanged();
     replies['session/new'] = () => ({ sessionId: 's3', models: MODELS, modes: MODES });
@@ -355,9 +375,9 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
   });
 
   describe('リポジトリの追加で開き直すとき', () => {
-    const reopen = () =>
+    const reopen = (threadId = 's1') =>
       chats.controlFromList({
-        threadId: 's1',
+        threadId,
         cwd: 'test',
         action: 'changeSetting',
         setting: 'roots',
@@ -372,6 +392,19 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       expect(reopened).toMatchObject({ sessionId: 's1', ...CHANGED });
       expect(calls('session/set_mode')).toEqual([{ sessionId: 's1', modeId: 'plan' }]);
       expect(origins(reopened, 'mode')?.[0]).toEqual(['reopened', 'plan', 'winner']);
+    });
+
+    it('応答の前に開き直しても、分岐元を応答の後に残す（Issue #2721）', async () => {
+      await openChanged();
+      panels()[0]!.receive({ type: 'fork' });
+      expect(await ready(1)).toMatchObject({ branchedFrom: 's1' });
+      await reopen('s2');
+      const state = await ready(2);
+      expect(links).toEqual([]);
+      await answer(2, 's2', state);
+      expect(links).toEqual([['antigravity', 's1', 's2']]);
+      // 残した後は、次に開き直しても繰り返さない
+      expect(states(2).at(-1)).not.toHaveProperty('branchedFrom');
     });
 
     it('変更に失敗して実行モードが分からなければ、タブを閉じずに断る', async () => {

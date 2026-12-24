@@ -39,7 +39,7 @@ describe('Antigravityの分岐元の読み取り（Issue #2721）', () => {
       [0, reference(ANCESTOR)],
     ]);
     save('root', []);
-    expect(await readForkParents(['child', 'root'], dir)).toEqual({
+    expect(await readForkParents(['child', 'root'], () => dir)).toEqual({
       parentOf: new Map([['child', PARENT]]),
       unread: false,
     });
@@ -49,7 +49,7 @@ describe('Antigravityの分岐元の読み取り（Issue #2721）', () => {
     save('child', [[0, reference(PARENT)]]);
     save(PARENT, [[0, reference(ANCESTOR)]]);
     save(ANCESTOR, [[0, reference(PARENT)]]);
-    expect(await readForkParents(['child'], dir)).toEqual({
+    expect(await readForkParents(['child'], () => dir)).toEqual({
       parentOf: new Map([
         ['child', PARENT],
         [PARENT, ANCESTOR],
@@ -61,7 +61,10 @@ describe('Antigravityの分岐元の読み取り（Issue #2721）', () => {
 
   it('自分自身を親とする行からは結ばず、印を付ける', async () => {
     save(PARENT, [[0, reference(PARENT)]]);
-    expect(await readForkParents([PARENT], dir)).toEqual({ parentOf: new Map(), unread: true });
+    expect(await readForkParents([PARENT], () => dir)).toEqual({
+      parentOf: new Map(),
+      unread: true,
+    });
   });
 
   it('ほかの接続がロックしている間と、置き場所に入れないときは、親なしとせず印を付ける', async () => {
@@ -69,13 +72,19 @@ describe('Antigravityの分岐元の読み取り（Issue #2721）', () => {
     const writer = new DatabaseSync(join(dir, 'child.db'));
     writer.exec('BEGIN EXCLUSIVE');
     try {
-      expect(await readForkParents(['child'], dir)).toEqual({ parentOf: new Map(), unread: true });
+      expect(await readForkParents(['child'], () => dir)).toEqual({
+        parentOf: new Map(),
+        unread: true,
+      });
     } finally {
       writer.close();
     }
     await chmod(dir, 0o000);
     try {
-      expect(await readForkParents(['child'], dir)).toEqual({ parentOf: new Map(), unread: true });
+      expect(await readForkParents(['child'], () => dir)).toEqual({
+        parentOf: new Map(),
+        unread: true,
+      });
     } finally {
       await chmod(dir, 0o700);
     }
@@ -91,7 +100,7 @@ describe('Antigravityの分岐元の読み取り（Issue #2721）', () => {
       vi.doMock('node:sqlite', sqlite);
       const { readForkParents: read } = await import('../../src/antigravity/forkParents.js');
       await writeFile(join(dir, 'child.db'), '');
-      return read(['child'], dir);
+      return read(['child'], () => dir);
     };
 
     it('読み込めなければ、親なしとせず印を付ける', async () => {
@@ -121,14 +130,39 @@ describe('Antigravityの分岐元の読み取り（Issue #2721）', () => {
     });
   });
 
+  it('会話ごとの置き場所を使い、置き場所が分からないか無くなっていれば、親なしとせず印を付ける', async () => {
+    save('child', [[0, reference(PARENT)]]);
+    const other = join(dir, 'other');
+    await mkdir(other);
+    const dirOf = (id: string) => (id === 'child' ? dir : other);
+    expect(await readForkParents(['child'], dirOf)).toEqual({
+      parentOf: new Map([['child', PARENT]]),
+      unread: false,
+    });
+    expect(await readForkParents(['gone'], () => undefined)).toMatchObject({ unread: true });
+    expect(await readForkParents(['gone'], () => join(dir, 'moved'))).toMatchObject({
+      unread: true,
+    });
+  });
+
+  it('IDの形でない値は、指す先にDBがあっても読まない', async () => {
+    save('child', [[0, reference(PARENT)]]);
+    const inner = join(dir, 'inner');
+    await mkdir(inner);
+    expect(await readForkParents(['../child'], () => inner)).toEqual({
+      parentOf: new Map(),
+      unread: false,
+    });
+  });
+
   it('DBが無い会話は親なしとし、読めない会話があれば印を付けて残りは返す', async () => {
     save('child', [[0, reference(PARENT)]]);
-    expect(await readForkParents(['gone', '../child'], dir)).toEqual({
+    expect(await readForkParents(['gone'], () => dir)).toEqual({
       parentOf: new Map(),
       unread: false,
     });
     await writeFile(join(dir, 'broken.db'), 'SQLiteではない');
-    expect(await readForkParents(['broken', 'child'], dir)).toEqual({
+    expect(await readForkParents(['broken', 'child'], () => dir)).toEqual({
       parentOf: new Map([['child', PARENT]]),
       unread: true,
     });
@@ -139,7 +173,7 @@ describe('Antigravityの分岐元の読み取り（Issue #2721）', () => {
     save('other', [[0, reference(PARENT, 1)]]);
     await mkdir(join(dir, 'dir.db'));
     for (const id of ['old', 'other', 'dir']) {
-      expect(await readForkParents([id], dir)).toEqual({ parentOf: new Map(), unread: true });
+      expect(await readForkParents([id], () => dir)).toEqual({ parentOf: new Map(), unread: true });
     }
   });
 
@@ -148,6 +182,8 @@ describe('Antigravityの分岐元の読み取り（Issue #2721）', () => {
     expect(parseForkParent(Uint8Array.from([...extra, ...reference(PARENT)]))).toBe(PARENT);
     expect(parseForkParent(reference(PARENT).subarray(0, 20))).toBeUndefined();
     expect(parseForkParent(reference('../evil'))).toBeUndefined();
+    // 関係の種類が書かれていない行
+    expect(parseForkParent(reference(PARENT).subarray(2))).toBeUndefined();
     expect(parseForkParent(Uint8Array.from([5 * 8, 2]))).toBeUndefined();
     expect(parseForkParent(new Uint8Array())).toBeUndefined();
   });

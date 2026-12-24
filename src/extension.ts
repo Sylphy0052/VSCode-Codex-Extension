@@ -239,7 +239,7 @@ import { ChatViewManager } from './view/chatView';
 import { registerDiagnosticDraft } from './view/diagnosticDraft';
 import { UnreadNotifications } from './view/unreadNotifications';
 import { AntigravityChats } from './antigravity/chat';
-import { readForkParents } from './antigravity/forkParents';
+import { agyConversationsDir, readForkParents } from './antigravity/forkParents';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
 import { ApprovalStatusBar, SHOW_APPROVAL_PENDING_COMMAND } from './view/approvalStatusBar';
@@ -4032,7 +4032,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         templates: new TemplateStore(context.globalState),
         groups: new SessionGroupStore(context.globalState),
         relations: (sessionId) => readRelationLinks(context.globalStorageUri.fsPath, sessionId),
-        antigravityForks: (sessionIds) => readForkParents(sessionIds),
+        antigravityForks: (sessionIds) =>
+          readForkParents(sessionIds, (id) => {
+            // ローカルの会話は、会話ごとの隔離HOMEに履歴がある
+            const home = antigravity.local ? antigravity.local.historyHomeOf(id) : 'cloud';
+            return home === undefined
+              ? undefined
+              : agyConversationsDir(home === 'cloud' ? undefined : home);
+          }),
         references: new ReferenceStore(context.globalState),
         lineageSources: lineageSourcesIn(history),
         handoffReference: async (name) => {

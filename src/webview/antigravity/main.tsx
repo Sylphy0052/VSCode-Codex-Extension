@@ -409,6 +409,7 @@ function App() {
             sessionId: m.state.sessionId,
             autoHandoff: m.state.autoHandoff,
             autoApprove: m.state.autoApprove,
+            branchedFrom: m.state.branchedFrom,
           });
           setStatus('');
           break;

@@ -5,6 +5,7 @@ import type { RegisteredConversation } from '../view/missionControlConversations
 import type { AntigravityCatalogNote } from '../view/sessionCatalog';
 import type { SessionEndpoint } from '../view/sessionOpening';
 import type { SharedLocalSession } from '../view/sessionHub';
+import { isValidSessionId } from '../view/sessionLinks';
 import { reportForkLink } from '../view/workHistoryRecorder';
 import type { LocalReviewSession, ReviewDeliveryResult } from '../view/localReview';
 import type { ReconcileChatState } from '../view/reviewFeedbackStore';
@@ -257,8 +258,6 @@ type Source = (
       launch?: AntigravityLaunch;
       /** ローカルのモデルで動かす会話（Issue #2671）。照合を済ませた推論先。 */
       local?: AntigravityLocalPlan;
-      /** 「ここから分岐」で本文を写した元の会話。系列の親として残す（Issue #2721）。 */
-      branchedFrom?: string;
     }
   | { kind: 'load'; sessionId: string }
   | {
@@ -280,6 +279,11 @@ type Source = (
     takeover?: TakeoverPhase;
     /** 同じ会話を開き直すときに保つ、自動圧縮のしきい値（Issue #2720）。 */
     compactThreshold?: number | undefined;
+    /**
+     * 系列の親として残す分岐元（Issue #2721）。「ここから分岐」で本文を写した元の会話と、残す前に
+     * 開き直した会話で渡す。`fork`では`sessionId`が分岐元なので要らない。
+     */
+    branchedFrom?: string | undefined;
   };
 
 type TakeoverPhase = 'receiving' | 'prepared';
@@ -588,7 +592,7 @@ export class AntigravityChats {
       vscode.commands.registerCommand('antigravity.history', () => this.history()),
       vscode.window.registerWebviewPanelSerializer(viewType, {
         deserializeWebviewPanel: async (panel, data) => {
-          const { cwd, sessionId, autoHandoff, autoApprove } = record(data);
+          const { cwd, sessionId, autoHandoff, autoApprove, branchedFrom } = record(data);
           if (!trusted(str(cwd)) || !str(sessionId)) {
             panel.dispose();
             void vscode.window.showWarningMessage(
@@ -604,6 +608,7 @@ export class AntigravityChats {
               sessionId: str(sessionId),
               ...(typeof autoHandoff === 'boolean' ? { autoHandoff } : {}),
               ...(typeof autoApprove === 'boolean' ? { autoApprove } : {}),
+              ...(isValidSessionId(str(branchedFrom)) ? { branchedFrom: str(branchedFrom) } : {}),
             },
             '',
           );
@@ -1165,21 +1170,16 @@ class Chat implements ActiveComposerTarget {
     });
     this.noteFork(this.sessionId);
   }
-  private forkNoted = false;
   /**
    * この会話を分岐で開いたなら、分岐元を1回だけ残す（Issue #2721）。履歴に載らない会話は系列で
    * 「未解決」になるため、履歴へ書き留めるときに合わせる。
    */
   private noteFork(sessionId: string): void {
-    const { source } = this;
-    const parent =
-      source.kind === 'fork'
-        ? source.sessionId
-        : source.kind === 'new'
-          ? source.branchedFrom
-          : undefined;
-    if (this.forkNoted || parent === undefined) return;
-    this.forkNoted = true;
+    const { state } = this;
+    const parent = state?.branchedFrom;
+    if (!state || parent === undefined) return;
+    delete state.branchedFrom;
+    this.post({ type: 'state', state });
     reportForkLink('antigravity', parent, sessionId);
   }
   private noteAnswered(): void {
@@ -1320,6 +1320,7 @@ class Chat implements ActiveComposerTarget {
       sessionId,
       roots,
       compactThreshold,
+      branchedFrom: state.branchedFrom,
       ...inherited,
     });
   }
@@ -2863,6 +2864,8 @@ class Chat implements ActiveComposerTarget {
       fork: Boolean(record(caps.sessionCapabilities).fork),
       image: record(caps.promptCapabilities).image === true,
     });
+    const branchedFrom = source.kind === 'fork' ? source.sessionId : source.branchedFrom;
+    if (branchedFrom !== undefined) state.branchedFrom = branchedFrom;
     if (local) {
       // CLIが示すのはクラウドのモデル名。実際に答えるのは照合したローカルのモデルだけ
       const { modelId, endpoint, acceptsImages } = local.launch;

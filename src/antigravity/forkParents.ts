@@ -1,10 +1,12 @@
 /**
  * 拡張機能の外で作られたAntigravityの分岐の親（Issue #2721）。
  *
- * agyは会話ごとのDB（`~/.gemini/antigravity-cli/conversations/<会話ID>.db`、SQLite）の
+ * agyは会話ごとのDB（`<HOME>/.gemini/antigravity-cli/conversations/<会話ID>.db`、SQLite）の
  * `parent_references`表に、分岐元の会話IDを残す。`data`列はprotobufで、6番目の項目が親の
  * 会話ID、5番目の項目が関係の種類（分岐は`2`）。分岐を重ねた会話には先祖の分も並び、`idx`が
  * 最大の行が直接の親（agy 1.6.3で確認）。
+ *
+ * ローカルのモデルの会話は隔離HOMEで動くので、DBの置き場所が会話ごとに違う。
  *
  * 公開された形式ではないので、読むだけにし、想定と違う行からは親を決めない。「親が無い」と
  * 「読めなかった」は分けて返す。
@@ -22,7 +24,7 @@ const PARENT_FIELD = 6;
 
 export type ForkParentRead =
   | { kind: 'parent'; parent: string }
-  /** DBが無い（削除済みか別の場所）か、親の行が無い。 */
+  /** 親の行が無い。 */
   | { kind: 'none' }
   /** 残っているのに読めないか、形が想定と違う。 */
   | { kind: 'unread' };
@@ -110,14 +112,25 @@ function readParentRow(sqlite: SqliteModule, path: string, id: string): ForkPare
   }
 }
 
+/** 在るか。確かめられなければ`undefined`。 */
+async function exists(path: string): Promise<boolean | undefined> {
+  try {
+    await access(path);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? false : undefined;
+  }
+}
+
 /**
  * 会話の分岐元を、会話のDBから読む。`parentOf`は会話ID → 分岐元の会話ID。1件でも読めなければ
  * `unread`を立てる（分岐が無いと言い切れない）。見つけた分岐元も続けて読むので、渡した会話の
- * 先祖は、渡していないものも`parentOf`に入る。
+ * 先祖は、渡していないものも`parentOf`に入る。`dirOf`は会話のDBの置き場所で、分からなければ
+ * `undefined`を返す。
  */
 export async function readForkParents(
   sessionIds: readonly string[],
-  dir = agyConversationsDir(),
+  dirOf: (sessionId: string) => string | undefined = () => agyConversationsDir(),
 ): Promise<{ parentOf: Map<string, string>; unread: boolean }> {
   const parentOf = new Map<string, string>();
   let unread = false;
@@ -126,11 +139,16 @@ export async function readForkParents(
   // 見つけた分岐元を足しながら回る。同じIDは1回しか読まないので、循環していても終わる
   for (const id of ids) {
     if (!isValidSessionId(id)) continue;
+    const dir = dirOf(id);
+    if (dir === undefined) {
+      unread = true;
+      continue;
+    }
     const path = join(dir, `${id}.db`);
-    try {
-      await access(path);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unread = true;
+    const found = await exists(path);
+    if (found !== true) {
+      // 会話だけが無いなら削除済み。置き場所ごと無いなら、場所が変わったかもしれない
+      if (found === undefined || (await exists(dir)) !== true) unread = true;
       continue;
     }
     try {

@@ -74,6 +74,7 @@ import {
   type TemplateStore,
 } from './missionControlTemplates';
 import {
+  antigravityIdOf,
   groupRefOf,
   parseGroupInput,
   type GroupChange,
@@ -1084,20 +1085,20 @@ export class MissionControlViewManager implements vscode.Disposable {
   private async collectLineageOf(ref: string, port: McSessionPort): Promise<McLineage | undefined> {
     const relations = port.relations ?? (async () => ({ parents: [], children: [] }));
     const items = this.historyItems;
-    if (!ref.startsWith('antigravity:') || port.antigravityForks === undefined) {
+    const selected = antigravityIdOf(ref);
+    if (selected === undefined || port.antigravityForks === undefined) {
       return collectLineage(ref, { relations, items });
     }
     // 選んだ会話が一覧に無いこともある（「未解決」の会話から開いたとき）
     const { parentOf, unread } = await port.antigravityForks([
-      ref.slice('antigravity:'.length),
+      selected,
       ...items.flatMap((item) => (item.provider === 'antigravity' ? [item.threadId] : [])),
     ]);
+    const refOf = (threadId: string) => groupRefOf({ provider: 'antigravity', threadId });
     const lineage = await collectLineage(ref, {
       relations,
       items,
-      forkParents: new Map(
-        [...parentOf].map(([child, parent]) => [`antigravity:${child}`, `antigravity:${parent}`]),
-      ),
+      forkParents: new Map([...parentOf].map(([child, parent]) => [refOf(child), refOf(parent)])),
     });
     return lineage && { ...lineage, forksUnread: unread };
   }

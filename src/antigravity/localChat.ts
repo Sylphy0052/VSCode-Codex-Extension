@@ -140,6 +140,16 @@ export class AntigravityLocalSessions extends LocalSessions {
     }
   }
 
+  /**
+   * 会話の履歴がある隔離HOME（Issue #2721）。クラウドの会話なら`'cloud'`、記録が読めないか
+   * 欠けていて分からなければ`undefined`。
+   */
+  historyHomeOf(sessionId: string): string | undefined {
+    if (!this.mustStayLocal(sessionId)) return 'cloud';
+    const home = this.store?.get('antigravity', sessionId)?.home;
+    return home === undefined ? undefined : join(this.paths.homesDir, home);
+  }
+
   /** 会話IDが決まった後に、推論先と隔離HOMEを記録する。会話の内容を送る前に呼ぶ。 */
   async record(sessionId: string, plan: AntigravityLocalPlan, homeDir: string): Promise<void> {
     const home = basename(homeDir);

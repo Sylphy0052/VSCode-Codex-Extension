@@ -19,6 +19,7 @@ import {
   TRIGGER_LABEL,
   type TranscriptUtterances,
 } from './handoffLineage';
+import { antigravityIdOf } from './missionControlGroups';
 import { isValidSessionId, type readRelationLinks, type RelationLink } from './sessionLinks';
 import { extractIssueNumber } from './workHistoryRecorder';
 
@@ -43,7 +44,6 @@ const MANUAL_ANSWER_END = '\n## 読み方（先に守ること）\n';
 const MANUAL_ANSWER_CUT = /…\n\nここで切り詰めてある。[^\n]*$/u;
 
 type SessionProvider = 'claude' | 'codex';
-const ANTIGRAVITY_REF = 'antigravity:';
 
 /** 無い記録には`undefined`を返し、あるのに読めない記録では例外を投げる。理由は取得元がログに残す。 */
 export interface LineageEntrySources {
@@ -177,8 +177,8 @@ async function antigravityForkedAt(
   ref: string,
   sources: LineageEntrySources,
 ): Promise<number | undefined> {
-  const id = ref.startsWith(ANTIGRAVITY_REF) ? ref.slice(ANTIGRAVITY_REF.length) : '';
-  if (!isValidSessionId(id)) return undefined;
+  const id = antigravityIdOf(ref);
+  if (id === undefined || !isValidSessionId(id)) return undefined;
   const { parents } = await sources.relations(id);
   return parents.find((link) => link.provider === 'antigravity')?.at;
 }

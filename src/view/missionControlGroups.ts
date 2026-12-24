@@ -46,6 +46,12 @@ export function groupRefOf(item: Pick<McHistoryItem, 'provider' | 'threadId'>): 
   return `${item.provider}:${item.threadId}`;
 }
 
+const ANTIGRAVITY_REF = 'antigravity:';
+/** Antigravityの会話への参照なら、その会話ID。 */
+export function antigravityIdOf(ref: string): string | undefined {
+  return ref.startsWith(ANTIGRAVITY_REF) ? ref.slice(ANTIGRAVITY_REF.length) : undefined;
+}
+
 export interface GroupState {
   groups: McSessionGroup[];
   /** 新しい版の拡張が保存した値で、この版では読めない。書き換えない。 */

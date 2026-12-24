@@ -251,6 +251,26 @@ describe('ローカルの会話の記録のHOME（Issue #2671）', () => {
   );
 });
 
+describe('会話の履歴の置き場所（Issue #2721）', () => {
+  it('ローカルの会話は記録した隔離HOME、記録の無い会話はクラウドとする', async () => {
+    const { sessions } = setup();
+    const home = await recorded(sessions, 's1');
+    expect(sessions.historyHomeOf('s1')).toBe(home);
+    expect(sessions.historyHomeOf('s2')).toBe('cloud');
+  });
+
+  it('HOMEの欠けた記録と、読めない記録ファイルでは、クラウドとせず分からないとする', async () => {
+    const store = new LocalInferenceSessionStore();
+    await store.set('antigravity', 's1', { endpointId: 'e', modelId: 'm', modelDigest: 'd' });
+    expect(setup(store).sessions.historyHomeOf('s1')).toBeUndefined();
+    const file = join(dir, 'broken.json');
+    await writeFile(file, '{');
+    expect(setup(new LocalInferenceSessionStore(file)).sessions.historyHomeOf('s1')).toBe(
+      undefined,
+    );
+  });
+});
+
 describe('ローカルの会話の説明（Issue #2671）', () => {
   it('届く先と文脈の上限を示し、作業フォルダーの設定は有るものだけ告げる', async () => {
     expect(describeAntigravityLocal(LAUNCH, dir)).not.toContain('作業フォルダーの設定');
