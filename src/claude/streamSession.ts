@@ -15,6 +15,7 @@ import {
   popLastQueued,
   removeApproval,
   removeQueued,
+  removeReconnectNotice,
   restoreQueued,
   takeQueuedAt,
   type ChatState,
@@ -2930,7 +2931,10 @@ export class ClaudeStreamSession {
     this.onCommands(commands);
   }
 
-  private update(next: ChatState): void {
+  private update(updated: ChatState): void {
+    // 応答中でなくなったら、やり直し中の注記は役目を終える（Issue #2834）。中断ではCLIが
+    // `result`を返さないことがあるため、行の取り込みだけでは消えない
+    const next = updated.busy ? updated : removeReconnectNotice(updated);
     if (!this.state.busy && next.busy && this.interruptedUsageBoundary === undefined) {
       this.recordMissingInterruptedUsage();
     }

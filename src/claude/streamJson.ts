@@ -13,7 +13,9 @@ import {
   NO_TODOS,
   modelWindowOf,
   rebaseContextUsage,
+  RECONNECT_NOTICE_ID,
   releaseHeld,
+  removeReconnectNotice,
   type BackgroundTerminalItem,
   type ChatItem,
   type ChatState,
@@ -94,7 +96,19 @@ export const initialClaudeState: ChatState = {
   backgroundTerminals: NO_BACKGROUND_TERMINALS,
 };
 
+/** 本線のモデルの呼び出しが進んだとわかる行。 */
+const PROGRESS_EVENT_TYPES = new Set(['stream_event', 'assistant', 'result']);
+
 export function applyStreamEvent(state: ChatState, event: Record<string, unknown>): ChatState {
+  const next = applyStreamEventInner(state, event);
+  // やり直しが通るか、失敗で終わったら、やり直し中の注記を消す（Issue #2834）。道具の呼び出しから
+  // 再開すると断片の取り込みは状態を変えないので、個々の取り込みの中ではなくここで消す
+  return PROGRESS_EVENT_TYPES.has(str(event['type'])) && !isChildEvent(event)
+    ? removeReconnectNotice(next)
+    : next;
+}
+
+function applyStreamEventInner(state: ChatState, event: Record<string, unknown>): ChatState {
   switch (str(event['type'])) {
     case 'system':
       return applySystem(state, event);
@@ -124,6 +138,9 @@ function applySystem(state: ChatState, event: Record<string, unknown>): ChatStat
   if (subtype === 'background_tasks_changed') {
     return applyBackgroundTasksChanged(state, event);
   }
+  if (subtype === 'api_retry') {
+    return applyApiRetry(state, event);
+  }
   if (subtype !== 'init') {
     return state;
   }
@@ -151,6 +168,37 @@ function applySystem(state: ChatState, event: Record<string, unknown>): ChatStat
     turnEditedFiles: [],
     turnEdits: [],
   };
+}
+
+/**
+ * CLIがモデルの呼び出しをやり直している間の注記（Issue #2834）。
+ *
+ * この間は応答が届かず「応答中」のまま見えるので、やり直していることと止め方を会話へ出す。
+ * Codexの再接続中の注記と同じidで上書きし、応答が進むか、応答中でなくなると消える。
+ * 値は欠けることがあるので、届いた分だけを文に入れる。
+ */
+function applyApiRetry(state: ChatState, event: Record<string, unknown>): ChatState {
+  if (!state.busy || isChildEvent(event)) {
+    return state;
+  }
+  const attempt = num(event['attempt']);
+  const maxRetries = num(event['max_retries']);
+  const errorStatus = num(event['error_status']);
+  const delayMs = num(event['retry_delay_ms']);
+  const details = [
+    ...(attempt === undefined
+      ? []
+      : [maxRetries === undefined ? `${attempt}回目` : `${attempt}/${maxRetries}回目`]),
+    ...(errorStatus === undefined ? [] : [`HTTP ${errorStatus}`]),
+    ...(delayMs === undefined
+      ? []
+      : [`約${Math.max(1, Math.round(delayMs / 1000))}秒待って再試行`]),
+  ];
+  return appendNotice(
+    state,
+    RECONNECT_NOTICE_ID,
+    `モデルの呼び出しをやり直している${details.length === 0 ? '' : `（${details.join('、')}）`}。待てない場合は中断ボタンで止める`,
+  );
 }
 
 /** 失敗した編集を除いたパスの一覧。結果がまだ届いていない編集は含める。 */

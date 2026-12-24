@@ -143,3 +143,37 @@ describe('ClaudeStreamSession: 失敗したことを会話に残す（Issue #263
     expect(notices(idle.session)).toHaveLength(0);
   });
 });
+
+describe('ClaudeStreamSession: やり直し中の注記を残さない（Issue #2834）', () => {
+  const retry = {
+    type: 'system',
+    subtype: 'api_retry',
+    attempt: 1,
+    max_retries: 10,
+    retry_delay_ms: 500,
+  };
+  const retryNotices = (session: ClaudeStreamSession): ChatItem[] =>
+    session.getState().items.filter((item) => item.detail.includes('やり直している'));
+
+  it('中断ボタンで止めると、resultが届かなくても注記が消える', () => {
+    const { session, receive } = createBusySession();
+    receive(retry);
+    expect(retryNotices(session)).toHaveLength(1);
+
+    session.interrupt();
+
+    expect(session.getState().busy).toBe(false);
+    expect(retryNotices(session)).toHaveLength(0);
+
+    // 止めた後に遅れて届いた行でも、出し直さない
+    receive(retry);
+    expect(retryNotices(session)).toHaveLength(0);
+  });
+
+  it('やり直し中にプロセスが落ちると、注記が消える', () => {
+    const { session, proc, receive } = createBusySession();
+    receive(retry);
+    proc.emit('exit', 1);
+    expect(retryNotices(session)).toHaveLength(0);
+  });
+});
