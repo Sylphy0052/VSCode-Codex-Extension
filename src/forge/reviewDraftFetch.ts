@@ -30,14 +30,17 @@ const PAGE_SIZE = 100;
  * `PAGE_SIZE * MAX_PAGES`件を超えるPRは、黙って欠けた下書きを作らず失敗にする。
  */
 const MAX_PAGES = 20;
-/** reviewThreadsをカーソルでたどる。1スレッドのコメントが`PAGE_SIZE`を超えたら失敗にする。 */
+/**
+ * reviewThreadsをカーソルでたどる。1スレッドのコメントが`PAGE_SIZE`を超えたら失敗にする。
+ * 行の境目で項目名がくっつかないよう、空白でつなぐ（Issue #2748）。
+ */
 const GITHUB_THREADS_QUERY = [
   'query($id:ID!,$after:String){node(id:$id){... on PullRequest{',
   `reviewThreads(first:${String(PAGE_SIZE)},after:$after){pageInfo{hasNextPage endCursor}`,
   'nodes{isResolved path line originalLine',
   `comments(first:${String(PAGE_SIZE)}){pageInfo{hasNextPage}nodes{databaseId url body author{login}}}`,
   '}}}}}',
-].join('');
+].join(' ');
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
