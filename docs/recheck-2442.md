@@ -56,7 +56,7 @@ Antigravityの「旧版で合格」の行には、クラウドのモデルで確
 - [#2813](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2813)（v2026.1225.5で修正）: Codexがファイルの移動と編集を同時にすると、差分を開けませんでした。移動を伴う差分でF132（X）を確かめました
 - [#2814](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2814)（v2026.1225.6で修正）: 共通画面で再開したCodexの会話では、再開前の発言が本文検索に出ず、そのことも画面に出ませんでした。F007（X）として確かめました
 
-ほかに、62件の条件とは別の不具合が3件見つかりました。どれも直し、2026-12-25に画面で確かめて合格しました。
+このほか、#2442の確認中に、次の3件の不具合も見つかりました。どれも直し、2026-12-25に画面で確かめて合格しました。
 
 - [#2797](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2797)（v2026.1224.35で修正）: Mission Controlやプリセットから始めたCodexの会話で、承認の欄が実際の承認レベルと食い違いました
 - [#2798](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2798)（v2026.1224.37とv2026.1225.7で修正）: Claude Codeの会話で、圧縮後の要約が自分の発言として表示されました
