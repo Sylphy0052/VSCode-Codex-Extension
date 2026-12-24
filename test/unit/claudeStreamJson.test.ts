@@ -1102,6 +1102,11 @@ describe('applyStreamEvent', () => {
         { isSynthetic: true },
         'Another Claude session sent a message:\n<cross-session-message from="a">進めて',
       ],
+      [
+        '前に空白のある、CLIの前置きが付いた連絡',
+        { isSynthetic: true },
+        '\n Another Claude session sent a message:\n進めて',
+      ],
       ['送り元の目印が付いた連絡', { isMeta: true, origin: { kind: 'peer' } }, '進めて'],
       [
         '前に空白のある、別のセッションからの連絡',
@@ -1126,6 +1131,23 @@ describe('applyStreamEvent', () => {
           uuid: 'q-1',
           isSynthetic: true,
           message: { content: [{ type: 'text', text }] },
+        },
+      ]);
+      expect(state.items).toEqual([]);
+    });
+
+    it.each([
+      ['別の種類', { kind: 'task-notification' }],
+      ['種類なし', {}],
+      ['objectでない', 'peer'],
+    ])('送り元の目印が別のセッションでない行は積まない: %s', (_label, origin) => {
+      const state = apply([
+        {
+          type: 'user',
+          uuid: 'o-1',
+          isSynthetic: true,
+          origin,
+          message: { content: [{ type: 'text', text: 'CLIが足した文' }] },
         },
       ]);
       expect(state.items).toEqual([]);
