@@ -223,6 +223,8 @@ describe('最終出力と停滞の材料（Issue #2137）', () => {
       lastOutputLine([
         { kind: 'agentMessage', text: '1行目\n2行目\n\n' },
         { kind: 'userMessage', text: '次へ' },
+        { kind: 'hookFeedback', text: '根拠を添えて' },
+        { kind: 'peerMessage', text: '進めて' },
       ]),
     ).toBe('2行目');
     expect(lastOutputLine([{ kind: 'userMessage', text: 'x' }])).toBeUndefined();

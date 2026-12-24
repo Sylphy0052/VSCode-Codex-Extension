@@ -715,6 +715,9 @@ describe('新セッションの初回応答を待つ', () => {
         item('skillContext', 'skill'),
         // 起動直後のstatus通知（モデルの出力ではない）
         item('settingsChanged', ''),
+        // CLIが利用者側の行として足した文（Issue #2833）
+        item('hookFeedback', '続けて'),
+        item('peerMessage', '進めて'),
       ],
     });
     expect(w.stateListeners).toHaveLength(1);

@@ -3208,6 +3208,96 @@ describe('タブ名の状態表示・通知（issue #286、design.md §14.55）'
     expect(await result).toBeUndefined();
   });
 
+  it('Claudeが何も答えずに終わったとき、hookの差し戻しを未読の返信として知らせない', async () => {
+    const { sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    const unread = (manager.unreadNotifications = new UnreadNotifications('w'));
+    await manager.openNew('/workspace/root');
+    const session = sessions.at(-1)!;
+    session.receive(initLine('same'));
+    const panel = __mock.lastCreatedPanel()!;
+    panel.simulateVisibilityChange(false);
+    session.receive(userTextLine('u1', '質問'));
+    session.receive(
+      `${JSON.stringify({
+        type: 'user',
+        uuid: 'h1',
+        isSynthetic: true,
+        hook_feedback: { event: 'Stop', text_at: 0 },
+        message: { content: [{ type: 'text', text: '続けて' }] },
+      })}\n`,
+    );
+    expect(session.getState().items.at(-1)?.kind).toBe('hookFeedback');
+    session.receive('{"type":"result","subtype":"success"}\n');
+    await flush();
+    expect(await unread.openUnread('w')).toBeUndefined();
+  });
+
+  it('別のセッションからの連絡に何も答えずに終わったとき、前のターンの応答を未読の返信として知らせない', async () => {
+    const { sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    const unread = (manager.unreadNotifications = new UnreadNotifications('w'));
+    await manager.openNew('/workspace/root');
+    const session = sessions.at(-1)!;
+    session.receive(initLine('same'));
+    const panel = __mock.lastCreatedPanel()!;
+    session.receive(userTextLine('u1', '質問'));
+    session.receive(assistantTextLine('a1', '前の応答'));
+    session.receive('{"type":"result","subtype":"success"}\n');
+    await flush();
+    panel.simulateVisibilityChange(false);
+    expect(await unread.openUnread('w')).toBeUndefined();
+    session.receive(
+      `${JSON.stringify({
+        type: 'user',
+        uuid: 'p1',
+        isSynthetic: true,
+        origin: { kind: 'peer', name: '別の会話', body: '進めて' },
+        message: { content: '進めて' },
+      })}\n`,
+    );
+    expect(session.getState().items.at(-1)?.kind).toBe('peerMessage');
+    session.receive('{"type":"result","subtype":"success"}\n');
+    await flush();
+    expect(await unread.openUnread('w')).toBeUndefined();
+  });
+
+  it('応答の後にhookの差し戻しが届いて終わっても、手前の応答を未読の返信として知らせる', async () => {
+    const { sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    const unread = (manager.unreadNotifications = new UnreadNotifications('w'));
+    await manager.openNew('/workspace/root');
+    const session = sessions.at(-1)!;
+    session.receive(initLine('same'));
+    const panel = __mock.lastCreatedPanel()!;
+    panel.simulateVisibilityChange(false);
+    session.receive(userTextLine('u1', '質問'));
+    session.receive(assistantTextLine('a1', '応答'));
+    const reply = session.getState().items.at(-1);
+    expect(reply?.kind).toBe('agentMessage');
+    session.receive(
+      `${JSON.stringify({
+        type: 'user',
+        uuid: 'h1',
+        isSynthetic: true,
+        hook_feedback: { event: 'Stop', text_at: 0 },
+        message: { content: [{ type: 'text', text: '続けて' }] },
+      })}\n`,
+    );
+    session.receive('{"type":"result","subtype":"success"}\n');
+    await flush();
+    const result = unread.openUnread('w');
+    await Promise.resolve();
+    panel.simulateVisibilityChange(true);
+    expect(panel.webview.sent).toContainEqual({
+      type: 'showUnread',
+      requestId: 1,
+      row: { kind: 'item', id: reply?.id },
+    });
+    panel.webview.simulateMessage({ type: 'unreadShown', requestId: 1 });
+    await result;
+  });
+
   it('F046 Claudeのストリームで通知した発言を開く', async () => {
     const { sessions } = stubStartCapturing();
     const { manager } = createManager();

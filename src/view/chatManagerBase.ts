@@ -6,7 +6,12 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { UnreadNotifications } from './unreadNotifications';
 import type { ApprovalDecision } from '../appserver/approvals';
-import type { ChatItem, ChatState, PendingApproval } from '../appserver/chatState';
+import {
+  CLI_INSERTED_KINDS,
+  type ChatItem,
+  type ChatState,
+  type PendingApproval,
+} from '../appserver/chatState';
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
 import type { AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatConversationTracker';
@@ -4093,7 +4098,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    * @param state ターンが確定した時点の会話の状態。音を鳴らすかの判定にだけ使う
    */
   protected notifyTurnComplete(entry: TPanel, state: ChatState): void {
-    const item = state.items.at(-1);
+    // hookの差し戻しは応答の終わりに届くので、手前の応答がこのターンの応答になる。別のセッション
+    // からの連絡は応答より先に届くので、末尾に残ったら応答が無かったとみなし、前のターンの応答を
+    // 新着として知らせない（Issue #2833）
+    const item = [...state.items].reverse().find(({ kind }) => kind !== 'hookFeedback');
     const seq = state.turnCompletionSeq;
     // 中断時にも完了連番は進む。成功が確定したターンだけを移動先にする。
     if (
@@ -4101,6 +4109,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       item &&
       item.kind !== 'userMessage' &&
       item.kind !== 'skillContext' &&
+      !CLI_INSERTED_KINDS.has(item.kind) &&
       !entry.handoffKept
     ) {
       entry.notifyUnread?.(

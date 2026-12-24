@@ -167,6 +167,10 @@ export function findOpenQuestionId(
 }
 
 function isReply(item: ChatItem, taskManaged: boolean): boolean {
+  // CLIの機能で届いた連絡（Issue #2833）。拡張機能が送る連絡と同じに扱う
+  if (item.kind === 'peerMessage') {
+    return taskManaged;
+  }
   if (item.kind !== 'userMessage') {
     return false;
   }

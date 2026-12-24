@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import * as path from 'node:path';
+import { CLI_INSERTED_KINDS } from '../appserver/chatState';
 import { formatSessionTarget } from '../orchestrator/sessionBridge';
 import { pendingIdentity } from '../provider/pendingByKind';
 import { normalizeWorkspacePath } from '../util/paths';
@@ -182,13 +183,14 @@ export interface OutputItem {
 const LAST_OUTPUT_CHARS = 200;
 
 /**
- * 会話の最後の出力から1行を取る（Issue #2137の3）。利用者の発言は出力に数えない。
+ * 会話の最後の出力から1行を取る（Issue #2137の3）。利用者の発言と、CLIが足した行は
+ * 出力に数えない。
  * 末尾の空でない行を、制御文字を除いて上限まで切り詰めて返す。
  */
 export function lastOutputLine(items: readonly OutputItem[]): string | undefined {
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i];
-    if (item === undefined || item.kind === 'userMessage') {
+    if (item === undefined || item.kind === 'userMessage' || CLI_INSERTED_KINDS.has(item.kind)) {
       continue;
     }
     const text = item.text.trimEnd();

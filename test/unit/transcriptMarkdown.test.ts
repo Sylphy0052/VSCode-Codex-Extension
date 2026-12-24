@@ -31,6 +31,20 @@ describe('buildTranscriptMarkdown', () => {
     expect(md).toBe('## あなた\n\nこんにちは');
   });
 
+  it('CLIが足した文は、利用者の発言と別の見出しにする', () => {
+    const md = buildTranscriptMarkdown(
+      [
+        makeItem({ id: 'h1', kind: 'hookFeedback', text: '根拠を添えて', detail: 'Stop' }),
+        makeItem({ id: 'p1', kind: 'peerMessage', text: '進めて', detail: '調査用の会話' }),
+      ],
+      'Claude Code',
+    );
+    expect(md).toContain('hookの差し戻し');
+    expect(md).toContain('別のセッションからの連絡');
+    expect(md).toContain('調査用の会話');
+    expect(md).not.toContain('あなた');
+  });
+
   it('agentMessage の見出しは呼び出し側が渡したagentLabelを使う（Codex/Claude Codeの差し替え）', () => {
     const item = makeItem({ id: 'a1', kind: 'agentMessage', text: 'OK' });
     expect(buildTranscriptMarkdown([item], 'Codex')).toContain('## Codex\n\nOK');

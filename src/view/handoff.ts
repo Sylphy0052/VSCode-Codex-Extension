@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import type { ChatItem, ChatState } from '../appserver/chatState';
+import { CLI_INSERTED_KINDS, type ChatItem, type ChatState } from '../appserver/chatState';
 import {
   type CreatedReference,
   stateHasHandoffAcceptance,
@@ -1913,11 +1913,14 @@ const ACCEPTANCE_TIMEOUT_MS = 300_000;
  * `settingsChanged` は承認方法の変更・フックの警告など、モデルの出力ではない横からの
  * 通知（`appendNotice`）である。起動直後の`status`通知でも積まれるため、これを応答と
  * 数えるとCLIが立ち上がっただけで「プロンプトを受け取って答え始めた」と誤認する。
+ *
+ * hookの差し戻しと別のセッションからの連絡も、CLIが足した行でモデルの出力ではない。
  */
 const NON_RESPONSE_ITEM_KINDS: ReadonlySet<string> = new Set([
   'userMessage',
   'skillContext',
   'settingsChanged',
+  ...CLI_INSERTED_KINDS,
 ]);
 
 /** CLIが返した項目の数。増えていれば引き継ぎ先は応答を始めている。 */

@@ -36,6 +36,8 @@ const KIND_TITLE: Record<string, string> = {
   contextCompaction: '会話を圧縮しました',
   contextCompactionStarted: '会話を圧縮しています',
   settingsChanged: '設定',
+  hookFeedback: 'hookの差し戻し',
+  peerMessage: '別のセッションからの連絡',
   imageView: '画像',
   imageGeneration: '画像の生成',
   enteredReviewMode: 'レビュー開始',

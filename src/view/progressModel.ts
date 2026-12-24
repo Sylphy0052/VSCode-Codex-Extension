@@ -202,6 +202,9 @@ export function groupEditedFiles(paths: readonly string[]): EditedFileGroup[] {
  *
  * ユーザーの発言より前に来た項目（復元直後のシステム通知など）は、最初のターンへ入れる。
  * 捨てると「実行したはずのコマンドが画面に出ない」ことになるため、行き場が無くても残す。
+ *
+ * hookの差し戻しと別のセッションからの連絡では区切らない（Issue #2833）。利用者の指示ではなく、
+ * TODOの履歴が持つターンの番号（`turnIndex`）も利用者の発言だけを数えるため。
  */
 function buildTurns(items: readonly ChatItem[]): ProgressTurn[] {
   const turns: ProgressTurn[] = [];
