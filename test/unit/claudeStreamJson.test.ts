@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_OUTPUT_CHARS, MAX_TODO_HISTORY, type ChatState } from '../../src/appserver/chatState';
-import { applyStreamEvent, initialClaudeState } from '../../src/claude/streamJson';
+import {
+  appendResultFailureNotice,
+  applyStreamEvent,
+  initialClaudeState,
+} from '../../src/claude/streamJson';
 import { collectCommandEvidence } from '../../src/loop/goalLoop';
 import { consumeNdjson } from '../../src/util/ndjson';
 
@@ -1121,6 +1125,68 @@ describe('applyStreamEvent', () => {
     it('連絡の本文を取り出せないときは、全文を出す', () => {
       const broken = '<cross-session-message from="a">閉じていない連絡';
       expect(contents(apply([peerLine(broken, undefined)]))).toEqual([['peerMessage', broken, '']]);
+    });
+
+    it('囲いのタグから取るとき、本文中の閉じタグや名前の中の「>」で切らない', () => {
+      const content =
+        '<cross-session-message from="uds:/run/1.sock" from-name="a > b">\n閉じは</cross-session-message>と書く。\n以上\n</cross-session-message>\n\n注記';
+      expect(contents(apply([peerLine(content, undefined)]))).toEqual([
+        ['peerMessage', '閉じは</cross-session-message>と書く。\n以上', 'a > b'],
+      ]);
+    });
+
+    it.each([
+      ['hookの差し戻しは区切りになる', { hook_feedback: { event: 'Stop', text_at: 0 } }, false],
+      ['連絡は間に挟まっても区切らない', { origin: { kind: 'peer' } }, true],
+    ])('Skillの起動結果と本文の間に届いた行: %s', (_label, marks, isSkillBody) => {
+      const synthetic = (uuid: string, text: string, extra: Record<string, unknown> = {}) => ({
+        type: 'user',
+        uuid,
+        isSynthetic: true,
+        message: { content: [{ type: 'text', text }] },
+        ...extra,
+      });
+      const state = apply([
+        {
+          type: 'assistant',
+          message: {
+            id: 'm1',
+            content: [{ type: 'tool_use', id: 't1', name: 'Skill', input: { skill: 'a:b' } }],
+          },
+        },
+        {
+          type: 'user',
+          message: {
+            content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Launching skill: a:b' }],
+          },
+        },
+        synthetic('i-1', '進めて', marks),
+        synthetic('s-1', '後から届いた文'),
+      ]);
+      expect(state.items.some((i) => i.id === 's-1' && i.kind === 'skillContext')).toBe(
+        isSkillBody,
+      );
+    });
+
+    it('差し戻しより前の応答に同じ文言があっても、失敗の注記を足す', () => {
+      const failed = { type: 'result', subtype: 'error_during_execution', result: 'boom' };
+      const reply = {
+        type: 'assistant',
+        message: { id: 'm1', content: [{ type: 'text', text: 'boomの原因を直した' }] },
+      };
+      const feedback = {
+        type: 'user',
+        uuid: 'h-1',
+        isSynthetic: true,
+        hook_feedback: { event: 'Stop', text_at: 0 },
+        message: { content: [{ type: 'text', text: '続けて' }] },
+      };
+      const notices = (events: Record<string, unknown>[]) =>
+        appendResultFailureNotice(apply([...events, failed]), failed).items.filter((i) =>
+          i.id.startsWith('turnFailed:'),
+        ).length;
+      expect(notices([ownMessage, reply])).toBe(0);
+      expect(notices([ownMessage, reply, feedback])).toBe(1);
     });
 
     it('送り元の名前は、改行を除いて長さを収める', () => {

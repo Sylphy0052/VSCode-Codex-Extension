@@ -150,6 +150,19 @@ describe('finalMessageSinceLastInstruction', () => {
     expect(finalMessageSinceLastInstruction({ items })).toBe('途中経過\n\n結果');
     expect(finalMessageSinceLastInstruction({ items: items.slice(0, 3) })).toBe('');
   });
+
+  it.each(['hookFeedback', 'peerMessage'])(
+    '%sでは区切らず、前後の応答をつなげて返す（Issue #2833）',
+    (kind) => {
+      const items = [
+        item('userMessage', '依頼'),
+        item('agentMessage', '結果'),
+        item(kind, '根拠を添えて'),
+        item('agentMessage', '根拠'),
+      ];
+      expect(finalMessageSinceLastInstruction({ items })).toBe('結果\n\n根拠');
+    },
+  );
 });
 
 describe('handoffGoalWaitInterrupted', () => {

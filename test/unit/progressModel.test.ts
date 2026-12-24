@@ -41,6 +41,23 @@ const fileChange = (path: string): ChatItem =>
   });
 
 describe('buildProgress', () => {
+  it.each(['hookFeedback', 'peerMessage'])(
+    '%sではターンを区切らず、その後の応答を指示の応答として出す（Issue #2833）',
+    (kind) => {
+      const view = buildProgress(
+        stateWith([
+          item('userMessage', { text: '直して' }),
+          item('agentMessage', { text: '直した' }),
+          item(kind, { text: '根拠を添えて' }),
+          item('agentMessage', { text: '根拠はこれ' }),
+        ]),
+      );
+      expect(view.turns.map((t) => [t.instruction, t.response])).toEqual([
+        ['直して', '根拠はこれ'],
+      ]);
+    },
+  );
+
   it('Claude Codeの失敗した編集は変更したファイルに数えない（Issue #2785）', () => {
     const view = buildProgress(
       stateWith([

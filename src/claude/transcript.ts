@@ -847,8 +847,12 @@ export function isPeerMessage(entry: Record<string, unknown>, text: string): boo
   );
 }
 
-/** 囲いのタグの中身と、送り元の会話の名前。前後の前置きと注記は読まない。 */
-const PEER_MESSAGE_BODY = /<cross-session-message\b([^>]*)>([\s\S]*?)<\/cross-session-message>/u;
+/**
+ * 囲いのタグの属性と中身。前後の前置きと注記は読まない。属性の値には `>` が、本文には閉じタグと
+ * 同じ文字列が入りうるため、値の引用符の中は読み飛ばし、閉じタグは最後のものまで取る。
+ */
+const PEER_MESSAGE_BODY =
+  /<cross-session-message\b((?:"[^"]*"|[^">])*)>([\s\S]*)<\/cross-session-message>/u;
 
 /**
  * 別のセッションから届いた連絡の、本文と送り元の名前。CLIが付ける値（`origin`）を優先し、

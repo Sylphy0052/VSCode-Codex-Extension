@@ -1,5 +1,6 @@
 import { readClaudeTurnTokens } from '../provider/turnUsage';
 import {
+  CLI_INSERTED_KINDS,
   appendNotice,
   appendTodoSnapshot,
   buildContextUsage,
@@ -640,8 +641,17 @@ function skillLaunchTime(
 /** Skillツールの結果に返る文面（実測、issue #1968）。 */
 const SKILL_LAUNCH_PREFIX = 'Launching skill:';
 
-/** 発言・応答の項目。Skillの起動結果を遡って探すのはここまで（それより前は別の呼び出し）。 */
-const LAUNCH_SEARCH_STOP_KINDS = new Set(['userMessage', 'agentMessage', 'reasoning']);
+/**
+ * 発言・応答の項目。Skillの起動結果を遡って探すのはここまで（それより前は別の呼び出し）。
+ * hookの差し戻しは応答の終わりに届くので区切りになる。別のセッションからの連絡は道具の合間にも
+ * 届き、起動結果と本文の間に挟まりうるので、区切りにしない（Issue #2833）。
+ */
+const LAUNCH_SEARCH_STOP_KINDS = new Set([
+  'userMessage',
+  'agentMessage',
+  'reasoning',
+  'hookFeedback',
+]);
 
 /**
  * まだ本文を受け取っていないSkillツールの起動結果のうち、最も古いもののskill名
@@ -879,9 +889,13 @@ export function appendResultFailureNotice(
   const reason = (
     str(event['result']) || (Array.isArray(errors) ? str(errors[0] as unknown) : '')
   ).trim();
-  const lastReply = [...state.items]
-    .reverse()
-    .find((item) => item.kind === 'agentMessage' || item.kind === 'userMessage');
+  const lastReply = [...state.items].reverse().find(
+    (item) =>
+      item.kind === 'agentMessage' ||
+      item.kind === 'userMessage' ||
+      // 差し戻しや連絡より前の応答は、今回の失敗を伝えたものではない（Issue #2833）
+      CLI_INSERTED_KINDS.has(item.kind),
+  );
   if (
     reason !== '' &&
     lastReply?.kind === 'agentMessage' &&

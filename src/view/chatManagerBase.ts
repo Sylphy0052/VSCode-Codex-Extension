@@ -4098,7 +4098,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    * @param state ターンが確定した時点の会話の状態。音を鳴らすかの判定にだけ使う
    */
   protected notifyTurnComplete(entry: TPanel, state: ChatState): void {
-    const item = state.items.at(-1);
+    // 応答の後にhookの差し戻しや別のセッションからの連絡が並んでも、応答の通知を落とさない
+    const item = [...state.items].reverse().find(({ kind }) => !CLI_INSERTED_KINDS.has(kind));
     const seq = state.turnCompletionSeq;
     // 中断時にも完了連番は進む。成功が確定したターンだけを移動先にする。
     if (
@@ -4106,7 +4107,6 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       item &&
       item.kind !== 'userMessage' &&
       item.kind !== 'skillContext' &&
-      !CLI_INSERTED_KINDS.has(item.kind) &&
       !entry.handoffKept
     ) {
       entry.notifyUnread?.(
