@@ -269,7 +269,12 @@ describe('SessionOpenings.searchBodies', () => {
     const whole = `${before}\n\n利用者\n続きの指示\n\n応答\n続きの応答`;
     const missing: HistoryBody = { text: '', recorded: false, complete: true };
     const unreadable: HistoryBody = { ...missing, complete: false, unreadable: true };
-    const setup = (isOpen: boolean, body: HistoryBody, joined: string | null = scope) => {
+    const setup = (
+      isOpen: boolean,
+      body: HistoryBody,
+      joined: string | null = scope,
+      history = held,
+    ) => {
       const e: SessionEndpoint = {
         provider: 'codex',
         threadId: 't',
@@ -278,7 +283,7 @@ describe('SessionOpenings.searchBodies', () => {
         process: undefined,
         session: {},
         request: undefined,
-        history: () => held,
+        history: () => history,
         historyScope: () => joined ?? undefined,
         reveal: vi.fn(),
       };
@@ -335,17 +340,26 @@ describe('SessionOpenings.searchBodies', () => {
 
       it('履歴の表示で、記録がまだ追い付いていない発言を落とさない', async () => {
         expect(await setup(isOpen, recorded(before)).show()).toBe(
-          `${before}\n\n…（この画面で開いた後の発話を表示）\n${held}`,
+          `${before}\n\n…（以下は、会話記録にまだ無い発話）\n${held}`,
         );
       });
 
       it.each([
-        ['残っていない', missing],
-        ['読めない', unreadable],
-      ])('履歴の表示は、記録が%sとき、開いた後だけであることを示す', async (_case, body) => {
+        ['残っていない', missing, ''],
+        ['読めない', unreadable, '会話記録を読めませんでした。\n'],
+      ])('履歴の表示は、記録が%sことと範囲を示す', async (_case, body, reason) => {
         expect(await setup(isOpen, body).show()).toBe(
-          `…（この画面で開いた後の発話を表示）\n${held}`,
+          `${reason}…（この画面で開いた後の発話を表示）\n${held}`,
         );
+      });
+    });
+
+    it('控えが切り詰められていて記録も無ければ、残っている直近の範囲を示す', async () => {
+      const long = `利用者\n続き\n応答\n${'a'.repeat(HISTORY_PREVIEW_MAX)}末尾の語`;
+      const { search } = setup(false, missing, scope, long);
+      expect(await search('末尾の語')).toEqual({
+        hits: 1,
+        reasons: ['Codexの会話: 直近の発言だけを検索しました'],
       });
     });
 

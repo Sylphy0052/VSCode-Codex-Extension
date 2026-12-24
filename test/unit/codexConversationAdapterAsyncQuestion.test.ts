@@ -29,6 +29,10 @@ const QUESTION_ITEM = {
 
 async function setup(refusal?: (id: string) => string | undefined) {
   const requests: Array<[string, Record<string, unknown>]> = [];
+  let failing: string | undefined;
+  const failNext = (method: string) => {
+    failing = method;
+  };
   const connection = {
     processIdentity: undefined,
     async ensureStarted() {
@@ -36,6 +40,10 @@ async function setup(refusal?: (id: string) => string | undefined) {
     },
     async request(method: string, params: Record<string, unknown>) {
       requests.push([method, params]);
+      if (failing === method) {
+        failing = undefined;
+        throw new Error('失敗');
+      }
       if (method === 'thread/start') {
         return {
           result: {
@@ -136,6 +144,7 @@ async function setup(refusal?: (id: string) => string | undefined) {
     endTurn,
     questions,
     endpoint,
+    failNext,
     subscriptionId,
   };
 }
@@ -165,12 +174,16 @@ it('再開した会話だけ、開く前の発言が控えに無いことを示�
   expect(await t.run('unsubscribe', { subscriptionId: t.subscriptionId })).toMatchObject({
     ok: true,
   });
+  // 再開に失敗しても、次の再開は通り、印は成功した接続だけに付く
+  t.failNext('thread/resume');
+  expect(await t.run('resume', null)).toMatchObject({ ok: false });
+  expect(t.endpoint()).toBeUndefined();
   expect(await t.run('resume', null)).toMatchObject({ ok: true });
   await t.sendText('続きの指示');
   const resumed = t.endpoint()!;
   expect(resumed.history()).not.toContain('最初の指示');
   expect(resumed.historyScope?.()).toBe('共通画面で開いた後の発言だけを検索しました');
-  // 前の接続から取った控えは、再開した後も全部の発言を持つ
+  // 前の接続から取った控えは、再開した後も最初の発言を持つ
   expect(started.history()).toContain('最初の指示');
   expect(started.historyScope?.()).toBeUndefined();
 });

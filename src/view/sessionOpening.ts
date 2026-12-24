@@ -8,6 +8,7 @@ import type {
   McOpenResult,
 } from '../webview/missionControl/protocol';
 import { REVOKED_REASON, searchHistoryBodies, type HistoryBody } from './historyBodySearch';
+import { unrecordedTurns } from './historyTail';
 
 export interface SessionEndpoint {
   provider: SessionProvider;
@@ -41,8 +42,7 @@ function key(provider: SessionProvider, id: string, cwd: string): string {
 const RECENT_MARK = '…（直近の発話を表示）\n';
 const RECENT_SCOPE = '直近の発言だけを検索しました';
 const LATER_MARK = '…（この画面で開いた後の発話を表示）\n';
-/** 記録の末尾に最新の応答が書かれているかを見分ける長さ。 */
-const ANSWER_TAIL_LENGTH = 80;
+const UNRECORDED_MARK = '…（以下は、会話記録にまだ無い発話）\n';
 
 /** 共通画面で途中から開いた会話の`historyScope`。開く前の発言は控えに無い。 */
 export const JOINED_SCOPE = '共通画面で開いた後の発言だけを検索しました';
@@ -377,10 +377,11 @@ export class SessionOpenings {
     const scope = tab ? current?.historyScope?.() : row.saved?.scope;
     if (!text || scope === undefined || row.item.provider === 'antigravity') return text;
     const whole = await this.read(row.item, true);
-    const later = LATER_MARK + text;
-    if (!whole.recorded) return later;
-    const recorded = readText(whole);
-    return endsWithAnswer(whole.text, text) ? recorded : recorded + '\n\n' + later;
+    if (whole.unreadable) return '会話記録を読めませんでした。\n' + LATER_MARK + text;
+    if (!whole.recorded) return LATER_MARK + text;
+    const held = text.startsWith(RECENT_MARK) ? text.slice(RECENT_MARK.length) : text;
+    const rest = unrecordedTurns(whole.text, held);
+    return readText(whole) + (rest && '\n\n' + UNRECORDED_MARK + rest);
   }
 
   /** 行を渡したときのタブがまだ開いていれば、その発話。 */
@@ -406,13 +407,6 @@ async function unreadable(files: ReadonlyMap<number, string>): Promise<number[]>
     }),
   );
   return checked.filter((opening) => opening !== undefined);
-}
-
-/** 控えの最後の応答が、会話記録の末尾まで書かれているか。 */
-function endsWithAnswer(recorded: string, held: string): boolean {
-  const label = '\n応答\n';
-  const answer = held.slice(held.lastIndexOf(label) + label.length).trim();
-  return answer !== '' && recorded.trimEnd().endsWith(answer.slice(-ANSWER_TAIL_LENGTH));
 }
 
 /** 会話記録から読んだ本文を、履歴の表示用の文にする。 */
