@@ -404,7 +404,7 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       await answer(2, 's2', state);
       expect(links).toEqual([['antigravity', 's1', 's2']]);
       // 残した後は、次に開き直しても繰り返さない
-      expect(states(2).at(-1)).not.toHaveProperty('branchedFrom');
+      expect(panels()[2]!.post.mock.calls.filter(([e]) => e.type === 'forkNoted')).toHaveLength(1);
     });
 
     it('変更に失敗して実行モードが分からなければ、タブを閉じずに断る', async () => {

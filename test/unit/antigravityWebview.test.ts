@@ -137,3 +137,44 @@ it('送信の通知が遅れても、送信直後に入力した追加指示だ�
     window.close();
   }
 });
+
+it('まだ残していない分岐元をタブの状態に保存し、残した後は状態文を消さずに外す（Issue #2721）', async () => {
+  const bundle = buildSync({
+    entryPoints: ['src/webview/antigravity/main.tsx'],
+    bundle: true,
+    write: false,
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  });
+  const { window } = new JSDOM('<body></body>', {
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  try {
+    const postMessage = vi.fn();
+    const setState = vi.fn();
+    window.acquireVsCodeApi = () => ({ postMessage, setState });
+    window.eval(bundle.outputFiles[0]!.text);
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith({ type: 'ready' }));
+    const receive = (data: object) =>
+      window.dispatchEvent(new window.MessageEvent('message', { data }));
+    const target = { cwd: '/w', sessionId: 's2' };
+    receive({
+      type: 'state',
+      state: { ...target, branchedFrom: 's1', models: [], modes: [], cliOnly: [] },
+    });
+    expect(setState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...target, branchedFrom: 's1' }),
+    );
+    receive({ type: 'status', text: '書き込みを止めました' });
+    receive({ type: 'forkNoted' });
+    expect(setState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...target, branchedFrom: undefined }),
+    );
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain('書き込みを止めました'),
+    );
+  } finally {
+    window.close();
+  }
+});

@@ -4033,13 +4033,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         groups: new SessionGroupStore(context.globalState),
         relations: (sessionId) => readRelationLinks(context.globalStorageUri.fsPath, sessionId),
         antigravityForks: (sessionIds) =>
-          readForkParents(sessionIds, (id) => {
-            // ローカルの会話は、会話ごとの隔離HOMEに履歴がある
-            const home = antigravity.local ? antigravity.local.historyHomeOf(id) : 'cloud';
-            return home === undefined
-              ? undefined
-              : agyConversationsDir(home === 'cloud' ? undefined : home);
-          }),
+          readForkParents(sessionIds, (id) =>
+            antigravity.local ? antigravity.local.conversationsDirOf(id) : agyConversationsDir(),
+          ),
         references: new ReferenceStore(context.globalState),
         lineageSources: lineageSourcesIn(history),
         handoffReference: async (name) => {

@@ -1179,7 +1179,7 @@ class Chat implements ActiveComposerTarget {
     const parent = state?.branchedFrom;
     if (!state || parent === undefined) return;
     delete state.branchedFrom;
-    this.post({ type: 'state', state });
+    this.post({ type: 'forkNoted' });
     reportForkLink('antigravity', parent, sessionId);
   }
   private noteAnswered(): void {

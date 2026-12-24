@@ -400,18 +400,25 @@ function App() {
     const entries: Entry[] = [];
     const ends = new Map<string, number>();
     let frame = 0;
+    /** ウィンドウを読み直したときに、タブを復元するための値。 */
+    let saved: Record<string, unknown> = {};
     function receive({ data: m }: MessageEvent<ChatEvent>) {
       switch (m.type) {
         case 'state':
           setState(m.state);
-          api.setState({
+          saved = {
             cwd: m.state.cwd,
             sessionId: m.state.sessionId,
             autoHandoff: m.state.autoHandoff,
             autoApprove: m.state.autoApprove,
             branchedFrom: m.state.branchedFrom,
-          });
+          };
+          api.setState(saved);
           setStatus('');
+          break;
+        case 'forkNoted':
+          saved = { ...saved, branchedFrom: undefined };
+          api.setState(saved);
           break;
         case 'insert':
           insert(m.text);
