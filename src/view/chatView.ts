@@ -518,6 +518,8 @@ interface ChatPanel extends BaseChatPanel {
    * `readConfig().codex`（拡張機能のグローバル設定）を見ない（design.md §16.10の5）。
    */
   taskConfig: CodexConfig | undefined;
+  /** 自動で動かす会話から開いた一時質問。`taskManaged`ではないが承認の設定は固定（Issue #2797）。 */
+  approvalFixed?: boolean;
   /** このセッションだけに適用するモデルとeffort（issue #844）。 */
   modelSettings: SessionModelSettings;
   /** ephemeralな脇道は再開不能なので、永続化対象外にする。 */
@@ -2094,7 +2096,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     this.imageGenerationMcp = host;
   }
 
-  /** Global設定のうちモデルとeffortだけを、このセッションの値で上書きする。 */
   protected override answerAsyncPrompt(
     entry: ChatPanel,
     requestId: number | string,
@@ -2108,8 +2109,33 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * 設定を渡した会話はその会話だけ、それ以外はCodex全体の設定。
    */
   private approvalScopeOf(entry: ChatPanel): SessionSettingsDetail['approvalScope'] {
-    if (entry.taskManaged) return 'task';
+    if (entry.taskManaged || entry.approvalFixed === true) return 'task';
     return entry.taskConfig === undefined ? 'global' : 'session';
+  }
+
+  /** 欄に出す承認の設定。固定なのに起動時の値が手元に無い会話（復元直後）は、空にして推測を出さない。 */
+  private approvalViewOf(
+    entry: ChatPanel,
+  ): { approvalMode: string; sandbox: string; approvalLevel: ApprovalLevel | '' } | undefined {
+    const own = entry.taskConfig;
+    if (own !== undefined) {
+      return {
+        approvalMode: own.approvalMode,
+        sandbox: own.sandbox,
+        approvalLevel: levelFromCodexSettings(own) ?? '',
+      };
+    }
+    return this.approvalScopeOf(entry) === 'task'
+      ? { approvalMode: '', sandbox: '', approvalLevel: '' }
+      : undefined;
+  }
+
+  /**
+   * 分岐・復元・クリアなど、この会話の続きとして開く会話へ渡す設定（Issue #2797）。渡さないと、
+   * 会話で厳しくした承認が、断りなくCodex全体の設定へ戻る。自動で動かす会話の設定は渡さない。
+   */
+  private inheritedConfigOf(entry: ChatPanel): CodexConfig | undefined {
+    return this.approvalScopeOf(entry) === 'session' ? entry.taskConfig : undefined;
   }
 
   /** 承認レベルを持ち主へ書く。固定の会話、または同意の取り消しなら`false`。 */
@@ -2117,14 +2143,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const scope = this.approvalScopeOf(entry);
     if (scope === 'task') return false;
     if (scope === 'global') return this.settings.updateApprovalLevel('codex', level);
-    if (isUnsafeLevel(level) && !(await this.settings.confirmCodexFullApproval())) return false;
-    // 確認を待つ間の変更を消さないよう、同意の後に読み直す
-    if (entry.taskConfig === undefined) return false;
-    entry.taskConfig = {
-      ...entry.taskConfig,
-      ...codexSettingsForLevel(level),
-      bypassApprovalsAndSandbox: false,
-    };
+    const current = entry.taskConfig;
+    if (current === undefined) return false;
+    const next = codexSettingsForLevel(level);
+    // 読み取り専用の会話は「全確認」や「Auto」でも書き込めるようになるので、緩める確認を出す。
+    // bypass中は既に制限が無く、どのレベルへ変えても広がらない
+    const isAgreed = isUnsafeLevel(level)
+      ? await this.settings.confirmCodexFullApproval()
+      : current.bypassApprovalsAndSandbox ||
+        (await this.settings.confirmPermissionChange(current, 'sandbox', next.sandbox));
+    // 確認を待つ間に変わっていたら、同意した内容と違うので反映しない
+    if (!isAgreed || entry.taskConfig !== current) return false;
+    entry.taskConfig = { ...current, ...next, bypassApprovalsAndSandbox: false };
     return true;
   }
 
@@ -2145,9 +2175,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
     if (!(await this.settings.confirmPermissionChange(current, key, value))) return;
-    entry.taskConfig = { ...(entry.taskConfig ?? current), [key]: value };
+    // 確認を待つ間に変わっていたら、確認していない組み合わせになるので反映しない
+    if (entry.taskConfig !== current) return;
+    // bypassは個別の値より優先される。残すと、厳しくしたつもりの変更が効かない
+    entry.taskConfig = { ...current, [key]: value, bypassApprovalsAndSandbox: false };
   }
 
+  /** 会話かCodex全体の設定のうち、モデルとeffortをこのセッションの値で上書きする。 */
   private configFor(entry: ChatPanel): CodexConfig {
     const config = entry.taskConfig ?? readConfig().codex;
     // 追加ルート（Issue #2420）は`turn/start`の直前に実パスを引き直して反映する
@@ -2204,17 +2238,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   } {
     const snapshot = this.snapshotForEntry(entry);
     const profileUsage = this.profileUsageViewOf(entry);
-    const own = entry.taskConfig;
     return {
       ...snapshot,
       // 起動時に承認設定を決めた会話は、全体の設定ではなくこの会話の値を出す（Issue #2797）
-      ...(own === undefined
-        ? {}
-        : {
-            approvalMode: own.approvalMode,
-            sandbox: own.sandbox,
-            approvalLevel: levelFromCodexSettings(own) ?? '',
-          }),
+      ...this.approvalViewOf(entry),
       approvalLocked: this.approvalScopeOf(entry) === 'task',
       ...(profileUsage === undefined ? {} : { profileUsage }),
       model: entry.modelSettings.model,
@@ -4535,6 +4562,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
      * （分岐した直後など、履歴がまだ書かれていないもの）。省略時は履歴の持ち主から決める。
      */
     profileId?: string | null,
+    /** 元の会話から引き継ぐ設定（Issue #2797）。省略はCodex全体の設定。 */
+    config?: CodexConfig,
   ): Promise<void> {
     if (this.conversations.owner(threadId)) {
       throw new Error('共通画面で購読中の会話です。購読を解除してから開いてください');
@@ -4569,9 +4598,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       cwd,
       `Codex: ${title}`,
       false,
+      config,
       undefined,
-      undefined,
-      this.initialModelSettings(undefined, threadId),
+      this.initialModelSettings(config, threadId),
       undefined,
       launch?.profile,
     );
@@ -6264,6 +6293,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       false,
       this.profileOf(entry),
     );
+    sideEntry.approvalFixed = this.approvalScopeOf(entry) === 'task';
     // 本流の残量が少なくても、一時的な質問から永続的な引き継ぎ先を作らない。
     sideEntry.session.setAutoHandoff(false);
     let sideThreadId: string;
@@ -6590,10 +6620,17 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         return false;
       }
       if (inference.launch !== undefined) {
-        const opened = await this.openLocal(cwd, inference.launch);
+        const opened = await this.openLocal(cwd, inference.launch, this.inheritedConfigOf(entry));
         return (await this.sendFirstPrompt(opened, text, beforeSend)) !== undefined;
       }
-      await this.openNewWithPrompt(cwd, text, beforeSend, undefined, undefined, entry.profileId);
+      await this.openNewWithPrompt(
+        cwd,
+        text,
+        beforeSend,
+        this.inheritedConfigOf(entry),
+        undefined,
+        entry.profileId,
+      );
       return true;
     }
     const newThreadId = await this.forkFrom(
@@ -6646,7 +6683,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   ): Promise<string | undefined> {
     const newThreadId = await this.forkThread(entry, turnId, progressTitle);
     if (newThreadId === undefined) return undefined;
-    await this.openThread(newThreadId, title, undefined, entry.profileId ?? null);
+    await this.openThread(
+      newThreadId,
+      title,
+      undefined,
+      entry.profileId ?? null,
+      this.inheritedConfigOf(entry),
+    );
     return newThreadId;
   }
 
@@ -6720,7 +6763,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
               if (!inference.ok) throw new Error('新しい会話を開けませんでした。');
               const opened = await this.openNew(
                 entry.cwd,
-                undefined,
+                this.inheritedConfigOf(entry),
                 { ...entry.modelSettings },
                 false,
                 undefined,
@@ -6742,7 +6785,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         return {
           unused: '用意した分岐は、使わないまま履歴に残っています。',
           open: async () => {
-            await this.openThread(forkedId, '復元', undefined, entry.profileId ?? null);
+            await this.openThread(
+              forkedId,
+              '復元',
+              undefined,
+              entry.profileId ?? null,
+              this.inheritedConfigOf(entry),
+            );
             const forked = this.panels.get(forkedId);
             if (forked === undefined) throw new Error('分岐した会話を開けませんでした。');
             if (forked.session.getState().restore?.state === 'failed') {
@@ -6797,7 +6846,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.log.info(`レビューを開始しました: ${reviewThreadId} (${deliveryChoice.delivery})`);
       if (deliveryChoice.delivery === 'detached') {
         await this.persistModelSettings(entry, reviewThreadId);
-        await this.openThread(reviewThreadId, 'レビュー', entry.cwd, entry.profileId ?? null);
+        await this.openThread(
+          reviewThreadId,
+          'レビュー',
+          entry.cwd,
+          entry.profileId ?? null,
+          this.inheritedConfigOf(entry),
+        );
       }
     } catch (e) {
       this.reportError(e);
@@ -6922,10 +6977,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (!inference.ok || entry.disposed) {
       return;
     }
+    const config = this.inheritedConfigOf(entry);
     this.teardown(entry);
     await this.openNew(
       cwd,
-      undefined,
+      config,
       undefined,
       false,
       undefined,
@@ -7003,9 +7059,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   /**
-   * Mission Controlの設定欄（Issue #2159）。承認レベルはCodex全体の設定で、`configFor`が
-   * ターンごとに`readConfig().codex`を読むため、タスク設定を持たない全Codexセッションに効く。
-   * タスク設定を持つセッションは`entry.taskConfig`を読み、全体の設定を変えても効かない。
+   * Mission Controlの設定欄（Issue #2159）。承認レベルの持ち主は`approvalScopeOf`が決める
+   * （固定 / この会話だけ / Codex全体）。`configFor`がターンごとに同じ値を読む。
    * Codexにfast modeは無い。
    */
   protected override sessionSettingsOf(entry: ChatPanel): SessionSettingsDetail {
@@ -7015,8 +7070,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       model: entry.modelSettings.model,
       effort: entry.modelSettings.effort,
       models: buildSettingModelOptions(snapshot.models, entry.modelSettings.model),
-      approvalLevel:
-        task === undefined ? snapshot.approvalLevel : (levelFromCodexSettings(task) ?? ''),
+      approvalLevel: (this.approvalViewOf(entry) ?? snapshot).approvalLevel,
       approvalScope: this.approvalScopeOf(entry),
       planMode: entry.session.getState().planMode,
       fastMode: undefined,
@@ -7061,7 +7115,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         // 取り消された場合も表示を現在値へ戻すため、結果によらず再送する
         const applied = await this.changeApprovalLevel(entry, change.value);
         this.refreshSettings();
-        return applied ? undefined : '承認レベルは変わりませんでした（取り消されました）';
+        return applied
+          ? undefined
+          : '承認レベルは変わりませんでした（取り消されたか、確認の間に設定が変わりました）';
       }
       case 'planMode':
         this.noteUserAction(entry);
