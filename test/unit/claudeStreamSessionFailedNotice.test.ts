@@ -143,3 +143,93 @@ describe('ClaudeStreamSession: 失敗したことを会話に残す（Issue #263
     expect(notices(idle.session)).toHaveLength(0);
   });
 });
+
+describe('ClaudeStreamSession: やり直し中の注記を残さない（Issue #2834）', () => {
+  const retry = {
+    type: 'system',
+    subtype: 'api_retry',
+    attempt: 1,
+    max_retries: 10,
+    retry_delay_ms: 500,
+  };
+  const retryNotices = (session: ClaudeStreamSession): ChatItem[] =>
+    session.getState().items.filter((item) => item.detail.includes('やり直している'));
+
+  it('中断ボタンで止めると、resultが届かなくても注記が消える', () => {
+    const { session, receive } = createBusySession();
+    receive(retry);
+    expect(retryNotices(session)).toHaveLength(1);
+
+    session.interrupt();
+
+    expect(session.getState().busy).toBe(false);
+    expect(retryNotices(session)).toHaveLength(0);
+
+    // 止めた後に遅れて届いた行でも、出し直さない
+    receive(retry);
+    expect(retryNotices(session)).toHaveLength(0);
+  });
+
+  it('やり直し中に中断すると、切れた本文が遅れて届いても失敗とは出さない', () => {
+    const { session, receive } = createBusySession();
+    receive({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } } });
+    receive({
+      type: 'stream_event',
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '一' } },
+    });
+    receive({
+      type: 'stream_event',
+      event: { type: 'message_stop' },
+      abandoned_blocks: { api_message_id: 'm1', from_block_index: 0 },
+    });
+    receive(retry);
+    session.interrupt();
+    // CLI 2.1.354で実測した、中断の後に届く並び。やり直しの断片が先に届くこともある
+    receive({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm2' } } });
+    receive({
+      type: 'stream_event',
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '一' } },
+    });
+    expect(session.getState().busy).toBe(false);
+    receive({
+      type: 'assistant',
+      aborted: true,
+      message: { id: 'm2', content: [{ type: 'text', text: '一' }] },
+    });
+    expect(session.getState().busy).toBe(false);
+    receive({ type: 'result', subtype: 'error_during_execution', is_error: true, uuid: 'r1' });
+
+    expect(session.getState().busy).toBe(false);
+    expect(notices(session)).toHaveLength(0);
+    // 次のターンは今までどおり応答中になる
+    receive({ type: 'system', subtype: 'init', session_id: SESSION_ID });
+    expect(session.getState().busy).toBe(true);
+    expect(
+      session
+        .getState()
+        .items.filter((item) => item.kind === 'agentMessage')
+        .map((item) => item.text),
+    ).toEqual(['一']);
+  });
+
+  it('取り込み待ちの指示が残っていて応答中のままでも、中断すると注記が消える', () => {
+    const { session, receive } = createBusySession();
+    receive(retry);
+    session.sendOrQueue('急いで');
+    session.flushQueue();
+    expect(session.getState().held).toHaveLength(1);
+    expect(retryNotices(session)).toHaveLength(1);
+
+    session.interrupt();
+
+    expect(session.getState().busy).toBe(true);
+    expect(retryNotices(session)).toHaveLength(0);
+  });
+
+  it('やり直し中にプロセスが落ちると、注記が消える', () => {
+    const { session, proc, receive } = createBusySession();
+    receive(retry);
+    proc.emit('exit', 1);
+    expect(retryNotices(session)).toHaveLength(0);
+  });
+});

@@ -15,6 +15,7 @@ import {
   popLastQueued,
   removeApproval,
   removeQueued,
+  removeReconnectNotice,
   restoreQueued,
   takeQueuedAt,
   type ChatState,
@@ -2369,6 +2370,8 @@ export class ClaudeStreamSession {
     // 応答を受けたときに外す（`releaseHeldAfterInterrupt`）
     if (updateState && this.state.held.length > 0) {
       this.interruptDeferred = true;
+      // 応答中のままなので`update()`では消えない。止めた後まで、やり直し中と見せない（Issue #2834）
+      this.update(removeReconnectNotice(this.state));
     } else if (updateState) {
       // 走っていたターンがあったときだけ確定させる（issue #939）。CLIは中断後に`result`を
       // 返さないことがあるためここが確定点になるが、ターンを抱えていない状態で進めると、
@@ -2518,6 +2521,13 @@ export class ClaudeStreamSession {
 
         const wasBusy = this.state.busy;
         let next = applyStreamEvent(this.restoreInputWithoutEcho(event), event);
+        // 中断した応答の断片と、切れた本文の出し直しは、中断の後にも届く。これで応答中へ戻すと、
+        // 続く`result`を中断ではなく失敗とみなして「応答が失敗した」と出す（Issue #2834）。
+        // 次のターンは、自分の送信か`init`で始まる
+        const isReplyLine = event['type'] === 'stream_event' || event['type'] === 'assistant';
+        if (this.interruptedUsagePending && !wasBusy && next.busy && isReplyLine) {
+          next = { ...next, busy: false };
+        }
         if (next !== this.state) {
           if (event['type'] === 'result') {
             const outcome = this.interruptedUsagePending
@@ -2930,7 +2940,10 @@ export class ClaudeStreamSession {
     this.onCommands(commands);
   }
 
-  private update(next: ChatState): void {
+  private update(updated: ChatState): void {
+    // 応答中でなくなったら、やり直し中の注記は役目を終える（Issue #2834）。中断ではCLIが
+    // `result`を返さないことがあるため、行の取り込みだけでは消えない
+    const next = updated.busy ? updated : removeReconnectNotice(updated);
     if (!this.state.busy && next.busy && this.interruptedUsageBoundary === undefined) {
       this.recordMissingInterruptedUsage();
     }
