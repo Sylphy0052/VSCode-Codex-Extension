@@ -7,6 +7,7 @@ import {
   reverseApplyEditReplace,
   reverseApplyHunks,
 } from '../../src/util/diffRestore';
+import { readFileDiffs } from '../../src/appserver/chatState';
 
 describe('parseUnifiedDiffHunks', () => {
   it('1ハンクのunified diffを読む', () => {
@@ -350,5 +351,52 @@ describe('planDiffActions', () => {
         jumpToLine: undefined,
       });
     });
+  });
+});
+
+describe('Codexの作成・削除の差分と末尾の改行（issue #2805）', () => {
+  const contents = [
+    ['末尾の改行が無い', 'a\nb'],
+    ['末尾の改行が1つ', 'a\nb\n'],
+    ['末尾の改行が2つ', 'a\n\n'],
+    ['改行だけ', '\n'],
+    ['CRLF', 'a\r\nb\r\n'],
+  ] as const;
+
+  function received(type: 'add' | 'delete', content: string) {
+    const [diff] = readFileDiffs([{ path: '/a.txt', kind: { type }, diff: content }]);
+    if (diff === undefined) {
+      throw new Error('差分が読めない');
+    }
+    return diff;
+  }
+
+  it.each(contents)('add: %sファイルは、そのままの内容なら開ける', (_name, content) => {
+    expect(computeDiffContents(received('add', content), content)).toEqual({
+      ok: true,
+      before: '',
+      after: content,
+    });
+  });
+
+  it.each(contents)('add: %sファイルは、末尾の改行だけが変われば断る', (_name, content) => {
+    const changed = content.endsWith('\n') ? content.slice(0, -1) : `${content}\n`;
+    expect(computeDiffContents(received('add', content), changed)).toEqual({
+      ok: false,
+      error: 'ファイルの内容が差分を取ったときから変わっています',
+    });
+  });
+
+  it.each(contents)('delete: %sファイルは、消す前の内容を組み立てる', (_name, content) => {
+    expect(computeDiffContents(received('delete', content), undefined)).toEqual({
+      ok: true,
+      before: content,
+      after: '',
+    });
+  });
+
+  it('会話に出す差分の本文には、印だけの行を増やさない', () => {
+    expect(received('add', 'a\nb\n').diff).toBe('+a\n+b');
+    expect(received('delete', 'a\nb\n').diff).toBe('-a\n-b');
   });
 });

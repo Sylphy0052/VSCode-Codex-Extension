@@ -61,6 +61,13 @@ export interface FileDiff {
    */
   diff: string;
   /**
+   * `diff` に行頭の印を補うとき、本文から落とした末尾の改行があった印（issue #2805）。
+   * ファイル全体を組み立てるときに戻す（`computeDiffContents`）。立つのはCodexの
+   * `add` / `delete` だけ。Claude CodeとAntigravityは末尾の改行を印だけの行として
+   * 本文に残すため、付けない。
+   */
+  trailingNewline?: boolean | undefined;
+  /**
    * Claude CodeのEditツール由来の `update` のときだけ入る置換前後の生の文字列（issue #310）。
    * Codex側では常に `undefined`。Claude CodeのWrite/NotebookEdit由来は、実行結果で
    * 既存ファイルの上書きと判った場合だけ入る（上書き前後の全文。issue #1176）。
@@ -1510,10 +1517,16 @@ const HUNK_HEADER = /^@@/m;
  *
  * unified diff が届いているときは触らない。CLIの版によってどちらで来るか変わりうるため、
  * 形式で見分けて必要なときだけ整える。
+ *
+ * 整えた本文は末尾の改行を持たないため、元の中身にあったかを `trailingNewline` で返す
+ * （issue #2805）。
  */
-export function normalizeDiffBody(diff: string, kind: string): string {
+export function normalizeDiffBody(
+  diff: string,
+  kind: string,
+): Pick<FileDiff, 'diff' | 'trailingNewline'> {
   if (HUNK_HEADER.test(diff)) {
-    return diff;
+    return { diff };
   }
   // satisfiesで綴りをFileDiffKindに突き合わせる。型注釈付きの変数を挟むより、
   // 「この2つはFileDiffKindの値である」という主張がその場に残る
@@ -1524,14 +1537,17 @@ export function normalizeDiffBody(diff: string, kind: string): string {
         ? '-'
         : undefined;
   if (marker === undefined) {
-    return diff;
+    return { diff };
   }
   const lines = diff.split('\n');
   // 末尾の改行で生まれる空要素は落とす。印だけの行が増えるのを避ける。
   if (lines.length > 0 && lines[lines.length - 1] === '') {
     lines.pop();
   }
-  return lines.map((line) => marker + line).join('\n');
+  return {
+    diff: lines.map((line) => marker + line).join('\n'),
+    trailingNewline: diff.endsWith('\n') ? true : undefined,
+  };
 }
 
 /**
@@ -1559,7 +1575,7 @@ export function readFileDiffs(changes: unknown): FileDiff[] {
       path,
       kind: kindName,
       movePath: movePath === '' ? undefined : movePath,
-      diff: normalizeDiffBody(diff, kindName),
+      ...normalizeDiffBody(diff, kindName),
       // Codex側は old_string/new_string を持たないため常に undefined（issue #310）
       editReplace: undefined,
     });
