@@ -214,8 +214,9 @@ export function registerMissionControlWeb(
     log.warn(message);
     void vscode.window.showWarningMessage(message);
   };
-  // 開く操作も自動起動も無いときの失敗は、頼まれていない警告になるのでログだけに残す
-  const quiet = (message: string) => log.warn(message);
+  const logOnly = (message: string) => log.warn(message);
+  // 失敗の知らせ先。開く操作（`requested`）も自動起動も無いときの失敗は、頼まれていない警告になるのでログだけに残す
+  const reportTo = (requested: boolean) => (requested || autoStart ? warn : logOnly);
   const control = async (raw: unknown) => {
     if (!vscode.workspace.isTrusted || disposed) return WEB_CONTROL_DENIED;
     const checked = checkWebControl(raw, sessions());
@@ -229,8 +230,7 @@ export function registerMissionControlWeb(
       return;
     }
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      const report = manual || autoStart ? warn : quiet;
-      report('agent.missionControl.webPortに1〜65535を指定してください。');
+      reportTo(manual)('agent.missionControl.webPortに1〜65535を指定してください。');
       return;
     }
     if (active) return manual ? active.show() : undefined;
@@ -266,15 +266,14 @@ export function registerMissionControlWeb(
             process.env,
           ),
         warn,
-        log: quiet,
+        log: logOnly,
         openBrowser: (address) => vscode.env.openExternal(vscode.Uri.parse(address)),
       });
       await active.ready;
     })()
-      .catch(() => {
-        const report = showOnLoad || autoStart ? warn : quiet;
-        report('WebUIを読み込めません。拡張のインストールを確認してください。');
-      })
+      .catch(() =>
+        reportTo(showOnLoad)('WebUIを読み込めません。拡張のインストールを確認してください。'),
+      )
       .finally(() => {
         loading = undefined;
         showOnLoad = false;
