@@ -1206,6 +1206,8 @@ export interface McHistorySearchResult {
   stale: boolean;
   hits: McHistorySearchHit[];
   skipped: McHistorySearchSkip[];
+  /** 前のページまでに返した一致のうち、会話記録を読めなくなった行（`opening`）。抜粋を消す。 */
+  revoked?: number[] | undefined;
   /** このページで読んだ行の数と、一覧の行の総数。 */
   scanned: number;
   total: number;

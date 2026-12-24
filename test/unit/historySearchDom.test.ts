@@ -153,6 +153,29 @@ describe('useHistoryBodySearch（Issue #2397）', () => {
     expect(doc.querySelectorAll('li')).toHaveLength(0);
   });
 
+  it('続きのページで取り消された一致の抜粋を消し、理由を出す（Issue #2791）', async () => {
+    const bridge = {
+      historySearch: async (_q: string, cursor: number | undefined, generation: number) => ({
+        ok: true,
+        historySearch:
+          cursor === undefined
+            ? page(generation, [1, 2], { nextCursor: 3 })
+            : page(generation, [3], {
+                revoked: [1],
+                skipped: [{ opening: 1, reason: '読めなくなった' }],
+              }),
+      }),
+    };
+    const { window, doc } = boot();
+    window.__mount(bridge, 'needle', [item(1), item(2), item(3)]);
+    await tick(100);
+    expect([...doc.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      '2:hit2',
+      '3:hit3',
+    ]);
+    expect(doc.body.textContent).toContain('読めなくなった（1件）');
+  });
+
   it('拡張側で打ち切られたら理由を出して止まる', async () => {
     const bridge = {
       historySearch: async (_q: string, _c: number | undefined, generation: number) => ({

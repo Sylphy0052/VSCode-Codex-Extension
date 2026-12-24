@@ -1,6 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   HISTORY_PREVIEW_MAX,
+  REVOKED_REASON,
   matchHistoryBody,
   searchHistoryBodies,
   type HistoryBody,
@@ -234,6 +238,64 @@ describe('SessionOpenings.searchBodies', () => {
       expect((await search(endpoint(long, undefined, 'claude'), false, 'needle')).reasons).toEqual(
         [],
       );
+    });
+  });
+
+  describe('一致した後に会話記録を読めなくなったとき（Issue #2791）', () => {
+    let dir = '';
+    beforeEach(async () => {
+      dir = await mkdtemp(path.join(tmpdir(), 'body-search-'));
+    });
+    afterEach(async () => {
+      await rm(dir, { recursive: true, force: true });
+    });
+    const fileOf = (threadId: string) => path.join(dir, threadId);
+    /** `threadIds`の会話を並べ、読むたびに`onRead`を呼ぶ。1ページは25件まで。 */
+    const open = async (threadIds: string[], onRead: (threadId: string) => Promise<void>) => {
+      await Promise.all(threadIds.map((id) => writeFile(fileOf(id), 'needle')));
+      const openings = new SessionOpenings(
+        'w',
+        () => [],
+        async (i) => {
+          await onRead(i.threadId);
+          return { ...recorded('needle'), file: fileOf(i.threadId) };
+        },
+        vi.fn(),
+      );
+      const listed = openings.list(threadIds.map((id) => item('claude', id)));
+      return { openings, id: (n: number) => listed[n]!.opening!.generation };
+    };
+    const names = Array.from({ length: 30 }, (_, i) => `c${String(i)}`);
+
+    it('前のページで返した一致を、続きのページで消させる', async () => {
+      const { openings, id } = await open(names, async () => {});
+      const first = await openings.searchBodies('needle', undefined, 1);
+      expect(first.hits.map((h) => h.opening)).toContain(id(0));
+      expect(first.revoked).toBeUndefined();
+      await rm(fileOf('c0'));
+      const last = await openings.searchBodies('needle', first.nextCursor, 1);
+      expect(last.nextCursor).toBeUndefined();
+      expect(last.revoked).toEqual([id(0)]);
+      expect(last.skipped).toEqual([{ opening: id(0), reason: REVOKED_REASON }]);
+      expect(last.hits).toHaveLength(names.length - first.hits.length);
+    });
+
+    it('同じページで読めなくなった一致は返さない', async () => {
+      const { openings, id } = await open(['c0', 'c1'], async (threadId) => {
+        if (threadId === 'c1') await rm(fileOf('c0'));
+      });
+      const result = await openings.searchBodies('needle', undefined, 1);
+      expect(result.hits.map((h) => h.opening)).toEqual([id(1)]);
+      expect(result.skipped).toEqual([{ opening: id(0), reason: REVOKED_REASON }]);
+    });
+
+    it('前の検索の一致は、新しい検索の結果に混ぜない', async () => {
+      const { openings } = await open(['c0', 'c1'], async () => {});
+      await openings.searchBodies('needle', undefined, 1);
+      await rm(fileOf('c0'));
+      const result = await openings.searchBodies('absent', undefined, 2);
+      expect(result.revoked).toBeUndefined();
+      expect(result.skipped).toEqual([]);
     });
   });
 

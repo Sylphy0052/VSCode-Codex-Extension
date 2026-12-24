@@ -1,3 +1,5 @@
+import { constants } from 'node:fs';
+import { access } from 'node:fs/promises';
 import type { SessionProvider } from '../orchestrator/sessionBridge';
 import type {
   McHistoryItem,
@@ -5,7 +7,7 @@ import type {
   McOpenMode,
   McOpenResult,
 } from '../webview/missionControl/protocol';
-import { searchHistoryBodies, type HistoryBody } from './historyBodySearch';
+import { REVOKED_REASON, searchHistoryBodies, type HistoryBody } from './historyBodySearch';
 
 export interface SessionEndpoint {
   provider: SessionProvider;
@@ -74,6 +76,8 @@ export class SessionOpenings {
   private readonly resuming: Set<string>;
   /** 本文検索の番号。新しい検索で上げ、古い検索を打ち切る（画面ごと）。 */
   private searchToken = 0;
+  /** 今の検索で一致を返した行と、その本文を読んだ会話記録。続きのページでも引き継ぐ。 */
+  private searchHits: { generation: number; files: Map<number, string> } | undefined;
 
   constructor(
     private readonly windowId: string,
@@ -140,6 +144,7 @@ export class SessionOpenings {
     this.rows.clear();
     // 一覧を取り直す・画面を閉じると、行の番号が変わるので進行中の本文検索をやめる
     this.searchToken++;
+    this.searchHits = undefined;
   }
 
   list(items: McHistoryItem[]): McHistoryItem[] {
@@ -258,9 +263,10 @@ export class SessionOpenings {
   /**
    * 直前に渡した一覧の本文を検索する（Issue #2397）。本文の取り方は`openSession`の履歴表示と
    * 同じ（生きているタブ→終了したタブの控え→会話記録）。新しい検索が始まった、または一覧を
-   * 取り直した（行が消えた）ら打ち切る。
+   * 取り直した（行が消えた）ら打ち切る。1ページを読むたびに、それまでに一致した会話記録の権限を
+   * 確かめ直し、読めなくなった行の抜粋を消させる（Issue #2791）。
    */
-  searchBodies(
+  async searchBodies(
     query: string,
     cursor: number | undefined,
     generation: number,
@@ -268,7 +274,12 @@ export class SessionOpenings {
     const token = ++this.searchToken;
     const rows = this.rows;
     const snapshot = [...rows.entries()];
-    return searchHistoryBodies({
+    const read = new Map<number, string>();
+    if (cursor === undefined || this.searchHits?.generation !== generation) {
+      this.searchHits = { generation, files: new Map() };
+    }
+    const { files } = this.searchHits;
+    const result = await searchHistoryBodies({
       rows: snapshot.map(([opening, row]) => ({ opening, provider: row.item.provider })),
       query,
       cursor,
@@ -278,10 +289,32 @@ export class SessionOpenings {
         const row = rows.get(opening);
         if (!row) return undefined;
         const body = await this.bodyOf(row);
+        if (body.file !== undefined) read.set(opening, body.file);
         // 読んでいる間に一覧を取り直した・画面を閉じたら、その行の本文を返さない
         return rows.get(opening) === row ? body : undefined;
       },
     });
+    if (result.stale) return result;
+    for (const { opening } of result.hits) {
+      const file = read.get(opening);
+      if (file !== undefined) files.set(opening, file);
+    }
+    const revoked = new Set(await unreadable(files));
+    if (token !== this.searchToken)
+      return { ...result, stale: true, hits: [], skipped: [], partial: true };
+    if (revoked.size === 0) return result;
+    const current = new Set(result.hits.map(({ opening }) => opening));
+    for (const opening of revoked) files.delete(opening);
+    return {
+      ...result,
+      hits: result.hits.filter(({ opening }) => !revoked.has(opening)),
+      skipped: [
+        ...result.skipped,
+        ...[...revoked].map((opening) => ({ opening, reason: REVOKED_REASON })),
+      ],
+      revoked: [...revoked].filter((opening) => !current.has(opening)),
+      partial: true,
+    };
   }
 
   private async bodyOf(row: Row): Promise<HistoryBody> {
@@ -318,6 +351,21 @@ export class SessionOpenings {
       ? current.history()
       : undefined;
   }
+}
+
+/** 読めなくなった会話記録の行。確かめられないときも、読めないものとして抜粋を残さない。 */
+async function unreadable(files: ReadonlyMap<number, string>): Promise<number[]> {
+  const checked = await Promise.all(
+    Array.from(files, async ([opening, file]) => {
+      try {
+        await access(file, constants.R_OK);
+        return undefined;
+      } catch {
+        return opening;
+      }
+    }),
+  );
+  return checked.filter((opening) => opening !== undefined);
 }
 
 /** 会話記録から読んだ本文を、履歴の表示用の文にする。 */

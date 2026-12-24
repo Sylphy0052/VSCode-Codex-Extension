@@ -14,6 +14,8 @@ export interface HistoryBody {
   complete: boolean;
   /** 本文に無い発言があるとき、検索できる範囲の説明（Issue #2787）。 */
   scope?: string | undefined;
+  /** 本文を読んだ会話記録のファイル。画面へは渡さない。 */
+  file?: string | undefined;
 }
 
 /** 本文検索の対象にする行（一覧の順）。 */
@@ -32,6 +34,9 @@ const PAGE_HITS = 40;
 const PAGE_MS = 400;
 /** 一致の数はここで数え止める。 */
 const COUNT_MAX = 99;
+
+/** 一致を返した後に会話記録を読めなくなった行の説明。 */
+export const REVOKED_REASON = '検索中に会話記録を読めなくなったため、抜粋を消しました';
 
 const ANTIGRAVITY_SCOPE = 'Antigravityは、この拡張で開いた会話だけを検索します';
 

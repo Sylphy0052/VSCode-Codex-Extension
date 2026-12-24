@@ -3411,6 +3411,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           .map((i) => (i.role === 'user' ? '利用者' : '応答') + '\n' + i.text)
           .join('\n\n'),
         recorded: true,
+        file,
         complete: !readError,
       };
     };

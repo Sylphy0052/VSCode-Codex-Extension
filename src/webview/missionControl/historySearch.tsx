@@ -84,6 +84,7 @@ export function useHistoryBodySearch(
       next.current = result.nextCursor;
       const hits = new Map(acc.current.hits);
       for (const hit of result.hits) hits.set(hit.opening, hit);
+      for (const opening of result.revoked ?? []) hits.delete(opening);
       const continues = result.nextCursor !== undefined && hits.size < AUTO_HITS_MAX;
       acc.current = {
         hits,
