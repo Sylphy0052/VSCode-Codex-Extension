@@ -849,6 +849,14 @@ export interface ChatState {
    */
   completedBlockOffset: { messageId: string; count: number } | undefined;
   /**
+   * 応答の途中で切れ、CLIが捨てたと知らせたブロックの範囲（Claude Codeのみ、Issue #2832）。
+   *
+   * `messageId`のメッセージの`fromIndex`番目以降は、完成が届かない。やり直しが始まれば項目を
+   * 消し、やり直しも失敗すれば、CLIが出し直す本文で置き換える。ターンの終わりと次のターンの
+   * 始まりで忘れる（中断などで残した本文を、後から消さないため）。
+   */
+  abandonedBlocks?: { messageId: string; fromIndex: number } | undefined;
+  /**
    * 応答中に送られた指示。ターンが終わってから順に送る。
    *
    * CLIは応答中の指示を受け取れないため、捨てずにここへ積む。

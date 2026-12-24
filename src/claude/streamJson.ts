@@ -144,6 +144,8 @@ function applySystem(state: ChatState, event: Record<string, unknown>): ChatStat
     successfulTurnSeq: undefined,
     // 前のターンのメッセージのブロック数を次のターンへ持ち越さない（issue #1239）
     completedBlockOffset: undefined,
+    // 中断などで`result`が届かなかったターンの、残した本文を消さない（Issue #2832）
+    abandonedBlocks: undefined,
     // 前のターンの成果を次のターンへ持ち越さない
     turnResultText: '',
     turnEditedFiles: [],
@@ -170,6 +172,7 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
   const message = rec(event['message']);
   const content = list(message?.['content']);
   const messageId = str(message?.['id']);
+  const isChild = isChildEvent(event);
   // 1つのメッセージのブロックが複数の `assistant` イベントへ分かれて届くと、各イベントの
   // content配列は1件だけになり位置が常に0になる。断片側のidはメッセージ内の絶対ブロック
   // 番号（`content_block_delta` の `index`）で作るため、位置をそのまま使うと thinking が
@@ -180,6 +183,11 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
     messageId !== '' && state.completedBlockOffset?.messageId === messageId
       ? state.completedBlockOffset.count
       : 0;
+  // やり直しも失敗したときの、切れた本文の出し直し。捨てられた項目の場所へ入れる（Issue #2832）
+  const abandoned =
+    event['aborted'] === true && !isChild ? abandonedItemIds(state) : new Set<string>();
+  // 子の会話の完成ブロックを、本線の途中の項目へ重ねない
+  const streamingMessageId = isChild ? undefined : state.streamingMessageId;
   let items = state.items;
   let edits = state.turnEdits ?? [];
   let todos = state.todos;
@@ -192,7 +200,7 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
     const type = str(part['type']);
     if (type === 'text') {
       const text = str(part['text']);
-      items = upsertCompletedBlock(items, state.streamingMessageId, {
+      items = upsertCompletedBlock(items, streamingMessageId, abandoned, {
         id: blockId(message, blockOffset + position, 'text'),
         kind: 'agentMessage',
         text,
@@ -221,7 +229,7 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
       continue;
     }
     if (type === 'thinking') {
-      items = upsertCompletedBlock(items, state.streamingMessageId, {
+      items = upsertCompletedBlock(items, streamingMessageId, abandoned, {
         id: blockId(message, blockOffset + position, 'thinking'),
         kind: 'reasoning',
         text: str(part['thinking']),
@@ -305,11 +313,16 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
     // 次のイベントが同じメッセージの続きのブロックだったときに絶対番号を復元するための
     // 受け取り済みブロック数（issue #1239）。message.idが無ければ足し合わせる相手を
     // 決められないため持たない
-    completedBlockOffset:
-      messageId === '' ? undefined : { messageId, count: blockOffset + content.length },
-    // 次のmessage_startが欠落した場合に前ターンのidを使い回さない。使い回すと、
-    // 次ターンの断片が前の項目を上書きし、完成応答が別項目として追加される。
-    streamingMessageId: undefined,
+    // 子の会話の行は、本線の応答が流れている間にも届く。本線の状態には触れない（Issue #2832）
+    ...(isChild
+      ? {}
+      : {
+          completedBlockOffset:
+            messageId === '' ? undefined : { messageId, count: blockOffset + content.length },
+          // 次のmessage_startが欠落した場合に前ターンのidを使い回さない。使い回すと、
+          // 次ターンの断片が前の項目を上書きし、完成応答が別項目として追加される。
+          streamingMessageId: undefined,
+        }),
     busy: true,
   };
 }
@@ -553,22 +566,32 @@ function launchedSkillName(items: readonly ChatItem[]): string {
 /** `--include-partial-messages` のデルタ。同じブロックへ書き足していく。 */
 function applyPartial(state: ChatState, event: Record<string, unknown>): ChatState {
   const inner = rec(event['event']);
-  if (inner === undefined) {
+  // 子の会話の断片は取り込まない。本線の途中の項目と混ざるため。本文は完成ブロックで届く
+  if (inner === undefined || isChildEvent(event)) {
     return state;
   }
   const type = str(inner['type']);
+
+  if (type === 'message_stop') {
+    return applyAbandonedBlocks(state, event);
+  }
 
   // 断片の通知は message.id を持たない。ここで覚えて完成メッセージと同じ項目に積む
   if (type === 'message_start') {
     const message = rec(inner['message']);
     const id = str(message?.['id']);
-    // `message.model`はAPIが応答したmodel（Issue #2016）。出力の前に届く。subagentの
-    // 応答と、CLIが合成したメッセージ（`<synthetic>`）は会話のmodelではないので使わない
+    // `message.model`はAPIが応答したmodel（Issue #2016）。出力の前に届く。CLIが合成した
+    // メッセージ（`<synthetic>`）は会話のmodelではないので使わない
     const model = str(message?.['model']);
-    const isMainModel =
-      model !== '' && model !== '<synthetic>' && str(event['parent_tool_use_id']) === '';
+    const isMainModel = model !== '' && model !== '<synthetic>';
+    // やり直しの応答は頭から書き直される。切れた本文はCLIの会話の記録にも残らない
+    const abandoned = abandonedItemIds(state);
     return {
       ...state,
+      ...(abandoned.size === 0
+        ? {}
+        : { items: state.items.filter((item) => !abandoned.has(item.id)) }),
+      abandonedBlocks: undefined,
       streamingMessageId: id === '' ? undefined : id,
       ...(isMainModel
         ? {
@@ -723,6 +746,7 @@ function applyResult(state: ChatState, event: Record<string, unknown>): ChatStat
       subtype === 'success' && !failed && !continuing ? state.turnCompletionSeq + 1 : undefined,
     turnResultText: resultText,
     turnTokens: readClaudeTurnTokens(event['usage']),
+    abandonedBlocks: undefined,
     claudeResultIds: resultId === '' ? resultIds : new Set(resultIds).add(resultId),
     // ターンの結果が確定した（issue #939）。Codexの `turn/completed` に対応する
     turnCompletionSeq: continuing ? state.turnCompletionSeq : state.turnCompletionSeq + 1,
@@ -1014,8 +1038,54 @@ function blockId(
  * イベントごとに変わる uuid を使うと断片の数だけ項目が増えてしまう。
  */
 function partialId(state: ChatState, inner: Record<string, unknown>, kind: string): string {
-  const base = state.streamingMessageId ?? 'assistant';
-  return `${base}:${kind}:${num(inner['index']) ?? 0}`;
+  const index = num(inner['index']) ?? 0;
+  // 先頭のブロックが完成すると`streamingMessageId`は消える。続きの番号なら同じメッセージの
+  // ブロックなので、そのidで作る。固定の`assistant`で作ると、完成しなかった項目が残ったときに
+  // 後のメッセージの断片が同じidになり、前の場所へ入る（Issue #2832）
+  const completed = state.completedBlockOffset;
+  const base =
+    state.streamingMessageId ??
+    (completed !== undefined && index >= completed.count ? completed.messageId : 'assistant');
+  return `${base}:${kind}:${index}`;
+}
+
+/** 子の会話（subagent）の行か。 */
+function isChildEvent(event: Record<string, unknown>): boolean {
+  return str(event['parent_tool_use_id']) !== '';
+}
+
+/**
+ * 応答が途中で切れたことを覚える（Issue #2832）。CLIは`message_stop`の行に、どのメッセージの
+ * 何番目のブロックから捨てたかを付ける（CLI 2.1.354で実測）。項目はまだ消さない。やり直しも
+ * 失敗したときは、途中までの本文を残すため。
+ */
+function applyAbandonedBlocks(state: ChatState, event: Record<string, unknown>): ChatState {
+  const abandoned = rec(event['abandoned_blocks']);
+  const messageId = str(abandoned?.['api_message_id']);
+  const fromIndex = num(abandoned?.['from_block_index']);
+  return messageId === '' || fromIndex === undefined
+    ? state
+    : { ...state, abandonedBlocks: { messageId, fromIndex } };
+}
+
+/** CLIが捨てたブロックの、途中の項目のid。 */
+function abandonedItemIds(state: ChatState): ReadonlySet<string> {
+  const abandoned = state.abandonedBlocks;
+  if (abandoned === undefined) {
+    return new Set();
+  }
+  return new Set(
+    state.items
+      .map((item) => item.id)
+      .filter((id) => {
+        const [messageId, kind, index] = id.split(':');
+        return (
+          messageId === abandoned.messageId &&
+          (kind === 'text' || kind === 'thinking') &&
+          Number(index) >= abandoned.fromIndex
+        );
+      }),
+  );
 }
 
 /**
@@ -1053,10 +1123,14 @@ function upsert(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
  * ただしmessage_startが欠落したとき、または両者のidが一致しないときは、断片が
  * `assistant:<kind>:<position>`またはmessage_start由来のidで残る。完成応答を別項目に
  * 追加せず、その断片を実際のmessage.idへ置き換える。
+ *
+ * `abandoned`は、切れた本文の出し直しを入れる相手。出し直しはidも位置も元と違うので
+ * （`msg_cut_<元のid>`の0番目）、同じ種類の先頭へ入れる（Issue #2832）。
  */
 function upsertCompletedBlock(
   items: readonly ChatItem[],
   streamingMessageId: string | undefined,
+  abandoned: ReadonlySet<string>,
   item: ChatItem,
 ): ChatItem[] {
   if (items.some((existing) => existing.id === item.id)) {
@@ -1067,7 +1141,11 @@ function upsertCompletedBlock(
   const candidates = [streamingMessageId, 'assistant']
     .filter((base): base is string => base !== undefined)
     .map((base) => `${base}:${kind}:${position}`);
-  const index = items.findIndex((existing) => candidates.includes(existing.id));
+  const index = items.findIndex(
+    (existing) =>
+      candidates.includes(existing.id) ||
+      (abandoned.has(existing.id) && existing.kind === item.kind),
+  );
   if (index === -1) {
     return upsert(items, item);
   }
