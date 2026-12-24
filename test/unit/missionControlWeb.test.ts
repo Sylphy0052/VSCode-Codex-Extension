@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkWebControl } from '../../src/view/missionControlWeb';
+import { checkWebControl, createWebStatusBarItem } from '../../src/view/missionControlWeb';
+import { StatusBarAlignment } from '../mocks/vscode';
 import { CITATION_ELSEWHERE_ERROR } from '../../src/provider/sharedReferences';
 
 const session = {
@@ -50,5 +53,41 @@ describe('checkWebControl（旧WebUIの操作の確認）', () => {
     expect(checkWebControl({ id, action: 'sideQuestion', text: 'a' }, [session])).toMatchObject({
       ok: false,
     });
+  });
+});
+
+describe('ステータスバーの「WebUI」（Issue #2829）', () => {
+  /** 実装が返す `vscode.StatusBarItem`（モックは `FakeStatusBarItem`）を覗く。 */
+  const create = () =>
+    createWebStatusBarItem() as unknown as {
+      text: string;
+      name: string | undefined;
+      tooltip: string | undefined;
+      command: string | undefined;
+      alignment: number;
+      visible: boolean;
+    };
+
+  it('右側に「WebUI」を常に出す', () => {
+    const item = create();
+
+    expect(item.text).toBe('$(globe) WebUI');
+    expect(item.name).toBe('Mission ControlのWebUI');
+    expect(item.tooltip).toBe('Mission ControlのWebUIをブラウザーで開く');
+    expect(item.alignment).toBe(StatusBarAlignment.Right);
+    expect(item.visible).toBe(true);
+  });
+
+  it('押すと、package.jsonにあるWebUIを開くコマンドを呼ぶ', () => {
+    const manifest = JSON.parse(
+      readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8'),
+    ) as { contributes: { commands: readonly { command: string; title: string }[] } };
+
+    expect(create().command).toBe('agent.missionControl.openWeb');
+    // コマンドの定義が無いと、押しても何も起きない
+    expect(
+      manifest.contributes.commands.find((c) => c.command === 'agent.missionControl.openWeb')
+        ?.title,
+    ).toBe('Mission ControlのWebUIをブラウザーで開く');
   });
 });

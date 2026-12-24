@@ -79,6 +79,24 @@ export async function promptNoteDockToken(
   }
 }
 
+/** WebUIを開くコマンド。`package.json`にも同じidがある */
+export const OPEN_WEB_COMMAND = 'agent.missionControl.openWeb';
+
+/**
+ * WebUIを開く入口をステータスバーへ出す（Issue #2829）。WebUIは開く操作まで起動しないので、
+ * Mission Controlのパネルもサイドバーも開いていないウィンドウから押せる場所に置く。
+ * 使用量の項目（`usageStatusBar.ts`の優先度100・99）の右隣に並ぶ。
+ */
+export function createWebStatusBarItem(): vscode.StatusBarItem {
+  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 98);
+  item.name = 'Mission ControlのWebUI';
+  item.text = '$(globe) WebUI';
+  item.tooltip = 'Mission ControlのWebUIをブラウザーで開く';
+  item.command = OPEN_WEB_COMMAND;
+  item.show();
+  return item;
+}
+
 interface Host {
   attach(options: {
     port: number;
@@ -270,10 +288,11 @@ export function registerMissionControlWeb(
         active?.dispose();
       },
     },
-    vscode.commands.registerCommand('agent.missionControl.openWeb', () => start(true)),
+    vscode.commands.registerCommand(OPEN_WEB_COMMAND, () => start(true)),
     vscode.commands.registerCommand('agent.missionControl.setNoteDockToken', () =>
       promptNoteDockToken(context.secrets),
     ),
+    createWebStatusBarItem(),
   );
   // 設定がオフでも読み込む。開く操作をしていないウィンドウも、ほかのウィンドウが始めた配信の
   // 待機には加わり、配信担当が閉じたら引き継ぐ（自分からは始めない）
