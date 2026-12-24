@@ -62,6 +62,27 @@ describe('会話の上部の帯（Issue #2742）', () => {
     expect(moved.posted).toEqual([{ kind: 'fork' }, null]);
   });
 
+  it('読み直しで題名を読めなければ、出ている帯を残し、次に準備ができたときに読み直す', async () => {
+    const full: LineageOrigin = { kind: 'handoff', parentTitle: '前の題名' };
+    let broken = false;
+    const s = setup(async (_id, onOrigin) => {
+      onOrigin?.({ kind: 'handoff' });
+      if (broken) throw new Error('読めない');
+      return full;
+    });
+    s.banners.observe(s.entry, 'a');
+    await flush();
+    broken = true;
+    s.banners.reload(s.entry);
+    await flush();
+    expect(s.posted.at(-1)).toEqual(full);
+    broken = false;
+    s.banners.resend(s.entry, 'a');
+    await flush();
+    expect(s.asked).toHaveLength(3);
+    expect(s.posted.at(-1)).toEqual(full);
+  });
+
   it('会話が替わったら帯を消し、新しい会話の分を出す', async () => {
     const s = setup(async (id) => (id === 'a' ? { kind: 'fork' } : undefined));
     s.banners.observe(s.entry, 'a');

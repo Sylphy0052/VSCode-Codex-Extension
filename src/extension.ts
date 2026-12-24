@@ -1201,17 +1201,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // 会話の上部の帯に出す、前のセッションと世代番号（Issue #2742）
   const lineageOrigins: LineageOriginSources = {
     ...lineageOriginSources(context.globalStorageUri.fsPath),
+    // 失敗は「題名なし」に変えずに投げる。帯は、先に出した分か出ている分を残し、後で読み直す
     title: async (provider, sessionId) => {
-      try {
-        const [found] = await (provider === 'claude' ? claudeStore : store).getSessions([
-          sessionId,
-        ]);
-        return cleanLineageTitle(found?.threadName);
-      } catch (e) {
-        // 題名が無くても帯は出せる
-        log.warn(`前のセッションの題名を読めませんでした: ${String(e)}`);
-        return undefined;
-      }
+      const [found] = await (provider === 'claude' ? claudeStore : store).getSessions([sessionId]);
+      return cleanLineageTitle(found?.threadName);
     },
   };
   const lineageOriginOf =

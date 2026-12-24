@@ -536,16 +536,27 @@ export function LineageTimelineView(props: {
   }, [shownStatus, filtering]);
 
   // 戻ったときは、離れたときのスクロール位置へ。最初に描いたときだけ戻す
-  const restored = useRef(false);
+  // 絞り込み中は、応答が届くたびに一致する行が増えるので、読み終えるまで戻し直す。その間に
+  // 利用者が操作したら、そこでやめる
+  const restoring = useRef<{ focused: Element | null } | 'done' | undefined>(undefined);
+  const stopRestoring = (): void => {
+    if (restoring.current !== undefined) restoring.current = 'done';
+  };
   useEffect(() => {
-    if (!ready || saved === undefined || listRef.current === null || restored.current) return;
-    restored.current = true;
+    if (!ready || saved === undefined || listRef.current === null) return;
+    if (restoring.current === 'done') return;
+    const last = restoring.current;
+    if (last !== undefined && (query !== saved.query || document.activeElement !== last.focused)) {
+      restoring.current = 'done';
+      return;
+    }
     listRef.current.scrollTop = saved.scrollTop;
     const row = saved.selected === undefined ? undefined : rowButton(saved.selected);
     // 選んだ会話が絞り込みで隠れているときに別の行へ置くと、選択がその行へ変わってしまう
     const other = saved.query.trim() === '' ? navButtons()[0] : queryRef.current;
     (row ?? other)?.focus({ preventScroll: true });
-  }, [ready]);
+    restoring.current = loadingCount > 0 ? { focused: document.activeElement } : 'done';
+  }, [ready, loadingCount]);
 
   useEffect(() => {
     if (target === undefined || !ready) return;
@@ -727,7 +738,12 @@ export function LineageTimelineView(props: {
   const noRelation = loaded.status === 'ok' && loaded.edges.length === 0;
 
   return (
-    <div class="history-tree" aria-label="会話の系列">
+    <div
+      class="history-tree"
+      aria-label="会話の系列"
+      onWheel={stopRestoring}
+      onPointerDown={stopRestoring}
+    >
       <div class="history-tree-bar">
         <button type="button" class="btn" onClick={() => props.onClose(state())}>
           一覧へ戻る（Esc）
@@ -781,7 +797,7 @@ export function LineageTimelineView(props: {
       {entriesError === undefined ? null : <p class="error">{entriesError}</p>}
       {noRelation ? (
         <p class="notice">
-          {loaded.status === 'ok' && (loaded.partial || loaded.forksUnread)
+          {loaded.status === 'ok' && (loaded.partial || loaded.forksUnread || props.omitted > 0)
             ? '読めた範囲に、この会話の親子・分岐の記録はありません。'
             : 'この会話の親子・分岐の記録はありません。記録に残った関係だけを表示します。'}
         </p>

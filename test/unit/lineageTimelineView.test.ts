@@ -791,6 +791,41 @@ describe('一覧と詳細を左右に並べる幅（Issue #2810）', () => {
     expect(ui.pane()?.querySelector('h3')?.textContent).toBe('今の会話の題名');
   });
 
+  it('後から届く応答だけに一致する会話も、開き直したら元の選択へ戻す', async () => {
+    const waiting: (() => void)[] = [];
+    let slow = false;
+    const ui = await openTimeline({
+      width: 900,
+      lineageDetail: async (ref) => {
+        if (slow) await new Promise<void>((resolve) => waiting.push(resolve));
+        return { ok: true, lineageEntries: [{ ref, answer: text('後から届く応答') }] };
+      },
+    });
+    const reopen = async (): Promise<void> => {
+      ui.button('一覧へ戻る').click();
+      await settle();
+      ui.button('系列へ戻る').click();
+      await settle();
+    };
+    ui.filter('後から届く');
+    await settle();
+    expect(ui.refs()).toEqual([claude(3)]);
+    slow = true;
+    await reopen();
+    expect(ui.refs()).toEqual([]);
+    waiting.splice(0).forEach((resolve) => resolve());
+    await settle();
+    expect(ui.doc.activeElement).toBe(ui.rowOf(3).querySelector('.lineage-row'));
+
+    // 待つ間に別の所を操作したら、フォーカスを奪わない
+    await reopen();
+    ui.button('一覧へ戻る').focus();
+    waiting.splice(0).forEach((resolve) => resolve());
+    await settle();
+    expect(ui.refs()).toEqual([claude(3)]);
+    expect(ui.doc.activeElement).toBe(ui.button('一覧へ戻る'));
+  });
+
   it('矢印で通り過ぎた会話の記録は読まない', async () => {
     const ui = await openTimeline({ width: 900 });
     await settle();
@@ -899,5 +934,7 @@ describe('系列の年表の知らせ（Issue #2742）', () => {
       lineage: async () => ({ ok: true, lineage: { edges: [], truncated: false, partial: true } }),
     });
     expect(partial.notices()).toContain('読めた範囲に、この会話の親子・分岐の記録はありません。');
+    const omitted = await openTimeline({ edges: [], entries: [{ ref: claude(3) }], omitted: 2 });
+    expect(omitted.notices()).toContain('読めた範囲に、この会話の親子・分岐の記録はありません。');
   });
 });
