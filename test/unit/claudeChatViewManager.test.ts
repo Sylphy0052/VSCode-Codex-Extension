@@ -117,7 +117,10 @@ function fakeSettingsProvider(): SettingsProvider {
 function fakeStore(overrides?: Partial<ClaudeSessionStore>): ClaudeSessionStore {
   const names = new Map<string, string>();
   const store = {
-    resolveTranscriptPath: async () => undefined,
+    resolveTranscriptPath: async (_sessionId: string): Promise<string | undefined> => undefined,
+    resolveTranscriptPathOrThrow(sessionId: string): Promise<string | undefined> {
+      return this.resolveTranscriptPath(sessionId);
+    },
     knownTranscriptPath: () => undefined,
     resolveCwd: async () => undefined,
     getName: (sessionId: string) => names.get(sessionId),

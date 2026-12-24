@@ -163,7 +163,10 @@ function fakeSettingsProvider(overrides?: Record<string, unknown>): SettingsProv
 function fakeStore(overrides?: Partial<ClaudeSessionStore>): ClaudeSessionStore {
   const names = new Map<string, string>();
   const store = {
-    resolveTranscriptPath: async () => undefined,
+    resolveTranscriptPath: async (_sessionId: string): Promise<string | undefined> => undefined,
+    resolveTranscriptPathOrThrow(sessionId: string): Promise<string | undefined> {
+      return this.resolveTranscriptPath(sessionId);
+    },
     resolveCwd: async () => undefined,
     getName: (sessionId: string) => names.get(sessionId),
     rename: async (sessionId: string, name: string) => {
@@ -1109,6 +1112,123 @@ describe('パネルの復元・名前変更・クリア', () => {
     expect(calls[0]?.target).toEqual({ kind: 'resume', sessionId: 'restored-1' });
     expect(calls[0]?.initialName).toBe('付けた名前');
     expect(calls[0]?.initialItems?.map((i) => i.kind)).toContain('userMessage');
+  });
+
+  describe('記録を読めない会話（Issue #2824）', () => {
+    const REASON = '会話の記録を読めませんでした（閲覧の権限がありません）';
+
+    /** 記録はあるが、`readable.value`が真になるまで読めない。 */
+    function unreadable(missing = false) {
+      const readable = { value: false };
+      const manager = createManager({
+        store: fakeStore({
+          resolveTranscriptPath: async () => '/t/locked.jsonl',
+          resolveCwd: async () => '/workspace/locked',
+        }),
+        fileSystem: {
+          ...fakeFileSystem,
+          forEachLine: async (_path, onLine) => {
+            onLine(TRANSCRIPT_USER_LINE);
+            return readable.value;
+          },
+          readFailure: async () => ({ missing, reason: '閲覧の権限がありません' }),
+        },
+      });
+      return { manager, readable };
+    }
+
+    /** 画面の準備ができた後に送った内容を文字列にしたもの。 */
+    async function shown(panel: FakeWebviewPanel | undefined): Promise<string> {
+      panel?.webview.simulateMessage({ type: 'ready' });
+      await flush();
+      return JSON.stringify(sentOf(panel));
+    }
+
+    it('再開すると、CLIを起動せずに読めなかった理由を会話と通知へ出す', async () => {
+      const { calls } = stubStartCapturing();
+      __mock.showWarningMessageAnswer = undefined;
+      const { manager } = unreadable();
+
+      await manager.openThread('locked-1', '会話', '/workspace/locked');
+      await flush();
+
+      expect(calls).toHaveLength(0);
+      expect(await shown(__mock.createdPanels.at(-1))).toContain(REASON);
+      // 途中まで読めた分を、全部の履歴のように見せない
+      expect(await shown(__mock.createdPanels.at(-1))).not.toContain('userMessage');
+      expect(__mock.messages.warnings.join()).toContain(REASON);
+    });
+
+    it('再起動後の復元でも、CLIを起動せずに理由を出す', async () => {
+      const { calls } = stubStartCapturing();
+      __mock.showWarningMessageAnswer = undefined;
+      const { manager } = unreadable();
+      const panel = newPanel();
+
+      await manager.restorePanel(panel as never, { threadId: 'locked-1' });
+      await flush();
+
+      expect(calls).toHaveLength(0);
+      expect(await shown(panel)).toContain(REASON);
+    });
+
+    it('「もう一度読み込む」で読めれば、履歴を出して再開する', async () => {
+      const { calls } = stubStartCapturing();
+      const { manager, readable } = unreadable();
+      const warn = vi.spyOn(fakeWindow, 'showWarningMessage').mockImplementation((async (
+        _message: string,
+        action: string,
+      ) => {
+        readable.value = true;
+        return action;
+      }) as never);
+
+      await manager.openThread('locked-1', '会話', '/workspace/locked');
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(calls[0]?.target).toEqual({ kind: 'resume', sessionId: 'locked-1' });
+      expect(calls[0]?.initialItems?.map((i) => i.kind)).toEqual(['userMessage']);
+    });
+
+    it('分岐は、空のタブを残さずに理由を知らせる', async () => {
+      const { calls } = stubStartCapturing();
+      const { manager } = unreadable();
+
+      await manager.openFork('locked-1', '会話 (fork)', '/workspace/locked');
+
+      expect(calls).toHaveLength(0);
+      expect(__mock.messages.errors.join()).toContain(`分岐できません。${REASON}`);
+      expect(__mock.createdPanels.at(-1)?.disposed).toBe(true);
+    });
+
+    it('記録を探せないフォルダーがあるときも、空の会話として開かない', async () => {
+      const { calls } = stubStartCapturing();
+      __mock.showWarningMessageAnswer = undefined;
+      const manager = createManager({
+        store: fakeStore({
+          resolveTranscriptPathOrThrow: async () => {
+            throw new Error('会話記録を探せません');
+          },
+        }),
+      });
+
+      await manager.openThread('locked-1', '会話', '/workspace/locked');
+      await flush();
+
+      expect(calls).toHaveLength(0);
+      expect(await shown(__mock.createdPanels.at(-1))).toContain('会話記録を探せません');
+    });
+
+    it('記録が無いと確かめられた会話は、今までどおり開く', async () => {
+      const { calls } = stubStartCapturing();
+      const { manager } = unreadable(true);
+
+      await manager.openThread('new-1', '会話', '/workspace/locked');
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.initialItems).toEqual([]);
+    });
   });
 
   it('預かる設定のタスク会話は、CLIを起動せずtranscriptを表示専用で出す', async () => {

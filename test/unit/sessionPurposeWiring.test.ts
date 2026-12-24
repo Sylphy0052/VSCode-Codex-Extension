@@ -94,6 +94,7 @@ function fakeSettingsProvider(): SettingsProvider {
 function fakeStore(): ClaudeSessionStore {
   return {
     resolveTranscriptPath: async () => undefined,
+    resolveTranscriptPathOrThrow: async () => undefined,
     resolveCwd: async () => undefined,
     getName: () => undefined,
     rename: async () => undefined,

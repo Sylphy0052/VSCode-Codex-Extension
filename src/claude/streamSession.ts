@@ -321,6 +321,8 @@ export class ClaudeStreamSession {
    * stderrへ出して終了する（実測、CLI 2.1.332）。成功時は最初の入力まで何も出さない。
    */
   private forkLaunch: { stderr: string | undefined } | undefined;
+  /** `start()`の後、CLIが会話を始められたと分かるまで置く（Issue #2824）。 */
+  private startupWatch: { stderr: string | undefined } | undefined;
 
   /** 切る位置を付けた分岐の起動の成否。1回の起動につき1度だけ呼ぶ。 */
   onForkLaunch: ((outcome: ForkLaunchOutcome) => void) | undefined;
@@ -580,6 +582,8 @@ export class ClaudeStreamSession {
       options.target.kind === 'fork' && options.target.resumeSessionAt !== undefined
         ? { stderr: undefined }
         : undefined;
+    // 切る位置を付けた分岐の失敗は、`onForkLaunch`の受け手が知らせる
+    this.startupWatch = this.forkLaunch === undefined ? { stderr: undefined } : undefined;
     this.lifecycle = 'running';
     this.relaunchOptions = undefined;
     // 前のプロセスで持ち越した再開後のMCP比較を、新しい会話の最初の`init`へ混ぜない
@@ -830,6 +834,7 @@ export class ClaudeStreamSession {
         this.failResume(e.message);
       }
       this.settleForkLaunch({ ok: false, reason: this.forkLaunch?.stderr ?? e.message });
+      this.reportStartupFailure(this.startupWatch?.stderr ?? e.message);
       // exit/errorハンドラと同じ「ターン失敗」の経路なので、承認待ち・各種応答待ちも
       // 同じく解放する。放置するとawaitしている側が永遠に待つ（issue #355）
       this.releasePendingWaiters();
@@ -857,6 +862,10 @@ export class ClaudeStreamSession {
         if (this.forkLaunch !== undefined && this.forkLaunch.stderr === undefined) {
           this.forkLaunch.stderr = line.split('\n')[0]?.slice(0, 300);
         }
+        // 失敗の理由は警告の後に出るため、最後の行を残す（Issue #2824）
+        if (this.startupWatch !== undefined) {
+          this.startupWatch.stderr = line.split('\n').at(-1)?.slice(0, 300);
+        }
       }
     });
     proc.on('exit', (code) => {
@@ -876,6 +885,9 @@ export class ClaudeStreamSession {
         ok: false,
         reason: this.forkLaunch?.stderr ?? `CLIが終了しました (code ${code ?? 'unknown'})`,
       });
+      this.reportStartupFailure(
+        this.startupWatch?.stderr ?? `CLIが終了しました (code ${code ?? 'unknown'})`,
+      );
       // 承認待ち（waiting）・rewind_files/mcp_status/reload_skillsの応答待ちを解放する。
       // 放置するとCLIの異常終了時にawaitしている側が永遠に待つ（issue #355、dispose()と
       // 同じ解放処理を共有）
@@ -893,6 +905,7 @@ export class ClaudeStreamSession {
         this.failResume(e.message);
       }
       this.settleForkLaunch({ ok: false, reason: e.message });
+      this.reportStartupFailure(e.message);
       // 起動直後にCLIが異常終了した場合も、exitハンドラと同様に解放する（issue #355）
       this.releasePendingWaiters();
       this.update(this.stateAfterProcessGone());
@@ -1198,6 +1211,45 @@ export class ClaudeStreamSession {
     if (relaunch.planMode) {
       this.setPermissionMode('plan');
     }
+  }
+
+  /**
+   * 最初の発言より前にCLIが失敗したら、理由を会話へ残す（Issue #2824）。応答中の失敗は
+   * ターンの失敗として、休止からの再開の失敗は`failResume`が知らせるため、ここでは足さない。
+   */
+  private reportStartupFailure(reason: string): void {
+    const watch = this.startupWatch;
+    this.startupWatch = undefined;
+    if (watch === undefined || this.state.busy || this.lifecycle !== 'running') {
+      return;
+    }
+    this.noteLocalEvent(
+      'startupFailed',
+      `Claude Codeが会話を始められずに終わりました: ${reason || watch.stderr || '不明なエラー'}`,
+    );
+  }
+
+  /** 起動の成否を、届いたイベントで決める（Issue #2824）。 */
+  private observeStartup(event: Record<string, unknown>): void {
+    if (this.startupWatch === undefined) {
+      return;
+    }
+    if (event['type'] === 'system' && event['subtype'] === 'init') {
+      this.startupWatch = undefined;
+      return;
+    }
+    if (event['type'] !== 'result') {
+      return;
+    }
+    if (event['is_error'] !== true) {
+      this.startupWatch = undefined;
+      return;
+    }
+    const errors = Array.isArray(event['errors'])
+      ? event['errors'].filter((e): e is string => typeof e === 'string')
+      : [];
+    const result = typeof event['result'] === 'string' ? event['result'].trim() : '';
+    this.reportStartupFailure(errors.join(' / ') || result);
   }
 
   /** 切る位置を付けた分岐の起動の成否を、届いたイベントで決める（Issue #2210）。 */
@@ -2450,6 +2502,7 @@ export class ClaudeStreamSession {
         }
         this.observeResume(event);
         this.observeForkLaunch(event);
+        this.observeStartup(event);
         if (
           this.pendingFork !== undefined &&
           event['type'] === 'result' &&
