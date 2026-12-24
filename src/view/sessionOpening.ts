@@ -8,6 +8,7 @@ import type {
   McOpenResult,
 } from '../webview/missionControl/protocol';
 import { REVOKED_REASON, searchHistoryBodies, type HistoryBody } from './historyBodySearch';
+import { unrecordedTurns } from './historyTail';
 
 export interface SessionEndpoint {
   provider: SessionProvider;
@@ -20,7 +21,10 @@ export interface SessionEndpoint {
   ended?: boolean;
   request: string | undefined;
   history(): string;
-  /** `history`に無い発言があるとき、入っている範囲の説明（Issue #2787）。 */
+  /**
+   * `history`に無い発言があるとき、入っている範囲の説明（Issue #2787）。Claude CodeとCodexでは
+   * 会話記録を読んで補い、記録が無いときだけ画面に出す（Issue #2814）。
+   */
   historyScope?(): string | undefined;
   reveal(): void;
 }
@@ -37,6 +41,11 @@ function key(provider: SessionProvider, id: string, cwd: string): string {
 
 const RECENT_MARK = '…（直近の発話を表示）\n';
 const RECENT_SCOPE = '直近の発言だけを検索しました';
+const LATER_MARK = '…（この画面で開いた後の発話を表示）\n';
+const UNRECORDED_MARK = '…（以下は、会話記録にまだ無い発話）\n';
+
+/** 共通画面で途中から開いた会話の`historyScope`。開く前の発言は控えに無い。 */
+export const JOINED_SCOPE = '共通画面で開いた後の発言だけを検索しました';
 
 /** 会話記録を読む。`whole`が真なら一覧に無い会話も探し、無いと読めないを分けて返す。 */
 export type HistoryReader = (item: McHistoryItem, whole?: boolean) => Promise<HistoryBody>;
@@ -255,7 +264,7 @@ export class SessionOpenings {
       }
     }
     const { saved } = row;
-    const text = this.tabHistory(row, current) || saved?.text || readText(await this.read(item));
+    const text = (await this.heldText(row, current)) || readText(await this.read(item));
     if (this.rows.get(generation) !== row) return { kind: 'unknown' };
     return {
       kind: 'history',
@@ -342,16 +351,37 @@ export class SessionOpenings {
         if (!isCut && scope === undefined) return held;
         return { ...held, scope: isCut ? RECENT_SCOPE : scope };
       }
-      if (!isCut) return held;
-      // 切り詰めた控えの代わりに記録を読む。記録が無ければ控えを検索して範囲を示し、
-      // 読めないときは控えの抜粋も出さない（Issue #2801）
+      if (!isCut && scope === undefined) return held;
+      // 発言が欠けた控えの代わりに記録を読む。記録が無ければ控えを検索して範囲を示し、
+      // 読めないときは控えの抜粋も出さない（Issue #2801、#2814）
       const whole = await this.read(item, true);
       if (whole.unreadable) return whole;
-      return whole.recorded ? { ...whole, recent: held.text } : { ...held, scope: RECENT_SCOPE };
+      if (whole.recorded) return { ...whole, recent: held.text };
+      return { ...held, scope: isCut ? RECENT_SCOPE : scope };
     }
     if (item.provider === 'antigravity' || item.transcriptMissing)
       return { text: '', recorded: false, complete: true };
     return this.read(item);
+  }
+
+  /**
+   * 履歴の表示に使う控え。途中から開いたClaude CodeとCodexの会話は、開く前の発言を会話記録で補う
+   * （Issue #2814）。記録がまだ追い付いていない発言は、控えを後ろに付けて残す。
+   */
+  private async heldText(
+    row: Row,
+    current: SessionEndpoint | undefined,
+  ): Promise<string | undefined> {
+    const tab = this.tabHistory(row, current);
+    const text = tab || row.saved?.text;
+    const scope = tab ? current?.historyScope?.() : row.saved?.scope;
+    if (!text || scope === undefined || row.item.provider === 'antigravity') return text;
+    const whole = await this.read(row.item, true);
+    if (whole.unreadable) return '会話記録を読めませんでした。\n' + LATER_MARK + text;
+    if (!whole.recorded) return LATER_MARK + text;
+    const held = text.startsWith(RECENT_MARK) ? text.slice(RECENT_MARK.length) : text;
+    const rest = unrecordedTurns(whole.text, held);
+    return readText(whole) + (rest && '\n\n' + UNRECORDED_MARK + rest);
   }
 
   /** 行を渡したときのタブがまだ開いていれば、その発話。 */

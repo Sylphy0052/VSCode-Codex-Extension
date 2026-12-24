@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { ADVISOR_SERVER, openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import { consultTool } from '../advisor/consult';
 import { AcpRunSpans } from '../telemetry/acpRunSpans';
-import { ConversationTranscript, type SessionEndpoint } from '../view/sessionOpening';
+import { ConversationTranscript, JOINED_SCOPE, type SessionEndpoint } from '../view/sessionOpening';
 import {
   prepareConversationRequest,
   type ConversationAdapter,
@@ -145,8 +145,7 @@ export class AntigravityConversation implements ConversationAdapter {
       ended: this.closed || !this.acp.running,
       request: this.acp.activeRequests,
       history: this.transcript.read,
-      historyScope: () =>
-        this.hasEarlierTurns ? '共通画面で開いた後の発言だけを検索しました' : undefined,
+      historyScope: () => (this.hasEarlierTurns ? JOINED_SCOPE : undefined),
     };
   }
 

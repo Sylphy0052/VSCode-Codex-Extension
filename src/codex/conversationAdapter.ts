@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ADVISOR_SERVER, advisorEnabled, type Advisor } from '../advisor/advisor';
 import { consultApprovalArgs, openCodexAdvisor } from './advisor';
-import { ConversationTranscript, type SessionEndpoint } from '../view/sessionOpening';
+import { ConversationTranscript, JOINED_SCOPE, type SessionEndpoint } from '../view/sessionOpening';
 import {
   defaultDenyResponse,
   describeApproval,
@@ -214,6 +214,8 @@ class CodexConversationAdapter implements ConversationAdapter {
   }
 
   private transcript = new ConversationTranscript();
+  /** 既にある会話を再開した。再開する前の発言は`transcript`に無い（Issue #2814）。 */
+  private hasEarlierTurns = false;
 
   endpoint(target: ConversationTarget): Omit<SessionEndpoint, 'reveal'> | undefined {
     const session = this.session;
@@ -224,6 +226,8 @@ class CodexConversationAdapter implements ConversationAdapter {
       !sameConversationTarget(target, this.target)
     )
       return;
+    // 閉じた後の控えが、次の接続の値を見ないように写しておく
+    const { hasEarlierTurns } = this;
     return {
       provider: this.provider,
       threadId: target.sessionId,
@@ -234,6 +238,7 @@ class CodexConversationAdapter implements ConversationAdapter {
       ended: session.processEnded,
       request: session.getState().turnId,
       history: this.transcript.read,
+      historyScope: () => (hasEarlierTurns ? JOINED_SCOPE : undefined),
     };
   }
 
@@ -398,6 +403,7 @@ class CodexConversationAdapter implements ConversationAdapter {
           );
           if (this.disposed) return fail(cancelled);
           if (wasCancelled()) return cancelOpening();
+          this.hasEarlierTurns = true;
         }
         this.emit = emit;
         this.revision = success.revision;
@@ -760,6 +766,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     this.session?.dispose();
     this.session = undefined;
     this.transcript = new ConversationTranscript();
+    this.hasEarlierTurns = false;
   }
 
   private unsubscribeIfConnected(session: ChatSession): void {

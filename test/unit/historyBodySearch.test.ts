@@ -262,6 +262,115 @@ describe('SessionOpenings.searchBodies', () => {
     });
   });
 
+  describe('途中から開いたClaude CodeとCodexの会話（Issue #2814）', () => {
+    const scope = '共通画面で開いた後の発言だけを検索しました';
+    const held = '利用者\n続きの指示\n応答\n続きの応答';
+    const before = '利用者\n再開前の語\n\n応答\n前の応答';
+    const whole = `${before}\n\n利用者\n続きの指示\n\n応答\n続きの応答`;
+    const missing: HistoryBody = { text: '', recorded: false, complete: true };
+    const unreadable: HistoryBody = { ...missing, complete: false, unreadable: true };
+    const setup = (
+      isOpen: boolean,
+      body: HistoryBody,
+      joined: string | null = scope,
+      history = held,
+    ) => {
+      const e: SessionEndpoint = {
+        provider: 'codex',
+        threadId: 't',
+        cwd: '/work',
+        title: 't',
+        process: undefined,
+        session: {},
+        request: undefined,
+        history: () => history,
+        historyScope: () => joined ?? undefined,
+        reveal: vi.fn(),
+      };
+      const read = vi.fn(async (_item: McHistoryItem, _whole?: boolean) => body);
+      const openings = new SessionOpenings('w', () => (isOpen ? [e] : []), read, vi.fn());
+      if (!isOpen) openings.ended(e);
+      const { generation } = openings.list([item('codex', 't')])[0]!.opening!;
+      return {
+        read,
+        search: async (query: string) => {
+          const { hits, skipped } = await openings.searchBodies(query, undefined, 1);
+          return { hits: hits.length, reasons: skipped.map((s) => s.reason) };
+        },
+        show: async () => {
+          const shown = await openings.openSession('w', 't', generation, 'history');
+          return shown.kind === 'history' ? shown.text : undefined;
+        },
+      };
+    };
+
+    describe.each([
+      ['開いているタブ', true],
+      ['閉じたタブ', false],
+    ])('%s', (_name, isOpen) => {
+      it('記録を読んで、再開前の語でも一致し、範囲の説明は出さない', async () => {
+        const { read, search } = setup(isOpen, recorded(whole));
+        expect(await search('再開前の語')).toEqual({ hits: 1, reasons: [] });
+        expect(read).toHaveBeenCalledWith(expect.objectContaining({ threadId: 't' }), true);
+      });
+
+      it('記録がまだ追い付いていない発言も、控えから一致する', async () => {
+        const { search } = setup(isOpen, recorded(before));
+        expect(await search('続きの応答')).toEqual({ hits: 1, reasons: [] });
+      });
+
+      it('記録が残っていなければ、控えを検索して範囲を示す', async () => {
+        const { search } = setup(isOpen, missing);
+        const reasons = [`Codexの会話: ${scope}`];
+        expect(await search('続きの応答')).toEqual({ hits: 1, reasons });
+        expect(await search('再開前の語')).toEqual({ hits: 0, reasons });
+      });
+
+      it('記録を読めなければ、控えの抜粋も出さない', async () => {
+        const { search } = setup(isOpen, unreadable);
+        expect(await search('続きの応答')).toEqual({
+          hits: 0,
+          reasons: ['会話記録を読めませんでした'],
+        });
+      });
+
+      it('履歴の表示にも再開前の発言を出す', async () => {
+        expect(await setup(isOpen, recorded(whole)).show()).toBe(whole);
+      });
+
+      it('履歴の表示で、記録がまだ追い付いていない発言を落とさない', async () => {
+        expect(await setup(isOpen, recorded(before)).show()).toBe(
+          `${before}\n\n…（以下は、会話記録にまだ無い発話）\n${held}`,
+        );
+      });
+
+      it.each([
+        ['残っていない', missing, ''],
+        ['読めない', unreadable, '会話記録を読めませんでした。\n'],
+      ])('履歴の表示は、記録が%sことと範囲を示す', async (_case, body, reason) => {
+        expect(await setup(isOpen, body).show()).toBe(
+          `${reason}…（この画面で開いた後の発話を表示）\n${held}`,
+        );
+      });
+    });
+
+    it('控えが切り詰められていて記録も無ければ、残っている直近の範囲を示す', async () => {
+      const long = `利用者\n続き\n応答\n${'a'.repeat(HISTORY_PREVIEW_MAX)}末尾の語`;
+      const { search } = setup(false, missing, scope, long);
+      expect(await search('末尾の語')).toEqual({
+        hits: 1,
+        reasons: ['Codexの会話: 直近の発言だけを検索しました'],
+      });
+    });
+
+    it('最初から開いていた会話は、記録を読まず今までどおり控えを使う', async () => {
+      const { read, search, show } = setup(true, recorded(whole), null);
+      expect(await search('続きの応答')).toEqual({ hits: 1, reasons: [] });
+      expect(await show()).toBe(held);
+      expect(read).not.toHaveBeenCalled();
+    });
+  });
+
   describe('控えに無い発言があるAntigravityの会話（Issue #2787）', () => {
     const endpoint = (
       history: string,
