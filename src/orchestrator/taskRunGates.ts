@@ -211,25 +211,26 @@ function reviewGateHeadline(review: StageReviewResult): string {
   const digest = review.ledger?.kind === 'parsed' ? review.ledger.digest : undefined;
   const scenes = digest?.unsettledSceneCount ?? 0;
   const openFindings = digest?.openFindingCount ?? 0;
-  const hasFindings = review.remainingFindings.length > 0;
-  if (scenes > 0) {
-    const sceneText = `未実測の場面が${String(scenes)}件残っている`;
-    if (hasFindings) {
-      return `直していない指摘と、${sceneText}`;
-    }
-    return openFindings > 0
-      ? `台帳に未対応の指摘が${String(openFindings)}件と、${sceneText}`
-      : `直していない指摘は無いが、${sceneText}`;
+  const findings = review.remainingFindings.length;
+  if (findings > 0) {
+    return scenes > 0
+      ? `直していない指摘が${String(findings)}件、未実測の場面が${String(scenes)}件残っている`
+      : 'high・mediumの指摘が残っている';
   }
-  if (hasFindings) {
-    return 'high・mediumの指摘が残っている';
+  if (openFindings > 0) {
+    // 台帳の集計は指摘の文を持たないので、件数と読む場所だけを書く
+    const sceneText = scenes > 0 ? `、未実測の場面が${String(scenes)}件` : '';
+    return `台帳に未対応の指摘が${String(openFindings)}件${sceneText}残っている（指摘の内容はレビューの要約にある）`;
   }
-  return openFindings > 0
-    ? `台帳に未対応の指摘が${String(openFindings)}件残っている`
+  return scenes > 0
+    ? `直していない指摘は無いが、未実測の場面が${String(scenes)}件残っている`
     : 'レビューは通過していないが、残った指摘も未実測の場面も報告されていない';
 }
 
-/** 残った指摘と未実測の場面を関門の詳細にする。 */
+/**
+ * 残った指摘と未実測の場面を関門の詳細にする。表示する側は長い詳細を後ろから切るので、
+ * 数と長さに上限がある場面を、指摘より前に置く。
+ */
 export function reviewGateDetail(review: StageReviewResult): string {
   const findings = review.remainingFindings
     .slice(0, MAX_DETAIL_ITEMS)
@@ -237,11 +238,11 @@ export function reviewGateDetail(review: StageReviewResult): string {
   const omitted = review.remainingFindings.length - findings.length;
   return [
     reviewGateHeadline(review),
-    ...findings,
-    ...(omitted > 0 ? [`（ほか${String(omitted)}件）`] : []),
     ...(review.passed
       ? []
       : formatUnsettledSceneLines(review, '- 未実測の場面: ', MAX_DETAIL_SCENE_LENGTH)),
+    ...findings,
+    ...(omitted > 0 ? [`（ほか${String(omitted)}件）`] : []),
   ].join('\n');
 }
 

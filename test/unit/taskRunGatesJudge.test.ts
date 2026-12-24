@@ -68,8 +68,8 @@ describe('reviewGateDetail', () => {
     expect(
       reviewGateDetail({ ...reviewResult(false, ['表記の揺れ']), ledger: ledgerOf(1, 0, [scene]) }),
     ).toBe(
-      '直していない指摘と、未実測の場面が1件残っている\n- 表記の揺れ\n' +
-        '- 未実測の場面: S3 Reloadの後 に再開する',
+      '直していない指摘が1件、未実測の場面が1件残っている\n' +
+        '- 未実測の場面: S3 Reloadの後 に再開する\n- 表記の揺れ',
     );
   });
 
@@ -81,10 +81,10 @@ describe('reviewGateDetail', () => {
 
   it('台帳にだけ未対応の指摘があれば、その件数を書く', () => {
     expect(reviewGateDetail({ ...reviewResult(false, []), ledger: ledgerOf(0, 2) })).toBe(
-      '台帳に未対応の指摘が2件残っている',
+      '台帳に未対応の指摘が2件残っている（指摘の内容はレビューの要約にある）',
     );
     expect(reviewGateDetail({ ...reviewResult(false, []), ledger: ledgerOf(1, 2, [scene]) })).toBe(
-      '台帳に未対応の指摘が2件と、未実測の場面が1件残っている\n' +
+      '台帳に未対応の指摘が2件、未実測の場面が1件残っている（指摘の内容はレビューの要約にある）\n' +
         '- 未実測の場面: S3 Reloadの後 に再開する',
     );
   });
@@ -100,11 +100,30 @@ describe('reviewGateDetail', () => {
     );
   });
 
-  it('通過して軽い指摘だけが残れば、これまでと同じ文にする', () => {
-    expect(reviewGateDetail({ ...reviewResult(true, ['lowの指摘']), ledger: ledgerOf(0, 1) })).toBe(
-      'high・mediumの指摘は残っていない\n- lowの指摘',
-    );
+  it('長い指摘が多くても、未実測の場面を先に出す。場面の文と指摘の件数には上限がある', () => {
+    const lines = reviewGateDetail({
+      ...reviewResult(
+        false,
+        Array.from({ length: 21 }, () => 'あ'.repeat(400)),
+      ),
+      ledger: ledgerOf(1, 0, [{ id: 'S1', text: 'い'.repeat(150) }]),
+    }).split('\n');
+    expect(lines).toHaveLength(23);
+    expect(lines[0]).toBe('直していない指摘が21件、未実測の場面が1件残っている');
+    expect(lines[1]).toBe(`- 未実測の場面: S1 ${'い'.repeat(100)}…`);
+    expect(lines[21]).toBe(`- ${'あ'.repeat(300)}…`);
+    expect(lines[22]).toBe('（ほか1件）');
   });
+
+  it.each([0, 1])(
+    '通過して軽い指摘だけが残れば、未実測の場面が%i件でもこれまでと同じ文にする',
+    (unsettled) => {
+      const ledger = ledgerOf(unsettled, 1, unsettled > 0 ? [scene] : []);
+      expect(reviewGateDetail({ ...reviewResult(true, ['lowの指摘']), ledger })).toBe(
+        'high・mediumの指摘は残っていない\n- lowの指摘',
+      );
+    },
+  );
 });
 
 describe('buildGateQuestion', () => {
