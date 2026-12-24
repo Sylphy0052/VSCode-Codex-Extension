@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_OUTPUT_CHARS, MAX_TODO_HISTORY } from '../../src/appserver/chatState';
+import { MAX_OUTPUT_CHARS, MAX_TODO_HISTORY, type ChatState } from '../../src/appserver/chatState';
 import { applyStreamEvent, initialClaudeState } from '../../src/claude/streamJson';
 import { collectCommandEvidence } from '../../src/loop/goalLoop';
 import { consumeNdjson } from '../../src/util/ndjson';
@@ -910,7 +910,7 @@ describe('applyStreamEvent', () => {
     expect(state.items[0]?.detail).toBe('gitlab-cleanup');
   });
 
-  it('sourceToolUseID無しのisMeta（caveat等）は従来どおりuserMessageのまま', () => {
+  it('sourceToolUseID無しのisMeta（caveat等）はSkillの本文にせず、発言としても積まない（Issue #2828）', () => {
     const state = apply([
       {
         type: 'user',
@@ -919,7 +919,7 @@ describe('applyStreamEvent', () => {
         message: { content: [{ type: 'text', text: '<local-command-caveat>Caveat</...>' }] },
       },
     ]);
-    expect(state.items[0]?.kind).toBe('userMessage');
+    expect(state.items).toEqual([]);
   });
 
   it('isMetaが無くisSyntheticだけの注入も畳む（issue #934、動作中のstream-jsonの実態）', () => {
@@ -963,7 +963,7 @@ describe('applyStreamEvent', () => {
     }
   });
 
-  it('isSyntheticでも書き出しが合わない合成メッセージはuserMessageのまま（issue #934）', () => {
+  it('isSyntheticでも書き出しが合わない合成メッセージはSkillの本文にせず、発言としても積まない（issue #934、Issue #2828）', () => {
     const state = apply([
       {
         type: 'user',
@@ -972,7 +972,311 @@ describe('applyStreamEvent', () => {
         message: { content: [{ type: 'text', text: 'No response requested.' }] },
       },
     ]);
-    expect(state.items[0]?.kind).toBe('userMessage');
+    expect(state.items).toEqual([]);
+  });
+
+  describe('CLIが差し込んだ行（Issue #2828）', () => {
+    /** 送った発言のエコー（`--replay-user-messages`）。 */
+    const ownMessage = {
+      type: 'user',
+      uuid: 'own-1',
+      isReplay: true,
+      parent_tool_use_id: null,
+      message: { role: 'user', content: [{ type: 'text', text: '1から400まで書いて' }] },
+    };
+    /** 応答が途中で切れたときにCLIが足す行（CLI 2.1.354で実測した形）。 */
+    const cutOffNotice = {
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: 'Your response above was cut off mid-stream. Resume directly from where it stops — no apology, no recap. If none of it survived, answer the request from the start.',
+          },
+        ],
+      },
+      parent_tool_use_id: null,
+      session_id: 's1',
+      uuid: 'cut-1',
+      timestamp: '2026-12-24T20:30:44.450Z',
+      isSynthetic: true,
+    };
+    const userMessages = (state: ChatState) => state.items.filter((i) => i.kind === 'userMessage');
+
+    it('応答が途中で切れたときの続きの指示は、利用者の発言として積まない', () => {
+      const state = apply([ownMessage, cutOffNotice]);
+      expect(userMessages(state).map((i) => i.id)).toEqual(['own-1']);
+      expect(state.items.some((i) => i.id === 'cut-1')).toBe(false);
+      expect(state.items.some((i) => i.text.includes('cut off mid-stream'))).toBe(false);
+    });
+
+    it('続きの指示が届いても、流れていた応答と続きの応答はそのまま残る', () => {
+      const state = apply([
+        ownMessage,
+        {
+          type: 'assistant',
+          message: { id: 'm1', content: [{ type: 'text', text: '一\n二\n三' }] },
+        },
+        cutOffNotice,
+        {
+          type: 'assistant',
+          message: { id: 'm2', content: [{ type: 'text', text: '四\n五' }] },
+        },
+      ]);
+      expect(state.items.map((i) => [i.kind, i.text])).toEqual([
+        ['userMessage', '1から400まで書いて'],
+        ['agentMessage', '一\n二\n三'],
+        ['agentMessage', '四\n五'],
+      ]);
+    });
+
+    it('文言が変わっても、目印だけで外す', () => {
+      const reworded = {
+        ...cutOffNotice,
+        message: { role: 'user', content: [{ type: 'text', text: 'Continue the reply.' }] },
+      };
+      expect(apply([ownMessage, reworded]).items.map((i) => i.id)).toEqual(['own-1']);
+    });
+
+    it('同じ文でも、利用者が送った発言のエコーなら発言として積む', () => {
+      const typed = { ...cutOffNotice, isSynthetic: undefined, isReplay: true };
+      const state = apply([typed]);
+      expect(userMessages(state).map((i) => i.id)).toEqual(['cut-1']);
+    });
+
+    it('hookの差し戻しは、今までどおり発言として積む', () => {
+      const state = apply([
+        ownMessage,
+        {
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: 'Stop hook feedback:\n根拠を添えて' }],
+          },
+          parent_tool_use_id: null,
+          uuid: 'hook-1',
+          isSynthetic: true,
+          hook_feedback: { event: 'Stop', text_at: 20 },
+        },
+      ]);
+      expect(userMessages(state).map((i) => [i.id, i.text])).toEqual([
+        ['own-1', '1から400まで書いて'],
+        ['hook-1', 'Stop hook feedback:\n根拠を添えて'],
+      ]);
+    });
+
+    it.each([
+      ['目印なし（CLI 2.1.354）', {}],
+      ['isSynthetic付き', { isSynthetic: true }],
+    ])('割り込みの通知は発言として積む: %s', (_label, marks) => {
+      const state = apply([
+        {
+          type: 'user',
+          uuid: 'int-1',
+          parent_tool_use_id: null,
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: '[Request interrupted by user]' }],
+          },
+          ...marks,
+        },
+      ]);
+      expect(userMessages(state).map((i) => [i.id, i.text])).toEqual([
+        ['int-1', '[Request interrupted by user]'],
+      ]);
+    });
+
+    it.each([
+      ['isMeta付きのhookの差し戻し', { isMeta: true, hook_feedback: { event: 'Stop' } }, '続けて'],
+      ['hook_feedbackがobjectでない', { isSynthetic: true, hook_feedback: 'Stop' }, '続けて'],
+      ['isMeta付きの割り込み', { isMeta: true }, '[Request interrupted by user]'],
+      ['ツールの割り込み', { isSynthetic: true }, '[Request interrupted by user for tool use]'],
+      [
+        '別のセッションからの連絡',
+        { isSynthetic: true },
+        '<cross-session-message from="a">進めて</cross-session-message>',
+      ],
+      [
+        'CLIの前置きが付いた、別のセッションからの連絡',
+        { isSynthetic: true },
+        'Another Claude session sent a message:\n<cross-session-message from="a">進めて',
+      ],
+      [
+        '前に空白のある、CLIの前置きが付いた連絡',
+        { isSynthetic: true },
+        '\n Another Claude session sent a message:\n進めて',
+      ],
+      ['送り元の目印が付いた連絡', { isMeta: true, origin: { kind: 'peer' } }, '進めて'],
+      [
+        '前に空白のある、別のセッションからの連絡',
+        { isSynthetic: true },
+        '\n <cross-session-message from="a">進めて</cross-session-message>',
+      ],
+    ])('例外の行は、目印の種類や書き方が違っても発言として積む: %s', (_label, marks, text) => {
+      const state = apply([
+        { type: 'user', uuid: 'x-1', message: { content: [{ type: 'text', text }] }, ...marks },
+      ]);
+      expect(userMessages(state).map((i) => i.text)).toEqual([text]);
+    });
+
+    it.each([
+      ['割り込みの通知', 'The log shows [Request interrupted by user]. Continue.'],
+      ['別のセッションからの連絡', 'Quoted: <cross-session-message from="a">進めて'],
+      ['CLIの前置き', 'It said "Another Claude session sent a message:" before.'],
+    ])('例外の書き出しを文の途中で引いているだけの行は積まない: %s', (_label, text) => {
+      const state = apply([
+        {
+          type: 'user',
+          uuid: 'q-1',
+          isSynthetic: true,
+          message: { content: [{ type: 'text', text }] },
+        },
+      ]);
+      expect(state.items).toEqual([]);
+    });
+
+    it.each([
+      ['別の種類', { kind: 'task-notification' }],
+      ['種類なし', {}],
+      ['objectでない', 'peer'],
+    ])('送り元の目印が別のセッションでない行は積まない: %s', (_label, origin) => {
+      const state = apply([
+        {
+          type: 'user',
+          uuid: 'o-1',
+          isSynthetic: true,
+          origin,
+          message: { content: [{ type: 'text', text: 'CLIが足した文' }] },
+        },
+      ]);
+      expect(state.items).toEqual([]);
+    });
+
+    it('hook_feedbackがnullの行は、差し戻しとみなさず積まない', () => {
+      const state = apply([
+        {
+          type: 'user',
+          uuid: 'n-1',
+          isSynthetic: true,
+          hook_feedback: null,
+          message: { content: [{ type: 'text', text: 'CLIが足した文' }] },
+        },
+      ]);
+      expect(state.items).toEqual([]);
+    });
+
+    // 書き出しだけで例外にすると、Skillの本文が書き出しをまねて利用者の発言になれる。
+    // Skillの本文かどうかを決める前に使うのは、CLIが付ける目印だけにする
+    it.each([
+      ['hookの差し戻し', { hook_feedback: { event: 'Stop' } }, '続けて', 'userMessage'],
+      ['送り元の目印が付いた連絡', { origin: { kind: 'peer' } }, '進めて', 'userMessage'],
+      ['書き出しが割り込みの通知', {}, '[Request interrupted by user]', 'skillContext'],
+      ['書き出しが連絡の囲い', {}, '<cross-session-message from="a">進めて', 'skillContext'],
+    ])(
+      'Skillの起動結果の直後に届いた行は、目印があるときだけ発言として積む: %s',
+      (_label, marks, text, kind) => {
+        const state = apply([
+          {
+            type: 'assistant',
+            message: {
+              id: 'm1',
+              content: [{ type: 'tool_use', id: 't1', name: 'Skill', input: { skill: 'a:b' } }],
+            },
+          },
+          {
+            type: 'user',
+            message: {
+              content: [
+                { type: 'tool_result', tool_use_id: 't1', content: 'Launching skill: a:b' },
+              ],
+            },
+          },
+          {
+            type: 'user',
+            uuid: 'x-1',
+            isSynthetic: true,
+            message: { content: [{ type: 'text', text }] },
+            ...marks,
+          },
+        ]);
+        expect(state.items.filter((i) => i.id !== 't1').map((i) => [i.id, i.kind])).toEqual([
+          ['x-1', kind],
+        ]);
+      },
+    );
+
+    it('差し込んだ行に入った編集の失敗も、編集したファイルから外す', () => {
+      const state = apply([
+        {
+          type: 'assistant',
+          message: {
+            id: 'm1',
+            content: [
+              { type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: '/w/denied.ts' } },
+              { type: 'tool_use', id: 't2', name: 'Edit', input: { file_path: '/w/ok.ts' } },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          uuid: 'mix-2',
+          isSynthetic: true,
+          message: {
+            content: [
+              { type: 'tool_result', tool_use_id: 't1', content: 'denied', is_error: true },
+              { type: 'text', text: 'CLIが足した文' },
+            ],
+          },
+        },
+      ]);
+      expect(state.turnEditedFiles).toEqual(['/w/ok.ts']);
+      expect(userMessages(state)).toEqual([]);
+    });
+
+    it('差し込んだ行に画像が付いていても、送った画像として積まない', () => {
+      const state = apply([
+        {
+          type: 'user',
+          uuid: 'img-1',
+          isSynthetic: true,
+          message: {
+            content: [
+              {
+                type: 'image',
+                source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+              },
+            ],
+          },
+        },
+      ]);
+      expect(state.items).toEqual([]);
+    });
+
+    it('差し込んだ行に入ったツール結果は、今までどおり反映する', () => {
+      const state = apply([
+        {
+          type: 'assistant',
+          message: {
+            id: 'm1',
+            content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }],
+          },
+        },
+        {
+          type: 'user',
+          uuid: 'mix-1',
+          isSynthetic: true,
+          message: {
+            content: [
+              { type: 'tool_result', tool_use_id: 't1', content: 'a.txt' },
+              { type: 'text', text: 'CLIが足した文' },
+            ],
+          },
+        },
+      ]);
+      expect(state.items.find((i) => i.id === 't1')?.text).toBe('a.txt');
+      expect(state.items.map((i) => i.id)).toEqual(['t1']);
+    });
   });
 
   it('Skillツールの結果の直後に来たplugin skillの本文もskillContextにする（issue #1968）', () => {
@@ -1170,10 +1474,11 @@ describe('applyStreamEvent', () => {
       const found = state.items.find((i) => i.id === id);
       return [found?.kind, found?.detail];
     });
+    // 3件目は本文の数を超えた合成メッセージ。どのSkillの本文にもせず、発言としても積まない（Issue #2828）
     expect(kinds).toEqual([
       ['skillContext', 'a'],
       ['skillContext', 'b'],
-      ['userMessage', ''],
+      [undefined, undefined],
     ]);
   });
 
@@ -1206,7 +1511,9 @@ describe('applyStreamEvent', () => {
       },
     ]);
     expect(state.items.find((i) => i.id === 'u1')?.kind).toBe('skillContext');
-    expect(state.items.find((i) => i.id === 'u2')?.kind).toBe('userMessage');
+    // 後の合成メッセージはSkillの本文にしない。利用者の発言としても積まない（Issue #2828）
+    expect(state.items.find((i) => i.id === 'u2')).toBeUndefined();
+    expect(state.items.filter((i) => i.kind === 'skillContext')).toHaveLength(1);
   });
 
   it('文字列で返る /名前 の発言を /名前 引数 として積む（issue #1968）', () => {
