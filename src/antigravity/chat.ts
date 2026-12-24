@@ -463,8 +463,14 @@ export class AntigravityChats {
             let guard: RootGuard | undefined;
             if (resume) {
               // タブで足したリポジトリがあれば、同じ守りの中で再開する（Issue #2776）
-              const roots = (await this.sessionRoots?.resolve(state.target.sessionId)) ?? [];
-              guard = await prepareRootGuard(roots, cwd, this.sessionRoots);
+              try {
+                const roots = (await this.sessionRoots?.resolve(state.target.sessionId)) ?? [];
+                guard = await prepareRootGuard(roots, cwd, this.sessionRoots);
+              } catch (e) {
+                // 共通画面は例外の文を表示しない
+                void vscode.window.showWarningMessage(`会話を再開できません。${reason(e)}`);
+                throw e;
+              }
               // 確かめている間に、別の要求が接続したか、登録が消えたかもしれない
               if (connection || !entries.has(entry) || !trusted(cwd)) return stale;
               assertNoTab();
@@ -482,7 +488,7 @@ export class AntigravityChats {
                 this.local?.mustStayLocal(id) === true
                   ? 'ローカルのモデルの会話は、この画面からは送れません。会話のタブから送ってください'
                   : (this.takeoverOwners?.refusal({ provider: 'antigravity', sessionId: id }) ??
-                    this.rootsRefusal(id, guard?.roots ?? [])),
+                    this.refuseStaleConversation(cwd, id, guard?.roots ?? [])),
               (threadId, firstPrompt) =>
                 this.onHistoryNote?.({ threadId, cwd, firstPrompt, updatedAt: Date.now() }),
               guard,
@@ -635,6 +641,21 @@ export class AntigravityChats {
     } catch (e) {
       return reason(e);
     }
+  }
+  /**
+   * 共通画面からの送信を断る理由を返す。断るときは、再開すると新しい守りが付くように接続を閉じる。
+   * 共通画面は断った理由を表示しないので、ここで伝える。
+   */
+  private refuseStaleConversation(
+    cwd: string,
+    sessionId: string,
+    roots: readonly PinnedRoot[],
+  ): string | undefined {
+    const refusal = this.rootsRefusal(sessionId, roots);
+    if (refusal === undefined) return undefined;
+    this.closeConversations(cwd, sessionId);
+    void vscode.window.showWarningMessage(`送信しませんでした。${refusal}`);
+    return refusal;
   }
   /**
    * 共通画面で開いている同じ会話を閉じる（Issue #2776）。守りは起動時にしか付けられず、つないだ

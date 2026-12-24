@@ -748,6 +748,29 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
       endTurn.shift()?.({ stopReason: 'end_turn' });
     });
 
+    it('開いた後に記録が壊れたら、確かめられないので送らない', async () => {
+      await start(bridge.caps);
+      const file = join(dir, 'records', 's.json');
+      await store.set('s', []);
+      writeFileSync(file, '{');
+      bridge.receive?.({ type: 'send', text: '依頼', model: 'base', mode: 'default' });
+      await vi.waitFor(() => expect(JSON.stringify(bridge.postMessage.mock.calls)).toContain(file));
+      expect(calls('session/prompt')).toEqual([]);
+    });
+
+    it('待機中の指示を送る前に別の画面で足されたら、送らずに入力欄へ戻す', async () => {
+      await start(bridge.caps);
+      bridge.receive?.({ type: 'send', text: '依頼', model: 'base', mode: 'default' });
+      await vi.waitFor(() => expect(calls('session/prompt')).toHaveLength(1));
+      bridge.receive?.({ type: 'queue', text: '次の依頼', model: 'base', mode: 'default' });
+      await store.set('s', recorded());
+      endTurn.shift()?.({ stopReason: 'end_turn' });
+      await vi.waitFor(() =>
+        expect(posted('insert')).toEqual([expect.objectContaining({ text: '次の依頼' })]),
+      );
+      expect(calls('session/prompt')).toHaveLength(1);
+    });
+
     it('別の画面で同じ会話に足されていれば、「ここから分岐」も一時質問も断る', async () => {
       await start(bridge.caps);
       const id = messagingId();
@@ -944,9 +967,25 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
       await store.set('s', recorded());
       await expect(run('send', at, 1)).resolves.toMatchObject({ ok: false, reason: 'failed' });
       expect(calls('session/prompt')).toEqual([]);
-      await store.set('s', []);
-      await expect(run('send', at, 1)).resolves.toMatchObject({ ok: true });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('別の画面'));
+      // 再開すれば新しい守りが付き、送れる
+      const next = registered.length - 1;
+      expect(next).toBeGreaterThan(at);
+      await expect(run('resume', next)).resolves.toMatchObject({ ok: true });
+      expect(bridge.wraps.map(isJailed)).toEqual([false, false, true]);
+      await expect(run('send', next, 1)).resolves.toMatchObject({ ok: true });
       expect(calls('session/prompt')).toHaveLength(1);
+    });
+
+    it('共通画面の再開を断るときは、理由を通知に出す', async () => {
+      const { run } = useConversations();
+      await run('start');
+      bridge.events?.closed('切断');
+      await store.set('s', recorded());
+      rmSync(readOnly, { recursive: true });
+      await expect(run('resume')).rejects.toThrow('フォルダが見つかりません');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('フォルダが見つかりません'));
+      expect(bridge.wraps).toEqual([undefined]);
     });
   });
 });
