@@ -1,4 +1,10 @@
-import type { ChatItem, ChatState, TodoItem, TodoSnapshot } from '../appserver/chatState';
+import {
+  CLAUDE_FAILED_STATUS,
+  type ChatItem,
+  type ChatState,
+  type TodoItem,
+  type TodoSnapshot,
+} from '../appserver/chatState';
 
 /**
  * 進捗画面（issue #721）の表示モデル。`ChatState` から組み立てる純粋なロジックで、
@@ -249,6 +255,10 @@ function absorb(turn: ProgressTurn, item: ChatItem): void {
     if (command !== '') {
       turn.commands.push(command);
     }
+    return;
+  }
+  // Claude Codeの失敗した編集は、ファイルを変えていない（Issue #2785）
+  if (item.kind === 'fileChange' && item.status === CLAUDE_FAILED_STATUS) {
     return;
   }
   for (const diff of item.diffs) {

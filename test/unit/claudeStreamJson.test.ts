@@ -1523,6 +1523,63 @@ describe('作業記録用の成果（turnResultText / turnEditedFiles）', () =>
     expect(state.turnEditedFiles).toEqual(['/w/a.ts']);
   });
 
+  const editEvent = (id: string, path: string): Record<string, unknown> => ({
+    type: 'assistant',
+    message: {
+      id: `m-${id}`,
+      content: [{ type: 'tool_use', id, name: 'Edit', input: { file_path: path } }],
+    },
+  });
+  const editResult = (id: string, failed: boolean): Record<string, unknown> => ({
+    type: 'user',
+    message: {
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: id,
+          content: failed ? 'Permission denied' : 'ok',
+          ...(failed ? { is_error: true } : {}),
+        },
+      ],
+    },
+  });
+
+  it('失敗した編集のファイルは外し、成功した編集のファイルは残す（Issue #2785）', () => {
+    const state = apply([
+      { type: 'system', subtype: 'init', session_id: ID },
+      editEvent('t1', '/w/denied.ts'),
+      editEvent('t2', '/w/ok.ts'),
+      editResult('t1', true),
+      editResult('t2', false),
+    ]);
+    expect(state.turnEditedFiles).toEqual(['/w/ok.ts']);
+  });
+
+  it.each([
+    ['失敗の後に成功', true, false],
+    ['成功の後に失敗', false, true],
+  ])('同じファイルの編集が%sしたら一覧に残す（Issue #2785）', (_, first, second) => {
+    const state = apply([
+      { type: 'system', subtype: 'init', session_id: ID },
+      editEvent('t1', '/w/a.ts'),
+      editResult('t1', first),
+      editEvent('t2', '/w/a.ts'),
+      editResult('t2', second),
+    ]);
+    expect(state.turnEditedFiles).toEqual(['/w/a.ts']);
+  });
+
+  it('同じファイルの編集がすべて失敗したら一覧から外す（Issue #2785）', () => {
+    const state = apply([
+      { type: 'system', subtype: 'init', session_id: ID },
+      editEvent('t1', '/w/a.ts'),
+      editResult('t1', true),
+      editEvent('t2', '/w/a.ts'),
+      editResult('t2', true),
+    ]);
+    expect(state.turnEditedFiles).toEqual([]);
+  });
+
   it('次のターンが始まると前のターンの成果と編集ファイルをリセットする', () => {
     const first = apply([
       { type: 'system', subtype: 'init', session_id: ID },

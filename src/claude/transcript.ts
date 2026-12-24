@@ -1,5 +1,6 @@
 import {
   appendTodoSnapshot,
+  CLAUDE_FAILED_STATUS,
   currentTurnIndex,
   NO_SEARCH_RESULTS,
   NO_TODO_HISTORY,
@@ -1013,7 +1014,7 @@ export function claudeToolResultStatus(
       return `exit ${matched[1]}`;
     }
   }
-  return isError ? 'エラー' : 'completed';
+  return isError ? CLAUDE_FAILED_STATUS : 'completed';
 }
 
 function toolResultText(content: unknown): string {

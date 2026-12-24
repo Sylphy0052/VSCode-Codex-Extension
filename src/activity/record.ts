@@ -1,6 +1,6 @@
-import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { realpathSync } from 'node:fs';
-import { attributeToRoot } from '../session/rootGrants';
+import { attributeToRoot, realPathOrParent } from '../session/rootGrants';
 import { redactCredentials } from '../secondOpinion/redact';
 
 /**
@@ -173,9 +173,8 @@ function toWorkspaceRelative(
   // 追加したリポジトリの中なら、リポジトリ名を付けて帰属を示す。入れ子は最長一致
   const owner = attributeToRoot(trimmed, grants);
   if (owner !== undefined) {
-    // 帰属と同じく実パスで相対化する（リンク経由の報告でも`..`を含む表記にしない）
-    const real = join(realOrSelf(dirname(trimmed)), basename(trimmed));
-    const inside = relative(owner.realPath, real);
+    // 帰属と同じ実パスで相対化する（末尾がリンクでも`..`を含む表記にしない）
+    const inside = relative(owner.realPath, realPathOrParent(resolve(trimmed)));
     // ルート自身を指すときは`.`
     return `${basename(owner.realPath)}:${inside === '' ? '.' : inside}`;
   }

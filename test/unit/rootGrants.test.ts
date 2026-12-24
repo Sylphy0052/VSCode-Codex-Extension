@@ -172,6 +172,32 @@ describe('rootGrants (Issue #2420)', () => {
 });
 
 describe('編集ファイルの帰属（Issue #2420）', () => {
+  it('別のリポジトリを指すリンクの編集は、リンクの先のファイルで示す（Issue #2785）', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rootgrants-link-')));
+    try {
+      const a = path.join(dir, 'repoA');
+      const b = path.join(dir, 'repoB');
+      fs.mkdirSync(a);
+      fs.mkdirSync(path.join(b, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(b, 'docs', 'target.md'), 'b');
+      fs.symlinkSync(path.join(b, 'docs', 'target.md'), path.join(a, 'link.md'));
+      const record = buildActivityRecord({
+        now: new Date('2026-12-24T00:00:00Z'),
+        timeZoneOffsetMinutes: -540,
+        source: 'claude-code',
+        cwd: a,
+        sessionId: 's',
+        kind: 'result',
+        text: 'done',
+        editedFiles: [path.join(a, 'link.md'), path.join(b, 'docs', 'new.md')],
+        roots: [b],
+      });
+      expect(record?.text).toContain('[edit: repoB:docs/target.md, repoB:docs/new.md]');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('追加ルートの中の編集はリポジトリ名付きで示し、同名ファイルを取り違えない', () => {
     const record = buildActivityRecord({
       now: new Date('2026-12-18T00:00:00Z'),
