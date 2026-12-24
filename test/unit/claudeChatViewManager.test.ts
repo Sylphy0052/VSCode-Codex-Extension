@@ -117,7 +117,10 @@ function fakeSettingsProvider(): SettingsProvider {
 function fakeStore(overrides?: Partial<ClaudeSessionStore>): ClaudeSessionStore {
   const names = new Map<string, string>();
   const store = {
-    resolveTranscriptPath: async () => undefined,
+    resolveTranscriptPath: async (_sessionId: string): Promise<string | undefined> => undefined,
+    resolveTranscriptPathOrThrow(sessionId: string): Promise<string | undefined> {
+      return this.resolveTranscriptPath(sessionId);
+    },
     knownTranscriptPath: () => undefined,
     resolveCwd: async () => undefined,
     getName: (sessionId: string) => names.get(sessionId),
@@ -1077,6 +1080,41 @@ describe('ClaudeChatViewManager', () => {
       expect(calls[1]?.sessionId).not.toBe(firstId);
     });
 
+    it('復元した未確定の分岐は、分岐元の記録を読めなければ起動しない（Issue #2824）', async () => {
+      const calls = stubStart();
+      const memento = new Map<string, unknown>();
+      const pendingForks = {
+        get: <T>(key: string, fallback: T): T => (memento.get(key) as T | undefined) ?? fallback,
+        update: (key: string, value: unknown): Promise<void> => {
+          memento.set(key, value);
+          return Promise.resolve();
+        },
+      };
+      const { manager } = createManager({ pendingForks });
+      await manager.openFork('origin-session-id', '元', '/workspace/root');
+      const forkId = calls[0]?.sessionId as string;
+
+      __mock.showWarningMessageAnswer = undefined;
+      const { manager: reloaded } = createManager({
+        pendingForks,
+        // 分岐先の記録はまだ無い。読めないのは分岐元だけ
+        store: fakeStore({
+          resolveTranscriptPath: async (id) =>
+            id === 'origin-session-id' ? '/t/origin.jsonl' : undefined,
+        }),
+        fs: { ...fakeFileSystem, forEachLine: async () => false },
+      });
+      const panel = fakeWindow.createWebviewPanel('claude.chat', 'x', ViewColumn.Active, {});
+      await reloaded.restorePanel(panel, { threadId: forkId });
+
+      expect(calls).toHaveLength(1);
+      expect(__mock.messages.warnings.join()).toContain('会話の記録を読めませんでした');
+      // 閉じると開き直せない分岐に、閉じるよう案内しない
+      panel.webview.simulateMessage({ type: 'ready' });
+      await vi.waitFor(() => expect(JSON.stringify(panel.webview.sent)).toContain('Reload Window'));
+      expect(JSON.stringify(panel.webview.sent)).not.toContain('閉じてから開き直して');
+    });
+
     it('復元した未確定の分岐は、元タブの承認方法を引き継ぐ', async () => {
       const calls = stubStart();
       const memento = new Map<string, unknown>();
@@ -1248,7 +1286,8 @@ describe('ClaudeChatViewManager', () => {
       });
       const fs: FileSystemPort = {
         ...fakeFileSystem,
-        readTextFile: async () => lines.join('\n'),
+        // 空にすると、記録はあるのに読めない状態になる
+        readTextFile: async () => (lines.length === 0 ? undefined : lines.join('\n')),
       };
       return createManager({
         store,
@@ -1287,6 +1326,20 @@ describe('ClaudeChatViewManager', () => {
         (m): m is Record<string, unknown> =>
           typeof m === 'object' && m !== null && (m as { type?: unknown }).type === type,
       );
+
+    it('会話の記録を読めなければ、読めない理由を出して分岐しない（Issue #2824）', async () => {
+      const lines = [...TRANSCRIPT];
+      const { calls, manager, originPanel } = await openOrigin(lines);
+      lines.length = 0;
+
+      await manager.simulateWebviewMessage(ORIGIN, { type: 'fork', turnId: U2 });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'forkFailed')).toHaveLength(1);
+      });
+
+      expect(calls).toHaveLength(1);
+      expect(__mock.messages.errors.join()).toContain('会話の記録を読めませんでした');
+    });
 
     it('分岐は --resume-session-at に対象の親uuidを付けて新しいタブで開き、履歴を手前で切って本文を入力欄へ戻す', async () => {
       const { calls, manager, originPanel } = await openOrigin();

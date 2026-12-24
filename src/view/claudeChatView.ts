@@ -79,7 +79,6 @@ import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import {
   createForkPointFinder,
   describeForkLaunchFailure,
-  findForkPoint,
   type ForkPoint,
 } from '../claude/forkPoint';
 import { isSessionId } from '../codex/argvBuilder';
@@ -436,6 +435,8 @@ interface ClaudePanel extends BaseChatPanel {
   // 基底の`ChatSessionLike`より狭い`ClaudeStreamSession`へ絞るため`session`だけ再宣言する
   session: ClaudeStreamSession;
   cwd: string;
+  /** 会話の記録を読めず、CLIを起動していない理由（Issue #2824）。送信を断る。 */
+  recordHold?: string | undefined;
   /** 送信前の添付画像。送るまでここに溜める。 */
   attachments: AttachmentBox;
   /**
@@ -703,6 +704,19 @@ const FORK_POINT_REFUSALS: Record<'beforeCompact' | 'notFound', string> = {
   notFound: 'この発言を会話の記録（transcript）から見つけられないため分岐できません',
 };
 
+/** 分岐で切る位置。切れなければ、人に見せる理由。 */
+type LocatedForkPoint =
+  Extract<ForkPoint, { kind: 'cut' } | { kind: 'first' }> | { kind: 'refused'; reason: string };
+
+/** 会話の記録を流し込んだ結果。`missing`は、記録が無いと確かめられたとき（Issue #2824）。 */
+type TranscriptScan =
+  | { kind: 'read' }
+  | { kind: 'missing' }
+  /** 記録はあるのに読めなかった。途中まで流し込んでいることがある。 */
+  | { kind: 'unreadable'; reason: string }
+  /** 読めないフォルダーがあって、記録が無いと言い切れない。 */
+  | { kind: 'unsearchable'; reason: string };
+
 function waitForkLaunch(succeeded: Promise<boolean>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<boolean>((resolve) => {
@@ -809,6 +823,11 @@ function toClaudeConfig(
       ? { sandboxBashGuard: true, sandboxExtraExcludedCommands: [...extraExcludedCommands] }
       : {}),
   };
+}
+
+/** 会話の記録を読めなかったことを知らせる文（Issue #2824）。 */
+function describeUnreadableTranscript(reason: string): string {
+  return `会話の記録を読めませんでした（${reason}）`;
 }
 
 /**
@@ -1070,6 +1089,65 @@ export class ClaudeChatViewManager
     }
   }
 
+  /**
+   * `sourceId`の記録を読んで、既にある会話を起動する。記録があるのに読めなければ、空の会話として
+   * 開かず、CLIを起動せずに理由とやり直す手段を出す（Issue #2824）。
+   */
+  private async startFromTranscript(
+    entry: ClaudePanel,
+    sessionId: string,
+    sourceId: string,
+    optionsOf: (
+      transcript: Awaited<ReturnType<ClaudeChatViewManager['readTranscript']>>,
+    ) => Omit<ClaudeStreamOptions, 'config'> | Promise<Omit<ClaudeStreamOptions, 'config'>>,
+  ): Promise<void> {
+    const transcript = await this.readTranscript(sourceId);
+    const options = await optionsOf(transcript);
+    if (entry.disposed) {
+      return;
+    }
+    if (transcript.readError === undefined) {
+      entry.recordHold = undefined;
+      await this.startExisting(entry, sessionId, options, transcript.models);
+      if (!entry.disposed) {
+        this.noteUnreadableTranscript(entry, transcript.searchError);
+      }
+      return;
+    }
+    const message = describeUnreadableTranscript(transcript.readError);
+    // 始まる前の分岐は自分の記録が無く、タブを閉じると履歴から開き直せない
+    const reopen =
+      sourceId === sessionId
+        ? 'このタブを閉じてから開き直してください'
+        : 'タブを閉じずに「Developer: Reload Window」を実行してください';
+    entry.recordHold = message;
+    entry.session.showReadOnly(sessionId, options);
+    entry.session.noteLocalEvent(
+      `transcript-unreadable:${randomUUID()}`,
+      `${message}。送信はできません。記録を読める状態にして、${reopen}`,
+    );
+    this.log.warn(message);
+    const action = 'もう一度読み込む';
+    void vscode.window
+      .showWarningMessage(`Claude Code: ${message}`, action)
+      .then(async (choice) => {
+        if (choice === action && !entry.disposed) {
+          await this.startFromTranscript(entry, sessionId, sourceId, optionsOf);
+        }
+      })
+      .then(undefined, (e: unknown) => this.reportError(e));
+  }
+
+  /** 記録を読めなかったことを会話へ残す（Issue #2824）。読めていれば何もしない。 */
+  private noteUnreadableTranscript(entry: ClaudePanel, readError: string | undefined): void {
+    if (readError === undefined) {
+      return;
+    }
+    const message = describeUnreadableTranscript(readError);
+    this.log.warn(message);
+    entry.session.noteLocalEvent(`transcript-unreadable:${randomUUID()}`, message);
+  }
+
   /** 推論先を照合できなかった会話を表示だけにし、やり直す手段を出す（Issue #2422）。 */
   private holdUnverified(
     entry: ClaudePanel,
@@ -1140,7 +1218,9 @@ export class ClaudeChatViewManager
     const id = [...this.panels.entries()].find(([, v]) => v === entry)?.[0];
     const selection = id === undefined ? undefined : this.local.selectionOf(id);
     let message: string;
-    if (selection !== undefined) {
+    if (entry.recordHold !== undefined) {
+      message = `${entry.recordHold}。新しい会話へ引き継げません`;
+    } else if (selection !== undefined) {
       const result = await withLocalInferenceProgress((signal) =>
         this.local.prepare(selection, selection.modelDigest, signal),
       );
@@ -4219,6 +4299,7 @@ export class ClaudeChatViewManager
         initialTodos: transcript.todos,
         initialTodoHistory: transcript.todoHistory,
       });
+      this.noteUnreadableTranscript(entry, transcript.readError ?? transcript.searchError);
     }
     await this.persistModelSettings(entry, sessionId);
     return this.buildTaskSession(entry, sessionId, input.mcp !== undefined);
@@ -4289,18 +4370,16 @@ export class ClaudeChatViewManager
     if (advisorEnabled()) await this.registerAdvisor(entry, sessionId);
     if (entry.disposed) return;
     this.registerSessionMessaging(entry, sessionId);
-    const transcript = await this.readTranscript(sessionId);
-    const options = {
+    await this.startFromTranscript(entry, sessionId, sessionId, (transcript) => ({
       cwd: folder,
-      target: { kind: 'resume' as const, sessionId },
+      target: { kind: 'resume', sessionId },
       sessionId: undefined,
       initialItems: transcript.items,
       initialTodos: transcript.todos,
       initialTodoHistory: transcript.todoHistory,
       // 人が付けた名前があれば開いた時点からタブ名に反映する（issue #199）
       initialName: this.store.getName(sessionId),
-    };
-    await this.startExisting(entry, sessionId, options, transcript.models);
+    }));
   }
 
   /**
@@ -4371,6 +4450,13 @@ export class ClaudeChatViewManager
     if (entry.disposed) return;
     this.registerSessionMessaging(entry, forkId);
     const sourceTranscript = await this.readTranscript(sourceId);
+    if (sourceTranscript.readError !== undefined) {
+      this.teardown(entry);
+      const message = describeUnreadableTranscript(sourceTranscript.readError);
+      this.log.warn(message);
+      void vscode.window.showErrorMessage(`Claude Code: 分岐できません。${message}`);
+      return undefined;
+    }
     prepared ??= await this.local.prepareFork(sourceId, forkId, sourceTranscript.models);
     if (!prepared.ok) {
       this.teardown(entry);
@@ -4415,6 +4501,7 @@ export class ClaudeChatViewManager
     if (prepared.launch !== undefined) {
       this.noteLocalLaunch(entry, prepared.launch);
     }
+    this.noteUnreadableTranscript(entry, sourceTranscript.searchError);
     // 元のタブが開いていてplan中なら、分岐先もplan modeで始める（Issue #2217）。
     // 戻し先（`permissionMode`）は元のタブの値。元のタブが閉じていれば引き継がない
     if (source?.session.getState().planMode === true) {
@@ -4518,8 +4605,8 @@ export class ClaudeChatViewManager
       );
     }
     const point = await this.findForkPoint(threadId, targetUuid);
-    if (point.kind === 'beforeCompact' || point.kind === 'notFound') {
-      return fail(FORK_POINT_REFUSALS[point.kind]);
+    if (point.kind === 'refused') {
+      return fail(point.reason);
     }
     let undo: FileUndo | undefined;
     if (restoreFiles) {
@@ -4557,9 +4644,9 @@ export class ClaudeChatViewManager
   protected restoreBranching(entry: ClaudePanel): RestoreBranching {
     const find = async (messageId: string) => {
       const threadId = entry.session.threadId;
-      const point: ForkPoint =
+      const point: LocatedForkPoint =
         threadId === undefined
-          ? { kind: 'notFound' }
+          ? { kind: 'refused', reason: FORK_POINT_REFUSALS.notFound }
           : await this.findForkPoint(threadId, messageId);
       return { threadId, point };
     };
@@ -4567,16 +4654,12 @@ export class ClaudeChatViewManager
       selectable: isSessionId,
       check: async (messageId) => {
         const { point } = await find(messageId);
-        return point.kind === 'beforeCompact' || point.kind === 'notFound'
-          ? FORK_POINT_REFUSALS[point.kind]
-          : undefined;
+        return point.kind === 'refused' ? point.reason : undefined;
       },
       branch: async (messageId) => {
         const { threadId, point } = await find(messageId);
-        if (threadId === undefined || point.kind === 'beforeCompact' || point.kind === 'notFound')
-          throw new Error(
-            `${FORK_POINT_REFUSALS[point.kind === 'beforeCompact' ? point.kind : 'notFound']}。`,
-          );
+        if (point.kind === 'refused') throw new Error(`${point.reason}。`);
+        if (threadId === undefined) throw new Error(`${FORK_POINT_REFUSALS.notFound}。`);
         const prefill = composerPrefillOf(entry.session.getState().items, messageId);
         if (point.kind === 'first') {
           return {
@@ -4633,18 +4716,18 @@ export class ClaudeChatViewManager
   }
 
   /** 元のtranscriptで、対象の発言の切る位置を引く（Issue #2210）。 */
-  private async findForkPoint(sessionId: string, targetUuid: string): Promise<ForkPoint> {
-    const filePath = await this.store.resolveTranscriptPath(sessionId);
-    if (filePath === undefined) {
-      return { kind: 'notFound' };
+  private async findForkPoint(sessionId: string, targetUuid: string): Promise<LocatedForkPoint> {
+    const finder = createForkPointFinder(targetUuid);
+    const scan = await this.scanTranscript(sessionId, (line) => finder.push(line));
+    if (scan.kind === 'unreadable' || scan.kind === 'unsearchable') {
+      const reason = describeUnreadableTranscript(scan.reason);
+      this.log.warn(reason);
+      return { kind: 'refused', reason: `${reason}。分岐できません` };
     }
-    if (this.fs.forEachLine !== undefined) {
-      const finder = createForkPointFinder(targetUuid);
-      const ok = await this.fs.forEachLine(filePath, (line) => finder.push(line));
-      return ok ? finder.result() : { kind: 'notFound' };
-    }
-    const content = await this.fs.readTextFile(filePath);
-    return content === undefined ? { kind: 'notFound' } : findForkPoint(content, targetUuid);
+    const point: ForkPoint = scan.kind === 'read' ? finder.result() : { kind: 'notFound' };
+    return point.kind === 'beforeCompact' || point.kind === 'notFound'
+      ? { kind: 'refused', reason: FORK_POINT_REFUSALS[point.kind] }
+      : point;
   }
 
   /**
@@ -5479,32 +5562,63 @@ export class ClaudeChatViewManager
     todoHistory: ChatState['todoHistory'];
     /** 応答に残っていたモデル（Issue #2422）。履歴を読めなければ、どのモデルの応答も無い扱い。 */
     models: TranscriptModels;
+    /** 記録があるのに読めなかった理由（Issue #2824）。記録が無いと確かめられたときは付けない。 */
+    readError?: string;
+    /** 読めないフォルダーがあって、記録が無いと言い切れない理由（Issue #2824）。中身は空。 */
+    searchError?: string;
   }> {
-    const empty = { items: [], todos: [], todoHistory: [], models: { hasCloud: false } };
-    const filePath = await this.store.resolveTranscriptPath(sessionId);
-    if (filePath === undefined) {
-      return empty;
-    }
     const builder = createTranscriptBuilder();
     const scanner = new TranscriptModelScanner();
-    const push = (line: string): void => {
+    const scan = await this.scanTranscript(sessionId, (line) => {
       builder.push(line);
       scanner.push(line);
-    };
+    });
+    if (scan.kind === 'read') {
+      return { ...builder.result(), models: scanner.result() };
+    }
+    // 途中まで読めた分は、全部の履歴に見えるため出さない
+    const empty = { items: [], todos: [], todoHistory: [], models: { hasCloud: false } };
+    switch (scan.kind) {
+      case 'missing':
+        return empty;
+      case 'unreadable':
+        return { ...empty, readError: scan.reason };
+      case 'unsearchable':
+        return { ...empty, searchError: scan.reason };
+    }
+  }
+
+  /** 会話の記録を探し、1行ずつ`push`へ流し込む。読めなかった理由と「無い」を分けて返す（Issue #2824）。 */
+  private async scanTranscript(
+    sessionId: string,
+    push: (line: string) => void,
+  ): Promise<TranscriptScan> {
+    let filePath: string | undefined;
+    try {
+      filePath = await this.store.resolveTranscriptPathOrThrow(sessionId);
+    } catch (e) {
+      return { kind: 'unsearchable', reason: e instanceof Error ? e.message : String(e) };
+    }
+    if (filePath === undefined) {
+      return { kind: 'missing' };
+    }
     // 全文・行配列を経由せず1行ずつ流し込む。`forEachLine` を持たないポート（テストの
     // フェイク等）では `readTextFile` へ退避する（issue #1325）
     if (this.fs.forEachLine !== undefined) {
-      const ok = await this.fs.forEachLine(filePath, push);
-      return ok ? { ...builder.result(), models: scanner.result() } : empty;
+      if (await this.fs.forEachLine(filePath, push)) {
+        return { kind: 'read' };
+      }
+    } else {
+      const content = await this.fs.readTextFile(filePath);
+      if (content !== undefined) {
+        content.split('\n').forEach((line) => push(line));
+        return { kind: 'read' };
+      }
     }
-    const content = await this.fs.readTextFile(filePath);
-    if (content === undefined) {
-      return empty;
-    }
-    for (const line of content.split('\n')) {
-      push(line);
-    }
-    return { ...builder.result(), models: scanner.result() };
+    const failure = await this.fs.readFailure?.(filePath);
+    return failure?.missing === true
+      ? { kind: 'missing' }
+      : { kind: 'unreadable', reason: failure?.reason ?? '読み取りに失敗しました' };
   }
 
   /**
@@ -5527,6 +5641,7 @@ export class ClaudeChatViewManager
       initialTodoHistory: transcript.todoHistory,
     });
     entry.session.noteLocalEvent('held-task-panel', HELD_TASK_PANEL_NOTICE);
+    this.noteUnreadableTranscript(entry, transcript.readError ?? transcript.searchError);
   }
 
   /**
@@ -5563,7 +5678,11 @@ export class ClaudeChatViewManager
     // 復元されたパネルはcwdを保持していない。transcriptの素性から取り戻す
     const cwd = (await this.store.resolveCwd(sessionId)) ?? currentWorkspaceFolder()?.uri.fsPath;
     if (cwd === undefined) {
-      void vscode.window.showErrorMessage('作業ディレクトリを特定できませんでした');
+      const { readError, searchError } = await this.readTranscript(sessionId);
+      const unreadable = readError ?? searchError;
+      void vscode.window.showErrorMessage(
+        `作業ディレクトリを特定できませんでした${unreadable === undefined ? '' : `。${describeUnreadableTranscript(unreadable)}`}`,
+      );
       panel.dispose();
       return;
     }
@@ -5582,18 +5701,20 @@ export class ClaudeChatViewManager
     if (advisorEnabled()) await this.registerAdvisor(entry, sessionId);
     if (entry.disposed) return;
     this.registerSessionMessaging(entry, sessionId);
-    const transcript = await this.readTranscript(sessionId);
-    const options = {
-      cwd,
-      target: { kind: 'resume' as const, sessionId },
-      sessionId: undefined,
-      initialItems: transcript.items,
-      initialTodos: transcript.todos,
-      initialTodoHistory: transcript.todoHistory,
-      // 人が付けた名前があれば開いた時点からタブ名に反映する（issue #199）
-      initialName: this.store.getName(sessionId),
-    };
-    await this.startExisting(entry, sessionId, options, transcript.models);
+    await this.startFromTranscript(entry, sessionId, sessionId, async (transcript) => {
+      // 記録を読めない間は作業ディレクトリも分からないことがある。やり直しで読めたら引き直す（Issue #2824）
+      entry.cwd = (await this.store.resolveCwd(sessionId)) ?? entry.cwd;
+      return {
+        cwd: entry.cwd,
+        target: { kind: 'resume', sessionId },
+        sessionId: undefined,
+        initialItems: transcript.items,
+        initialTodos: transcript.todos,
+        initialTodoHistory: transcript.todoHistory,
+        // 人が付けた名前があれば開いた時点からタブ名に反映する（issue #199）
+        initialName: this.store.getName(sessionId),
+      };
+    });
     if (entry.disposed) return;
     entry.limitAutoResume.restore(state);
   }
@@ -5621,19 +5742,19 @@ export class ClaudeChatViewManager
     this.registerSessionMessaging(entry, forkId);
     // 途中の発言からの分岐は、最初の起動と同じ位置で切って起動し直す（Issue #2210）
     const cut = readForkCut(pending.cut);
-    const source = await this.readTranscript(pending.sourceId);
-    const transcript = cutTranscript(source, cut);
     entry.session.onForkSettled = (id) => this.settleFork(pending.sourceId, id);
-    const options = {
-      cwd: pending.cwd,
-      target: forkTarget(pending.sourceId, cut),
-      sessionId: forkId,
-      initialItems: transcript.items,
-      initialTodos: transcript.todos,
-      initialTodoHistory: transcript.todoHistory,
-      initialName: this.store.getName(forkId),
-    };
-    await this.startExisting(entry, forkId, options, source.models);
+    await this.startFromTranscript(entry, forkId, pending.sourceId, (source) => {
+      const transcript = cutTranscript(source, cut);
+      return {
+        cwd: pending.cwd,
+        target: forkTarget(pending.sourceId, cut),
+        sessionId: forkId,
+        initialItems: transcript.items,
+        initialTodos: transcript.todos,
+        initialTodoHistory: transcript.todoHistory,
+        initialName: this.store.getName(forkId),
+      };
+    });
   }
 
   /**
@@ -5905,7 +6026,7 @@ export class ClaudeChatViewManager
       return owner.kind === 'deleted' ? 'deleted' : launch;
     });
 
-    session.sendGuard = () => entry.localHold ?? this.takeoverRefusal(entry);
+    session.sendGuard = () => entry.localHold ?? entry.recordHold ?? this.takeoverRefusal(entry);
     session.setLocalInferenceResolver(this.local.resolve);
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),

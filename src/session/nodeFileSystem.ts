@@ -189,6 +189,29 @@ async function forEachLine(filePath: string, onLine: (line: string) => void): Pr
   }
 }
 
+/** 読めなかったファイルを開き直し、理由を返す（Issue #2824）。 */
+async function readFailure(
+  filePath: string,
+): Promise<{ missing: boolean; reason: string } | undefined> {
+  let handle;
+  try {
+    handle = await fs.open(filePath, 'r');
+    await handle.read(Buffer.alloc(1), 0, 1, 0);
+    return undefined;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return {
+      missing: code === 'ENOENT',
+      reason:
+        code === 'EACCES' || code === 'EPERM'
+          ? '閲覧の権限がありません'
+          : (code ?? (e instanceof Error ? e.message : String(e))),
+    };
+  } finally {
+    await handle?.close();
+  }
+}
+
 /** 拡張子で絞ってディレクトリを再帰的に走査する。 */
 async function walkFiles(dir: string, accept: (name: string) => boolean): Promise<string[]> {
   const found: string[] = [];
@@ -358,6 +381,7 @@ export const nodeFileSystem: FileSystemPort = {
   readHeadDigestUntil,
   digestHead,
   forEachLine,
+  readFailure,
   listDirectory,
   realPath,
   fileInfo,

@@ -111,6 +111,13 @@ export interface FileSystemPort {
    */
   forEachLine?(filePath: string, onLine: (line: string) => void): Promise<boolean>;
   /**
+   * 読めなかったファイルを開き直し、理由を返す（Issue #2824）。`missing`はファイルが無いと
+   * 確かめられたとき。開けたとき（一時的な失敗だったとき）は`undefined`。
+   *
+   * 任意実装。持たないポートでは、理由の分からない失敗として扱う。
+   */
+  readFailure?(filePath: string): Promise<{ missing: boolean; reason: string } | undefined>;
+  /**
    * ディレクトリ直下のエントリ名を返す（再帰しない。Issue #2438）。読めなければ`undefined`。
    *
    * 任意実装。持たないポートでは子の記録を読まず、失敗として扱う。
