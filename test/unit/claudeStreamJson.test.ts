@@ -1225,6 +1225,34 @@ describe('applyStreamEvent', () => {
     expect(state.items[0]?.text).toBe('/genshijin:help 極限');
   });
 
+  it.each(['/tmp/a.txt say hi', '/nosuchcmd foo', '/'])(
+    '文字列で返る、登録されていない / 始まりの発言を送った文のまま1件だけ積む: %s',
+    (content) => {
+      const event = { type: 'user', uuid: 'u1', isReplay: true, message: { content } };
+      const state = apply([event, event]);
+      expect(state.items).toHaveLength(1);
+      expect(state.items[0]).toMatchObject({ id: 'u1', kind: 'userMessage', text: content });
+    },
+  );
+
+  it.each([
+    [
+      '圧縮後の要約',
+      { isReplay: false, isSynthetic: true },
+      'This session is being continued from a previous conversation',
+    ],
+    ['/ で始まる合成メッセージ', { isReplay: true, isSynthetic: true }, '/tmp/a.txt の要約'],
+    ['エコーでない / 始まりの文字列', { isReplay: false }, '/tmp/a.txt の要約'],
+    [
+      'コマンドの出力',
+      { isReplay: true },
+      '<local-command-stdout>/tmp/a.txt</local-command-stdout>',
+    ],
+  ])('文字列で届いても発言として積まない: %s', (_name, flags, content) => {
+    const state = apply([{ type: 'user', uuid: 'u1', ...flags, message: { content } }]);
+    expect(state.items).toEqual([]);
+  });
+
   it('制御タグを途中で引用しただけの文字列contentは積まない（issue #1968）', () => {
     const state = apply([
       {
