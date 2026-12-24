@@ -34,6 +34,31 @@ export function parseSessionCost(
   };
 }
 
+/**
+ * ターン終わりの`result`の`total_cost_usd`（会話の累計）を、費用の表示へ反映する（Issue #2819）。
+ *
+ * 問い合わせ（`get_usage`）の返事を待つと、ターンの直後に閉じる会話の費用が残らない。
+ * 実測（CLI 2.1.354）では、中断したターンと再開した会話も含め、`get_usage`の値と一致する。
+ * 行数と契約の種別は`result`に無いため、前の値を引き継ぐ。値が読めなければ前のまま返す。
+ */
+export function applyResultCost(
+  previous: SessionCostView | undefined,
+  event: Record<string, unknown>,
+  capturedAt: number,
+): SessionCostView | undefined {
+  const totalCostUsd = num(event['total_cost_usd']);
+  if (totalCostUsd === undefined || totalCostUsd < 0) {
+    return previous;
+  }
+  return {
+    totalLinesAdded: previous?.totalLinesAdded ?? 0,
+    totalLinesRemoved: previous?.totalLinesRemoved ?? 0,
+    subscriptionType: previous?.subscriptionType,
+    totalCostUsd,
+    capturedAt,
+  };
+}
+
 const num = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 const strOrUndefined = (value: unknown): string | undefined =>

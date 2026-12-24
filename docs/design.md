@@ -1632,6 +1632,7 @@ issueのスコープはClaude側のみだが、指示に基づき同種の経路
 
 - `src/appserver/chatState.ts`: `SessionCostView`（`totalCostUsd` / `totalLinesAdded` / `totalLinesRemoved` / `subscriptionType` / `capturedAt`）を追加。`ChatState.sessionCost` として持つ（Codexのセッションでは常にundefined）
 - `src/claude/costText.ts`: `get_usage` の応答を `SessionCostView` へ正規化する純粋関数 `parseSessionCost`。`total_cost_usd` が数値で読めなければ `undefined` を返し、0円と決め付けない
+- **ターンの終わりは`result`の`total_cost_usd`からも反映する（Issue #2819）**: `get_usage`の返事を待つと、報告の直後に閉じるオーケストレーターモードの工程の会話で、接続直後の`0`が作業履歴に残った。通常のターン、中断したターン、再開した会話のどれでも、両者の値は一致した（実測）。作業履歴は、会話が一覧から消える直前にも状態を読み、応答が止まった後に増えた費用とトークン数も書く
 - `src/claude/control.ts`: `buildSessionCostRequest`（`get_usage` を送る）/ `readSessionCost`（`parseSessionCost` への薄いラッパー）
 - `src/claude/streamSession.ts`: `refreshSessionCost()`。`refreshContext()` と同じ契機（ターン完了時、会話開始直後）で呼ぶ
 - `src/view/chatScript.ts`: フッターへのコスト表示（`formatSessionCost`）。テンプレートリテラルの中の素のJSのため、`costText.ts` の関数は再利用できず同等のロジックを書き直している（既存の `formatContext` / `formatUsage` と同じ構成）

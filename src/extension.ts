@@ -3464,7 +3464,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     readHistoryIn(missionControlHistoryCache),
     resumeOpeningIn(missionControlHistoryCache),
   );
-  chat.onSessionEnded = claudeChat.onSessionEnded = antigravity.onSessionEnded = openings.ended;
+  antigravity.onSessionEnded = openings.ended;
+  // 状態の通知は間引かれ、閉じると待っていた分が捨てられる。一覧から消える前に最後の費用を記録する
+  // （Issue #2819）
+  chat.onSessionEnded = claudeChat.onSessionEnded = (endpoint) => {
+    workHistory.observeSessions(currentWindowSessions());
+    openings.ended(endpoint);
+  };
   const missionControlStateDir = path.join(context.globalStorageUri.fsPath, 'mission-control');
   const handoffLedger = new HandoffLedger(
     path.join(context.globalStorageUri.fsPath, 'handoff'),
