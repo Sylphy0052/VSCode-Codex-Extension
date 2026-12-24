@@ -30,6 +30,9 @@ import {
   describeTool,
   isBackgroundCommand,
   isClaudeAgentItem,
+  isInterruptNotice,
+  isPeerMessage,
+  isPeerOrigin,
   isSkillContextEntry,
   normalizeTodos,
   skillContextName,
@@ -312,18 +315,21 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
 }
 
 /**
- * ユーザー側のイベント。ツール結果と、`--replay-user-messages` で返ってくる
- * 自分の発言の2種類が来る。
+ * ユーザー側のイベント。ツール結果、`--replay-user-messages` で返ってくる自分の発言、
+ * CLIが差し込む合成メッセージの3種類が来る。
  *
  * Skill起動時は、CLIがSKILL.md全文をuserテキストとして別途注入してくる（実測、issue #691）。
  * このイベントに付く目印はセッション履歴側と違い、`isSynthetic: true` だけで `isMeta` も
  * `sourceToolUseID` も付かない（実測、issue #934）。他の合成メッセージ
  * （`<local-command-caveat>`・cross-session-message等）と混同しないよう
- * `isSkillContextEntry` で絞り込み、通常のuserMessageと区別して `skillContext` にする
+ * `isSkillContextEntry` で絞り込み、Skillの本文だけを `skillContext` にする
  * （会話には描画しない。chatScript.tsのHIDDEN_KINDS、issue #1968）。
  *
  * plugin skillの本文は `Base directory for this skill:` で始まらないため、Skillツールの
  * 結果（`Launching skill: <名前>`）の直後に来た合成メッセージも本文として扱う（issue #1968）。
+ *
+ * Skillの本文でない合成メッセージは、利用者の発言として積まない（Issue #2828。例外は
+ * `isShownInsertion` を参照）。
  *
  * `/<名前>` で送った発言は、`content` が配列でなく制御タグだけの文字列で返る
  * （CLI 2.1.296で実測、issue #1968）。履歴の読み直しと同じく `/名前 引数` に組み立て直す。
@@ -401,12 +407,15 @@ function applyUser(received: ChatState, event: Record<string, unknown>): ChatSta
   const launchedSkill =
     delivered !== undefined
       ? delivered.detail
-      : event['isSynthetic'] === true
+      : event['isSynthetic'] === true && !hasShownMark(event)
         ? launchedSkillName(items)
         : '';
   const isSkillContext =
     delivered !== undefined || isSkillContextEntry(event, text) || launchedSkill !== '';
-  if (text !== '' || images.length > 0) {
+  // 項目を積むのをやめるだけにする。ここで関数を抜けると、上のツール結果の反映と
+  // 下の失敗した編集の印付けを落とす
+  const hidden = !isSkillContext && isCliInsertion(event) && !isShownInsertion(event, text);
+  if (!hidden && (text !== '' || images.length > 0)) {
     items = upsert(items, {
       ...(isSkillContext ? { skillLaunchedAt: skillLaunchTime(items, id, event) } : {}),
       id,
@@ -440,6 +449,42 @@ function failedToolIds(content: readonly Record<string, unknown>[]): ReadonlySet
       .filter((part) => str(part['type']) === 'tool_result' && part['is_error'] === true)
       .map((part) => str(part['tool_use_id'])),
   );
+}
+
+/**
+ * CLIが自分で差し込んだ行か（Issue #2828）。
+ *
+ * 応答が途中で切れると、CLIは続きを書かせる指示文（`Your response above was cut off
+ * mid-stream. …`）を利用者側の行として足す。流れてくる行に付く目印は `isSynthetic: true`
+ * だけ（CLI 2.1.354で実測）。会話の記録では同じ行に `isMeta: true` が付き、履歴では利用者の
+ * 発言にしない（transcript.tsの `isHumanMessage`）。流れてくる行に `isMeta` が付く版でも
+ * 同じ見え方になるよう、どちらの目印も見る。文言で見分けると、CLIの版で文言が変わるたびに
+ * 漏れる。
+ */
+function isCliInsertion(event: Record<string, unknown>): boolean {
+  return event['isSynthetic'] === true || event['isMeta'] === true;
+}
+
+/**
+ * 発言として出す行に、CLIが付ける目印があるか。本文からは作れないので、Skillの本文かどうかを
+ * 決める前にも使う（Skillの本文が書き出しをまねても、利用者の発言にはならない）。
+ */
+function hasShownMark(event: Record<string, unknown>): boolean {
+  return (event['hook_feedback'] ?? undefined) !== undefined || isPeerOrigin(event);
+}
+
+/**
+ * CLIが差し込んだ行のうち、発言として会話に出すもの（Issue #2828）。
+ *
+ * - hookの差し戻し（`hook_feedback` が付く）: 出さないと、hookがなぜ続けさせたかが
+ *   分からなくなる
+ * - 割り込みの通知: 履歴でも出している。2.1.354では目印が付かないが、付く版でも消さない
+ * - 別のセッションからの連絡: 隠すと、モデルに渡った指示が利用者から見えなくなる。タスク用の
+ *   会話では質問への回答としても数える（unansweredQuestion.ts）。流れてくる形は未実測なので、
+ *   送り元の目印・CLIの前置き・囲いのタグのどれでも残す
+ */
+function isShownInsertion(event: Record<string, unknown>, text: string): boolean {
+  return hasShownMark(event) || isInterruptNotice(text) || isPeerMessage(event, text);
 }
 
 /** 登録されたコマンドではない、`/` 始まりの自分の発言。それ以外の文字列は空文字。 */

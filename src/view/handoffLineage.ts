@@ -28,6 +28,7 @@ import {
   shellQuote,
 } from './handoff';
 import type { ChatState } from '../appserver/chatState';
+import { isInterruptNotice } from '../claude/transcript';
 import { CHAT_PROMOTED_GUIDANCE, LIMIT_AUTO_RESUME_INSTRUCTION } from '../chat/chatPrompts';
 import { DEFAULT_PROS_CONS_INSTRUCTION } from './prosCons';
 import { DEFAULT_TURN_SUMMARY_INSTRUCTION } from './turnSummary';
@@ -190,9 +191,6 @@ const SAFE_REF_PART = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
 /** 囲いのタグに見える文字列。外部由来の本文の中にあれば無害化する。 */
 const REPLAY_TAG_LIKE = /<(\/?)(HANDOFF_REPLAY|USER|ASSISTANT_CONTEXT)\b/giu;
-
-/** Claude Codeが中断時に差し込む行。人が打った発話ではない。 */
-const CLAUDE_INTERRUPTED = /^\[Request interrupted by user/u;
 
 /** スラッシュコマンドの行（`<command-name>/x</command-name>…<command-args>…</command-args>`）。 */
 const CLAUDE_SLASH_NAME = /<command-name>([^<]*)<\/command-name>/u;
@@ -487,7 +485,7 @@ function createClaudeUtteranceCollector(
   const onUserText = (entry: JsonObject, raw: string): void => {
     const text = raw.replace(/^\s+/u, '');
     const at = str(entry['timestamp']);
-    if (text.startsWith('<task-notification>') || CLAUDE_INTERRUPTED.test(text)) {
+    if (text.startsWith('<task-notification>') || isInterruptNotice(text)) {
       return;
     }
     if (CLAUDE_INJECTED_USER_TEXT.test(text)) {
@@ -1048,7 +1046,7 @@ function* screenMessages(state: ChatState): Generator<string> {
       !text.startsWith(HANDOFF_PROMPT_HEAD) &&
       !isHandoffPromptBody(text) &&
       !isCrossWindowText(text) &&
-      !CLAUDE_INTERRUPTED.test(text) &&
+      !isInterruptNotice(text) &&
       !CLAUDE_INJECTED_USER_TEXT.test(text) &&
       !CODEX_INJECTED_USER_TEXT.test(text) &&
       !CODEX_INJECTED_SKILL.test(text)
