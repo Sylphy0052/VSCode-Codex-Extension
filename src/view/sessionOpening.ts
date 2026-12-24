@@ -36,6 +36,10 @@ function key(provider: SessionProvider, id: string, cwd: string): string {
 }
 
 const RECENT_MARK = '…（直近の発話を表示）\n';
+const RECENT_SCOPE = '直近の発言だけを検索しました';
+
+/** 会話記録を読む。`whole`が真なら一覧に無い会話も探し、無いと読めないを分けて返す。 */
+export type HistoryReader = (item: McHistoryItem, whole?: boolean) => Promise<HistoryBody>;
 
 function recentHistory(text: string): string {
   return text.length > 64000 ? RECENT_MARK + text.slice(-64000) : text;
@@ -82,7 +86,7 @@ export class SessionOpenings {
   constructor(
     private readonly windowId: string,
     private readonly current: () => SessionEndpoint[],
-    private readonly read: (item: McHistoryItem) => Promise<HistoryBody>,
+    private readonly read: HistoryReader,
     private readonly resume: (item: McHistoryItem) => Promise<string | undefined>,
     parent?: SessionOpenings,
   ) {
@@ -100,7 +104,7 @@ export class SessionOpenings {
    */
   forView(
     current: () => SessionEndpoint[],
-    read: (item: McHistoryItem) => Promise<HistoryBody> = this.read,
+    read: HistoryReader = this.read,
     resume: (item: McHistoryItem) => Promise<string | undefined> = this.resume,
   ): SessionOpenings {
     return new SessionOpenings(this.windowId, current, read, resume, this);
@@ -327,16 +331,23 @@ export class SessionOpenings {
     if (text) {
       const isCut = text.startsWith(RECENT_MARK);
       const scope = tab ? current?.historyScope?.() : row.saved?.scope;
-      return {
+      const held: HistoryBody = {
         // 控えの先頭の案内は発話ではないので検索しない
         text: isCut ? text.slice(RECENT_MARK.length) : text,
         recorded: true,
         complete: true,
-        // Antigravityは会話記録を読めず、控えに無い発言は検索できない（Issue #2787）
-        ...(item.provider === 'antigravity' && (isCut || scope !== undefined)
-          ? { scope: isCut ? '直近の発言だけを検索しました' : scope }
-          : {}),
       };
+      // Antigravityは会話記録を読めず、控えに無い発言は検索できない（Issue #2787）
+      if (item.provider === 'antigravity') {
+        if (!isCut && scope === undefined) return held;
+        return { ...held, scope: isCut ? RECENT_SCOPE : scope };
+      }
+      if (!isCut) return held;
+      // 切り詰めた控えの代わりに記録を読む。記録が無ければ控えを検索して範囲を示し、
+      // 読めないときは控えの抜粋も出さない（Issue #2801）
+      const whole = await this.read(item, true);
+      if (whole.unreadable) return whole;
+      return whole.recorded ? { ...whole, recent: held.text } : { ...held, scope: RECENT_SCOPE };
     }
     if (item.provider === 'antigravity' || item.transcriptMissing)
       return { text: '', recorded: false, complete: true };

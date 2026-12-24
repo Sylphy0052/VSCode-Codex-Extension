@@ -186,6 +186,82 @@ describe('SessionOpenings.searchBodies', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  describe('控えが切り詰められたClaude CodeとCodexの会話（Issue #2801）', () => {
+    const first = '最初の語';
+    const full = `利用者\n${first}\n\n応答\n${'a'.repeat(HISTORY_PREVIEW_MAX)}末尾の語`;
+    const closed = (provider: 'claude' | 'codex', history: string): SessionEndpoint => ({
+      provider,
+      threadId: 't',
+      cwd: '/work',
+      title: 't',
+      process: undefined,
+      session: {},
+      request: undefined,
+      history: () => history,
+      reveal: vi.fn(),
+    });
+    const search = async (
+      provider: 'claude' | 'codex',
+      history: string,
+      body: HistoryBody,
+      query: string,
+    ) => {
+      const read = vi.fn(async (_item: McHistoryItem, _whole?: boolean) => body);
+      const openings = new SessionOpenings('w', () => [], read, vi.fn());
+      openings.ended(closed(provider, history));
+      openings.list([item(provider, 't')]);
+      const result = await openings.searchBodies(query, undefined, 1);
+      return { read, hits: result.hits, reasons: result.skipped.map((s) => s.reason) };
+    };
+
+    it.each(['claude', 'codex'] as const)(
+      '%sは、記録を読んで最初の発言の語で一致する',
+      async (provider) => {
+        const { read, hits, reasons } = await search(provider, full, recorded(full), first);
+        expect(hits).toHaveLength(1);
+        expect(hits[0]!.excerpt).toContain(first);
+        expect(reasons).toEqual([]);
+        expect(read).toHaveBeenCalledWith(expect.objectContaining({ threadId: 't' }), true);
+      },
+    );
+
+    it.each([
+      ['claude', 'Claude Code'],
+      ['codex', 'Codex'],
+    ] as const)('%sの記録が残っていなければ、控えを検索して範囲を示す', async (provider, label) => {
+      const missing: HistoryBody = { text: '', recorded: false, complete: true };
+      const reasons = [`${label}の会話: 直近の発言だけを検索しました`];
+      const tail = await search(provider, full, missing, '末尾の語');
+      expect(tail.hits).toHaveLength(1);
+      expect(tail.reasons).toEqual(reasons);
+      const head = await search(provider, full, missing, first);
+      expect(head.hits).toEqual([]);
+      expect(head.reasons).toEqual(reasons);
+    });
+
+    it('記録を読めなければ、控えの抜粋も出さず、読めなかったことを示す', async () => {
+      const unreadable: HistoryBody = {
+        text: '',
+        recorded: false,
+        complete: false,
+        unreadable: true,
+      };
+      const { hits, reasons } = await search('claude', full, unreadable, '末尾の語');
+      expect(hits).toEqual([]);
+      expect(reasons).toEqual(['会話記録を読めませんでした']);
+    });
+
+    it.each([
+      ['claude', 'a'.repeat(HISTORY_PREVIEW_MAX - 6) + 'needle'],
+      ['codex', 'needle'],
+    ] as const)('%sの64,000字以下の控えは、記録を読まずに検索する', async (provider, history) => {
+      const { read, hits, reasons } = await search(provider, history, recorded('別'), 'needle');
+      expect(hits).toHaveLength(1);
+      expect(reasons).toEqual([]);
+      expect(read).not.toHaveBeenCalled();
+    });
+  });
+
   describe('控えに無い発言があるAntigravityの会話（Issue #2787）', () => {
     const endpoint = (
       history: string,
@@ -230,14 +306,12 @@ describe('SessionOpenings.searchBodies', () => {
       });
     });
 
-    it('終了時に表示範囲へ切り詰めた控えでも示す。ほかのCLIでは示さない', async () => {
+    // Claude CodeとCodexは記録を読む（Issue #2801の節で確かめる）
+    it('終了時に表示範囲へ切り詰めた控えでも示す', async () => {
       const long = 'a'.repeat(HISTORY_PREVIEW_MAX) + 'needle';
       expect((await search(endpoint(long, undefined), false, 'needle')).reasons).toEqual([
         'Antigravityの会話: 直近の発言だけを検索しました',
       ]);
-      expect((await search(endpoint(long, undefined, 'claude'), false, 'needle')).reasons).toEqual(
-        [],
-      );
     });
   });
 

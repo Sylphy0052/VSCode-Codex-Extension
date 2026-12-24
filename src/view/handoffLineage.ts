@@ -406,8 +406,10 @@ interface UtteranceCollector {
  * 両CLIで共通の積み方。直前のアシスタント応答は前のユーザー発話から後のtextを全部つないだもの
  * （ツール呼び出しを挟んで分かれた行も1件にする）とし、次のユーザー発話が来たときだけその前へ
  * 積む（最後の応答はポインタの申し送りに載るので積まない）。
+ *
+ * `keepsAll`が真なら、引き継ぎの文と、オーケストレーターの進行通知も発話として残す。
  */
-function createAccumulator(isAutoSent: AutoSentMatcher) {
+function createAccumulator(isAutoSent: AutoSentMatcher, keepsAll: boolean) {
   const items: ExtractedUtterance[] = [];
   let pending: ExtractedUtterance | undefined;
   let parent: LineageRef | undefined;
@@ -427,7 +429,7 @@ function createAccumulator(isAutoSent: AutoSentMatcher) {
     },
     user(text: string, at: string | undefined, auto: boolean): void {
       const pointer = text.startsWith(HANDOFF_PROMPT_HEAD);
-      if (pointer || isHandoffPromptBody(text)) {
+      if (!keepsAll && (pointer || isHandoffPromptBody(text))) {
         // 本文だけの引き継ぎには親の印がない。後で親子関係の記録から補う。
         if (items.length === 0) {
           startedByHandoff = true;
@@ -437,7 +439,7 @@ function createAccumulator(isAutoSent: AutoSentMatcher) {
         return;
       }
       if (items.length === 0 && MILESTONE_PROMPT.test(text.trim())) startedByHandoff = true;
-      const body = stripOrchestratorEvents(text).trim();
+      const body = (keepsAll ? text : stripOrchestratorEvents(text)).trim();
       if (body === '') {
         return;
       }
@@ -476,8 +478,11 @@ function transcriptEntry(line: string, strict: boolean): JsonObject | undefined 
   return entry;
 }
 
-function createClaudeUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceCollector {
-  const acc = createAccumulator(isAutoSent);
+function createClaudeUtteranceCollector(
+  isAutoSent: AutoSentMatcher,
+  keepsAll: boolean,
+): UtteranceCollector {
+  const acc = createAccumulator(isAutoSent, keepsAll);
 
   const onUserText = (entry: JsonObject, raw: string): void => {
     const text = raw.replace(/^\s+/u, '');
@@ -531,8 +536,11 @@ function createClaudeUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceC
   };
 }
 
-function createCodexUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceCollector {
-  const acc = createAccumulator(isAutoSent);
+function createCodexUtteranceCollector(
+  isAutoSent: AutoSentMatcher,
+  keepsAll: boolean,
+): UtteranceCollector {
+  const acc = createAccumulator(isAutoSent, keepsAll);
   return {
     push(line: string, strict = false): void {
       const entry = transcriptEntry(line, strict);
@@ -566,26 +574,31 @@ function createCodexUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceCo
 export function createUtteranceCollector(
   provider: HandoffProvider,
   isAutoSent: AutoSentMatcher = NO_AUTO_SENT,
+  keepsAll = false,
 ): UtteranceCollector {
   return provider === 'claude'
-    ? createClaudeUtteranceCollector(isAutoSent)
-    : createCodexUtteranceCollector(isAutoSent);
+    ? createClaudeUtteranceCollector(isAutoSent, keepsAll)
+    : createCodexUtteranceCollector(isAutoSent, keepsAll);
 }
 
 /**
  * transcript全体（圧縮より前も含む）から発話を抜き出す。途中で読めなくなったときは、
  * そこまでに集めた分を返す。全文をメモリに載せない。
+ *
+ * `history`は履歴の閲覧用で、最後の応答も返す。`whole`はそれに加えて、引き継ぎの文と
+ * オーケストレーターの進行通知も返す（切り詰めた控えの代わりに検索する。Issue #2801）。
  */
 export async function readTranscriptUtterances(
   provider: HandoffProvider,
   transcriptPath: string,
-  source: AutoSentMatcher | 'history' = NO_AUTO_SENT,
+  source: AutoSentMatcher | 'history' | 'whole' = NO_AUTO_SENT,
   strict = false,
-  includeLastAnswer = source === 'history',
+  includeLastAnswer = typeof source === 'string',
 ): Promise<TranscriptUtterances> {
   const collector = createUtteranceCollector(
     provider,
-    source === 'history' ? NO_AUTO_SENT : source,
+    typeof source === 'string' ? NO_AUTO_SENT : source,
+    source === 'whole',
   );
   let readError: string | undefined;
   const stream = createReadStream(transcriptPath, { encoding: 'utf8' });
