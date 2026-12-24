@@ -117,7 +117,7 @@ export class AutoModelStore {
     return this.file.get(`${provider}.${sessionId}`);
   }
 
-  /** 履歴の最後の時刻。履歴が無ければ`undefined`。 */
+  /** いちばん新しい履歴の時刻。履歴が無ければ`undefined`。 */
   lastRecordedAt(provider: AutoModelProvider, sessionId: string): number | undefined {
     return this.get(provider, sessionId)?.history[0]?.at;
   }
