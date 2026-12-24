@@ -9,7 +9,8 @@ import { dayFileName, readWorkHistory } from './workHistory';
  * 1行1件で追記する。引き継ぎもメッセージも無いセッションにはファイルを作らない。
  */
 
-export type SessionLinkProvider = 'claude' | 'codex';
+/** 引き継ぎの記録はclaude・codexだけが書く。antigravityは分岐だけ（Issue #2721）。 */
+export type SessionLinkProvider = 'claude' | 'codex' | 'antigravity';
 export type SessionMessageKind = 'message' | 'question' | 'answer';
 
 /** 1行の上限（バイト）。超える行は書かない（追記の原子性を保つため）。 */
@@ -200,7 +201,9 @@ function parseLine(line: string): StoredLink | undefined {
   const o = raw as Record<string, unknown>;
   const at = typeof o['at'] === 'number' && Number.isFinite(o['at']) ? o['at'] : undefined;
   const provider =
-    o['provider'] === 'claude' || o['provider'] === 'codex' ? o['provider'] : undefined;
+    o['provider'] === 'claude' || o['provider'] === 'codex' || o['provider'] === 'antigravity'
+      ? o['provider']
+      : undefined;
   if (at === undefined) {
     return undefined;
   }

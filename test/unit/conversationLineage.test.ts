@@ -108,15 +108,45 @@ describe('collectLineage（Issue #2399）', () => {
     expect(partial).toEqual({ edges: [], truncated: false, partial: true });
   });
 
-  it('参照の形でなければ断り、Antigravityはつながり記録を読まない', async () => {
+  it('Antigravityの分岐は、つながり記録とCLIの記録の両方にあっても1件にする（Issue #2721）', async () => {
+    const f = (peer: string, provider: RelationLink['provider'] = 'antigravity'): RelationLink => ({
+      kind: 'fork',
+      peer,
+      provider,
+      at: 5,
+    });
+    const rel = relations({
+      p: { children: [f('c'), f('x', 'claude')] },
+      c: { parents: [f('p')] },
+    });
+    const items = [
+      item('antigravity', 'c', 'p'),
+      item('antigravity', 'outside', 'c'),
+      // 別のCLIの同じIDの会話は、別の系列のまま
+      item('codex', 'other', 'c'),
+    ];
+    const result = await collectLineage('antigravity:p', { relations: rel, items });
+    expect(result?.edges).toEqual([
+      { parent: 'antigravity:p', child: 'antigravity:c', kind: 'fork', at: 5 },
+      { parent: 'antigravity:c', child: 'antigravity:outside', kind: 'fork' },
+    ]);
+  });
+
+  it('Antigravityの記録が互いを親としていても、関係を一度ずつ返して止まる（Issue #2721）', async () => {
+    const items = [item('antigravity', 'a', 'b'), item('antigravity', 'b', 'a')];
+    const rel = relations({});
+    const result = await collectLineage('antigravity:a', { relations: rel, items });
+    expect(result?.edges).toEqual([
+      { parent: 'antigravity:b', child: 'antigravity:a', kind: 'fork' },
+      { parent: 'antigravity:a', child: 'antigravity:b', kind: 'fork' },
+    ]);
+    expect(rel).toHaveBeenCalledTimes(2);
+  });
+
+  it('参照の形でなければ断り、IDがパスにならなければ記録を読まない', async () => {
     const rel = relations({});
     expect(await collectLineage('nope', { relations: rel, items: [] })).toBeUndefined();
     expect(await collectLineage('claude:../x', { relations: rel, items: [] })).toEqual({
-      edges: [],
-      truncated: false,
-      partial: false,
-    });
-    expect(await collectLineage('antigravity:s1', { relations: rel, items: [] })).toEqual({
       edges: [],
       truncated: false,
       partial: false,

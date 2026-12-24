@@ -310,6 +310,19 @@ describe('readLineageEntries（Issue #2742）', () => {
     const found = await rows('claude:t', 'claude:u', 'claude:x', 'antigravity:g');
     expect(found.map((e) => e.issue)).toEqual([5, 8, undefined, 3]);
   });
+
+  it('Antigravityの会話には、記録があれば分岐した時刻を出す（Issue #2721）', async () => {
+    const parent = { kind: 'fork', peer: 'p', at: 7 } as const;
+    world.links.set('g', {
+      parents: [
+        { ...parent, provider: 'claude', at: 3 },
+        { ...parent, provider: 'antigravity' },
+      ],
+      children: [],
+    });
+    const found = await rows('antigravity:g', 'antigravity:p');
+    expect(found.map((e) => e.startedAt)).toEqual([7, undefined]);
+  });
 });
 
 describe('readLineageDetail（Issue #2742）', () => {

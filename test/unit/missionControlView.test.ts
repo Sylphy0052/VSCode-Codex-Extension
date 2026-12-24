@@ -335,6 +335,65 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     view.dispose();
   });
 
+  it('historyLineage: Antigravityの系列だけ、CLIの記録から分岐元を補う（Issue #2721）', async () => {
+    const row = (provider: 'claude' | 'antigravity', threadId: string) => ({
+      provider,
+      threadId,
+      title: 't',
+      repoKey: 'r',
+      repoLabel: 'r',
+      cwdFull: '/r',
+      updatedAt: 0,
+      archived: false,
+    });
+    const antigravityForks = vi.fn(async () => ({
+      parentOf: new Map([['c', 'p']]),
+      unread: true,
+    }));
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      {
+        lifecycle: vi.fn(async () => ({ cancelled: true }) as const),
+        history: async () => [
+          row('antigravity', 'p'),
+          row('antigravity', 'c'),
+          row('claude', 'c'),
+          row('claude', 'p'),
+        ],
+        historyOpen: async () => undefined,
+        antigravityForks,
+      },
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const reply = (seq: number) =>
+      panel.webview.sent.find(
+        (m) => (m as { type: string }).type === 'reply' && (m as { seq: number }).seq === seq,
+      );
+    panel.webview.simulateMessage({ type: 'history', seq: 1 });
+    await vi.waitFor(() => expect(reply(1)).toMatchObject({ ok: true }));
+    panel.webview.simulateMessage({ type: 'historyLineage', seq: 2, ref: 'claude:c' });
+    await vi.waitFor(() => expect(reply(2)).toMatchObject({ ok: true, lineage: { edges: [] } }));
+    expect(antigravityForks).not.toHaveBeenCalled();
+    panel.webview.simulateMessage({ type: 'historyLineage', seq: 3, ref: 'antigravity:p' });
+    await vi.waitFor(() =>
+      expect(reply(3)).toMatchObject({
+        ok: true,
+        lineage: {
+          edges: [{ parent: 'antigravity:p', child: 'antigravity:c', kind: 'fork' }],
+          forksUnread: true,
+        },
+      }),
+    );
+    expect(antigravityForks).toHaveBeenCalledWith(['p', 'c']);
+    view.dispose();
+  });
+
   it('lineageEntries・lineageDetail: 履歴の題名を添えて項目を返し、形の合わない要求は断る（Issue #2742）', async () => {
     const transcript = vi.fn(async () => ({
       items: [{ role: 'user' as const, at: undefined, text: '元の依頼', auto: false }],

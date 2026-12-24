@@ -8,6 +8,7 @@ import {
   type WorkHistoryStore,
   type WorkHistoryUsageRecord,
 } from './workHistory';
+import type { SessionLinkProvider } from './sessionLinks';
 
 /**
  * 作業履歴の記録係（Issue #2175）。自ウィンドウのセッション一覧を見るたびに前回との差分から
@@ -376,16 +377,16 @@ export function reportWorkHistoryHandoff(
 
 /** 会話の分岐の記録係（Issue #2399）。拡張の起動時に、つながり記録へ書く関数を渡す。 */
 let forkSink:
-  | ((provider: WorkHistoryProvider, parentThreadId: string, childThreadId: string) => void)
+  | ((provider: SessionLinkProvider, parentThreadId: string, childThreadId: string) => void)
   | undefined;
 
 export function setForkLinkSink(sink: typeof forkSink): void {
   forkSink = sink;
 }
 
-/** 分岐先の会話ができた（最初の応答が届いた）ことを知らせる。記録の失敗で分岐を止めない。 */
+/** 分岐先の会話ができたことを知らせる。記録の失敗で分岐を止めない。 */
 export function reportForkLink(
-  provider: WorkHistoryProvider,
+  provider: SessionLinkProvider,
   parentThreadId: string,
   childThreadId: string,
 ): void {

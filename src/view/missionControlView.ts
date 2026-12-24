@@ -38,6 +38,7 @@ import type {
   McHandoffListing,
   McHandoffQuery,
   McHistoryItem,
+  McLineage,
   McLineageTarget,
   McOpenMode,
   McOpenResult,
@@ -346,8 +347,12 @@ export interface McSessionPort {
   references?: ReferenceStore;
   /** プロジェクトやCLIをまたいで会話を束ねるグループの保存先（Issue #2398）。 */
   groups?: SessionGroupStore;
-  /** 会話のつながり記録の親と子（Issue #2399）。無ければ系列はCodexの分岐元だけになる。 */
+  /** 会話のつながり記録の親と子（Issue #2399）。無ければ系列はCLIが残した分岐元だけになる。 */
   relations?: LineageSources['relations'];
+  /** Antigravityの会話の分岐元を、CLIの記録から読む（Issue #2721）。`unread`は読めない記録があったとき。 */
+  antigravityForks?(
+    sessionIds: readonly string[],
+  ): Promise<{ parentOf: ReadonlyMap<string, string>; unread: boolean }>;
   /** 年表の各会話の項目を取る先（Issue #2742）。題名は直前の`history`から取る。 */
   lineageSources?: Omit<LineageEntrySources, 'relations' | 'title'>;
   /**
@@ -426,10 +431,10 @@ export class MissionControlViewManager implements vscode.Disposable {
    * 新しく足せる参照をこの中に限る（webviewの値で任意の参照を保存させない）。
    */
   private historyRefs = new Set<string>();
-  /** 直前に渡した履歴の一覧。系列でCodexの分岐元を引くのに使う（Issue #2399）。 */
+  /** 直前に渡した履歴の一覧。系列でCLIが残した分岐元を引くのに使う（Issue #2399）。 */
   private historyItems: readonly McHistoryItem[] = [];
   /** たどっている最中の系列（Issue #2399）。同じ会話の要求が重なったら1回の読み取りを共有する。 */
-  private readonly lineageRuns = new Map<string, ReturnType<typeof collectLineage>>();
+  private readonly lineageRuns = new Map<string, Promise<McLineage | undefined>>();
   /** 実行中の詳細の読み取り。会話記録は大きいので、同じ会話の要求が重なったら1回にまとめる。 */
   private readonly detailRuns = new Map<string, ReturnType<typeof readLineageDetail>>();
   // 履歴一覧を取り直すたびに進める。系列の共有は同じ一覧を見ている要求の間に限る
@@ -1073,6 +1078,29 @@ export class MissionControlViewManager implements vscode.Disposable {
   }
 
   /** 期日付きのTodoの一覧・追加・編集・完了・削除（Issue #2180）。 */
+  /**
+   * 会話の系列をたどる。Antigravityの会話では、拡張機能の外で作られた分岐も出すため、一覧にある
+   * 会話の分岐元をCLIの記録から補う（Issue #2721）。CLIをまたぐ関係は無いので、ほかでは読まない。
+   */
+  private async collectLineageOf(ref: string, port: McSessionPort): Promise<McLineage | undefined> {
+    const relations = port.relations ?? (async () => ({ parents: [], children: [] }));
+    const items = this.historyItems;
+    if (!ref.startsWith('antigravity:') || port.antigravityForks === undefined) {
+      return collectLineage(ref, { relations, items });
+    }
+    const { parentOf, unread } = await port.antigravityForks(
+      items.flatMap((item) => (item.provider === 'antigravity' ? [item.threadId] : [])),
+    );
+    const lineage = await collectLineage(ref, {
+      relations,
+      items: items.map((item) => {
+        const parent = item.provider === 'antigravity' ? parentOf.get(item.threadId) : undefined;
+        return parent === undefined ? item : { ...item, forkedFrom: parent };
+      }),
+    });
+    return lineage && { ...lineage, forksUnread: unread };
+  }
+
   private async handleTodos(
     store: TodoStore | undefined,
     message: Record<string, unknown>,
@@ -1396,10 +1424,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         const key = `${this.historyGeneration}\n${ref}`;
         let run = this.lineageRuns.get(key);
         if (run === undefined) {
-          run = collectLineage(ref, {
-            relations: port.relations ?? (async () => ({ parents: [], children: [] })),
-            items: this.historyItems,
-          }).finally(() => this.lineageRuns.delete(key));
+          run = this.collectLineageOf(ref, port).finally(() => this.lineageRuns.delete(key));
           this.lineageRuns.set(key, run);
         }
         const lineage = await run;

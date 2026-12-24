@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtensionContext } from 'vscode';
 
 import { AntigravityChats } from '../../src/antigravity/chat';
 import type { State } from '../../src/antigravity/protocol';
+import { setForkLinkSink } from '../../src/view/workHistoryRecorder';
 
 interface Panel {
   receive: (message: unknown) => void;
@@ -149,9 +150,12 @@ type Opened = Parameters<AntigravityChats['open']>[1];
 describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696）', () => {
   let chats: AntigravityChats;
   let replies: Record<string, () => unknown>;
+  let links: string[][];
 
   beforeEach(() => {
     vi.clearAllMocks();
+    links = [];
+    setForkLinkSink((...link) => links.push(link));
     Object.assign(bridge, { trusted: true, neverExit: false, panels: [], acps: [] });
     const session = { models: MODELS, modes: MODES };
     replies = {
@@ -176,6 +180,8 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       selectionOf: () => undefined,
     } as unknown as NonNullable<AntigravityChats['local']>;
   });
+
+  afterEach(() => setForkLinkSink(undefined));
 
   const calls = (method: string): unknown[] =>
     bridge.request.mock.calls.filter(([name]) => name === method).map(([, params]) => params);
@@ -229,6 +235,14 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
     ]);
   });
 
+  it('会話を分岐して始められたら、親子を1回だけ残す（Issue #2721）', async () => {
+    await openChanged();
+    expect(links).toEqual([]);
+    panels()[0]!.receive({ type: 'fork' });
+    await ready(1);
+    expect(links).toEqual([['antigravity', 's1', 's2']]);
+  });
+
   it('分岐先で使えない実行モードなら、既定のモードで始めずに失敗を示す', async () => {
     await openChanged();
     replies['session/fork'] = () => ({
@@ -238,6 +252,7 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
     });
     panels()[0]!.receive({ type: 'fork' });
     await failure(1, '指定したモデルまたは実行モードを利用できません');
+    expect(links).toEqual([]);
   });
 
   describe('途中の発言から分岐するとき', () => {
@@ -273,6 +288,7 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       await (await branchMidway({ models: MODELS, modes: MODES })).open();
       expect(await ready(1)).toMatchObject({ sessionId: 's2', ...CHANGED });
       expect(calls('session/set_mode')).toEqual([{ sessionId: 's2', modeId: 'plan' }]);
+      expect(links).toEqual([['antigravity', 's1', 's2']]);
     });
 
     it('分岐先で使えない実行モードなら、失敗を返して分岐先を残さない', async () => {

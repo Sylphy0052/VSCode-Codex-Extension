@@ -5,6 +5,7 @@ import type { RegisteredConversation } from '../view/missionControlConversations
 import type { AntigravityCatalogNote } from '../view/sessionCatalog';
 import type { SessionEndpoint } from '../view/sessionOpening';
 import type { SharedLocalSession } from '../view/sessionHub';
+import { reportForkLink } from '../view/workHistoryRecorder';
 import type { LocalReviewSession, ReviewDeliveryResult } from '../view/localReview';
 import type { ReconcileChatState } from '../view/reviewFeedbackStore';
 import * as vscode from 'vscode';
@@ -2897,6 +2898,8 @@ class Chat implements ActiveComposerTarget {
     if (receiving) await this.prepareTakeover(state, acp);
     if (this.abort.signal.aborted) return;
     this.live = true;
+    // どちらの入口（分岐・途中からの分岐）もここを通る。始められなかった分岐は残さない（Issue #2721）
+    if (source.kind === 'fork') reportForkLink('antigravity', source.sessionId, id);
     // 履歴にあった編集は記録しない。ここで記録器に今の項目を見せておく
     this.observeCheckpoints();
     this.manager.onSessionsChanged?.();

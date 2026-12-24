@@ -43,6 +43,7 @@ const MANUAL_ANSWER_END = '\n## 読み方（先に守ること）\n';
 const MANUAL_ANSWER_CUT = /…\n\nここで切り詰めてある。[^\n]*$/u;
 
 type SessionProvider = 'claude' | 'codex';
+const ANTIGRAVITY_REF = 'antigravity:';
 
 /** 無い記録には`undefined`を返し、あるのに読めない記録では例外を投げる。理由は取得元がログに残す。 */
 export interface LineageEntrySources {
@@ -169,6 +170,17 @@ function parseRef(ref: string): { provider: SessionProvider; id: string } | unde
   return (provider === 'claude' || provider === 'codex') && isValidSessionId(id)
     ? { provider, id }
     : undefined;
+}
+
+/** Antigravityの会話を分岐した時刻（Issue #2721）。拡張機能から分岐したときだけ記録がある。 */
+async function antigravityForkedAt(
+  ref: string,
+  sources: LineageEntrySources,
+): Promise<number | undefined> {
+  const id = ref.startsWith(ANTIGRAVITY_REF) ? ref.slice(ANTIGRAVITY_REF.length) : '';
+  if (!isValidSessionId(id)) return undefined;
+  const { parents } = await sources.relations(id);
+  return parents.find((link) => link.provider === 'antigravity')?.at;
 }
 
 /** 会話ごとの申し送り。引き継ぎの記録が指す1枚を選び、無ければ最新の1枚にする。 */
@@ -317,7 +329,8 @@ async function buildEntries(
     const base = bases.get(ref);
     if (base === undefined) {
       const issue = extractIssueNumber(undefined, title);
-      entries.set(ref, { ref, request: fromTitle, issue });
+      const startedAt = await antigravityForkedAt(ref, sources);
+      entries.set(ref, { ref, startedAt, request: fromTitle, issue });
       return;
     }
     const { note, out, parents } = base;

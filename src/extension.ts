@@ -239,6 +239,7 @@ import { ChatViewManager } from './view/chatView';
 import { registerDiagnosticDraft } from './view/diagnosticDraft';
 import { UnreadNotifications } from './view/unreadNotifications';
 import { AntigravityChats } from './antigravity/chat';
+import { readForkParents } from './antigravity/forkParents';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
 import { ApprovalStatusBar, SHOW_APPROVAL_PENDING_COMMAND } from './view/approvalStatusBar';
@@ -3535,7 +3536,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       child: childThreadId,
     }).then((written) => {
       if (!written) log.warn(`[sessionLinks] ${provider}の分岐の記録を書けませんでした`);
-      else reloadLineageOrigin(provider, childThreadId);
+      // 会話の上部の帯は、Antigravityの画面には無い
+      else if (provider !== 'antigravity') reloadLineageOrigin(provider, childThreadId);
     });
   });
   // 処理記録の出力（Issue #2433）。既定は無効で、設定の変更は開いている全ウィンドウへ届く
@@ -4030,6 +4032,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         templates: new TemplateStore(context.globalState),
         groups: new SessionGroupStore(context.globalState),
         relations: (sessionId) => readRelationLinks(context.globalStorageUri.fsPath, sessionId),
+        antigravityForks: (sessionIds) => readForkParents(sessionIds),
         references: new ReferenceStore(context.globalState),
         lineageSources: lineageSourcesIn(history),
         handoffReference: async (name) => {
