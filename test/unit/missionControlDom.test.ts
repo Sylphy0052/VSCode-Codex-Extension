@@ -1156,9 +1156,19 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         deliver({ type: 'controlResult', seq: sends()[index]?.seq, ...result });
         await tick();
       };
+      const alert = () =>
+        doc.querySelector('form.composer [role="alert"]')?.textContent ?? undefined;
+      const paste = async (): Promise<void> => {
+        const event = new window.Event('paste', { bubbles: true, cancelable: true });
+        const file = new window.File(['x'], 'pasted.png', { type: 'image/png' });
+        Object.defineProperty(event, 'clipboardData', {
+          value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
+        });
+        input().dispatchEvent(event);
+      };
       const attached = () => doc.querySelectorAll('[data-attachment]').length;
       await select('s1');
-      return { doc, input, select, write, submit, pick, sends, reply, attached };
+      return { doc, input, select, write, submit, pick, paste, sends, reply, attached, alert };
     }
 
     it('書きかけの文と添付が、それぞれ元の会話にだけ戻る', async () => {
@@ -1230,10 +1240,12 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(t.doc.body.textContent).not.toContain('会話が見つかりません');
       await t.reply(0, { ok: false, error: '会話が見つかりません' });
       expect(t.doc.body.textContent).toContain('会話が見つかりません');
+      expect(t.alert()).toBeUndefined();
       expect(t.input().value).toBe('');
       await t.select('s1');
       expect(t.input().value).toBe('送る文');
       expect(t.input().disabled).toBe(false);
+      expect(t.alert()).toBe('会話が見つかりません');
     });
 
     it('送信の途中で移って戻っても二重に送らせず、結果が届いたら指示欄へ反映する', async () => {
@@ -1290,6 +1302,77 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(t.input().value).toBe('比べて');
       expect(t.input().disabled).toBe(false);
       expect(t.attached()).toBe(3);
+    });
+
+    async function retryThenLeave() {
+      const t = await openTwo();
+      const big = `data:image/png;base64,${'A'.repeat(5_600_000)}`;
+      await t.write('比べて');
+      const answer = await t.pick();
+      await answer({ attachments: ['a', 'b', 'c'].map((name) => ({ name, dataUrl: big })) });
+      await t.submit();
+      t.doc.querySelector<HTMLInputElement>('.attachment-retry input')?.click();
+      await tick();
+      t.doc.querySelector<HTMLButtonElement>('.attachment-retry button')?.click();
+      await tick();
+      expect(t.sends()).toHaveLength(1);
+      await t.select('s2');
+      return t;
+    }
+
+    it('送り直しの途中で移って成功したら、送った会話の文と添付を消す', async () => {
+      const t = await retryThenLeave();
+      await t.reply(0, { ok: true });
+      await t.select('s1');
+      expect(t.input().value).toBe('');
+      expect(t.attached()).toBe(0);
+      expect(t.input().disabled).toBe(false);
+    });
+
+    it('送り直しの途中で移って引用が外されたら、送った会話の下書きから外す', async () => {
+      const t = await retryThenLeave();
+      await t.reply(0, { ok: false, error: '引用を外しました', citationDraft: '外した文' });
+      await t.select('s1');
+      expect(t.input().value).toBe('外した文');
+      expect(t.alert()).toBe('引用を外しました');
+      expect(t.attached()).toBe(3);
+    });
+
+    it('送信中に届いた添付とパスは、送っていないので成功しても残す', async () => {
+      const t = await openTwo();
+      await t.write('送る文');
+      const answer = await t.pick();
+      await t.submit();
+      await answer({ attachments: [image], paths: ['src/a.ts'] });
+      await t.reply(0, { ok: true });
+      expect(t.attached()).toBe(1);
+      expect(t.input().value).toContain('src/a.ts');
+    });
+
+    it.each([
+      ['一部だけ添付できたときの注記', { attachments: [image], message: '1件は大きすぎます' }],
+      ['添付の失敗', { ok: false, error: '1件は大きすぎます' }],
+    ])('移った後に届いた%sを、会話の名前を付けて知らせる', async (_name, result) => {
+      const t = await openTwo();
+      const answer = await t.pick();
+      await t.select('s2');
+      await answer(result);
+      expect(t.doc.body.textContent).toContain(
+        `「${runningSession.title}」への指示: 1件は大きすぎます`,
+      );
+      expect(t.alert()).toBeUndefined();
+      await t.select('s1');
+      expect(t.alert()).toBe('1件は大きすぎます');
+    });
+
+    it('貼り付けた画像の読み取り中に移っても、貼り付けた会話へ添付する', async () => {
+      const t = await openTwo();
+      await t.paste();
+      await t.select('s2');
+      await tick();
+      expect(t.attached()).toBe(0);
+      await t.select('s1');
+      expect(t.attached()).toBe(1);
     });
 
     it('ファイル選択の応答が遅れても選んだ会話へ入れ、戻って書き足した文を消さない', async () => {

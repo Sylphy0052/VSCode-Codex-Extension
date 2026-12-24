@@ -12,6 +12,8 @@ interface ComposerDraft {
   attachments: readonly DraftAttachment[];
   /** 送信の結果を待っているか。待つ間に会話を移って戻っても、同じ下書きを2回送らせない。 */
   isSending: boolean;
+  /** 指示欄に出す失敗の理由。移った後に届いた失敗も、戻ったときに読めるようにする。 */
+  error: string | undefined;
 }
 
 export interface ComposerDrafts {
@@ -24,7 +26,18 @@ export function newComposerDrafts(): ComposerDrafts {
   return { byKey: new Map(), listeners: new Set() };
 }
 
-const EMPTY_DRAFT: ComposerDraft = { text: '', attachments: [], isSending: false };
+const EMPTY_DRAFT: ComposerDraft = {
+  text: '',
+  attachments: [],
+  isSending: false,
+  error: undefined,
+};
+
+const isEmpty = (draft: ComposerDraft): boolean =>
+  draft.text === '' &&
+  draft.attachments.length === 0 &&
+  !draft.isSending &&
+  draft.error === undefined;
 
 export interface ComposerDraftHandle extends ComposerDraft {
   /** 描画を待たずに、今の下書きを読む。 */
@@ -52,7 +65,7 @@ export function useComposerDraft(drafts: ComposerDrafts, key: string): ComposerD
     update: (change) => {
       const current = latest();
       const next = { ...current, ...change(current) };
-      if (next.text === '' && next.attachments.length === 0 && !next.isSending) {
+      if (isEmpty(next)) {
         drafts.byKey.delete(key);
       } else {
         drafts.byKey.set(key, next);
