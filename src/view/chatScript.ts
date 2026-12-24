@@ -132,6 +132,7 @@ export function chatScript(
   const APPROVAL_CYCLE = ${JSON.stringify(approvalCycle)};
   /** いま効いている承認レベル。循環の起点にする。どのレベルとも一致しなければ空文字。 */
   let currentApproval = '';
+  let approvalLocked = false;
   /**
    * 承認レベル（3段階）の表示名・説明・プロバイダごとの実効値。
    * 定義元は拡張機能側の src/provider/approvalLevel.ts で、ここへは組み立て済みの値が入る。
@@ -2308,6 +2309,9 @@ export function chatScript(
     el('approvalMode').value = s.approvalMode;
     // 承認レベル（3段階）。詳細で個別に指定した状態のときだけ「カスタム」を足す
     currentApproval = s.approvalLevel || '';
+    // 拡張機能が自動で動かす会話は承認の設定が固定（Issue #2797）
+    approvalLocked = !!s.approvalLocked;
+    el('approvalMode').disabled = approvalLocked;
     const level = el('approvalLevel');
     if (level) {
       const custom = level.querySelector('option[value=""]');
@@ -2320,6 +2324,7 @@ export function chatScript(
         level.insertBefore(opt, level.firstChild);
       }
       level.value = currentApproval;
+      level.disabled = approvalLocked;
       const meta = currentApproval ? APPROVAL_LEVEL_META[currentApproval] : undefined;
       level.title = meta
         ? meta.description + '（' + meta.effective[APPROVAL_PROVIDER] + '）'
@@ -2333,7 +2338,7 @@ export function chatScript(
       if (sandboxDefault) sandboxDefault.textContent = defaultLabel(d.sandbox);
       sandbox.value = s.sandbox || '';
       // 計画モード中は読み取り専用が優先される。選ばせても効かないので止める
-      sandbox.disabled = !!planning;
+      sandbox.disabled = !!planning || approvalLocked;
       sandbox.title = planning
         ? '計画モード中は読み取り専用が優先されます'
         : '次の発言から効きます';
@@ -4602,7 +4607,7 @@ export function chatScript(
     // ため（Issue #1888）。下げたいときは選択欄から選ぶ
     if (e.key === 'Tab' && e.shiftKey && APPROVAL_CYCLE.length > 0) {
       e.preventDefault();
-      if (currentApproval === 'full') return;
+      if (currentApproval === 'full' || approvalLocked) return;
       const index = APPROVAL_CYCLE.indexOf(currentApproval);
       const next = index === -1 ? APPROVAL_CYCLE[0] : APPROVAL_CYCLE[(index + 1) % APPROVAL_CYCLE.length];
       currentApproval = next;

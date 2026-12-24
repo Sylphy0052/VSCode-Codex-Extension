@@ -21,6 +21,7 @@ import type { TaskSession, TaskSessionInput } from '../../src/orchestrator/taskS
 import type { MementoLike } from '../../src/util/memento';
 import { SessionRecordMissingError } from '../../src/orchestrator/taskSession';
 import * as vscode from 'vscode';
+import { emptyConfig, type CodexConfig } from '../../src/codex/types';
 import { __mock } from '../mocks/vscode';
 import {
   fakeConnectionFactory,
@@ -83,6 +84,8 @@ function fakeSettingsProvider(
       updates.push(['approvalLevel', ...args]);
       return true;
     },
+    confirmCodexFullApproval: async () => true,
+    confirmPermissionChange: async () => true,
     ...overrides,
   };
   return settings as unknown as SettingsProvider;
@@ -103,6 +106,8 @@ interface ManagerOptions {
   revealImportSection?: () => void | Promise<void>;
   onActivity?: (activity: unknown) => void;
   isTaskManagedThread?: (threadId: string) => boolean;
+  /** 起動オプション・プリセットで開く会話の設定。 */
+  taskConfig?: CodexConfig;
 }
 
 function createManager(options: ManagerOptions = {}): {
@@ -158,7 +163,7 @@ async function openChat(
   startExtra: Record<string, unknown> = {},
 ): Promise<OpenedChat> {
   const { manager, connection } = createManager(options);
-  const p = manager.openNew('/workspace/root');
+  const p = manager.openNew('/workspace/root', options.taskConfig);
   await tick();
   connection.resolveFirst('thread/start', { thread: { id: threadId }, ...startExtra });
   await p;
@@ -2298,6 +2303,111 @@ describe('chatView.ts の補完カバレッジ', () => {
       const chat = await limitedChat();
       await vi.advanceTimersByTimeAsync(31 * 60_000);
       expect(requestsOf(chat, 'turn/start')).toHaveLength(0);
+    });
+  });
+
+  describe('会話ごとの承認レベル（Issue #2797）', () => {
+    const presetConfig: CodexConfig = {
+      ...emptyConfig,
+      approvalMode: 'on-request',
+      sandbox: 'workspace-write',
+      approvalsReviewer: 'auto_review',
+    };
+
+    async function sentSettings(chat: OpenedChat): Promise<Record<string, unknown>> {
+      chat.panel.webview.simulateMessage({ type: 'ready' });
+      await flushStatePosts();
+      const state = sentOfType(chat, 'state').at(-1)?.['state'] as Record<string, unknown>;
+      return state['settings'] as Record<string, unknown>;
+    }
+
+    async function turnParams(chat: OpenedChat): Promise<Record<string, unknown>> {
+      await sendText(chat, 'ファイルを作って');
+      return requestsOf(chat, 'turn/start').at(-1)?.params as Record<string, unknown>;
+    }
+
+    it('起動時の値を欄に出し、変更はその会話だけに効く', async () => {
+      const updates: unknown[][] = [];
+      const chat = await openChat({
+        taskConfig: presetConfig,
+        settings: fakeSettingsProvider({}, updates),
+      });
+      await chat.post({ type: 'approvalLevel', level: 'bogus-level' });
+      expect(await sentSettings(chat)).toMatchObject({
+        approvalLevel: 'auto',
+        approvalMode: 'on-request',
+        sandbox: 'workspace-write',
+        approvalLocked: false,
+      });
+
+      await chat.post({ type: 'approvalLevel', level: 'ask' });
+      expect((await sentSettings(chat))['approvalLevel']).toBe('ask');
+      expect(updates).toEqual([]);
+      expect(await turnParams(chat)).toMatchObject({
+        approvalPolicy: 'untrusted',
+        approvalsReviewer: 'user',
+      });
+    });
+
+    it('全承認の確認を取り消すと元の値のまま', async () => {
+      const chat = await openChat({
+        taskConfig: presetConfig,
+        settings: fakeSettingsProvider({ confirmCodexFullApproval: async () => false }),
+      });
+      await chat.post({ type: 'approvalLevel', level: 'full' });
+      expect((await sentSettings(chat))['approvalLevel']).toBe('auto');
+      expect(await turnParams(chat)).toMatchObject({ approvalPolicy: 'on-request' });
+    });
+
+    it('承認の詳細もその会話だけを変え、未知の値と取り消しは反映しない', async () => {
+      const updates: unknown[][] = [];
+      let approve = true;
+      const chat = await openChat({
+        taskConfig: presetConfig,
+        settings: fakeSettingsProvider({ confirmPermissionChange: async () => approve }, updates),
+      });
+      await chat.post({ type: 'config', key: 'approvalMode', value: 'untrusted' });
+      await chat.post({ type: 'config', key: 'approvalMode', value: 'bogus' });
+      approve = false;
+      await chat.post({ type: 'config', key: 'sandbox', value: 'danger-full-access' });
+      expect(await sentSettings(chat)).toMatchObject({
+        approvalMode: 'untrusted',
+        sandbox: 'workspace-write',
+      });
+      expect(updates).toEqual([]);
+    });
+
+    it('拡張機能が動かす会話は承認の設定を変えられない', async () => {
+      const updates: unknown[][] = [];
+      const { manager, connection } = createManager({
+        settings: fakeSettingsProvider({}, updates),
+      });
+      const started = manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: { model: '', effort: '', approvalMode: 'never', autoApprove: false },
+        sandbox: 'read-only',
+      } as unknown as TaskSessionInput);
+      await tick();
+      connection.resolveFirst('thread/start', { thread: { id: 'task-thread' } });
+      await started;
+
+      await manager.simulateWebviewMessage('task-thread', { type: 'approvalLevel', level: 'full' });
+      await manager.simulateWebviewMessage('task-thread', {
+        type: 'config',
+        key: 'sandbox',
+        value: 'danger-full-access',
+      });
+
+      const internal = manager as unknown as {
+        panels: Map<string, unknown>;
+        settingsSnapshotFor: (entry: unknown) => Record<string, unknown>;
+      };
+      expect(internal.settingsSnapshotFor(internal.panels.get('task-thread'))).toMatchObject({
+        approvalMode: 'never',
+        sandbox: 'read-only',
+        approvalLocked: true,
+      });
+      expect(updates).toEqual([]);
     });
   });
 });
