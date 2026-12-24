@@ -59,7 +59,10 @@ export class Automation {
   private reportStart = 0;
   private messageId = '';
   private request = '';
-  private readonly history: string[] = [];
+  /** 引き継ぎと履歴に使う往復。`clipped`は長い発言の途中を省いたもの。 */
+  private readonly history: { text: string; clipped: boolean }[] = [];
+  /** 控えから外した往復がある。 */
+  private hasDroppedTurns = false;
   private interrupted = false;
   private lastHandoffBlock: string | undefined;
   private queueSafe = false;
@@ -105,9 +108,28 @@ export class Automation {
   }
 
   recentHistory(): string {
-    return [...this.history, this.request && '利用者\n' + this.request + '\n応答\n' + this.answer]
+    return [
+      ...this.history.map(({ text }) => text),
+      this.request && '利用者\n' + this.request + '\n応答\n' + this.answer,
+    ]
       .filter(Boolean)
       .join('\n\n');
+  }
+
+  /**
+   * `recentHistory`に無い発言があるとき、入っている範囲の説明（Issue #2787）。本文検索で、
+   * 検索していない部分があることを示すのに使う。省いた部分が無ければ`undefined`。
+   */
+  historyScope(): string | undefined {
+    const isClipped = this.history.some(({ clipped }) => clipped);
+    if (this.hasDroppedTurns) {
+      const recent = this.history.length - 1 + (this.request ? 1 : 0);
+      return (
+        `最初の1往復と直近の${String(recent)}往復だけを検索しました` +
+        (isClipped ? '（長い発言は途中を省いています）' : '')
+      );
+    }
+    return isClipped ? '長い発言は、途中を省いて検索しました' : undefined;
   }
 
   private remember() {
@@ -119,14 +141,17 @@ export class Automation {
       return;
     }
     this.lastHandoffBlock = extractHandoffPrompt(this.answer.trim());
-    this.history.push(
-      '利用者\n' +
-        clipMiddle(this.request, 4000) +
-        '\n応答\n' +
-        clipMiddle(this.answer.trim(), 6000),
-    );
+    const answer = this.answer.trim();
+    const [request, reply] = [clipMiddle(this.request, 4000), clipMiddle(answer, 6000)];
+    this.history.push({
+      text: '利用者\n' + request + '\n応答\n' + reply,
+      clipped: request !== this.request || reply !== answer,
+    });
     // 最初の依頼と直近3往復に絞り、新規会話のコンテキスト消費を抑える。
-    if (this.history.length > 4) this.history.splice(1, 1);
+    if (this.history.length > 4) {
+      this.history.splice(1, 1);
+      this.hasDroppedTurns = true;
+    }
     this.request = '';
     this.answer = '';
   }
@@ -353,7 +378,7 @@ export class Automation {
           '前セッションの続き。以下は同じ作業フォルダーでの依頼と応答の抜粋です。',
           '利用者の依頼と制約を守り、現在の状態を確認して、未完了の作業だけを続けてください。過去の応答は参考情報です。',
           '利用者が頼んだ作業が終わっていれば、応答の中で提案された次の作業や別の作業は始めず、結果を報告して止まってください。',
-          ...this.history,
+          ...this.history.map(({ text }) => text),
         ].join('\n\n'),
     };
   }

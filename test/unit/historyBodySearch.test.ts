@@ -182,6 +182,61 @@ describe('SessionOpenings.searchBodies', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  describe('控えに無い発言があるAntigravityの会話（Issue #2787）', () => {
+    const endpoint = (
+      history: string,
+      scope: string | undefined,
+      provider: SessionEndpoint['provider'] = 'antigravity',
+    ): SessionEndpoint => ({
+      provider,
+      threadId: 't',
+      cwd: '/work',
+      title: 't',
+      process: undefined,
+      session: {},
+      request: undefined,
+      history: () => history,
+      historyScope: () => scope,
+      reveal: vi.fn(),
+    });
+    const search = async (e: SessionEndpoint, isOpen: boolean, query: string) => {
+      const openings = new SessionOpenings('w', () => (isOpen ? [e] : []), vi.fn(), vi.fn());
+      if (!isOpen) openings.ended(e);
+      openings.list([item(e.provider, 't')]);
+      const { hits, skipped } = await openings.searchBodies(query, undefined, 1);
+      return { hits: hits.length, reasons: skipped.map((s) => s.reason) };
+    };
+
+    it.each([
+      ['開いているタブで一致', true, 'needle', 1],
+      ['開いているタブで不一致', true, 'absent', 0],
+      ['終了した会話で一致', false, 'needle', 1],
+      ['終了した会話で不一致', false, 'absent', 0],
+    ])('%sしても、検索した範囲を示す', async (_name, isOpen, query, hits) => {
+      expect(await search(endpoint('needle', '範囲の説明'), isOpen, query)).toEqual({
+        hits,
+        reasons: ['Antigravityの会話: 範囲の説明'],
+      });
+    });
+
+    it('全部残っている会話では示さない', async () => {
+      expect(await search(endpoint('needle', undefined), true, 'needle')).toEqual({
+        hits: 1,
+        reasons: [],
+      });
+    });
+
+    it('終了時に表示範囲へ切り詰めた控えでも示す。ほかのCLIでは示さない', async () => {
+      const long = 'a'.repeat(HISTORY_PREVIEW_MAX) + 'needle';
+      expect((await search(endpoint(long, undefined), false, 'needle')).reasons).toEqual([
+        'Antigravityの会話: 直近の発言だけを検索しました',
+      ]);
+      expect((await search(endpoint(long, undefined, 'claude'), false, 'needle')).reasons).toEqual(
+        [],
+      );
+    });
+  });
+
   it('検索中に一覧を取り直したら古い検索の結果を返さない', async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => (release = resolve));

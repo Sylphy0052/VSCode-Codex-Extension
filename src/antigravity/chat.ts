@@ -1292,6 +1292,7 @@ class Chat implements ActiveComposerTarget {
       ended: this.acp?.running === false,
       request: this.acp?.activeRequests,
       history: () => this.automation.recentHistory(),
+      historyScope: () => this.automation.historyScope(),
       reveal: () => this.panel.reveal(),
     };
   }

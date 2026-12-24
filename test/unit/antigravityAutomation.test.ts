@@ -115,6 +115,30 @@ describe('Antigravityの自動引き継ぎ', () => {
     expect(notices).toHaveLength(times);
   });
 
+  it.each([
+    ['全部残っている4往復', 4, '答', undefined],
+    ['外した往復がある5往復', 5, '答', '最初の1往復と直近の3往復だけを検索しました'],
+    ['長い発言だけを省いた2往復', 2, 'あ'.repeat(6001), '長い発言は、途中を省いて検索しました'],
+    [
+      '両方ある5往復',
+      5,
+      'あ'.repeat(6001),
+      '最初の1往復と直近の3往復だけを検索しました（長い発言は途中を省いています）',
+    ],
+  ])('控えに無い発言の説明: %s（Issue #2787）', (_name, turns, answer, expected) => {
+    const { auto, reply } = setup();
+    for (let i = 1; i <= turns; i++) {
+      auto.begin(`依頼${String(i)}`, false);
+      reply(answer);
+      auto.finish(true, false);
+    }
+    expect(auto.historyScope()).toBe(expected);
+    const text = auto.recentHistory();
+    expect(text).toContain('依頼1');
+    expect(text).toContain(`依頼${String(turns)}`);
+    expect(text.includes('依頼2')).toBe(turns !== 5);
+  });
+
   it('圧縮のターンでは引き継がず、前のやり取りと引き継ぎの提案を残す（Issue #2720）', () => {
     const { auto, reply, usage } = setup();
     auto.begin('依頼', false);
