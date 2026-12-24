@@ -346,7 +346,8 @@ export class SessionOpenings {
       // 切り詰めた控えの代わりに記録を読む。記録が無ければ控えを検索して範囲を示し、
       // 読めないときは控えの抜粋も出さない（Issue #2801）
       const whole = await this.read(item, true);
-      return whole.recorded || whole.unreadable ? whole : { ...held, scope: RECENT_SCOPE };
+      if (whole.unreadable) return whole;
+      return whole.recorded ? { ...whole, recent: held.text } : { ...held, scope: RECENT_SCOPE };
     }
     if (item.provider === 'antigravity' || item.transcriptMissing)
       return { text: '', recorded: false, complete: true };

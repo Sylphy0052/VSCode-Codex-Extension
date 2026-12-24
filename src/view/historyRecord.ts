@@ -3,12 +3,13 @@ import { access } from 'node:fs/promises';
 import { readTranscriptUtterances } from './handoffLineage';
 import type { HistoryBody } from './historyBodySearch';
 
-/** 会話記録から読んだ発話を、履歴の本文にする。 */
+/** 会話記録から読んだ発話を、履歴の本文にする。`whole`なら引き継ぎの文なども含める。 */
 export async function readRecordBody(
   provider: 'claude' | 'codex',
   file: string,
+  source: 'history' | 'whole' = 'history',
 ): Promise<HistoryBody> {
-  const { items, readError } = await readTranscriptUtterances(provider, file, 'history');
+  const { items, readError } = await readTranscriptUtterances(provider, file, source);
   return {
     text: items.map((i) => (i.role === 'user' ? '利用者' : '応答') + '\n' + i.text).join('\n\n'),
     recorded: true,
@@ -50,9 +51,11 @@ export async function readWholeRecord(
     file ??= await resolve();
     if (file === undefined) return missing;
     await access(file, constants.R_OK);
-    const body = await readRecordBody(provider, file);
+    const body = await readRecordBody(provider, file, 'whole');
     // 途中まで読めたなら、その範囲を検索する
-    return body.complete || body.text !== '' ? body : unreadable(file);
+    if (body.text !== '') return body;
+    // 発話が1件も無い記録（空のファイルなど）は、会話の記録が残っていないのと同じに扱う
+    return body.complete ? missing : unreadable(file);
   } catch (e) {
     return isMissing(e) ? missing : unreadable(e);
   }

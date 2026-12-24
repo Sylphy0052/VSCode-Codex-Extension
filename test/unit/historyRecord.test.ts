@@ -11,9 +11,9 @@ const FIRST = '紫陽花の目録';
 const LAST = '末尾の目印';
 const FILLER = 'a'.repeat(HISTORY_PREVIEW_MAX);
 
-function transcript(provider: 'claude' | 'codex'): string {
+function transcript(provider: 'claude' | 'codex', first = FIRST): string {
   const lines = [
-    ['user', FIRST],
+    ['user', first],
     ['assistant', FILLER],
     ['user', LAST],
   ].map(([role, text]) =>
@@ -48,8 +48,8 @@ describe.each(['claude', 'codex'] as const)('%sの会話記録を全部読む（
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  /** 64,000字を超える会話を閉じた後の本文検索。 */
-  async function search(query: string, listed: string | undefined) {
+  /** 64,000字を超える会話を閉じた後の本文検索。`unsaved`は、まだ記録に無い発言。 */
+  async function search(query: string, listed: string | undefined, unsaved = '') {
     const read = vi.fn((_item: McHistoryItem, _whole?: boolean) =>
       readWholeRecord(provider, listed, gone, warn),
     );
@@ -62,7 +62,7 @@ describe.each(['claude', 'codex'] as const)('%sの会話記録を全部読む（
       process: undefined,
       session: {},
       request: undefined,
-      history: () => `利用者\n${FIRST}\n\n応答\n${FILLER}\n\n利用者\n${LAST}`,
+      history: () => `利用者\n${FIRST}\n\n応答\n${FILLER}\n\n利用者\n${LAST}${unsaved}`,
       reveal: vi.fn(),
     });
     openings.list([]);
@@ -77,6 +77,33 @@ describe.each(['claude', 'codex'] as const)('%sの会話記録を全部読む（
     const found = await search(FIRST, file);
     expect(found.excerpts).toEqual([expect.stringContaining(FIRST)]);
     expect(found.reasons).toEqual([]);
+  });
+
+  it.each([
+    ['引き継ぎの文', '前セッションの続き。引き継ぎの目印', '引き継ぎの目印'],
+    [
+      '進行通知',
+      '次の <task-run-event> は通知です。\n<task-run-event>通知の目印</task-run-event>',
+      '通知の目印',
+    ],
+  ])('最初の発言が%sでも、その語で一致する', async (_name, first, query) => {
+    await fs.writeFile(file, transcript(provider, first));
+    const found = await search(query, file);
+    expect(found.excerpts).toEqual([expect.stringContaining(query)]);
+    expect(found.reasons).toEqual([]);
+  });
+
+  it('まだ記録に無い直近の発言も、控えから一致する', async () => {
+    const found = await search('未保存の語', file, '未保存の語');
+    expect(found.excerpts).toEqual([expect.stringContaining('未保存の語')]);
+    expect(found.reasons).toEqual([]);
+  });
+
+  it('記録に発話が1件も無ければ、控えを検索して範囲を示す', async () => {
+    await fs.writeFile(file, '');
+    const found = await search(LAST, file);
+    expect(found.excerpts).toEqual([expect.stringContaining(LAST)]);
+    expect(found.reasons).toEqual([expect.stringContaining('直近の発言だけを検索しました')]);
   });
 
   it('一覧の場所から移された記録は、探し直して読む', async () => {

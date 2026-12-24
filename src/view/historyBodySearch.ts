@@ -16,6 +16,8 @@ export interface HistoryBody {
   scope?: string | undefined;
   /** 会話記録が有るかを確かめられない・読めない。本文は検索しない（Issue #2801）。 */
   unreadable?: boolean | undefined;
+  /** 直近の発言の控え。まだ記録に無い発言を拾うため、`text`で一致しなければ探す（Issue #2801）。 */
+  recent?: string | undefined;
   /** 本文を読んだ会話記録のファイル。画面へは渡さない。 */
   file?: string | undefined;
 }
@@ -150,7 +152,9 @@ export async function searchHistoryBodies(params: {
       const label = PROVIDER_LABEL[row.provider];
       skipped.push({ opening: row.opening, reason: `${label}の会話: ${body.scope}` });
     }
-    const hit = matchHistoryBody(row.opening, body.text, query);
+    const hit =
+      matchHistoryBody(row.opening, body.text, query) ??
+      matchHistoryBody(row.opening, body.recent ?? '', query);
     if (hit !== undefined) {
       hits.push(hit);
     }
