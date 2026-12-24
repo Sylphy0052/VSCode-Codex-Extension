@@ -13,6 +13,7 @@ import {
 } from './missionControlDevServers';
 import { runCandidateRequest, type CandidatePort } from './missionControlCandidates';
 import type { ServerActionResult } from '../localInference/server';
+import { folderElsewhere } from '../process/portWorkspace';
 import { parseLocalServerRequest, type LocalServerRequest } from './localInferenceServers';
 import type { DevServers } from '../process/devServers';
 import { runRestoreRequest, type RestorePort } from './missionControlRestore';
@@ -272,6 +273,11 @@ const TAB_REQUIRED =
 export interface McHostPort {
   /** 会話から起動した開発サーバー（Issue #2430）。 */
   devServers?: DevServers | undefined;
+  /**
+   * 会話の作業フォルダー。`gitScreen`と違い、開いているフォルダーの外でも返す。
+   * プレビューのポートの持ち主との照合に使う（Issue #2756）。
+   */
+  conversationCwd?: ((target: ConversationTarget) => string | undefined) | undefined;
   /** 担当CLIの交代（Issue #2428）。 */
   takeover?: TakeoverPort | undefined;
   /** 会話とファイルの復元（Issue #2429）。 */
@@ -389,13 +395,16 @@ export class MissionControlViewManager implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private readonly documents = new MissionControlDocuments();
   private readonly artifacts = new MissionControlArtifacts();
+  private readonly stopWatchingServers: (() => void) | undefined;
+  private readonly previewPages = new PreviewPages((port, cwd) => this.serverElsewhere(port, cwd));
   /** 会話ごとのプレビュー用ポート（Issue #2410）。 */
   private readonly previews = new MissionControlPreviews({
     hostEnvironmentId: vscode.env.remoteName ?? 'local',
     probe: (port) => probeLoopbackPort(port),
+    elsewhere: (port, cwd) => this.serverElsewhere(port, cwd),
     confirm: confirmPreview,
     resolve: resolvePreviewUri,
-    pages: new PreviewPages(),
+    pages: this.previewPages,
   });
   private readonly health = new ProviderHealth();
   /** このウィンドウで添付に選ばせたファイル（Issue #2402）。照合はここにあるパスだけ調べる。 */
@@ -483,7 +492,19 @@ export class MissionControlViewManager implements vscode.Disposable {
     private readonly usageForecast?: () => Promise<McUsageForecast>,
     /** 処理記録の出力（Issue #2433）。 */
     private readonly spanExport?: McSpanExportPort,
-  ) {}
+  ) {
+    this.stopWatchingServers = this.host?.devServers?.onRunning((port) => {
+      this.previewPages.recheckPort(port).catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.log.warn(`Mission Control: プレビューの作業場所を確かめられませんでした: ${reason}`);
+      });
+    });
+  }
+
+  /** ポートを`cwd`以外の作業場所のサーバーが使っていれば、そのフォルダー（Issue #2756）。 */
+  private async serverElsewhere(port: number, cwd: string): Promise<string | undefined> {
+    return folderElsewhere(port, cwd, await this.host?.devServers?.cwdOn(port));
+  }
 
   /** webviewの設定。`createWebviewPanel`と、Reload後の復元の両方で使う。 */
   webviewOptions(): vscode.WebviewPanelOptions & vscode.WebviewOptions {
@@ -552,6 +573,7 @@ export class MissionControlViewManager implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.stopWatchingServers?.();
     this.roundtable.dispose();
     this.clearTimer();
     this.stopLive();
@@ -2085,7 +2107,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         ? {
             target: selected.target,
             output: [selected.output, ...this.announcedUrls(selected.target, place)].join('\n'),
-            place,
+            place: place ?? this.host?.conversationCwd?.(selected.target),
           }
         : undefined;
     const isCurrent = () => this.panel === panel && epoch === this.historyEpoch;

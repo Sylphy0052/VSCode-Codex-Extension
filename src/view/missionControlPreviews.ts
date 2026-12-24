@@ -41,6 +41,8 @@ export interface PreviewDeps {
   hostEnvironmentId: string;
   /** ポートが応答するかを確かめる。拡張ホストの実行環境で接続する。 */
   probe(port: number): Promise<boolean>;
+  /** ポートを`cwd`以外の作業場所のプログラムが使っていれば、そのフォルダーを返す（Issue #2756）。 */
+  elsewhere?: (port: number, cwd: string) => Promise<string | undefined>;
   /** 開く前に利用者へ確かめる。開くなら真。 */
   confirm(confirmation: PreviewConfirmation): Promise<boolean>;
   /**
@@ -151,7 +153,7 @@ export class MissionControlPreviews {
     this.registry.register(scope, selection.output);
     const notes: string[] = [];
     if (scope.environmentId === this.deps.hostEnvironmentId) {
-      await this.probeAll(scope);
+      await this.probeAll(scope, selection.place);
     } else {
       notes.push(
         `この会話の実行環境（${scope.environmentId}）は、このウィンドウ（${this.deps.hostEnvironmentId}）と違うため、ポートを確かめられません。`,
@@ -194,18 +196,26 @@ export class MissionControlPreviews {
     return { kind: 'choose', list, reason };
   }
 
-  private async verifiedEntry(scope: PreviewScope, uri: string) {
-    await this.probeAll(scope);
+  private async verifiedEntry(scope: PreviewScope, uri: string, cwd: string | undefined) {
+    await this.probeAll(scope, cwd);
     this.syncPages();
     return this.listFor(scope).entries.find((e) => e.uri === uri);
   }
 
-  private async probeAll(scope: PreviewScope): Promise<void> {
+  private async probeAll(scope: PreviewScope, cwd: string | undefined): Promise<void> {
     const targets = this.registry.probeTargets(scope);
     const results = await Promise.all(
-      targets.map((c) => this.deps.probe(c.port).catch(() => false)),
+      targets.map(async ({ port }) => {
+        const ok = await this.deps.probe(port).catch(() => false);
+        const elsewhere =
+          ok && cwd !== undefined ? await this.deps.elsewhere?.(port, cwd) : undefined;
+        return { ok, elsewhere };
+      }),
     );
-    targets.forEach((c, i) => this.registry.markProbe(scope, c.uri, results[i] === true));
+    targets.forEach((c, i) => {
+      const result = results[i];
+      this.registry.markProbe(scope, c.uri, result?.ok === true, result?.elsewhere);
+    });
   }
 
   private async open(
@@ -219,7 +229,7 @@ export class MissionControlPreviews {
       return unavailable('別の実行環境の会話のため、このウィンドウからは開けません。', false);
     // 開く直前に確かめ直す。一覧を出した後に持ち主が替わった・止まった場合は開かない
     this.registry.register(scope, selection.output);
-    const entry = await this.verifiedEntry(scope, uri);
+    const entry = await this.verifiedEntry(scope, uri, selection.place);
     if (!entry?.verified) return unavailable(entry?.reason ?? STALE_LIST_REASON, true);
     const { port } = entry;
     const place = oneLine(selection.place ?? scope.rootId);
@@ -251,10 +261,10 @@ export class MissionControlPreviews {
         '確認の間に転送先が変わったため開きませんでした。もう一度選んでください。',
         true,
       );
-    const again = await this.verifiedEntry(scope, uri);
+    const again = await this.verifiedEntry(scope, uri, selection.place);
     if (!again?.verified) return unavailable(again?.reason ?? STALE_LIST_REASON, true);
     if (!isCurrent()) return unavailable(SWITCHED_REASON, true);
-    pages.show({ scope, port, uri, external, place });
+    pages.show({ scope, port, uri, external, place, cwd: selection.place });
     return { kind: 'opened', uri, reused: false };
   }
 }

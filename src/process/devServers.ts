@@ -84,7 +84,27 @@ export class DevServers {
   /** 稼働したURLの記録。プレビューの候補に足すため、終了後も起動した順に残す。 */
   private announcements: readonly { cwd: string; owner: string; url: string }[] = [];
 
+  private readonly runningListeners = new Set<(port: number) => void>();
+
   constructor(private readonly ports: DevServerPorts) {}
+
+  /** サーバーが稼働したときに、使っているポートを知らせる。戻り値を呼ぶと知らせを止める。 */
+  onRunning(listener: (port: number) => void): () => void {
+    this.runningListeners.add(listener);
+    return () => this.runningListeners.delete(listener);
+  }
+
+  /** ポートで動いている、自分が起動したサーバーの作業フォルダー。 */
+  async cwdOn(port: number): Promise<string | undefined> {
+    for (const { child, server } of this.entries) {
+      if (server.state === 'ended' || server.url === undefined || portOf(server.url) !== port)
+        continue;
+      // 親のプロセスだけが残り、ポートは別のプログラムへ移っていることがある
+      if (child.pid !== undefined && (await this.ports.owns(child.pid, port)) !== false)
+        return server.cwd;
+    }
+    return undefined;
+  }
 
   list(cwd: string): DevServer[] {
     return this.entries
@@ -246,6 +266,7 @@ export class DevServers {
           : `指定したポート${String(command.port)}ではなく${String(actual)}で動いています`,
     });
     this.announcements = [...this.announcements, { cwd, owner: owner.key, url }];
+    for (const listener of this.runningListeners) listener(actual);
   }
 
   /** 起動ごとのIDで止める。既に終わった・止めている起動なら何もせず偽を返す。 */

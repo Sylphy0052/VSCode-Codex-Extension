@@ -48,8 +48,8 @@ export function previewPageHtml(nonce: string, info: PreviewPageInfo): string {
   const csp = `default-src 'none'; frame-src ${origin}; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'`;
   const script = [
     'const api=acquireVsCodeApi();',
-    "const frame=document.getElementById('page');",
-    "document.getElementById('reload').addEventListener('click',()=>{frame.src=frame.dataset.src;});",
+    // どちらも、ポートが別の作業場所へ移っていないかを拡張側で確かめてから行う（Issue #2756）
+    "document.getElementById('reload').addEventListener('click',()=>{api.postMessage({type:'reload'});});",
     "document.getElementById('external').addEventListener('click',()=>{api.postMessage({type:'openExternal'});});",
   ].join('');
   const src = escapeHtml(info.external);
@@ -60,7 +60,7 @@ export function previewPageHtml(nonce: string, info: PreviewPageInfo): string {
       `<header><span>${escapeHtml(placeLabel(info))}</span>`,
       '<button type="button" id="reload">再読み込み</button>',
       '<button type="button" id="external">既定のブラウザーで開く</button></header>',
-      `<iframe id="page" title="プレビューするページ" src="${src}" data-src="${src}" sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"></iframe>`,
+      `<iframe id="page" title="プレビューするページ" src="${src}" sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"></iframe>`,
       `<script nonce="${nonce}">${script}</script>`,
     ].join(''),
   );

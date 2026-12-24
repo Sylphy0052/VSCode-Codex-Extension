@@ -1201,6 +1201,48 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     expect(panel2.webview.html).toContain('missionControl.js');
   });
 
+  it('開発サーバーが稼働したら、同じポートを出している別の作業場所の画面を消す（Issue #2756）', async () => {
+    const listeners = new Set<(port: number) => void>();
+    const devServers = {
+      onRunning: (listener: (port: number) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      cwdOn: () => Promise.resolve('/repo/b'),
+    };
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      { devServers } as never,
+    );
+    const uri = 'http://localhost:5173/';
+    const scope = {
+      provider: 'codex',
+      environmentId: 'local',
+      rootId: '/repo/a',
+      generation: 1,
+      sessionId: 's',
+    } as const;
+    view['previewPages'].show({
+      scope,
+      port: 5173,
+      uri,
+      external: uri,
+      place: '/repo/a',
+      cwd: '/repo/a',
+    });
+    const preview = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    expect(preview.webview.html).toContain('<iframe');
+    for (const listener of listeners) listener(5173);
+    await vi.waitFor(() => expect(preview.webview.html).toContain('/repo/b'));
+    expect(preview.webview.html).not.toContain('<iframe');
+    view.dispose();
+    expect(listeners.size).toBe(0);
+  });
+
   it('previews: 会話を選べなければ理由を返し、形の崩れた要求には応答しない（Issue #2410）', async () => {
     const { view, panel } = open(() => snapshot(0));
     panel.webview.simulateMessage({

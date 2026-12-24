@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildDevCommand, readDevScripts } from '../../src/process/devServerCommand';
 import { devServerEnv } from '../../src/process/devServerSpawn';
 import { DevServers } from '../../src/process/devServers';
-import { groupListensOn } from '../../src/process/portOwner';
+import { groupListensOn, listeningProcesses } from '../../src/process/portOwner';
 import { probeLoopbackPort } from '../../src/view/missionControlPreviews';
 
 const script = (command: string) => ({ name: 'dev', command, hooks: [] });
@@ -90,9 +90,12 @@ describe.runIf(process.platform === 'linux')('開発サーバーの管理（Issu
 
   it('同じポートの2つ目は起動せず、別のポートで起動した方だけを止める', async () => {
     servers = setup();
+    const running: number[] = [];
+    servers.onRunning((p) => running.push(p));
     const port = await freePort();
     const first = await servers.start(request('/a', port));
     expect(stateOf('/a', first)).toBe('starting');
+    expect(await servers.cwdOn(port)).toBeUndefined();
     expect(await servers.start(request('/b', port))).toBeUndefined();
     await until(() => expect(stateOf('/a', first)).toBe('running'));
     expect(servers.list('/a')[0]?.url).toBe(`http://localhost:${String(port)}/`);
@@ -101,12 +104,27 @@ describe.runIf(process.platform === 'linux')('開発サーバーの管理（Issu
     if (suggested === undefined) throw new Error('提案が無い');
     const second = await servers.start(request('/b', suggested));
     await until(() => expect(stateOf('/b', second)).toBe('running'));
+    expect(running).toEqual([port, suggested]);
+    expect([await servers.cwdOn(port), await servers.cwdOn(suggested)]).toEqual(['/a', '/b']);
     expect(servers.stop(second ?? '')).toBe(true);
     await until(() => expect(stateOf('/b', second)).toBe('ended'));
+    expect(await servers.cwdOn(suggested)).toBeUndefined();
     // 孫まで止まり、先に起動した方は動き続ける
     await until(async () => expect(await probeLoopbackPort(suggested)).toBe(false));
     expect(stateOf('/a', first)).toBe('running');
     expect(await probeLoopbackPort(port)).toBe(true);
+  }, 30_000);
+
+  it('親だけが残り、待ち受けが終わったサーバーはポートの持ち主としない（Issue #2756）', async () => {
+    servers = setup();
+    const port = await freePort();
+    const id = await servers.start(request('/a', port));
+    await until(() => expect(stateOf('/a', id)).toBe('running'));
+    expect(await servers.cwdOn(port)).toBe('/a');
+    for (const pid of await listeningProcesses(port)) process.kill(Number(pid), 'SIGKILL');
+    await until(async () => expect(await probeLoopbackPort(port)).toBe(false));
+    expect(stateOf('/a', id)).toBe('running');
+    expect(await servers.cwdOn(port)).toBeUndefined();
   }, 30_000);
 
   it('起動し直した後の古い停止要求では、新しい起動を止めない', async () => {
