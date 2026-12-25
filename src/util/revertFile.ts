@@ -41,14 +41,155 @@ export interface RevertFilePort {
   /**
    * 開いた実体が `expected` と同じときだけ、現在の内容を `next` に渡し、返った内容で
    * 同じfdの中身を置き換える。`next` が断れば何も書かない。開けなければ投げる。
+   * 書けなければ元の内容へ返してから投げる（Issue #2847）。
    */
   rewrite(
     absolutePath: string,
     expected: FileIdentity,
     next: (current: string) => RewriteDecision,
   ): Promise<RewriteOutcome>;
-  /** 無いときだけ作る（`wx`）。既にあれば投げる。 */
+  /** 無いときだけ作る（`wx`）。既にあれば投げる。書けなければ、作ったファイルを消して投げる。 */
   createNew(absolutePath: string, content: string): Promise<void>;
+}
+
+/** `replaceContent` が使う、開いたファイルの操作。 */
+export interface RewritableHandle {
+  write(
+    buffer: Buffer,
+    offset: number,
+    length: number,
+    position: number,
+  ): Promise<{ bytesWritten: number }>;
+  truncate(length: number): Promise<void>;
+  sync(): Promise<void>;
+}
+
+async function writeAll(handle: RewritableHandle, buffer: Buffer, position: number): Promise<void> {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const { bytesWritten } = await handle.write(
+      buffer,
+      offset,
+      buffer.length - offset,
+      position + offset,
+    );
+    offset += bytesWritten;
+  }
+}
+
+/**
+ * 書いた分を確定させ、遅れて返る容量不足（NFSやquota）をここで受け取る。
+ * 同期に対応しないファイルシステムでは、確定を待たずに進む。
+ */
+async function settle(handle: RewritableHandle): Promise<void> {
+  try {
+    await handle.sync();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EINVAL' && code !== 'ENOSYS' && code !== 'ENOTSUP') {
+      throw error;
+    }
+  }
+}
+
+/**
+ * 開いたファイルの中身を `original` から `content` へ置き換える。書けなければ `original` へ返して投げる。
+ *
+ * 先に空にすると、容量不足で書けなかったときに内容を失う（Issue #2847）。そこで、増える分を末尾へ
+ * 書いて容量を確保してから、元の範囲を上書きする。確保の間は元の範囲に触れないので、容量が
+ * 足りなければ長さを戻すだけで済む。縮めるのは、上書きが確定した後の最後にする。
+ */
+export async function replaceContent(
+  handle: RewritableHandle,
+  original: Buffer,
+  content: Buffer,
+): Promise<void> {
+  let overwriting = false;
+  try {
+    if (content.length > original.length) {
+      await writeAll(handle, content.subarray(original.length), original.length);
+      await settle(handle);
+    }
+    overwriting = true;
+    await writeAll(handle, content.subarray(0, original.length), 0);
+    await settle(handle);
+    if (content.length < original.length) {
+      await handle.truncate(content.length);
+    }
+  } catch (error) {
+    const failures = await restoreOriginal(handle, original, overwriting);
+    if (failures.length > 0) {
+      throw new Error(
+        `${messageOf(error)}。元の内容へ返せませんでした。ファイルの内容を確かめてください（${failures.map(messageOf).join('、')}）`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
+/**
+ * 元の長さと内容へ返し、返せなかった理由を並べて返す（空なら返せた）。
+ * 長さを戻せなくても、上書きを始めていたら元の範囲の書き戻しは試す。
+ */
+async function restoreOriginal(
+  handle: RewritableHandle,
+  original: Buffer,
+  overwritten: boolean,
+): Promise<unknown[]> {
+  const failures: unknown[] = [];
+  try {
+    await handle.truncate(original.length);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (overwritten) {
+    try {
+      await writeAll(handle, original, 0);
+      await settle(handle);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  return failures;
+}
+
+/** `run` の後に必ず閉じる。`run` が失敗していれば、閉じる失敗より `run` の理由を優先して伝える。 */
+async function closeAfter<T>(handle: fs.FileHandle, run: () => Promise<T>): Promise<T> {
+  let result: T;
+  try {
+    result = await run();
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+  await handle.close();
+  return result;
+}
+
+/**
+ * `handle` で作ったファイルを消す。同じパスが別の実体に替わっていれば触らない。
+ * 閉じた後ではinodeが使い回されて別のファイルと取り違えうるため、閉じる前に呼ぶ。
+ */
+async function removeCreated(handle: fs.FileHandle, absolutePath: string): Promise<void> {
+  const created = await handle.stat();
+  let now: FileIdentity;
+  try {
+    now = await fs.lstat(absolutePath);
+  } catch (error) {
+    // 無いと確かめられたときだけ済んだことにする。ほかの失敗は、残ったかもしれないと知らせる
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return;
+    }
+    throw error;
+  }
+  if (sameFileIdentity(created, now)) {
+    await fs.rm(absolutePath, { force: true });
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -70,7 +211,7 @@ export const nodeRevertFilePort: RevertFilePort = {
 
   async rewrite(absolutePath, expected, next) {
     const handle = await fs.open(absolutePath, 'r+');
-    try {
+    return closeAfter<RewriteOutcome>(handle, async () => {
       const stat = await handle.stat();
       if (!sameFileIdentity({ dev: stat.dev, ino: stat.ino }, expected)) {
         return { kind: 'changed' };
@@ -78,24 +219,34 @@ export const nodeRevertFilePort: RevertFilePort = {
       if (!stat.isFile()) {
         return { kind: 'not-a-file' };
       }
-      const decided = next(await handle.readFile('utf8'));
+      const original = await handle.readFile();
+      const decided = next(original.toString('utf8'));
       if (!decided.ok) {
         return { kind: 'aborted', reason: decided.reason };
       }
-      await handle.truncate(0);
-      const buffer = Buffer.from(decided.content, 'utf8');
-      let offset = 0;
-      while (offset < buffer.length) {
-        const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset, offset);
-        offset += bytesWritten;
-      }
+      await replaceContent(handle, original, Buffer.from(decided.content, 'utf8'));
       return { kind: 'written' };
-    } finally {
-      await handle.close();
-    }
+    });
   },
 
   async createNew(absolutePath, content) {
-    await fs.writeFile(absolutePath, content, { encoding: 'utf8', flag: 'wx' });
+    const handle = await fs.open(absolutePath, 'wx');
+    await closeAfter(handle, async () => {
+      try {
+        await writeAll(handle, Buffer.from(content, 'utf8'), 0);
+        await settle(handle);
+      } catch (error) {
+        // 書きかけを残すと、空きができた後にやり直しても「既にある」で失敗する（Issue #2847）
+        try {
+          await removeCreated(handle, absolutePath);
+        } catch (removeError) {
+          throw new Error(
+            `${messageOf(error)}。書きかけのファイルを消せませんでした（${messageOf(removeError)}）`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
+    });
   },
 };
