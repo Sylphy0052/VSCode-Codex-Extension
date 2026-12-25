@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtensionContext } from 'vscode';
 
@@ -225,9 +226,12 @@ describe('会話の保存先の空き（Issue #2850）', () => {
   });
 
   const posted = () => bridge.postMessage.mock.calls.map(([m]) => m as Record<string, unknown>);
-  const errors = () => posted().filter((m) => m['type'] === 'error');
+  const warnings = () => posted().flatMap((m) => (m['type'] === 'storage' ? [m['text']] : []));
+  const LOW = expect.stringMatching(
+    /残り0\.0MB.*保存されず.*antigravity-cli.conversations/u,
+  ) as unknown;
   /** 1ターン送り、終わりの処理まで待つ。`during`は応答の途中で起きること。 */
-  async function turn(during: () => void = () => undefined): Promise<void> {
+  async function turn(during: () => void = () => undefined, options: object = {}): Promise<void> {
     agy(() => {
       during();
       return { stopReason: 'end_turn' };
@@ -239,24 +243,22 @@ describe('会話の保存先の空き（Issue #2850）', () => {
       prompt: '依頼',
       draft: '',
       canChoose: true,
+      ...options,
     });
     bridge.receive?.({ type: 'ready' });
-    await vi.waitFor(() => expect(posted().some((m) => m['type'] === 'end')).toBe(true));
+    await turnReport();
+    // 送った後と応答の後の2回測る
+    await vi.waitFor(() => expect(bridge.freeBytes.mock.calls.length).toBeGreaterThanOrEqual(2));
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 
-  it('空きがほとんど無ければ、送信は止めず、保存されないおそれを1ターンに1回だけ出す', async () => {
+  it('空きがほとんど無ければ、送信は止めずに警告を出し、出したままにする', async () => {
     free = 0;
     await turn();
-    expect(errors().map((m) => m['text'])).toEqual([
-      expect.stringMatching(/残り0\.0MB.*保存されず.*antigravity-cli.conversations/u),
-    ]);
+    expect(warnings()).toEqual([LOW]);
     expect(
       bridge.request.mock.calls.filter(([method]) => method === 'session/prompt'),
     ).toHaveLength(1);
-    // 送信の操作は警告欄を消すので、送った後に出す
-    const types = posted().map((m) => m['type']);
-    expect(types.indexOf('error')).toBeGreaterThan(types.indexOf('sent'));
   });
 
   it('応答の途中で空きが無くなったら、応答の後に出す', async () => {
@@ -264,7 +266,26 @@ describe('会話の保存先の空き（Issue #2850）', () => {
     await turn(() => {
       free = 0;
     });
-    expect(errors()).toHaveLength(1);
+    expect(warnings()).toEqual([LOW]);
+  });
+
+  it('空きが戻ったら、警告を消す', async () => {
+    // 送った後の1回目だけ空きが無い
+    bridge.freeBytes.mockResolvedValueOnce(0);
+    free = 500 * MB;
+    await turn();
+    expect(warnings()).toEqual([LOW, '']);
+  });
+
+  it('送信が失敗しても、失敗の理由は別の欄に残る', async () => {
+    free = 0;
+    await turn(() => {
+      throw new Error('送れない');
+    });
+    expect(warnings()).toEqual([LOW]);
+    expect(posted().filter((m) => m['type'] === 'error')).toEqual([
+      { type: 'error', text: expect.stringContaining('送れない') as unknown },
+    ]);
   });
 
   it.each([
@@ -273,16 +294,41 @@ describe('会話の保存先の空き（Issue #2850）', () => {
   ])('空きが%sときは、何も出さない', async (_name, bytes) => {
     free = bytes;
     await turn();
-    expect(bridge.freeBytes).toHaveBeenCalled();
-    expect(errors()).toEqual([]);
+    expect(warnings()).toEqual([]);
   });
 
   it('保存先のフォルダーがまだ無ければ、HOMEの空きを測る', async () => {
-    free = undefined;
     bridge.freeBytes.mockImplementation(async (dir) =>
-      dir.includes('antigravity-cli') ? undefined : 32 * MB - 1,
+      dir === homedir() ? 32 * MB - 1 : undefined,
     );
     await turn();
-    expect(errors()).toHaveLength(1);
+    expect(warnings()).toHaveLength(1);
+  });
+
+  it('ローカルのモデルの会話では、会話ごとの隔離HOMEの空きを測る', async () => {
+    const launch = {
+      endpoint: { id: 'o', label: 'O', baseUrl: 'http://127.0.0.1:1' },
+      modelId: 'base',
+      contextTokens: 32768,
+    };
+    chats.local = {
+      mustStayLocal: () => true,
+      selectionOf: () => undefined,
+      prepareNew: async () => ({ ok: true, local: { launch } }),
+      start: async () => ({
+        wrap: (file: string, args: readonly string[]) => ({ file, args: [...args] }),
+        homeDir: '/isolated',
+        version: '1',
+        gitMasks: [],
+        close: async () => undefined,
+      }),
+      record: async () => undefined,
+      discardHome: async () => undefined,
+    } as unknown as NonNullable<AntigravityChats['local']>;
+    bridge.freeBytes.mockImplementation(async (dir) =>
+      dir.startsWith('/isolated/') ? 0 : 500 * MB,
+    );
+    await turn(undefined, { local: { endpointId: 'o', modelId: 'base' } });
+    expect(warnings()).toEqual([LOW]);
   });
 });

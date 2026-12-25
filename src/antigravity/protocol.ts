@@ -73,6 +73,11 @@ export type Event =
   /** 分岐元を系列に残した。`state`を送ると表示中の状態文が消えるので分ける（Issue #2721）。 */
   | { type: 'forkNoted' }
   | { type: 'insert' | 'error' | 'status' | 'fatal' | 'usage'; text: string }
+  /**
+   * 会話の保存先の空きが少ないことの警告（Issue #2850）。空文字は解消。`error`と`status`は次の
+   * 送信や応答の終わりで消え、別の知らせとも上書きし合うので分ける。
+   */
+  | { type: 'storage'; text: string }
   | { type: 'attachments'; items: AttachmentView[] }
   | { type: 'commands'; items: Choice[] }
   | { type: 'queue'; items: { id: number; text: string }[] }

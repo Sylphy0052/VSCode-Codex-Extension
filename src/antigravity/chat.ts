@@ -2081,6 +2081,8 @@ class Chat implements ActiveComposerTarget {
   private childRecords = this.childRecordsIn(homedir());
   /** agyのHOME。ローカルの会話では、会話ごとの隔離HOMEになる。 */
   private agyHome = homedir();
+  /** 画面に出している、保存先の空きの警告。 */
+  private storageWarning = '';
   private checkpoints: WorkspaceCheckpoints | undefined;
   private queueId = 0;
   /** 項目idの接頭辞。番号はタブごとに1から振るので、別のタブが積んだ項目と区別する。 */
@@ -3763,7 +3765,7 @@ class Chat implements ActiveComposerTarget {
     this.activity();
     this.post({ type: 'sent', text, images: images.length });
     if (source === 'manual') this.post({ type: 'attachments', items: [] });
-    const warned = this.warnLowStorage();
+    void this.checkStorage();
     try {
       const result = await acp.request('session/prompt', { sessionId, prompt });
       reportUsage(result.usage);
@@ -3803,8 +3805,8 @@ class Chat implements ActiveComposerTarget {
       this.post({ type: 'error', text: [reason(e), lost, notice].filter(Boolean).join('\n') });
     } finally {
       this.turns--;
-      // 応答の途中で空きが無くなることもある。送信の失敗は、その理由を上書きしないよう出さない
-      if (!hasFailed) void warned.then((shown) => shown || this.warnLowStorage());
+      // 応答の途中で空きが無くなることも、空くこともある
+      void this.checkStorage();
       if (completed) this.answered = true;
       this.noteForHistory();
       this.observeCheckpoints();
@@ -3885,15 +3887,15 @@ class Chat implements ActiveComposerTarget {
     }
   }
   /**
-   * 会話の保存先の空きがほとんど無ければ、警告欄に出す（Issue #2850）。送信は止めない。
-   * 状態の欄（`status`）は応答の終わりに消えるので使わない。出したら`true`。
+   * 会話の保存先の空きを測り、ほとんど無ければ画面に警告を出す（Issue #2850）。空けば消す。
+   * 送信は止めない。
    */
-  private async warnLowStorage(): Promise<boolean> {
-    const text = await lowStorageWarning(this.agyHome);
-    if (text === undefined) return false;
-    this.manager.log.warn(text);
-    this.post({ type: 'error', text });
-    return true;
+  private async checkStorage(): Promise<void> {
+    const text = (await lowStorageWarning(this.agyHome)) ?? '';
+    if (text === this.storageWarning) return;
+    this.storageWarning = text;
+    if (text !== '') this.manager.log.warn(text);
+    this.post({ type: 'storage', text });
   }
   private add(name: string, url: string) {
     if (!this.state?.image) {

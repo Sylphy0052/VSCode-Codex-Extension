@@ -178,3 +178,36 @@ it('まだ残していない分岐元をタブの状態に保存し、残した�
     window.close();
   }
 });
+
+it('保存先の空きの警告は、別のエラーや応答の終わりでは消えず、解消の知らせで消える（Issue #2850）', async () => {
+  const bundle = buildSync({
+    entryPoints: ['src/webview/antigravity/main.tsx'],
+    bundle: true,
+    write: false,
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  });
+  const { window } = new JSDOM('<body></body>', {
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  try {
+    const postMessage = vi.fn();
+    window.acquireVsCodeApi = () => ({ postMessage, setState: vi.fn() });
+    window.eval(bundle.outputFiles[0]!.text);
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith({ type: 'ready' }));
+    const receive = (data: object) =>
+      window.dispatchEvent(new window.MessageEvent('message', { data }));
+    const alerts = () =>
+      [...window.document.querySelectorAll('[role=alert]')].map((e) => e.textContent);
+    receive({ type: 'state', state: { models: [], modes: [], cliOnly: [] } });
+    receive({ type: 'storage', text: '空きがありません' });
+    receive({ type: 'error', text: '送れません' });
+    receive({ type: 'end' });
+    await vi.waitFor(() => expect(alerts()).toEqual(['空きがありません', '送れません']));
+    receive({ type: 'storage', text: '' });
+    await vi.waitFor(() => expect(alerts()).toEqual(['送れません']));
+  } finally {
+    window.close();
+  }
+});
