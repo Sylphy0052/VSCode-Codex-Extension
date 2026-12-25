@@ -1255,12 +1255,29 @@ describe('ChatViewManager', () => {
         expect(await request()).toMatchObject({ accepted: true });
       });
 
-      it.each<[string, SessionControlAction, boolean]>([
-        ['利用者の発言でない送信', { kind: 'send', text: '続けて' }, false],
-        ['利用者の発言でない割り込み', { kind: 'send', text: '続けて', interrupt: true }, false],
-        ['Mission Controlからの発言', { kind: 'send', text: '続けて', fromUser: true }, true],
+      it.each<[string, boolean, SessionControlAction, boolean]>([
+        ['議論の後の、利用者の発言でない送信', true, { kind: 'send', text: '続けて' }, false],
         [
-          'Mission Controlからの画像付きの発言',
+          '議論をしていない会話への、利用者の発言でない送信',
+          false,
+          { kind: 'send', text: '続けて' },
+          false,
+        ],
+        [
+          '議論の後の、利用者の発言でない割り込み',
+          true,
+          { kind: 'send', text: '続けて', interrupt: true },
+          false,
+        ],
+        [
+          '議論の後の、Mission Controlからの発言',
+          true,
+          { kind: 'send', text: '続けて', fromUser: true },
+          true,
+        ],
+        [
+          '議論の後の、Mission Controlからの画像付きの発言',
+          true,
           {
             kind: 'sendWithAttachments',
             text: '続けて',
@@ -1268,14 +1285,14 @@ describe('ChatViewManager', () => {
           },
           true,
         ],
-      ])('議論の後、%sで確認を省くか（Issue #2862）', async (_name, action, skipped) => {
+      ])('%sで確認を省くか（Issue #2862）', async (_name, discussed, action, skipped) => {
         const chat = await openHandoff({ 'chat.taskProfile.enabled': false });
         chat.internals.webGptToolRequests.autoStart = {
           isEnabled: () => true,
           prepare: async (values: object) => ({ endpoint: 'http://127.0.0.1:9222', ...values }),
           graceMs: 10_000,
         };
-        chat.internals.webGptToolRequests.noteDiscussionStarted(chat.entry);
+        if (discussed) chat.internals.webGptToolRequests.noteDiscussionStarted(chat.entry);
         __mock.showWarningMessageAnswer = undefined;
 
         expect(chat.manager.controlSession('thread-orig', action)).toMatchObject({ ok: true });

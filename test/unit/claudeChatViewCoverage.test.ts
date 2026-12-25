@@ -3084,12 +3084,29 @@ describe('引き継ぎの失敗系と後始末', () => {
       },
     );
 
-    it.each<[string, SessionControlAction, boolean]>([
-      ['利用者の発言でない送信', { kind: 'send', text: '続けて' }, false],
-      ['利用者の発言でない割り込み', { kind: 'send', text: '続けて', interrupt: true }, false],
-      ['Mission Controlからの発言', { kind: 'send', text: '続けて', fromUser: true }, true],
+    it.each<[string, boolean, SessionControlAction, boolean]>([
+      ['議論の後の、利用者の発言でない送信', true, { kind: 'send', text: '続けて' }, false],
       [
-        'Mission Controlからの画像付きの発言',
+        '議論をしていない会話への、利用者の発言でない送信',
+        false,
+        { kind: 'send', text: '続けて' },
+        false,
+      ],
+      [
+        '議論の後の、利用者の発言でない割り込み',
+        true,
+        { kind: 'send', text: '続けて', interrupt: true },
+        false,
+      ],
+      [
+        '議論の後の、Mission Controlからの発言',
+        true,
+        { kind: 'send', text: '続けて', fromUser: true },
+        true,
+      ],
+      [
+        '議論の後の、Mission Controlからの画像付きの発言',
+        true,
         {
           kind: 'sendWithAttachments',
           text: '続けて',
@@ -3097,7 +3114,7 @@ describe('引き継ぎの失敗系と後始末', () => {
         },
         true,
       ],
-    ])('議論の後、%sで確認を省くか（Issue #2862）', async (_name, action, skipped) => {
+    ])('%sで確認を省くか（Issue #2862）', async (_name, discussed, action, skipped) => {
       const { manager, internals, entry } = await setup();
       const requests = (
         manager as unknown as {
@@ -3113,7 +3130,7 @@ describe('引き継ぎの失敗系と後始末', () => {
         prepare: async (values: object) => ({ endpoint: 'http://127.0.0.1:9222', ...values }),
         graceMs: 10_000,
       };
-      requests.noteDiscussionStarted(entry);
+      if (discussed) requests.noteDiscussionStarted(entry);
       __mock.showWarningMessageAnswer = undefined;
 
       const id = [...internals.panels.keys()][0]!;

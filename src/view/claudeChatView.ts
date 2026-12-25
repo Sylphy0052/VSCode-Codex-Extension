@@ -7503,9 +7503,7 @@ export class ClaudeChatViewManager
         }
         this.noteUserSendAfterHandoff(entry);
         // 入力欄からの発言には`fromUser`が無い。`false`は利用者の発言でない送信（Issue #2862）
-        if (m['fromUser'] !== false) {
-          this.webGptToolRequests.noteUserSend(entry);
-        }
+        this.webGptToolRequests.noteSend(entry, m['fromUser'] !== false);
         this.cancelLimitAutoResume(entry);
         // 人が自分で送り直したら、中断で止めていた自動再開も再び有効にする（Issue #1202）
         this.clearLimitAutoResumeSuppression(entry);

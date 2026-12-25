@@ -4,7 +4,7 @@ import {
   type SessionHubReply,
   type SessionHubRequestPort,
 } from './sessionHub';
-import type { SessionControlTarget } from './sessionControlMessage';
+import type { SessionControl, SessionControlTarget } from './sessionControlMessage';
 
 /**
  * セッション1件への操作をどこで行うかを決め、別ウィンドウ宛ての要求の形を組む（Issue #2160）。
@@ -64,6 +64,19 @@ export function routeSessionControl(
     return 'local';
   }
   return 'remote';
+}
+
+/**
+ * エージェントから会話へ発言を送る。利用者の発言ではないので`fromUser`は付けない
+ * （Issue #2862）。
+ */
+export async function sendAgentMessage(
+  control: SessionControl,
+  target: SessionControlTarget,
+  text: string,
+): Promise<{ ok: boolean; error?: string | undefined }> {
+  const result = await control(target, { kind: 'send', text });
+  return { ok: result.ok, error: result.error };
 }
 
 /** 別ウィンドウ宛ての要求の中身。`SessionHubRequestPort.request`の第2引数。 */

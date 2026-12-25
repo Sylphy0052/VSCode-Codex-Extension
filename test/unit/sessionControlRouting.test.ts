@@ -1,11 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SessionControlAction } from '../../src/view/chatManagerBase';
 import { LONG_REPLY_TIMEOUT_MS } from '../../src/view/sessionHub';
-import { toSessionControlAction } from '../../src/view/sessionControlMessage';
+import { toSessionControlAction, type SessionControl } from '../../src/view/sessionControlMessage';
 import {
   fromRemoteReply,
   remoteReplyTimeoutMs,
   routeSessionControl,
+  sendAgentMessage,
   toRemoteControlInput,
 } from '../../src/view/sessionControlRouting';
 
@@ -44,6 +45,27 @@ describe('routeSessionControl', () => {
     const action = { kind: 'answerTaskRunQuestion', pendingId: 'p1', text: 'a' } as const;
     expect(routeSessionControl(selfTarget, action, SELF)).toBe('taskRunQuestion');
     expect(routeSessionControl(otherTarget, action, SELF)).toBe('remote');
+  });
+});
+
+describe('sendAgentMessage', () => {
+  it.each([
+    ['このウィンドウ', selfTarget],
+    ['別ウィンドウ', otherTarget],
+  ])('%s宛てでも、利用者の発言の印を付けずに送る（Issue #2862）', async (_name, target) => {
+    const control = vi.fn<SessionControl>(async () => ({ ok: true }));
+
+    expect(await sendAgentMessage(control, target, '続けて')).toEqual({ ok: true });
+    expect(control.mock.calls).toStrictEqual([[target, { kind: 'send', text: '続けて' }]]);
+  });
+
+  it('断られた理由を返す', async () => {
+    const control: SessionControl = async () => ({ ok: false, error: '閉じられています' });
+
+    expect(await sendAgentMessage(control, selfTarget, '続けて')).toEqual({
+      ok: false,
+      error: '閉じられています',
+    });
   });
 });
 

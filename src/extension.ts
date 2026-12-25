@@ -316,6 +316,7 @@ import {
   fromRemoteReply,
   remoteReplyTimeoutMs,
   routeSessionControl,
+  sendAgentMessage,
   toRemoteControlInput,
 } from './view/sessionControlRouting';
 import {
@@ -3034,12 +3035,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           target.windowId === windowId ? target.threadId : '',
           body,
         );
-      const result = await controlSessionAnywhere(
+      return sendAgentMessage(
+        controlSessionAnywhere,
         { ...target, provider: target.provider },
-        // エージェントからの送信なので`fromUser`は付けない（Issue #2862）
-        { kind: 'send', text: body },
+        body,
       );
-      return { ok: result.ok, error: result.error };
     },
     ask: async (target, question) => {
       if (target.provider === 'antigravity')

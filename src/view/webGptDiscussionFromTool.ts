@@ -96,8 +96,11 @@ export class WebGptToolRequests<TPanel extends object> {
    * 確認中は入力欄を閉じ、予約中は予約を破棄する。
    */
   private readonly inFlight = new Map<TPanel, () => void>();
-  /** 議論を始めてから、利用者がまだ発言していない会話。確認を省かない。 */
-  private readonly discussedSinceUserSend = new WeakSet<TPanel>();
+  /**
+   * 議論を始めたか、利用者の発言でない送信を受けてから、利用者がまだ発言していない会話。
+   * 確認を省かない。
+   */
+  private readonly confirmUntilUserSend = new WeakSet<TPanel>();
 
   constructor(
     private readonly host: WebGptToolRequestHost<TPanel>,
@@ -116,12 +119,19 @@ export class WebGptToolRequests<TPanel extends object> {
 
   /** 議論の手順を送る直前に呼ぶ。三点メニューから始めた議論も含む。 */
   noteDiscussionStarted(entry: TPanel): void {
-    this.discussedSinceUserSend.add(entry);
+    this.confirmUntilUserSend.add(entry);
   }
 
-  /** 利用者が発言したとき（入力欄とMission Control）に呼ぶ。それ以外の送信では呼ばない。 */
-  noteUserSend(entry: TPanel): void {
-    this.discussedSinceUserSend.delete(entry);
+  /**
+   * 会話へ発言が送られるたびに呼ぶ（Issue #2862）。利用者の発言（入力欄とMission Control）なら
+   * 確認を省けるように戻し、それ以外の送信なら、議論をしていない会話でも確認を省かない。
+   */
+  noteSend(entry: TPanel, isFromUser: boolean): void {
+    if (isFromUser) {
+      this.confirmUntilUserSend.delete(entry);
+    } else {
+      this.confirmUntilUserSend.add(entry);
+    }
   }
 
   /**
@@ -129,8 +139,8 @@ export class WebGptToolRequests<TPanel extends object> {
    * 発言ではないため、元の会話で確認を省かないなら、引き継ぎ先でも省かない。
    */
   inheritDiscussionStarted(from: TPanel, to: TPanel): void {
-    if (this.discussedSinceUserSend.has(from)) {
-      this.discussedSinceUserSend.add(to);
+    if (this.confirmUntilUserSend.has(from)) {
+      this.confirmUntilUserSend.add(to);
     }
   }
 
@@ -157,7 +167,7 @@ export class WebGptToolRequests<TPanel extends object> {
     this.inFlight.set(entry, () => undefined);
     let accepted = false;
     try {
-      const canSkipPrompt = this.autoStart.isEnabled() && !this.discussedSinceUserSend.has(entry);
+      const canSkipPrompt = this.autoStart.isEnabled() && !this.confirmUntilUserSend.has(entry);
       const complete = canSkipPrompt ? completeWebGptDiscussionValues(args) : undefined;
       const prepared =
         complete === undefined
