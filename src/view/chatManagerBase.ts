@@ -3503,7 +3503,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       return '実行中の会話は戻せません。中断してから戻してください';
     }
     this.rewindPreviews.delete(entry);
-    return this.applyRewind(entry, messageId);
+    return this.applyRewind(entry, messageId, current.files);
   }
 
   /** 名前を変える（Issue #2160）。値は確かめ済み。変えられなかったときは理由の文を返す。 */
@@ -3536,7 +3536,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /** ファイルを発言の直前まで戻す（Issue #2160）。既定は扱えない（Claudeだけが上書きする）。 */
-  protected applyRewind(_entry: TPanel, _messageId: string): Promise<string | undefined> {
+  protected applyRewind(
+    _entry: TPanel,
+    _messageId: string,
+    _files: readonly string[],
+  ): Promise<string | undefined> {
     return Promise.resolve('巻き戻しはClaudeのセッションだけで使えます');
   }
 

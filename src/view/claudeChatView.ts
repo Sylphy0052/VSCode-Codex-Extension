@@ -5975,10 +5975,11 @@ export class ClaudeChatViewManager
   protected override async applyRewind(
     entry: ClaudePanel,
     messageId: string,
+    files: readonly string[],
   ): Promise<string | undefined> {
-    const result = await entry.session.applyRewindFiles(messageId);
-    if (!result.ok) {
-      return `ファイルを戻せませんでした: ${result.error}`;
+    const result = await this.rewindWithUndo(entry, messageId, files);
+    if ('error' in result) {
+      return result.error;
     }
     entry.session.noteLocalEvent(
       `rewind:${randomUUID()}`,
@@ -7238,9 +7239,14 @@ export class ClaudeChatViewManager
       return;
     }
     // 取り消された場合も表示を現在値へ戻すため、結果によらず再送する
-    const applied = await this.settings.updateClaude(mapped, value);
-    if (applied) {
-      this.applyToSession(entry, mapped, value);
+    try {
+      const applied = await this.settings.updateClaude(mapped, value);
+      if (applied) {
+        this.applyToSession(entry, mapped, value);
+      }
+    } catch (e) {
+      // 失敗を捨てると、変わったように見えたまま前の設定で動く（Issue #2848）
+      this.reportError(e);
     }
     this.refreshSettings(entry);
   }
@@ -8330,13 +8336,39 @@ export class ClaudeChatViewManager
       return undefined;
     }
 
-    const undo = FileUndo.capture(entry.cwd, preview.filesChanged);
+    const result = await this.rewindWithUndo(entry, userMessageId, preview.filesChanged);
+    if ('error' in result) {
+      void vscode.window.showErrorMessage(result.error);
+      return undefined;
+    }
+    void vscode.window.showInformationMessage(
+      `${preview.filesChanged.length}件のファイルを戻しました: ${preview.filesChanged.join(', ')}`,
+    );
+    return { undo: result.undo };
+  }
+
+  /**
+   * CLIにファイルを戻させる。失敗したら、CLIが途中まで書いた分を押す前の内容へ返し、理由を返す。
+   * 空きが無くても返せるよう、先に今の内容の控えを書いておく（Issue #2849）。
+   */
+  private async rewindWithUndo(
+    entry: ClaudePanel,
+    messageId: string,
+    files: readonly string[],
+  ): Promise<{ undo: FileUndo } | { error: string }> {
+    const undo = FileUndo.capture(entry.cwd, files);
+    try {
+      undo.reserve();
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      return { error: `今の内容の控えを書けないため、ファイルを戻していません: ${reason}` };
+    }
     // CLIが書いている間に人が保存したファイルは、元へ返すときに上書きしない
     const saved = new Set<string>();
     const watching = vscode.workspace.onDidSaveTextDocument((doc) => saved.add(doc.uri.fsPath));
     let failure: string | undefined;
     try {
-      const result = await entry.session.applyRewindFiles(userMessageId);
+      const result = await entry.session.applyRewindFiles(messageId);
       if (!result.ok) failure = result.error ?? '理由は分かりません';
     } catch (e) {
       failure = e instanceof Error ? e.message : String(e);
@@ -8344,17 +8376,17 @@ export class ClaudeChatViewManager
       watching.dispose();
     }
     undo.seal(saved);
-    if (failure !== undefined) {
-      // CLIが途中まで書いていることがある
-      void vscode.window.showErrorMessage(
-        `ファイルを戻せませんでした: ${asSentence(failure)} ${undoNote(undo.undo())}`,
+    // CLIが途中まで書いていることがある
+    const note = failure === undefined ? '' : undoNote(undo.undo());
+    const spares = undo.release();
+    if (spares.length > 0) {
+      void vscode.window.showWarningMessage(
+        `控えの一時ファイルを消せませんでした。不要なら消してください: ${spares.join('、')}`,
       );
-      return undefined;
     }
-    void vscode.window.showInformationMessage(
-      `${preview.filesChanged.length}件のファイルを戻しました: ${preview.filesChanged.join(', ')}`,
-    );
-    return { undo };
+    return failure === undefined
+      ? { undo }
+      : { error: `ファイルを戻せませんでした: ${asSentence(failure)} ${note}` };
   }
 
   /**

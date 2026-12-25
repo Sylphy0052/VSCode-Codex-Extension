@@ -292,6 +292,32 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(updates.some((u) => u[0] === 'approvalLevel' && u[1] === 'codex')).toBe(true);
     });
 
+    it.each([
+      { type: 'approvalLevel', level: 'full' },
+      { type: 'config', key: 'sandbox', value: 'read-only' },
+      { type: 'config', key: 'approvalMode', value: 'never' },
+    ])(
+      '設定の保存に失敗したら、理由を出し、今の値を送り直す: %o（Issue #2848）',
+      async (message) => {
+        let statesAtSave = -1;
+        const save = async (): Promise<boolean> => {
+          await flushStatePosts();
+          statesAtSave = sentOfType(chat, 'state').length;
+          throw new Error('ENOSPC: no space left on device, write');
+        };
+        const chat = await openChat({
+          settings: fakeSettingsProvider({ update: save, updateApprovalLevel: save }),
+        });
+        // 画面の準備が済むまで状態は送られない
+        chat.panel.webview.simulateMessage({ type: 'ready' });
+        await chat.post(message);
+        await flushStatePosts();
+        expect(__mock.messages.errors.filter((m) => m.includes('ENOSPC'))).toHaveLength(1);
+        expect(statesAtSave).toBeGreaterThanOrEqual(0);
+        expect(sentOfType(chat, 'state').length).toBeGreaterThan(statesAtSave);
+      },
+    );
+
     it('config は編集できるキーだけを設定へ渡す', async () => {
       const updates: unknown[][] = [];
       const chat = await openChat({ settings: fakeSettingsProvider({}, updates) });

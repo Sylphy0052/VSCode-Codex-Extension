@@ -1195,6 +1195,8 @@ Issue #21着手時点でのIssue #2（Z-11）の記録は「`rewind_files` 実�
 5. **`user_message_id` には会話に実在する人の発言のuuidを渡す**。拡張機能は `--replay-user-messages` で発言を送り返してもらっており、その `user` イベントの `uuid` を `ChatItem.id`（`kind: 'userMessage'`）としてそのまま保持している（`src/claude/streamJson.ts` の `applyUser`）ため、新たに紐付けを持つ必要は無い
 6. **会話には触れない**。1で確認したとおり `rewind` subtype 自体が存在せず、`rewind_files` の応答にも会話（items/turn）に関するフィールドは無い。TUIの確認画面が「The conversation will be forked」と言っているのは、TUI自身がRewind操作の一部として**別途** `fork` 相当の処理を行っているためで、`rewind_files` 単体の効果ではない
 
+**失敗したときに押す前の内容を残す**（Issue #2849）: ファイルを書くのはCLIで、ディスクの空きが無いと途中まで書いて失敗する。元へ返す書き込みにも空きが要るので、CLIに戻させる前に、今の内容の控えを同じフォルダーの一時ファイルへ書いておく（`FileUndo.reserve`、`src/restore/files.ts`）。書けなければCLIに戻させずに止める。CLIが失敗したら控えの名前を元へ移し、新しい空きを使わずに返す。控えは成功でも失敗でも消す。ただし、元へ返せなかったファイルの控えは、人が保存したファイルを除いて残し、場所を知らせる。会話の画面とMission Controlの巻き戻しは同じ処理（`rewindWithUndo`）を通る。リンク・1MBを超えるファイル・秘密情報の名前のファイルなど、復元点が扱わないものは控えられず、失敗したときに名前を知らせて内容の確認を促す。戻している間にVS Codeが止まると、控え（`.<uuid>.restore-tmp`）が作業フォルダーに残る。
+
 **画面の文言**: 「ファイルを戻します。会話の履歴は変わりません。元には戻せません。」で統一し、対象ファイルを列挙してから確認する（`confirmRewindFiles`、`src/view/chatShared.ts`）。「会話も戻る」と誤解させる書き方はしない。
 
 **実装箇所**: `src/claude/control.ts`（`buildRewindFilesRequest` / `readRewindFilesResult`）、`src/claude/streamSession.ts`（`previewRewindFiles` / `applyRewindFiles`。`start()` で環境変数を設定）、`src/view/claudeChatView.ts`（`rewindFiles`。dry_run→確認→適用の順で、対象が無ければ確認ダイアログを出さず、成功・失敗のどちらも画面に返す）、`src/view/chatScript.ts`（発言ごとの「ここまで戻す」ボタン。Claude Code画面のみ、`showRewind` で出し分け）。
