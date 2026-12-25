@@ -77,7 +77,10 @@ async function writeAll(handle: RewritableHandle, buffer: Buffer, position: numb
   }
 }
 
-/** 書いた分の容量を確定させる。同期に対応しないファイルシステムでは、確定を待たずに進む。 */
+/**
+ * 書いた分を確定させ、遅れて返る容量不足（NFSやquota）をここで受け取る。
+ * 同期に対応しないファイルシステムでは、確定を待たずに進む。
+ */
 async function settle(handle: RewritableHandle): Promise<void> {
   try {
     await handle.sync();
@@ -94,33 +97,85 @@ async function settle(handle: RewritableHandle): Promise<void> {
  *
  * 先に空にすると、容量不足で書けなかったときに内容を失う（Issue #2847）。そこで、増える分を末尾へ
  * 書いて容量を確保してから、元の範囲を上書きする。確保の間は元の範囲に触れないので、容量が
- * 足りなければ長さを戻すだけで済む。
+ * 足りなければ長さを戻すだけで済む。縮めるのは、上書きが確定した後の最後にする。
  */
 export async function replaceContent(
   handle: RewritableHandle,
   original: Buffer,
   content: Buffer,
 ): Promise<void> {
+  let overwriting = false;
   try {
     if (content.length > original.length) {
       await writeAll(handle, content.subarray(original.length), original.length);
       await settle(handle);
     }
+    overwriting = true;
     await writeAll(handle, content.subarray(0, original.length), 0);
+    await settle(handle);
     if (content.length < original.length) {
       await handle.truncate(content.length);
     }
   } catch (error) {
-    try {
-      await handle.truncate(original.length);
-      await writeAll(handle, original, 0);
-    } catch (restoreError) {
+    const failures = await restoreOriginal(handle, original, overwriting);
+    if (failures.length > 0) {
       throw new Error(
-        `${messageOf(error)}。元の内容へ返せませんでした。ファイルの内容を確かめてください（${messageOf(restoreError)}）`,
+        `${messageOf(error)}。元の内容へ返せませんでした。ファイルの内容を確かめてください（${failures.map(messageOf).join('、')}）`,
         { cause: error },
       );
     }
     throw error;
+  }
+}
+
+/**
+ * 元の長さと内容へ返し、返せなかった理由を並べて返す（空なら返せた）。
+ * 長さを戻せなくても、上書きを始めていたら元の範囲の書き戻しは試す。
+ */
+async function restoreOriginal(
+  handle: RewritableHandle,
+  original: Buffer,
+  overwritten: boolean,
+): Promise<unknown[]> {
+  const failures: unknown[] = [];
+  try {
+    await handle.truncate(original.length);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (overwritten) {
+    try {
+      await writeAll(handle, original, 0);
+      await settle(handle);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  return failures;
+}
+
+/** `run` の後に必ず閉じる。`run` が失敗していれば、閉じる失敗より `run` の理由を優先して伝える。 */
+async function closeAfter<T>(handle: fs.FileHandle, run: () => Promise<T>): Promise<T> {
+  let result: T;
+  try {
+    result = await run();
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+  await handle.close();
+  return result;
+}
+
+/**
+ * `handle` で作ったファイルを消す。同じパスが別の実体に替わっていれば触らない。
+ * 閉じた後ではinodeが使い回されて別のファイルと取り違えうるため、閉じる前に呼ぶ。
+ */
+async function removeCreated(handle: fs.FileHandle, absolutePath: string): Promise<void> {
+  const created = await handle.stat();
+  const now = await nodeRevertFilePort.identify(absolutePath);
+  if (now !== undefined && sameFileIdentity(created, now)) {
+    await fs.rm(absolutePath, { force: true });
   }
 }
 
@@ -147,7 +202,7 @@ export const nodeRevertFilePort: RevertFilePort = {
 
   async rewrite(absolutePath, expected, next) {
     const handle = await fs.open(absolutePath, 'r+');
-    try {
+    return closeAfter<RewriteOutcome>(handle, async () => {
       const stat = await handle.stat();
       if (!sameFileIdentity({ dev: stat.dev, ino: stat.ino }, expected)) {
         return { kind: 'changed' };
@@ -162,28 +217,27 @@ export const nodeRevertFilePort: RevertFilePort = {
       }
       await replaceContent(handle, original, Buffer.from(decided.content, 'utf8'));
       return { kind: 'written' };
-    } finally {
-      await handle.close();
-    }
+    });
   },
 
   async createNew(absolutePath, content) {
     const handle = await fs.open(absolutePath, 'wx');
-    let created: FileIdentity | undefined;
-    try {
+    await closeAfter(handle, async () => {
       try {
-        created = await handle.stat();
-        await handle.writeFile(content, 'utf8');
-      } finally {
-        await handle.close();
+        await writeAll(handle, Buffer.from(content, 'utf8'), 0);
+        await settle(handle);
+      } catch (error) {
+        // 書きかけを残すと、空きができた後にやり直しても「既にある」で失敗する（Issue #2847）
+        try {
+          await removeCreated(handle, absolutePath);
+        } catch (removeError) {
+          throw new Error(
+            `${messageOf(error)}。書きかけのファイルを消せませんでした（${messageOf(removeError)}）`,
+            { cause: error },
+          );
+        }
+        throw error;
       }
-    } catch (error) {
-      // 書きかけを残すと、空きができた後にやり直しても「既にある」で失敗する（Issue #2847）
-      const now = await this.identify(absolutePath);
-      if (created !== undefined && now !== undefined && sameFileIdentity(created, now)) {
-        await fs.rm(absolutePath, { force: true }).catch(() => undefined);
-      }
-      throw error;
-    }
+    });
   },
 };
