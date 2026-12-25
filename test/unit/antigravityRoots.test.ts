@@ -748,7 +748,8 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
           expect.any(String),
           expect.objectContaining({
             modal: true,
-            detail: expect.stringContaining('VS Codeを更新'),
+            // 引き継ぎ先には守りが戻らないことも、選ぶ前に伝える
+            detail: expect.stringMatching(/VS Codeを更新.*引き継ぎや「ここから分岐」/su),
           }),
           '外して開く',
         );
@@ -793,7 +794,7 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
         warn.mockResolvedValue('外して開く' as never);
         await open({ kind: 'load', sessionId: 's' });
         expect(row()?.tab?.roots).toBeUndefined();
-        await expect(changeRoots(readRoots())).rejects.toThrow('リポジトリを追加できません');
+        await expect(changeRoots(readRoots())).rejects.toThrow('VS Codeを更新');
         await expect(store.read('s')).resolves.toBeUndefined();
       });
 
@@ -807,6 +808,28 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('Antigravityのタブで開いて'));
         expect(bridge.wraps).toEqual([undefined]);
         expect(calls('session/load')).toEqual([]);
+
+        // 一時的な失敗では、タブで開いても同じなので案内しない
+        unsupported = undefined;
+        await expect(run('resume')).rejects.toThrow('時間をおいて');
+        expect(warn).toHaveBeenCalledTimes(2);
+        expect(warn).toHaveBeenLastCalledWith(expect.not.stringContaining('タブで開いて'));
+      });
+
+      it('確認の間にタブが閉じられたら、外して開くと答えても起動しない', async () => {
+        const { tabs } = chats as unknown as { tabs: Set<{ panel: { dispose(): void } }> };
+        warn.mockImplementation((async () => {
+          for (const tab of [...tabs]) tab.panel.dispose();
+          return '外して開く';
+        }) as never);
+        chats.open('test', { kind: 'load', sessionId: 's' } as Parameters<
+          AntigravityChats['open']
+        >[1]);
+        bridge.receive?.({ type: 'ready' });
+        await vi.waitFor(() => expect(bridge.disposePanel).toHaveBeenCalledTimes(1));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(bridge.wraps).toEqual([]);
+        await expect(store.read('s')).resolves.toBeUndefined();
       });
     });
 

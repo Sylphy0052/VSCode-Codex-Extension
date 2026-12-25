@@ -1379,6 +1379,10 @@ class Chat implements ActiveComposerTarget {
    * 決められないので、このタブを閉じ、同じ会話を新しいタブで開き直す。応答中は断る。
    */
   private async reopenWithRoots(state: State, roots: readonly SessionRoot[]): Promise<void> {
+    if (this.rootsUnverified)
+      throw new Error(
+        '分岐元を確かめないまま開いた会話では、リポジトリを変えられません。VS Codeを更新して開き直してください。',
+      );
     if (!this.canChangeRoots()) throw new Error('この会話ではリポジトリを追加できません。');
     if (this.reopening)
       throw new Error('リポジトリを変えている途中です。終わってから変えてください。');
@@ -2717,7 +2721,7 @@ class Chat implements ActiveComposerTarget {
       'この会話に、引き継ぐべきリポジトリがあるかを確かめられません。',
       {
         modal: true,
-        detail: `${error.message}。\n\n「${DROP_ROOTS}」を選ぶと、分岐元から引き継ぐリポジトリがあっても、付けずに会話を開きます。読み取り専用の守りも付きません。記録は変えないので、VS Codeを更新して開き直すと引き継ぎます。`,
+        detail: `${error.message}。\n\n「${DROP_ROOTS}」を選ぶと、分岐元から引き継ぐリポジトリがあっても、付けずに会話を開きます。読み取り専用の守りも付きません。\n\n記録は変えないので、VS Codeを更新して開き直すと、この会話には付きます。ただし、この会話からの引き継ぎや「ここから分岐」で作った会話には、更新した後も付きません。`,
       },
       DROP_ROOTS,
     );
