@@ -1,7 +1,16 @@
 import { UnreadNotifications } from '../../src/view/unreadNotifications';
 import { setForkLinkSink } from '../../src/view/workHistoryRecorder';
 import { createFakeClaudeSpawn } from '../integration/helpers/chat';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -1723,6 +1732,7 @@ describe('ClaudeChatViewManager', () => {
           });
           expect(readFileSync(byCli, 'utf8')).toBe('AIの編集後');
           expect(readFileSync(byUser, 'utf8')).toBe('人の編集');
+          expect(readdirSync(cwd).sort()).toEqual(['a.txt', 'b.txt']);
           const errors = __mock.messages.errors.filter((m) => m.includes('crashed。'));
           expect(errors).toEqual([expect.stringContaining('元へ返していません: b.txt')]);
           expect(sessions).toHaveLength(1);
@@ -1733,6 +1743,116 @@ describe('ClaudeChatViewManager', () => {
         }
       },
     );
+
+    describe('CLIに戻させる前の控え（Issue #2849）', () => {
+      const ok = { ok: true, insertions: 0, deletions: 0, error: undefined };
+      let cwd: string;
+      let file: string;
+
+      beforeEach(() => {
+        cwd = mkdtempSync(join(tmpdir(), 'claude-spare-'));
+        file = join(cwd, 'a.txt');
+        writeFileSync(file, 'AIの編集後', { mode: 0o640 });
+      });
+
+      afterEach(() => {
+        rmSync(cwd, { recursive: true, force: true });
+      });
+
+      const sparesIn = (dir: string) => readdirSync(dir).filter((f) => f.endsWith('.restore-tmp'));
+
+      function stubRewind(files: string[], write: () => Partial<typeof ok> | undefined) {
+        vi.spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles').mockResolvedValue({
+          ...ok,
+          filesChanged: files,
+        });
+        return vi
+          .spyOn(ClaudeStreamSession.prototype, 'applyRewindFiles')
+          .mockImplementation(async () => ({ ...ok, filesChanged: [], ...write() }));
+      }
+
+      /** 会話の画面の「ここまで戻す」と、Mission Controlの巻き戻し。失敗の理由を返す。 */
+      const routes = {
+        会話の画面: async (manager: ClaudeChatViewManager) => {
+          await manager.simulateWebviewMessage(ORIGIN, {
+            type: 'editResend',
+            turnId: U2,
+            text: 'revised',
+            restoreFiles: true,
+          });
+          await vi.waitFor(() => expect(__mock.messages.errors).not.toEqual([]));
+          return __mock.messages.errors.join('\n');
+        },
+        'Mission Control': async (manager: ClaudeChatViewManager) => {
+          await manager.controlSessionAsync(ORIGIN, { kind: 'rewindPreview', messageId: U2 });
+          const result = await manager.controlSessionAsync(ORIGIN, {
+            kind: 'rewind',
+            messageId: U2,
+          });
+          return result.error ?? '';
+        },
+      };
+      const names = Object.keys(routes) as (keyof typeof routes)[];
+
+      it.each(names)(
+        '%s: CLIが途中まで書いて失敗したら、控えの名前を移して返す（新しく書かない）',
+        async (route) => {
+          let spare = -1;
+          stubRewind([file], () => {
+            const [name] = sparesIn(cwd);
+            spare = name === undefined ? -1 : statSync(join(cwd, name)).ino;
+            writeFileSync(file, '元の');
+            return { ok: false, error: '1 file failed' } as never;
+          });
+          const { manager } = await openOrigin(TRANSCRIPT, undefined, cwd);
+          const error = await routes[route](manager);
+          expect(error).toContain('1 file failed。 ファイルは戻す前の内容のままです');
+          expect(readFileSync(file, 'utf8')).toBe('AIの編集後');
+          expect(statSync(file).ino).toBe(spare);
+          expect(statSync(file).mode & 0o777).toBe(0o640);
+          expect(sparesIn(cwd)).toEqual([]);
+          manager.dispose();
+        },
+      );
+
+      it.each(names)('%s: 戻せたら、控えを残さない', async (route) => {
+        let during = 0;
+        stubRewind([file], () => {
+          during = sparesIn(cwd).length;
+          writeFileSync(file, '元の内容');
+          return undefined;
+        });
+        const { manager } = await openOrigin(TRANSCRIPT, undefined, cwd);
+        // 成功では通知が出ないので、終わりは待たずにファイルで見る
+        void routes[route](manager).catch(() => undefined);
+        await vi.waitFor(() => expect(readFileSync(file, 'utf8')).toBe('元の内容'));
+        await vi.waitFor(() => expect(sparesIn(cwd)).toEqual([]));
+        expect(during).toBe(1);
+        manager.dispose();
+      });
+
+      it.each(names)(
+        '%s: 控えを1件でも書けなければ、CLIに戻させず、書いた分の控えも消す',
+        async (route) => {
+          const locked = join(cwd, 'locked');
+          mkdirSync(locked);
+          writeFileSync(join(locked, 'b.txt'), 'AIの編集後');
+          chmodSync(locked, 0o555);
+          const apply = stubRewind([file, join(locked, 'b.txt')], () => undefined);
+          const { manager } = await openOrigin(TRANSCRIPT, undefined, cwd);
+          try {
+            const error = await routes[route](manager);
+            expect(error).toContain('控えを書けないため、ファイルを戻していません');
+            expect(apply).not.toHaveBeenCalled();
+            expect(sparesIn(cwd)).toEqual([]);
+            expect(readFileSync(file, 'utf8')).toBe('AIの編集後');
+          } finally {
+            chmodSync(locked, 0o755);
+            manager.dispose();
+          }
+        },
+      );
+    });
 
     it('ファイルを戻した後に分岐の起動が失敗したら、ファイルを元へ返しokを返さない（Issue #2429）', async () => {
       const cwd = mkdtempSync(join(tmpdir(), 'claude-fork-'));

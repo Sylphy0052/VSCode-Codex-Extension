@@ -44,6 +44,38 @@ function currentHash(cwd: string, file: string): string | null | undefined {
 }
 
 /**
+ * `target`と同じフォルダーの一時ファイルへ`content`を書き、そのパスを返す。権限は`target`に合わせる。
+ * 遅れて返る容量不足も受け取れるよう、書いた後に同期する。書けなければ消して投げる。
+ */
+function writeBeside(target: string, content: Buffer): string {
+  const temporary = path.join(path.dirname(target), `.${randomUUID()}.restore-tmp`);
+  try {
+    const mode = fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : undefined;
+    const fd = fs.openSync(temporary, 'wx');
+    try {
+      fs.writeFileSync(fd, content);
+      syncIfSupported(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (mode !== undefined) fs.chmodSync(temporary, mode);
+    return temporary;
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+function syncIfSupported(fd: number): void {
+  try {
+    fs.fsyncSync(fd);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EINVAL' && code !== 'ENOSYS' && code !== 'ENOTSUP') throw error;
+  }
+}
+
+/**
  * 同じフォルダーの一時ファイルへ書いてから差し替える。容量不足などで途中まで書いた内容を残さない。
  */
 function put(cwd: string, file: string, content: Buffer | null): void {
@@ -52,11 +84,8 @@ function put(cwd: string, file: string, content: Buffer | null): void {
     fs.rmSync(target, { force: true });
     return;
   }
-  const temporary = path.join(path.dirname(target), `.${randomUUID()}.restore-tmp`);
+  const temporary = writeBeside(target, content);
   try {
-    const mode = fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : undefined;
-    fs.writeFileSync(temporary, content, { flag: 'wx' });
-    if (mode !== undefined) fs.chmodSync(temporary, mode);
     fs.renameSync(temporary, target);
   } catch (error) {
     fs.rmSync(temporary, { force: true });
@@ -69,6 +98,8 @@ interface UndoEntry {
   original: Buffer | null;
   /** 戻した後の内容のハッシュ。まだ書いていなければ`undefined`。 */
   written: string | null | undefined;
+  /** 今の内容を書いておいた、同じフォルダーの一時ファイル（`reserve`）。 */
+  spare?: string | undefined;
 }
 
 /** 戻す前の内容の控え。 */
@@ -94,6 +125,37 @@ export class FileUndo {
         });
     }
     return new FileUndo(cwd, entries, missed);
+  }
+
+  /**
+   * 今の内容を、同じフォルダーの一時ファイルへも書いておく（Issue #2849）。元へ返すときは名前を
+   * 移すだけになり、空きが無くても返せる。1件でも書けなければ全部消して投げる。
+   */
+  reserve(): void {
+    try {
+      for (const entry of this.entries) {
+        if (entry.original === null) continue;
+        entry.spare = writeBeside(path.resolve(this.cwd, entry.path), entry.original);
+      }
+    } catch (error) {
+      this.release();
+      throw error;
+    }
+  }
+
+  /** `reserve`で書いた一時ファイルを消す。消せずに残ったパスを返す。 */
+  release(): string[] {
+    const left: string[] = [];
+    for (const entry of this.entries) {
+      if (entry.spare === undefined) continue;
+      try {
+        fs.rmSync(entry.spare, { force: true });
+        entry.spare = undefined;
+      } catch {
+        left.push(entry.spare);
+      }
+    }
+    return left;
   }
 
   /** 拡張の外（CLI）が書いた後の内容を、書いた内容として覚える。`saved`は人が保存した絶対パス。 */
@@ -162,7 +224,7 @@ export class FileUndo {
             left.push(entry.path);
             continue;
           }
-          put(this.cwd, entry.path, entry.original);
+          this.giveBack(entry);
         }
         entry.written = undefined;
       } catch {
@@ -170,6 +232,15 @@ export class FileUndo {
       }
     }
     return [...left.reverse(), ...this.missed];
+  }
+
+  private giveBack(entry: UndoEntry): void {
+    if (entry.spare === undefined) {
+      put(this.cwd, entry.path, entry.original);
+      return;
+    }
+    fs.renameSync(entry.spare, path.resolve(this.cwd, entry.path));
+    entry.spare = undefined;
   }
 }
 
