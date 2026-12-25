@@ -92,6 +92,7 @@ import { AntigravityRestoreTrack, forkAtMeta, verifiedState } from './restoreTra
 import { AntigravityChildRecords } from './childRecords';
 import { readAntigravityChild, type AntigravityChildRead } from './childTranscript';
 import { nodeFileSystem } from '../session/nodeFileSystem';
+import { lowStorageWarning } from './storageSpace';
 import { AntigravityTurnLog, type AntigravityTurnSource } from './turnLog';
 import { WorkspaceCheckpoints } from '../chat/workspaceCheckpoints';
 import type { RestoreSource } from '../restore/restorer';
@@ -2078,6 +2079,8 @@ class Chat implements ActiveComposerTarget {
   /** 会話詳細に出すやり取りと、ツールの時間（Issue #2712）。 */
   private readonly turnLog = new AntigravityTurnLog();
   private childRecords = this.childRecordsIn(homedir());
+  /** agyのHOME。ローカルの会話では、会話ごとの隔離HOMEになる。 */
+  private agyHome = homedir();
   private checkpoints: WorkspaceCheckpoints | undefined;
   private queueId = 0;
   /** 項目idの接頭辞。番号はタブごとに1から振るので、別のタブが積んだ項目と区別する。 */
@@ -2925,6 +2928,7 @@ class Chat implements ActiveComposerTarget {
           current?.dispose(describeLocalFailure(message, canResume)),
         );
         this.childRecords = this.childRecordsIn(runtime.homeDir);
+        this.agyHome = runtime.homeDir;
         if (runtime.warning !== undefined) {
           this.manager.log.warn(runtime.warning);
         }
@@ -3759,6 +3763,7 @@ class Chat implements ActiveComposerTarget {
     this.activity();
     this.post({ type: 'sent', text, images: images.length });
     if (source === 'manual') this.post({ type: 'attachments', items: [] });
+    const warned = this.warnLowStorage();
     try {
       const result = await acp.request('session/prompt', { sessionId, prompt });
       reportUsage(result.usage);
@@ -3798,6 +3803,8 @@ class Chat implements ActiveComposerTarget {
       this.post({ type: 'error', text: [reason(e), lost, notice].filter(Boolean).join('\n') });
     } finally {
       this.turns--;
+      // 応答の途中で空きが無くなることもある。送信の失敗は、その理由を上書きしないよう出さない
+      if (!hasFailed) void warned.then((shown) => shown || this.warnLowStorage());
       if (completed) this.answered = true;
       this.noteForHistory();
       this.observeCheckpoints();
@@ -3876,6 +3883,17 @@ class Chat implements ActiveComposerTarget {
       }
       this.activity();
     }
+  }
+  /**
+   * 会話の保存先の空きがほとんど無ければ、警告欄に出す（Issue #2850）。送信は止めない。
+   * 状態の欄（`status`）は応答の終わりに消えるので使わない。出したら`true`。
+   */
+  private async warnLowStorage(): Promise<boolean> {
+    const text = await lowStorageWarning(this.agyHome);
+    if (text === undefined) return false;
+    this.manager.log.warn(text);
+    this.post({ type: 'error', text });
+    return true;
   }
   private add(name: string, url: string) {
     if (!this.state?.image) {
