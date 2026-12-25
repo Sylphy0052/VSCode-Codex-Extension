@@ -2952,6 +2952,43 @@ describe('引き継ぎの失敗系と後始末', () => {
         expect(result).toEqual({ cancelled: true, opened: 0 });
       });
 
+      it('議論や文書レビューの結果が会話へ届いたときも取りやめる', async () => {
+        const result = await handoffWhile(async (entry, _send, { manager }) => {
+          const internals = manager as unknown as {
+            debateOrigin(entry: unknown): { send(text: string): Promise<void> | void };
+          };
+          await internals.debateOrigin(entry).send('議論の結論');
+        });
+        expect(result).toEqual({ cancelled: true, opened: 0 });
+      });
+
+      it('最初の指示を引き継ぎ先へ送った後に届いた指示は、元の会話で止めない', async () => {
+        const { manager, internals, entry, request } = await setup();
+        const id = [...internals.panels.keys()][0]!;
+        vi.mocked(ClaudeStreamSession.prototype.sendOrQueue).mockImplementationOnce(() => {
+          void manager.simulateWebviewMessage(id, { type: 'send', text: '待って' });
+          return 'sent';
+        });
+
+        await request('threshold');
+
+        expect(internals.panels.size).toBe(2);
+        expect(entry).toMatchObject({ handedOff: { resumedByUser: true } });
+      });
+
+      it('引き継いだ後に元の会話へ送っても、引き継ぎ先の作り直しは取りやめない', async () => {
+        const { manager, internals, request } = await setup();
+        const id = [...internals.panels.keys()][0]!;
+        const settle = vi.fn(async (..._args: unknown[]) => undefined);
+        (manager as unknown as { settleThenConfirmStop: unknown }).settleThenConfirmStop = settle;
+        await request('threshold');
+        await manager.simulateWebviewMessage(id, { type: 'send', text: '待って' });
+
+        const relaunch = settle.mock.calls[0]?.[3] as () => Promise<unknown>;
+        expect(await relaunch()).toBeDefined();
+        expect(internals.panels.size).toBe(3);
+      });
+
       it('新しいタブを開く間に送られたら、そのタブへは送らずに閉じる', async () => {
         const { manager, internals, request, localEvents } = await setup();
         const id = [...internals.panels.keys()][0]!;

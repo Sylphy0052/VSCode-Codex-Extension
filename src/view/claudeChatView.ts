@@ -2448,6 +2448,7 @@ export class ClaudeChatViewManager
       port: panelIdlePort(entry, (target) => [...this.panels.values()].includes(target)),
       unavailableReason: () => (entry.inputLock ? INPUT_LOCKED_MESSAGE : undefined),
       send: (text) => {
+        this.noteUserSent(entry);
         this.dispatch(entry, text);
       },
     };

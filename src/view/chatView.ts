@@ -753,6 +753,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       port: panelIdlePort(entry, (target) => [...this.panels.values()].includes(target)),
       unavailableReason: () => (entry.inputLock ? INPUT_LOCKED_MESSAGE : undefined),
       send: async (text) => {
+        this.noteUserSent(entry);
         await entry.session.send(text, this.configFor(entry));
         this.reportActivity(entry, text);
       },
