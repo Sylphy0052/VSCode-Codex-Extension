@@ -29,6 +29,15 @@ export type ForkParentRead =
   /** 残っているのに読めないか、形が想定と違う。 */
   | { kind: 'unread' };
 
+export interface ForkParents {
+  /** 会話ID → 分岐元の会話ID。 */
+  readonly parentOf: ReadonlyMap<string, string>;
+  /** 1件でも読めなかったか。真なら、分岐が無いと言い切れない。 */
+  readonly unread: boolean;
+  /** 読む手段（`node:sqlite`）が無いVS Codeか。待っても読めるようにならない（Issue #2859）。 */
+  readonly unsupported?: true;
+}
+
 interface SqliteModule {
   DatabaseSync: new (
     path: string,
@@ -126,12 +135,12 @@ async function exists(path: string): Promise<boolean | undefined> {
  * 会話の分岐元を、会話のDBから読む。`parentOf`は会話ID → 分岐元の会話ID。1件でも読めなければ
  * `unread`を立てる（分岐が無いと言い切れない）。見つけた分岐元も続けて読むので、渡した会話の
  * 先祖は、渡していないものも`parentOf`に入る。`dirOf`は会話のDBの置き場所で、分からなければ
- * `undefined`を返す。
+ * `undefined`を返す。`node:sqlite`が無ければ、`unread`に加えて`unsupported`を立てる。
  */
 export async function readForkParents(
   sessionIds: readonly string[],
   dirOf: (sessionId: string) => string | undefined = () => agyConversationsDir(),
-): Promise<{ parentOf: Map<string, string>; unread: boolean }> {
+): Promise<ForkParents> {
   const parentOf = new Map<string, string>();
   let unread = false;
   let sqlite: SqliteModule | undefined;
@@ -155,7 +164,7 @@ export async function readForkParents(
       sqlite ??= (await import('node:sqlite')) as unknown as SqliteModule;
     } catch {
       // 古いNodeには無い（22.5で加わり、22.13より前は起動時の指定が要る）
-      return { parentOf, unread: true };
+      return { parentOf, unread: true, unsupported: true };
     }
     const read = readParentRow(sqlite, path, id);
     if (read.kind === 'parent') {
