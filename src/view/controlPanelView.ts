@@ -488,9 +488,7 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
         this.log.warn(`承認レベルの変更要求が不正です: ${JSON.stringify(m)}`);
         return;
       }
-      // 取り消された場合も表示を現在値へ戻す必要がある
-      await this.settings.updateApprovalLevel(provider, level);
-      await this.post();
+      await this.saveSetting(() => this.settings.updateApprovalLevel(provider, level));
       return;
     }
 
@@ -501,9 +499,7 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
         this.log.warn(`変更を許可していないキーです: ${String(key)}`);
         return;
       }
-      // 取り消された場合も表示を現在値へ戻す必要がある
-      await this.settings.updateClaude(key, value);
-      await this.post();
+      await this.saveSetting(() => this.settings.updateClaude(key, value));
       return;
     }
 
@@ -735,8 +731,22 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
       return;
     }
 
-    // 取り消された場合も表示を現在値へ戻す必要がある
-    await this.settings.update(key, value);
+    await this.saveSetting(() => this.settings.update(key, value));
+  }
+
+  /**
+   * 設定を保存し、画面を今の値で描き直す。取り消したときも失敗したときも、選び直した表示を
+   * 実際に効いている値へ戻す必要がある。失敗を捨てると、変わったように見えたまま前の設定で動く
+   * （Issue #2848）。
+   */
+  private async saveSetting(save: () => Promise<boolean>): Promise<void> {
+    try {
+      await save();
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      this.log.error(`設定を保存できませんでした: ${reason}`);
+      void vscode.window.showErrorMessage(`設定を変えられませんでした: ${reason}`);
+    }
     await this.post();
   }
 
