@@ -111,7 +111,7 @@ export interface UndoResult {
   /** 控えられなかったファイル。途中まで書かれていても分からない。 */
   missed: readonly string[];
   /** 返せなかったファイルの、戻す前の内容を残した一時ファイル。 */
-  spares: string[];
+  spares: { file: string; spare: string }[];
 }
 
 /** 戻す前の内容の控え。 */
@@ -229,12 +229,12 @@ export class FileUndo {
    */
   undo(): UndoResult {
     const left: string[] = [];
-    const spares: string[] = [];
+    const spares: UndoResult['spares'] = [];
     for (const entry of [...this.entries].reverse()) {
       if (entry.written === undefined || this.restore(entry)) continue;
       left.push(entry.path);
       if (entry.spare !== undefined && !entry.isSavedByUser) {
-        spares.push(entry.spare);
+        spares.push({ file: entry.path, spare: entry.spare });
         entry.spare = undefined;
       }
     }
@@ -279,7 +279,8 @@ export function undoNote({ left, missed, spares }: UndoResult, directory?: strin
     notes.push(
       `次のファイルは、別の変更が入ったか書き込めなかったため、元へ返していません: ${left.join('、')}。`,
     );
-    const kept = directory === undefined ? spares : [directory];
+    const kept =
+      directory === undefined ? spares.map((s) => `${s.file} → ${s.spare}`) : [directory];
     if (kept.length > 0) notes.push(`戻す前の内容の控え: ${kept.join('、')}`);
   }
   if (missed.length > 0) {

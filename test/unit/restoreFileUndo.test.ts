@@ -90,9 +90,10 @@ describe('FileUndoの控え', () => {
     expect(result.left).toEqual(['b.txt']);
     expect(read('a.txt')).toBe('aの前');
     expect(others()).toHaveLength(1);
-    expect(result.spares).toEqual([path.join(cwd, others()[0]!)]);
-    expect(readFileSync(result.spares[0]!, 'utf8')).toBe('bの前');
-    expect(undoNote(result)).toContain(`戻す前の内容の控え: ${result.spares[0]}`);
+    const spare = path.join(cwd, others()[0]!);
+    expect(result.spares).toEqual([{ file: 'b.txt', spare }]);
+    expect(readFileSync(spare, 'utf8')).toBe('bの前');
+    expect(undoNote(result)).toContain(`戻す前の内容の控え: b.txt → ${spare}`);
   });
 
   it('CLIの書きかけを読めなくても、控えを残す', () => {
@@ -104,7 +105,7 @@ describe('FileUndoの控え', () => {
     const result = undo.undo();
     undo.release();
     expect(result.left).toEqual(['a.txt']);
-    expect(result.spares.map((f) => readFileSync(f, 'utf8'))).toEqual(['aの前']);
+    expect(result.spares.map((s) => readFileSync(s.spare, 'utf8'))).toEqual(['aの前']);
   });
 
   it('人が保存したファイルは返さず、控えも残さない', () => {
