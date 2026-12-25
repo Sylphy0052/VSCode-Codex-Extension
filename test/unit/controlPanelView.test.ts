@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { noDefaults } from '../../src/codex/configToml';
 import { noClaudeDefaults } from '../../src/claude/settingsJson';
 import type { Logger } from '../../src/log';
@@ -12,6 +12,7 @@ import { chatCsp } from '../../src/view/chatCsp';
 import { SECTION_ICONS } from '../../src/view/controlPanelIcons';
 import { ControlPanelViewProvider } from '../../src/view/controlPanelView';
 import type { SettingsProvider } from '../../src/view/settingsProvider';
+import { window as fakeWindow } from '../mocks/vscode';
 
 /**
  * 設定処理と入力フォーカスの監視が同じWebviewを購読するため、
@@ -455,5 +456,48 @@ describe('CSPを`chatCsp()`へ集約する（issue #420）', () => {
       "default-src 'none'; style-src https://fake-webview.test 'unsafe-inline'; " +
         `script-src 'nonce-${nonce}'`,
     );
+  });
+});
+
+describe('設定の保存（Issue #2848）', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const messages = [
+    { type: 'update', key: 'model', value: 'x' },
+    { type: 'updateClaude', key: 'effort', value: 'high' },
+    { type: 'updateApprovalLevel', provider: 'codex', level: APPROVAL_LEVELS[0] },
+  ];
+
+  const change = async (message: unknown, save: () => Promise<boolean>) => {
+    const { settings } = fakeSettingsProvider();
+    const provider = new ControlPanelViewProvider(
+      Object.assign(settings, { update: save, updateClaude: save, updateApprovalLevel: save }),
+      fakeLogger().logger,
+    );
+    const { view, sent, simulateMessage } = fakeWebviewView();
+    provider.resolveWebviewView(view as never);
+    await flushAsync();
+    const before = stateMessagesOf(sent).length;
+    const showError = vi.spyOn(fakeWindow, 'showErrorMessage');
+    await simulateMessage(message);
+    return { showError, posted: stateMessagesOf(sent).length - before };
+  };
+
+  it.each(messages)('$type: 失敗したら理由を出し、今の値で描き直す', async (message) => {
+    const { showError, posted } = await change(message, () =>
+      Promise.reject(new Error('ENOSPC: no space left on device, write')),
+    );
+    expect(showError.mock.calls.map((c) => c[0])).toEqual([
+      '設定を変えられませんでした: ENOSPC: no space left on device, write',
+    ]);
+    expect(posted).toBe(1);
+  });
+
+  it.each(messages)('$type: 保存できたら、エラーを出さずに描き直す', async (message) => {
+    const { showError, posted } = await change(message, () => Promise.resolve(true));
+    expect(showError).not.toHaveBeenCalled();
+    expect(posted).toBe(1);
   });
 });

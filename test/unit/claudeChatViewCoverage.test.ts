@@ -1686,6 +1686,22 @@ describe('設定の変更とapprovalLevel', () => {
     expect(logged.info.some((m) => m.includes('agent を reviewer に変えました'))).toBe(true);
   });
 
+  it('設定の保存に失敗したら、理由を出し、変えたとは記録しない（Issue #2848）', async () => {
+    stubStartCapturing();
+    const updateClaude = vi.fn(async (): Promise<boolean> => {
+      throw new Error('ENOSPC: no space left on device, write');
+    });
+    const manager = createManager({ settings: { updateClaude } });
+    const id = await openSession(manager);
+    const showError = vi.spyOn(fakeWindow, 'showErrorMessage');
+
+    await manager.simulateWebviewMessage(id, { type: 'config', key: 'agent', value: 'reviewer' });
+    await flush();
+
+    expect(showError).toHaveBeenCalledWith('Claude Code: ENOSPC: no space left on device, write');
+    expect(logged.info.some((m) => m.includes('agent を reviewer に変えました'))).toBe(false);
+  });
+
   it('許可していないキーと文字列でない値は、何も変えない', async () => {
     stubStartCapturing();
     const setters = stubSetters();
