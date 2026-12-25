@@ -2,7 +2,11 @@ import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { nodeRevertFilePort } from '../../src/util/revertFile';
+import {
+  nodeRevertFilePort,
+  replaceContent,
+  type RewritableHandle,
+} from '../../src/util/revertFile';
 
 /**
  * `nodeRevertFilePort` を実ファイルシステムで確かめる（Issue #1170）。
@@ -88,5 +92,90 @@ describe('nodeRevertFilePort', () => {
     expect(readFileSync(file, 'utf8')).toBe('restored');
     await expect(nodeRevertFilePort.createNew(file, 'again')).rejects.toThrow();
     expect(readFileSync(file, 'utf8')).toBe('restored');
+  });
+});
+
+/**
+ * 容量に上限のあるファイル（Issue #2847）。`capacity` を超える位置へは書けるところまで書き、
+ * 1バイトも書けなければ `ENOSPC` を投げる。上限までの範囲は確保済みとして扱う。
+ */
+class LimitedFile implements RewritableHandle {
+  constructor(
+    public bytes: Buffer,
+    private readonly capacity: number,
+    private readonly failAt: { write?: number; sync?: string } = {},
+  ) {}
+  private writes = 0;
+
+  async write(buffer: Buffer, offset: number, length: number, position: number) {
+    this.writes += 1;
+    const room = Math.min(length, this.capacity - position);
+    if (this.writes === this.failAt.write || room <= 0) {
+      throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    }
+    const next = Buffer.alloc(Math.max(this.bytes.length, position + room));
+    this.bytes.copy(next);
+    buffer.copy(next, position, offset, offset + room);
+    this.bytes = next;
+    return { bytesWritten: room };
+  }
+
+  async truncate(length: number) {
+    this.bytes = Buffer.from(this.bytes.subarray(0, length));
+  }
+
+  async sync() {
+    if (this.failAt.sync !== undefined) {
+      throw Object.assign(new Error(this.failAt.sync), { code: this.failAt.sync });
+    }
+  }
+}
+
+describe('replaceContent', () => {
+  const small = Buffer.from('short\n');
+  const large = Buffer.from('0123456789'.repeat(20));
+
+  it('大きい内容にも小さい内容にも、ちょうどその内容で置き換える', async () => {
+    const grow = new LimitedFile(small, 1000);
+    await replaceContent(grow, small, large);
+    expect(grow.bytes.equals(large)).toBe(true);
+    const shrink = new LimitedFile(large, 1000);
+    await replaceContent(shrink, large, small);
+    expect(shrink.bytes.equals(small)).toBe(true);
+    const empty = new LimitedFile(large, 1000);
+    await replaceContent(empty, large, Buffer.alloc(0));
+    expect(empty.bytes).toHaveLength(0);
+  });
+
+  it('途中で容量が尽きたら、元の内容と長さへ戻して投げる', async () => {
+    const file = new LimitedFile(small, 64);
+    await expect(replaceContent(file, small, large)).rejects.toThrow('ENOSPC');
+    expect(file.bytes.equals(small)).toBe(true);
+  });
+
+  it('容量の確定で失敗したら、元の内容へ戻して投げる', async () => {
+    const file = new LimitedFile(small, 1000, { sync: 'ENOSPC' });
+    await expect(replaceContent(file, small, large)).rejects.toThrow('ENOSPC');
+    expect(file.bytes.equals(small)).toBe(true);
+  });
+
+  it('同期に対応しないファイルシステムでも置き換える', async () => {
+    const file = new LimitedFile(small, 1000, { sync: 'EINVAL' });
+    await replaceContent(file, small, large);
+    expect(file.bytes.equals(large)).toBe(true);
+  });
+
+  it('元の範囲の上書きで失敗しても、元の内容へ戻す', async () => {
+    const file = new LimitedFile(small, 1000, { write: 2 });
+    await expect(replaceContent(file, small, large)).rejects.toThrow('ENOSPC');
+    expect(file.bytes.equals(small)).toBe(true);
+  });
+
+  it('元へ返せなければ、確かめるよう伝えて投げる', async () => {
+    const file = new LimitedFile(small, 64);
+    file.truncate = () => Promise.reject(new Error('EIO'));
+    await expect(replaceContent(file, small, large)).rejects.toThrow(
+      /ENOSPC.*元の内容へ返せませんでした.*EIO/,
+    );
   });
 });

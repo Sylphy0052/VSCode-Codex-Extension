@@ -41,14 +41,91 @@ export interface RevertFilePort {
   /**
    * 開いた実体が `expected` と同じときだけ、現在の内容を `next` に渡し、返った内容で
    * 同じfdの中身を置き換える。`next` が断れば何も書かない。開けなければ投げる。
+   * 書けなければ元の内容へ返してから投げる（Issue #2847）。
    */
   rewrite(
     absolutePath: string,
     expected: FileIdentity,
     next: (current: string) => RewriteDecision,
   ): Promise<RewriteOutcome>;
-  /** 無いときだけ作る（`wx`）。既にあれば投げる。 */
+  /** 無いときだけ作る（`wx`）。既にあれば投げる。書けなければ、作ったファイルを消して投げる。 */
   createNew(absolutePath: string, content: string): Promise<void>;
+}
+
+/** `replaceContent` が使う、開いたファイルの操作。 */
+export interface RewritableHandle {
+  write(
+    buffer: Buffer,
+    offset: number,
+    length: number,
+    position: number,
+  ): Promise<{ bytesWritten: number }>;
+  truncate(length: number): Promise<void>;
+  sync(): Promise<void>;
+}
+
+async function writeAll(handle: RewritableHandle, buffer: Buffer, position: number): Promise<void> {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const { bytesWritten } = await handle.write(
+      buffer,
+      offset,
+      buffer.length - offset,
+      position + offset,
+    );
+    offset += bytesWritten;
+  }
+}
+
+/** 書いた分の容量を確定させる。同期に対応しないファイルシステムでは、確定を待たずに進む。 */
+async function settle(handle: RewritableHandle): Promise<void> {
+  try {
+    await handle.sync();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EINVAL' && code !== 'ENOSYS' && code !== 'ENOTSUP') {
+      throw error;
+    }
+  }
+}
+
+/**
+ * 開いたファイルの中身を `original` から `content` へ置き換える。書けなければ `original` へ返して投げる。
+ *
+ * 先に空にすると、容量不足で書けなかったときに内容を失う（Issue #2847）。そこで、増える分を末尾へ
+ * 書いて容量を確保してから、元の範囲を上書きする。確保の間は元の範囲に触れないので、容量が
+ * 足りなければ長さを戻すだけで済む。
+ */
+export async function replaceContent(
+  handle: RewritableHandle,
+  original: Buffer,
+  content: Buffer,
+): Promise<void> {
+  try {
+    if (content.length > original.length) {
+      await writeAll(handle, content.subarray(original.length), original.length);
+      await settle(handle);
+    }
+    await writeAll(handle, content.subarray(0, original.length), 0);
+    if (content.length < original.length) {
+      await handle.truncate(content.length);
+    }
+  } catch (error) {
+    try {
+      await handle.truncate(original.length);
+      await writeAll(handle, original, 0);
+    } catch (restoreError) {
+      throw new Error(
+        `${messageOf(error)}。元の内容へ返せませんでした。ファイルの内容を確かめてください（${messageOf(restoreError)}）`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -78,17 +155,12 @@ export const nodeRevertFilePort: RevertFilePort = {
       if (!stat.isFile()) {
         return { kind: 'not-a-file' };
       }
-      const decided = next(await handle.readFile('utf8'));
+      const original = await handle.readFile();
+      const decided = next(original.toString('utf8'));
       if (!decided.ok) {
         return { kind: 'aborted', reason: decided.reason };
       }
-      await handle.truncate(0);
-      const buffer = Buffer.from(decided.content, 'utf8');
-      let offset = 0;
-      while (offset < buffer.length) {
-        const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset, offset);
-        offset += bytesWritten;
-      }
+      await replaceContent(handle, original, Buffer.from(decided.content, 'utf8'));
       return { kind: 'written' };
     } finally {
       await handle.close();
@@ -96,6 +168,22 @@ export const nodeRevertFilePort: RevertFilePort = {
   },
 
   async createNew(absolutePath, content) {
-    await fs.writeFile(absolutePath, content, { encoding: 'utf8', flag: 'wx' });
+    const handle = await fs.open(absolutePath, 'wx');
+    let created: FileIdentity | undefined;
+    try {
+      try {
+        created = await handle.stat();
+        await handle.writeFile(content, 'utf8');
+      } finally {
+        await handle.close();
+      }
+    } catch (error) {
+      // 書きかけを残すと、空きができた後にやり直しても「既にある」で失敗する（Issue #2847）
+      const now = await this.identify(absolutePath);
+      if (created !== undefined && now !== undefined && sameFileIdentity(created, now)) {
+        await fs.rm(absolutePath, { force: true }).catch(() => undefined);
+      }
+      throw error;
+    }
   },
 };
