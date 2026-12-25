@@ -320,6 +320,7 @@ function App() {
   const [draft, setDraft] = useState('');
   const [status, setStatus] = useState('Antigravityに接続しています…');
   const [error, setError] = useState('');
+  const [storage, setStorage] = useState('');
   const [questions, setQuestions] = useState<Extract<ChatEvent, { type: 'question' }>['detail'][]>(
     [],
   );
@@ -460,6 +461,9 @@ function App() {
           break;
         case 'status':
           setStatus(m.text);
+          break;
+        case 'storage':
+          setStorage(m.text);
           break;
         case 'showUnread': {
           const index = ends.get(m.row.id);
@@ -705,6 +709,11 @@ function App() {
             {[state.prosCons && 'メリデメ説明', state.turnSummary && 'ターン要約']
               .filter(Boolean)
               .join('・')}
+          </div>
+        )}
+        {storage && (
+          <div class="notice" role="alert">
+            {storage}
           </div>
         )}
         {error && (
