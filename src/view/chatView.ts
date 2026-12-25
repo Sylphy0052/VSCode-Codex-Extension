@@ -5935,11 +5935,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         // 承認レベル（3段階）。Codexでは承認方法・サンドボックス・承認要求の回し先の
         // 3項目へ展開される（`SettingsProvider.updateApprovalLevel`）
         const level = m['level'];
-        if (isApprovalLevel(level)) {
-          // 取り消された場合も表示を現在値へ戻すため、結果によらず再送する
-          await this.changeApprovalLevel(entry, level);
+        // 取り消した・保存に失敗した場合も、表示を現在値へ戻すため再送する（Issue #2848）
+        try {
+          if (isApprovalLevel(level)) {
+            await this.changeApprovalLevel(entry, level);
+          }
+        } finally {
+          this.refreshSettings();
         }
-        this.refreshSettings();
         return;
       }
       if (type === 'config') {
@@ -5965,12 +5968,17 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             await this.updateModelSettings(entry, { model, effort }, 'hand');
             return;
           }
-          // 取り消された場合も表示を現在値へ戻すため、結果によらず再送する
-          if (key === 'approvalMode' || key === 'sandbox') {
-            await this.changeApprovalDetail(entry, key, value);
-          } else {
-            await this.settings.update(key, value);
+          // 取り消した・保存に失敗した場合も、表示を現在値へ戻すため再送する（Issue #2848）
+          try {
+            if (key === 'approvalMode' || key === 'sandbox') {
+              await this.changeApprovalDetail(entry, key, value);
+            } else {
+              await this.settings.update(key, value);
+            }
+          } finally {
+            this.refreshSettings();
           }
+          return;
         }
         this.refreshSettings();
         return;

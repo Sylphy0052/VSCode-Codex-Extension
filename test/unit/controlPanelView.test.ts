@@ -472,14 +472,23 @@ describe('設定の保存（Issue #2848）', () => {
 
   const change = async (message: unknown, save: () => Promise<boolean>) => {
     const { settings } = fakeSettingsProvider();
+    // 保存より前に描き直しても、選び直した表示は戻らない。保存を始めた時点から数える
+    let before = Number.NaN;
+    const counted = () => {
+      before = stateMessagesOf(sent).length;
+      return save();
+    };
     const provider = new ControlPanelViewProvider(
-      Object.assign(settings, { update: save, updateClaude: save, updateApprovalLevel: save }),
+      Object.assign(settings, {
+        update: counted,
+        updateClaude: counted,
+        updateApprovalLevel: counted,
+      }),
       fakeLogger().logger,
     );
     const { view, sent, simulateMessage } = fakeWebviewView();
     provider.resolveWebviewView(view as never);
     await flushAsync();
-    const before = stateMessagesOf(sent).length;
     const showError = vi.spyOn(fakeWindow, 'showErrorMessage');
     await simulateMessage(message);
     return { showError, posted: stateMessagesOf(sent).length - before };
