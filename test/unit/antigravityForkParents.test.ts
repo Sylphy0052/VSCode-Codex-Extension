@@ -103,11 +103,11 @@ describe('Antigravityの分岐元の読み取り（Issue #2721）', () => {
       return read(['child'], () => dir);
     };
 
-    it('読み込めなければ、親なしとせず印を付ける', async () => {
+    it('読み込めなければ、親なしとせず、一時的な失敗とも区別できる印を付ける', async () => {
       const result = await readWith(() => {
         throw new Error('No such built-in module: node:sqlite');
       });
-      expect(result).toEqual({ parentOf: new Map(), unread: true });
+      expect(result).toEqual({ parentOf: new Map(), unread: true, unsupported: true });
     });
 
     it('読み取り専用で開き、読めなくても閉じる', async () => {

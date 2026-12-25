@@ -144,6 +144,7 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
   let readOnly: string;
   let parentOf: Map<string, string>;
   let unread: boolean;
+  let unsupported: true | undefined;
   let store: AgySessionRootStore;
 
   const start = async (caps: object): Promise<void> => {
@@ -195,9 +196,11 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     mkdirSync(readOnly);
     parentOf = new Map();
     unread = false;
+    unsupported = undefined;
     store = new AgySessionRootStore(join(dir, 'records'), async () => ({
       parentOf,
       unread,
+      ...(unsupported && { unsupported }),
     }));
     chats.sessionRoots = store;
   });
@@ -730,6 +733,104 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
         expect.objectContaining({ text: expect.stringContaining('分岐元を確かめられない') }),
       ]);
       await expect(store.read('s')).resolves.toBeUndefined();
+    });
+
+    describe('分岐元を読めない古いVS Codeでは（Issue #2859）', () => {
+      beforeEach(async () => {
+        await store.set('other', recorded());
+        unread = true;
+        unsupported = true;
+      });
+
+      it('VS Codeの更新を案内し、外して開くと選んだときだけ、記録を残さずに開く', async () => {
+        await open({ kind: 'load', sessionId: 's' });
+        expect(warn).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            modal: true,
+            // 引き継ぎ先には守りが戻らないことも、選ぶ前に伝える
+            detail: expect.stringMatching(/VS Codeを更新.*引き継ぎや「ここから分岐」/su),
+          }),
+          '外して開く',
+        );
+        expect(bridge.wraps).toEqual([]);
+        expect(posted('fatal')).toEqual([
+          expect.objectContaining({ text: expect.stringContaining('VS Codeを更新') }),
+        ]);
+
+        warn.mockResolvedValue('外して開く' as never);
+        bridge.postMessage.mockClear();
+        await open({ kind: 'load', sessionId: 's' });
+        expect(bridge.wraps).toEqual([undefined]);
+        expect(posted('state').length).toBeGreaterThan(0);
+        await expect(store.read('s')).resolves.toBeUndefined();
+        await expect(store.read('other')).resolves.toEqual(recorded());
+        bridge.receive?.({ type: 'send', text: '依頼', model: 'base', mode: 'default' });
+        await vi.waitFor(() => expect(calls('session/prompt')).toHaveLength(1));
+
+        // VS Codeを更新して分岐元を読めるようになれば、守りを引き継ぐ
+        unread = false;
+        unsupported = undefined;
+        parentOf.set('s', 'other');
+        await expect(store.resolve('s')).resolves.toEqual(recorded());
+      });
+
+      it('外して開いた会話からの分岐と一時質問の複製にも、空の記録を残さない', async () => {
+        warn.mockResolvedValue('外して開く' as never);
+        reply('session/fork', { ...session, sessionId: 'child' });
+        await open({ kind: 'fork', sessionId: 's' });
+        expect(posted('state').length).toBeGreaterThan(0);
+        await expect(store.read('child')).resolves.toBeUndefined();
+
+        reply('session/fork', { sessionId: 'copy' });
+        const asking = chats.sideAsk(messagingId(), '問い', new AbortController().signal, 5000);
+        await vi.waitFor(() => expect(calls('session/prompt')).toHaveLength(1));
+        await expect(store.read('copy')).resolves.toBeUndefined();
+        endTurn.shift()?.({ stopReason: 'end_turn' });
+        await asking;
+      });
+
+      it('外して開いた会話では、リポジトリの一覧を出さず、変更も断る', async () => {
+        warn.mockResolvedValue('外して開く' as never);
+        await open({ kind: 'load', sessionId: 's' });
+        expect(row()?.tab?.roots).toBeUndefined();
+        await expect(changeRoots(readRoots())).rejects.toThrow('VS Codeを更新');
+        await expect(store.read('s')).resolves.toBeUndefined();
+      });
+
+      it('共通画面の再開は、VS Codeの更新か、Antigravityのタブで開くことを案内して断る', async () => {
+        const { run } = useConversations();
+        await run('start');
+        bridge.events?.closed('切断');
+        warn.mockResolvedValue('外して開く' as never);
+        await expect(run('resume')).rejects.toThrow('VS Codeを更新');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Antigravityのタブで開いて'));
+        expect(bridge.wraps).toEqual([undefined]);
+        expect(calls('session/load')).toEqual([]);
+
+        // 一時的な失敗では、タブで開いても同じなので案内しない
+        unsupported = undefined;
+        await expect(run('resume')).rejects.toThrow('時間をおいて');
+        expect(warn).toHaveBeenCalledTimes(2);
+        expect(warn).toHaveBeenLastCalledWith(expect.not.stringContaining('タブで開いて'));
+      });
+
+      it('確認の間にタブが閉じられたら、外して開くと答えても起動しない', async () => {
+        const { tabs } = chats as unknown as { tabs: Set<{ panel: { dispose(): void } }> };
+        warn.mockImplementation((async () => {
+          for (const tab of [...tabs]) tab.panel.dispose();
+          return '外して開く';
+        }) as never);
+        chats.open('test', { kind: 'load', sessionId: 's' } as Parameters<
+          AntigravityChats['open']
+        >[1]);
+        bridge.receive?.({ type: 'ready' });
+        await vi.waitFor(() => expect(bridge.disposePanel).toHaveBeenCalledTimes(1));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(bridge.wraps).toEqual([]);
+        await expect(store.read('s')).resolves.toBeUndefined();
+      });
     });
 
     it('別の画面で同じ会話に足されていれば、守りの無いagyへ送らない', async () => {

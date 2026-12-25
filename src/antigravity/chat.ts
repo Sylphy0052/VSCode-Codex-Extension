@@ -122,7 +122,11 @@ import {
   type AgySettingTrail,
 } from './settingOrigin';
 import { additionalDirectoriesOf, pinRoots, prepareRootGuard, type RootGuard } from './rootGuard';
-import { type AgySessionRootStore, type PinnedRoot } from './sessionRootStore';
+import {
+  type AgySessionRootStore,
+  ForkParentsUnsupportedError,
+  type PinnedRoot,
+} from './sessionRootStore';
 import { runSideAsk, type SideAskResult } from './sideAsk';
 import {
   AntigravityReadOnlySession,
@@ -318,6 +322,9 @@ function localModelOrigin(source: Source): 'launch' | 'branch' | 'local' {
   return source.settings ? 'branch' : 'local';
 }
 
+/** 足したリポジトリを付けずに会話を開く操作の名前。 */
+const DROP_ROOTS = '外して開く';
+
 function reason(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
@@ -469,7 +476,11 @@ export class AntigravityChats {
                 guard = await prepareRootGuard(roots, cwd, this.sessionRoots);
               } catch (e) {
                 // 共通画面は例外の文を表示しない
-                void vscode.window.showWarningMessage(`会話を再開できません。${reason(e)}`);
+                const hint =
+                  e instanceof ForkParentsUnsupportedError
+                    ? '。更新できないときは、Antigravityのタブで開いてください'
+                    : '';
+                void vscode.window.showWarningMessage(`会話を再開できません。${reason(e)}${hint}`);
                 throw e;
               }
               // 確かめている間に、別の要求が接続したか、登録が消えたかもしれない
@@ -599,7 +610,7 @@ export class AntigravityChats {
       return { ok: false, error: '連携中の会話がありません。', unsupported: true };
     // 問いの答えは議論の相手（クラウドのモデル）へ渡る
     if (tab.isLocal) return { ok: false, error: localTransferMessage('debate'), unsupported: true };
-    const { cwd, sessionId, roots } = tab;
+    const { cwd, sessionId, roots, rootsUnverified } = tab;
     let guard: RootGuard;
     try {
       check(cwd);
@@ -618,7 +629,11 @@ export class AntigravityChats {
       additionalDirectories: additionalDirectoriesOf(guard.grants),
       create: (events) => new Acp(executable(), cwd, events, guard.jail?.wrap),
       // 複製はAntigravityの履歴に残り得るので、そこから開いても守れるようにする
-      onForked: (forkedId) => this.saveRoots(forkedId, guard.roots),
+      // 分岐元を確かめられないまま開いた会話では残さない。空の記録があると、VS Codeを更新しても
+      // 分岐元の守りを引き継がない（Issue #2859）
+      onForked: async (forkedId) => {
+        if (!rootsUnverified) await this.saveRoots(forkedId, guard.roots);
+      },
       describeError: reason,
     });
   }
@@ -1210,6 +1225,11 @@ class Chat implements ActiveComposerTarget {
   roots: readonly PinnedRoot[] = [];
   /** 守れなくなったリポジトリを、利用者が外すと選んだか。会話IDが決まったら記録する。 */
   private rootsDropped = false;
+  /**
+   * 分岐元を読めないVS Codeで、守りを確かめないまま開くと利用者が選んだか（Issue #2859）。
+   * VS Codeを更新して開き直せば守りを引き継げるよう、この会話と分岐先には記録を残さない。
+   */
+  rootsUnverified = false;
   /** 追加したリポジトリの許可（Issue #2420）。接続するたびに実パスを確かめ直す。 */
   private rootGrants: readonly RootGrant[] = [];
   /** 隔離の中で書けなくする場所（Issue #2776）。リモートを隠す隔離へ組み直すときにも使う。 */
@@ -1350,7 +1370,8 @@ class Chat implements ActiveComposerTarget {
 
   /** 会話にリポジトリを追加できるか（Issue #2420）。文書レビューと連携中の会話は対象外。 */
   private canChangeRoots(): boolean {
-    return this.rootsSupported && !this.reviewSource && !this.registration;
+    // 確かめないまま開いた会話で足すと、引き継ぐはずだった守りの無い記録が残る（Issue #2859）
+    return this.rootsSupported && !this.rootsUnverified && !this.reviewSource && !this.registration;
   }
 
   /**
@@ -1358,6 +1379,10 @@ class Chat implements ActiveComposerTarget {
    * 決められないので、このタブを閉じ、同じ会話を新しいタブで開き直す。応答中は断る。
    */
   private async reopenWithRoots(state: State, roots: readonly SessionRoot[]): Promise<void> {
+    if (this.rootsUnverified)
+      throw new Error(
+        '分岐元を確かめないまま開いた会話では、リポジトリを変えられません。VS Codeを更新して開き直してください。',
+      );
     if (!this.canChangeRoots()) throw new Error('この会話ではリポジトリを追加できません。');
     if (this.reopening)
       throw new Error('リポジトリを変えている途中です。終わってから変えてください。');
@@ -2664,12 +2689,18 @@ class Chat implements ActiveComposerTarget {
    */
   private async prepareRoots(): Promise<void> {
     const { source } = this;
-    // 記録を確かめられない失敗では、外して開かせない。空の記録で上書きすると、読めるように
-    // なっても元の指定が戻らない
-    const roots =
-      source.kind === 'new'
-        ? source.roots
-        : await this.manager.sessionRoots?.resolve(source.sessionId);
+    let roots: readonly PinnedRoot[] | undefined;
+    try {
+      roots =
+        source.kind === 'new'
+          ? source.roots
+          : await this.manager.sessionRoots?.resolve(source.sessionId);
+    } catch (e) {
+      // 記録を一時的に確かめられない失敗では、外して開かせない。待てば元の指定で開ける
+      if (!(e instanceof ForkParentsUnsupportedError)) throw e;
+      await this.openUnverifiedOrThrow(e);
+      return;
+    }
     try {
       const guard = await prepareRootGuard(roots ?? [], this.cwd, this.manager.sessionRoots);
       this.roots = guard.roots;
@@ -2681,21 +2712,40 @@ class Chat implements ActiveComposerTarget {
     }
   }
   /**
+   * 分岐元を読めないVS Codeでは、利用者が選べば、足したリポジトリを外して続ける（Issue #2859）。
+   * 選ばなければ`error`を投げる。`dropRootsOrThrow`と違い、外したことを記録しない。
+   */
+  private async openUnverifiedOrThrow(error: ForkParentsUnsupportedError): Promise<void> {
+    if (this.abort.signal.aborted) throw error;
+    const choice = await vscode.window.showWarningMessage(
+      'この会話に、引き継ぐべきリポジトリがあるかを確かめられません。',
+      {
+        modal: true,
+        detail: `${error.message}。\n\n「${DROP_ROOTS}」を選ぶと、分岐元から引き継ぐリポジトリがあっても、付けずに会話を開きます。読み取り専用の守りも付きません。\n\n記録は変えないので、この会話に分岐元があれば、VS Codeを更新して開き直すと付きます。ただし、この会話からの引き継ぎや「ここから分岐」、最初の時点へ戻す操作で作った会話には、更新した後も付きません。`,
+      },
+      DROP_ROOTS,
+    );
+    if (choice !== DROP_ROOTS) throw error;
+    this.roots = [];
+    this.rootGrants = [];
+    this.protectedPaths = [];
+    this.rootsUnverified = true;
+  }
+  /**
    * 足したリポジトリを守れないとき、利用者が外すと選べば外して続ける。選ばなければ`error`を投げる。
    * 外す画面は会話を開かないと使えないので、ここで選べないと会話を二度と開けなくなる。
    */
   private async dropRootsOrThrow(error: unknown): Promise<void> {
     if (this.source.kind === 'new' || this.abort.signal.aborted) throw error;
-    const drop = '外して開く';
     const choice = await vscode.window.showWarningMessage(
       'この会話に足したリポジトリを、足したときの条件で開けません。',
       {
         modal: true,
-        detail: `${reason(error)}\n\n「${drop}」を選ぶと、足したリポジトリをすべて外して会話を開きます。読み取り専用の守りも無くなります。`,
+        detail: `${reason(error)}\n\n「${DROP_ROOTS}」を選ぶと、足したリポジトリをすべて外して会話を開きます。読み取り専用の守りも無くなります。`,
       },
-      drop,
+      DROP_ROOTS,
     );
-    if (choice !== drop) throw error;
+    if (choice !== DROP_ROOTS) throw error;
     this.roots = [];
     this.rootGrants = [];
     this.protectedPaths = [];
@@ -3031,7 +3081,7 @@ class Chat implements ActiveComposerTarget {
     // 分岐先は空でも記録する。後で分岐元に足したものを、分岐先が引き継がないように
     if (
       this.rootsDropped ||
-      source.kind === 'fork' ||
+      (source.kind === 'fork' && !this.rootsUnverified) ||
       (source.kind === 'new' && this.roots.length)
     ) {
       await this.manager.saveRoots(id, this.roots);
