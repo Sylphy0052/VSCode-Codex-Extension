@@ -210,12 +210,15 @@ export function handoffGoalWaitInterrupted(input: {
   disposed: boolean;
   /** ループか自動返信で、ターンが終わるたびに次のターンが自動で始まる会話か。 */
   continuesByItself: boolean;
+  /** 待つ間に利用者が指示を送ったか。skillかモデルの判定中で、まだ`busy`でない指示も含む。 */
+  hasUserSent: boolean;
   startedSeq: number;
   state: Pick<ChatState, 'autoHandoff' | 'busy' | 'approvals' | 'prompts' | 'turnCompletionSeq'>;
 }): boolean {
   const { state } = input;
   if (
     input.disposed ||
+    input.hasUserSent ||
     !state.autoHandoff ||
     state.approvals.length > 0 ||
     state.prompts.length > 0
@@ -243,6 +246,8 @@ export interface HandoffGoalGuardInput {
   getState: () => ChatState;
   isDisposed: () => boolean;
   continuesByItself: () => boolean;
+  /** 引き継ぎの準備を始めた後に、利用者が指示を送ったか（Issue #2858）。 */
+  hasUserSent: () => boolean;
   trace: { info(message: string): void; warn(message: string): void };
   /** 会話へ1行出す。 */
   note: (text: string) => void;
@@ -329,6 +334,7 @@ export async function passesHandoffGoalGuard(input: HandoffGoalGuardInput): Prom
     handoffGoalWaitInterrupted({
       disposed: input.isDisposed(),
       continuesByItself: input.continuesByItself(),
+      hasUserSent: input.hasUserSent(),
       startedSeq: started.turnCompletionSeq,
       state: input.getState(),
     })

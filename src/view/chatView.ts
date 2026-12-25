@@ -753,6 +753,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       port: panelIdlePort(entry, (target) => [...this.panels.values()].includes(target)),
       unavailableReason: () => (entry.inputLock ? INPUT_LOCKED_MESSAGE : undefined),
       send: async (text) => {
+        this.noteUserSent(entry);
         await entry.session.send(text, this.configFor(entry));
         this.reportActivity(entry, text);
       },
@@ -873,6 +874,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       );
       this.cancelLimitAutoResume(entry);
       this.noteUserAction(entry);
+      this.noteUserSent(entry);
       this.webGptToolRequests.noteDiscussionStarted(entry);
       if (doneCheck === undefined) {
         await entry.session.send(prompt, this.configFor(entry));
@@ -2746,17 +2748,19 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     this.handoffPreparing.add(entry);
     this.compactedWhilePreparing.delete(entry);
+    const hasUserSent = this.watchUserSend(entry);
     if (!manual) {
       entry.autoHandoffStarted = true;
     }
     let outcome: HandoffOutcome = 'failed';
     // 照合で止めたときは、照合した時点のターンを控える。待つ間に終わったターンは判定し直す
-    let stoppedTurnSeq: number | undefined = entry.session.getState().turnCompletionSeq;
+    const startedTurnSeq = entry.session.getState().turnCompletionSeq;
+    let stoppedTurnSeq: number | undefined = startedTurnSeq;
     try {
       if (
         manual ||
         !this.needsGoalGuard(entry) ||
-        (await this.passesGoalGuard(entry, threadId, trigger))
+        (await this.passesGoalGuard(entry, threadId, trigger, hasUserSent))
       ) {
         if (!manual) {
           entry.session.noteLocalEvent(
@@ -2765,7 +2769,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           );
         }
         stoppedTurnSeq = undefined;
-        outcome = await this.startHandoff(entry, threadId, trigger, manual, preassessed);
+        outcome = await this.startHandoff(
+          entry,
+          threadId,
+          trigger,
+          manual,
+          hasUserSent,
+          preassessed,
+        );
       }
     } catch (e) {
       const message = `引き継ぎが例外で止まりました: ${errorMessage(e)}`;
@@ -2778,6 +2789,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     if (!manual && outcome === 'failed') {
       entry.autoHandoffStarted = false;
+      // 準備中に送られた指示のターンが既に終わっていれば、その分をここで判定し直す（Issue #2858）
+      if (hasUserSent()) stoppedTurnSeq = startedTurnSeq;
       // 準備中に別のターンが終わっていることがあるため、試した時点ではなく今のターンを控える
       entry.autoHandoffFailedTurnSeq = stoppedTurnSeq ?? entry.session.getState().turnCompletionSeq;
       if (entry.disposed) {
@@ -2807,6 +2820,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry: ChatPanel,
     threadId: string,
     trigger: HandoffTrigger,
+    hasUserSent: () => boolean,
   ): Promise<boolean> {
     return passesHandoffGoalGuard({
       provider: 'codex',
@@ -2834,6 +2848,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       getState: () => entry.session.getState(),
       isDisposed: () => entry.disposed,
       continuesByItself: () => entry.loop.running || entry.session.getState().autoReply,
+      hasUserSent,
       trace: entry.trace,
       note: (text) => entry.session.noteLocalEvent(`autoHandoffGoal:${Date.now()}`, text),
     });
@@ -2947,6 +2962,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * ときに作業を失う。
    *
    * @param notifyFailure 失敗をダイアログで知らせるか。自動発火では出さない
+   * @param hasUserSent 準備を始めた後に、利用者がこの会話へ指示を送ったか（Issue #2858）
    * @param preassessed 区切り判定で既に取ってある見立て（Issue #1090）。分類器の再起動を避ける
    */
   private async startHandoff(
@@ -2954,6 +2970,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     threadId: string,
     trigger: HandoffTrigger,
     notifyFailure: boolean,
+    hasUserSent: () => boolean,
     preassessed?: TaskAssessment,
   ): Promise<HandoffOutcome> {
     if (this.handoffDeclinedByDelegate(entry, trigger, this.log)) {
@@ -3113,6 +3130,19 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (savedPromptPath === undefined) {
       firstText = pointerText;
     }
+    // 準備を待つ間に利用者が指示を送っていれば取りやめる。続けると、その指示は元の会話で動き、
+    // 引き継ぎ先は古い残作業を進める（Issue #2858）
+    const cancelIfUserSent = (): boolean => {
+      if (trigger.kind === 'manual' || !hasUserSent()) return false;
+      entry.session.noteLocalEvent(
+        `autoHandoffAwaiting:${Date.now()}`,
+        '準備中に指示が送られたため、自動引き継ぎを取りやめました。次のターンが終わってから判定し直します',
+      );
+      return true;
+    };
+    if (cancelIfUserSent()) {
+      return 'failed';
+    }
     // 準備を待つ間に質問・承認が届いていれば、人が確認していない引き継ぎは取りやめる（Issue #2727）
     if (
       trigger.kind !== 'manual' &&
@@ -3184,7 +3214,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         );
         const opened = newThreadId === undefined ? undefined : this.panels.get(newThreadId);
         if (opened !== undefined && newThreadId !== undefined) {
-          linkReportSession('codex', threadId, 'codex', newThreadId);
           destinationThreadId = newThreadId;
           return opened;
         }
@@ -3204,7 +3233,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       }
       return 'failed';
     }
-    await recordHandoff();
+    // 新しいタブを開く間に送られた指示も見る（Issue #2858）。自動引き継ぎでは、ここから送信まで
+    // 待たない。待つと、その間に送られた指示を見落とす
+    if (cancelIfUserSent()) {
+      this.teardown(newEntry);
+      return 'failed';
+    }
+    const recorded = recordHandoff();
     // 作業履歴へ親子を残す（Issue #2175）
     if (destinationThreadId !== undefined) {
       reportWorkHistoryHandoff('codex', threadId, destinationThreadId, {
@@ -3250,6 +3285,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       target.session.setAutoHandoff(state.autoHandoff);
       // 自動承認のON/OFFも同じ理由で引き継ぎ先へ持ち越す（Issue #1350）
       target.session.setAutoHandoffAutoApprove(state.autoHandoffAutoApprove);
+      this.webGptToolRequests.inheritDiscussionStarted(entry, target);
       // タブ単位のReflexの上書き（Issue #1505）も引き継ぎ先へ持ち越す。画面の表示は開いた
       // 時点のグローバル設定で描かれているため、上書きした値で描き直す
       target.reflexOverride = entry.reflexOverride;
@@ -3356,6 +3392,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       );
       try {
         this.prepareHandoffReport(destination, text, replay?.requests);
+        if (destinationThreadId !== undefined) {
+          linkReportSession('codex', threadId, 'codex', destinationThreadId);
+        }
         await destination.session.sendOrQueue(text, config);
       } catch (e) {
         giveUp.abort();
@@ -3381,9 +3420,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         void vscode.window.showErrorMessage(message);
       }
       return 'started';
+    } finally {
+      await recorded;
     }
     // 以降に引き継ぎ元が自分で始めるターンを止める。既に走っていればここで止める（Issue #1790）
-    entry.handedOff = { resumedByUser: false, interrupting: false };
+    entry.handedOff = {
+      // 引き継ぎ先へ送る間に届いた利用者の指示は止めない（Issue #2858）
+      resumedByUser: trigger.kind !== 'manual' && hasUserSent(),
+      interrupting: false,
+    };
     const handoffState = entry.session.getState();
     if (this.shouldStopTurnAfterHandoff(entry, handoffState, handoffState.turnId !== undefined)) {
       this.log.info('引き継ぎ済みのため、引き継ぎ元が自分で始めたターンを止めます');
@@ -6221,6 +6266,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       // （`approveSecondOpinionHandoff` が `markApproved()` を通したとき）と、回答の自動送信
       // （`autoSendResult`。Issue #1003）の両方がここを通る
       sendApprovedInstruction: async (text) => {
+        this.noteUserSent(entry);
         const outcome = await entry.session.sendOrQueue(text, this.configFor(entry));
         this.reportActivity(entry, text);
         return outcome;
@@ -6443,6 +6489,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
     const text = buildInitInstructionText(existing !== undefined);
+    this.noteUserSent(entry);
     await entry.session.sendOrQueue(text, this.configFor(entry));
     this.reportActivity(entry, text);
   }
@@ -6549,6 +6596,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     this.cancelLimitAutoResume(entry);
     this.clearLimitAutoResumeSuppression(entry);
     this.noteUserAction(entry);
+    this.noteUserSent(entry);
     try {
       const sent = appendManualSendInstructions(
         text,
@@ -6955,6 +7003,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
 
+    // 別の会話で動くレビューは、この会話の指示に数えない
+    if (deliveryChoice.delivery === 'inline') this.noteUserSent(entry);
     try {
       const reviewThreadId = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'レビューを開始しています…' },

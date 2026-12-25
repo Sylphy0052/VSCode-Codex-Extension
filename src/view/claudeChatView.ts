@@ -2231,17 +2231,19 @@ export class ClaudeChatViewManager
     }
     this.handoffPreparing.add(entry);
     this.compactedWhilePreparing.delete(entry);
+    const hasUserSent = this.watchUserSend(entry);
     if (!manual) {
       entry.autoHandoffStarted = true;
     }
     let outcome: HandoffOutcome = 'failed';
     // 照合で止めたときは、照合した時点のターンを控える。待つ間に終わったターンは判定し直す
-    let stoppedTurnSeq: number | undefined = entry.session.getState().turnCompletionSeq;
+    const startedTurnSeq = entry.session.getState().turnCompletionSeq;
+    let stoppedTurnSeq: number | undefined = startedTurnSeq;
     try {
       if (
         manual ||
         !this.needsGoalGuard(entry) ||
-        (await this.passesGoalGuard(entry, sessionId, trigger))
+        (await this.passesGoalGuard(entry, sessionId, trigger, hasUserSent))
       ) {
         if (!manual) {
           entry.session.noteLocalEvent(
@@ -2250,7 +2252,14 @@ export class ClaudeChatViewManager
           );
         }
         stoppedTurnSeq = undefined;
-        outcome = await this.startHandoff(entry, sessionId, trigger, manual, preassessed);
+        outcome = await this.startHandoff(
+          entry,
+          sessionId,
+          trigger,
+          manual,
+          hasUserSent,
+          preassessed,
+        );
       }
     } catch (e) {
       const message = `引き継ぎが例外で止まりました: ${e instanceof Error ? e.message : String(e)}`;
@@ -2263,6 +2272,8 @@ export class ClaudeChatViewManager
     }
     if (!manual && outcome === 'failed') {
       entry.autoHandoffStarted = false;
+      // 準備中に送られた指示のターンが既に終わっていれば、その分をここで判定し直す（Issue #2858）
+      if (hasUserSent()) stoppedTurnSeq = startedTurnSeq;
       // 準備中に別のターンが終わっていることがあるため、試した時点ではなく今のターンを控える
       entry.autoHandoffFailedTurnSeq = stoppedTurnSeq ?? entry.session.getState().turnCompletionSeq;
       if (entry.disposed) {
@@ -2295,6 +2306,7 @@ export class ClaudeChatViewManager
     entry: ClaudePanel,
     sessionId: string,
     trigger: HandoffTrigger,
+    hasUserSent: () => boolean,
   ): Promise<boolean> {
     return passesHandoffGoalGuard({
       provider: 'claude',
@@ -2320,6 +2332,7 @@ export class ClaudeChatViewManager
       getState: () => entry.session.getState(),
       isDisposed: () => entry.disposed,
       continuesByItself: () => entry.loop.running || entry.session.getState().autoReply,
+      hasUserSent,
       trace: entry.trace,
       note: (text) => entry.session.noteLocalEvent(`autoHandoffGoal:${Date.now()}`, text),
     });
@@ -2435,6 +2448,7 @@ export class ClaudeChatViewManager
       port: panelIdlePort(entry, (target) => [...this.panels.values()].includes(target)),
       unavailableReason: () => (entry.inputLock ? INPUT_LOCKED_MESSAGE : undefined),
       send: (text) => {
+        this.noteUserSent(entry);
         this.dispatch(entry, text);
       },
     };
@@ -2559,6 +2573,7 @@ export class ClaudeChatViewManager
       );
       this.cancelLimitAutoResume(entry);
       this.noteUserAction(entry);
+      this.noteUserSent(entry);
       this.webGptToolRequests.noteDiscussionStarted(entry);
       if (doneCheck === undefined) {
         this.dispatch(entry, prompt);
@@ -2586,6 +2601,7 @@ export class ClaudeChatViewManager
    *
    * @param notifyFailure 失敗をダイアログで知らせるか。自動発火では出さない
    *   （ユーザーが操作していないため、突然のエラー表示は驚かせるだけ。ログには残す）
+   * @param hasUserSent 準備を始めた後に、利用者がこの会話へ指示を送ったか（Issue #2858）
    * @param preassessed 区切り判定で既に取ってある見立て（Issue #1090）。分類器の再起動を避ける
    */
   private async startHandoff(
@@ -2593,6 +2609,7 @@ export class ClaudeChatViewManager
     sessionId: string,
     trigger: HandoffTrigger,
     notifyFailure: boolean,
+    hasUserSent: () => boolean,
     preassessed?: TaskAssessment,
   ): Promise<HandoffOutcome> {
     if (this.handoffDeclinedByDelegate(entry, trigger, this.log)) {
@@ -2743,6 +2760,19 @@ export class ClaudeChatViewManager
     if (savedPromptPath === undefined) {
       firstText = pointerText;
     }
+    // 準備を待つ間に利用者が指示を送っていれば取りやめる。続けると、その指示は元の会話で動き、
+    // 引き継ぎ先は古い残作業を進める（Issue #2858）
+    const cancelIfUserSent = (): boolean => {
+      if (trigger.kind === 'manual' || !hasUserSent()) return false;
+      entry.session.noteLocalEvent(
+        `autoHandoffAwaiting:${Date.now()}`,
+        '準備中に指示が送られたため、自動引き継ぎを取りやめました。次のターンが終わってから判定し直します',
+      );
+      return true;
+    };
+    if (cancelIfUserSent()) {
+      return 'failed';
+    }
     // 準備を待つ間に質問・承認が届いていれば、人が確認していない引き継ぎは取りやめる（Issue #2727）
     if (
       trigger.kind !== 'manual' &&
@@ -2825,6 +2855,7 @@ export class ClaudeChatViewManager
       // 同じ内容をもう一度送るため、まとめておく。開けない・送れないときは`undefined`
       // 作業履歴の親子（Issue #2175）に使う、開けた引き継ぎ先のid
       let launchedSessionId: string | undefined;
+      let isCancelledByUser = false;
       const launch = async (): Promise<HandoffDestination<ClaudePanel> | undefined> => {
         const newSessionId = await this.openNew(
           entry.cwd,
@@ -2858,6 +2889,7 @@ export class ClaudeChatViewManager
         newEntry.session.setAutoHandoff(state.autoHandoff);
         // 自動承認のON/OFFも同じ理由で持ち越す（Issue #1350）
         newEntry.session.setAutoHandoffAutoApprove(state.autoHandoffAutoApprove);
+        this.webGptToolRequests.inheritDiscussionStarted(entry, newEntry);
         // タブ単位のReflexの上書き（Issue #1505）も引き継ぎ先へ持ち越す。画面の表示は開いた
         // 時点のグローバル設定で描かれているため、上書きした値で描き直す
         newEntry.reflexOverride = entry.reflexOverride;
@@ -2899,6 +2931,13 @@ export class ClaudeChatViewManager
           this.log.warn(
             `引き継ぎ先の名前を設定できませんでした: ${e instanceof Error ? e.message : String(e)}`,
           );
+        }
+        // 新しいタブを開く間に送られた指示も見る（Issue #2858）。ここから送信までは待たない。
+        // 作り直し（Issue #2016）は一度引き継いだ後なので、取りやめない
+        if (launchedSessionId === undefined && cancelIfUserSent()) {
+          isCancelledByUser = true;
+          this.teardown(newEntry);
+          return undefined;
         }
         // 送信より前に初回ターンの監視を張る（Issue #1162）。`dispatch` は今のところ同期だが、
         // 非同期になった途端にCodex側と同じ取りこぼしが起きるため、順序で先に潰しておく。
@@ -2954,6 +2993,9 @@ export class ClaudeChatViewManager
         return { entry: newEntry, firstResponse, abandon: () => giveUp.abort(), launchMismatch };
       };
       const launched = await launch();
+      if (isCancelledByUser) {
+        return 'failed';
+      }
       if (launched === undefined) {
         continue;
       }
@@ -2971,7 +3013,11 @@ export class ClaudeChatViewManager
         this.stopAutoReply(entry, 'handedOff');
       }
       // 以降に引き継ぎ元が自分で始めるターンを止める。既に走っていればここで止める（Issue #1790）
-      entry.handedOff = { resumedByUser: false, interrupting: false };
+      entry.handedOff = {
+        // 引き継ぎ先へ送る間に届いた利用者の指示は止めない（Issue #2858）
+        resumedByUser: trigger.kind !== 'manual' && hasUserSent(),
+        interrupting: false,
+      };
       if (this.shouldStopTurnAfterHandoff(entry, entry.session.getState())) {
         this.log.info('引き継ぎ済みのため、引き継ぎ元が自分で始めたターンを止めます');
         entry.session.interrupt();
@@ -5448,6 +5494,7 @@ export class ClaudeChatViewManager
       // （`approveSecondOpinionHandoff` が `markApproved()` を通したとき）と、回答の自動送信
       // （`autoSendResult`。Issue #1003）の両方がここを通る
       sendApprovedInstruction: async (text) => {
+        this.noteUserSent(entry);
         const outcome = entry.session.sendOrQueue(text, []);
         // 人が送った指示と同じ扱いで作業記録へ残す（Codex画面の `reportActivity` と揃える）。
         // 承認を経た本人の指示であり、記録から落とすと日報に穴が空く
@@ -7399,6 +7446,7 @@ export class ClaudeChatViewManager
     this.cancelLimitAutoResume(entry);
     this.clearLimitAutoResumeSuppression(entry);
     this.noteUserAction(entry);
+    this.noteUserSent(entry);
     try {
       const sent = appendManualSendInstructions(
         text,
