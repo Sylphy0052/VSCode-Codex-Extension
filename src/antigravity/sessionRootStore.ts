@@ -4,6 +4,7 @@ import { mkdir, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/p
 import { isAbsolute, join } from 'node:path';
 import { parseSessionRoots, type SessionRoot } from '../session/rootGrants';
 import { isValidSessionId } from '../view/sessionLinks';
+import type { ForkParents } from './forkParents';
 
 const DIR_NAME = 'antigravity-session-roots';
 /** 書きかけのファイルが残っていても、これより新しければ別のウィンドウが書いている途中とみなす。 */
@@ -19,9 +20,20 @@ export function agySessionRootsDir(globalStorageDir: string): string {
 }
 
 /** 会話の先祖を読む（`forkParents.ts`の`readForkParents`）。 */
-type ReadAncestors = (
-  sessionId: string,
-) => Promise<{ parentOf: ReadonlyMap<string, string>; unread: boolean }>;
+type ReadAncestors = (sessionId: string) => Promise<ForkParents>;
+
+/**
+ * 分岐元を読む手段が無く、守りを引き継ぐべきか分からない（Issue #2859）。一時的な失敗と違って
+ * 待っても直らないので、呼び出し側が別の開き方を案内できるように分ける。
+ */
+export class ForkParentsUnsupportedError extends Error {
+  constructor() {
+    super(
+      'お使いのVS Codeが古く、この会話の分岐元を確かめられないため、足したリポジトリを引き継ぐべきか分かりません。VS Codeを更新して開き直してください',
+    );
+    this.name = 'ForkParentsUnsupportedError';
+  }
+}
 
 /**
  * Antigravityの会話に足したリポジトリの記録（Issue #2776）。`vscode`に依存しない。
@@ -40,18 +52,21 @@ export class AgySessionRootStore {
    * 会話に足したリポジトリ。会話自身の記録が無ければ、最も近い分岐元の記録を使う。複製した直後に
    * 途切れると、分岐元の内容を写した会話が、記録の無いままAntigravityの履歴に残るため。
    * 分岐した会話には自分の記録を作り、後で分岐元の指定が変わっても引きずられないようにする。
-   * 記録か分岐元を確かめられなければ例外を投げる。
+   * 記録か分岐元を確かめられなければ例外を投げる。分岐元を読む手段が無いときは
+   * `ForkParentsUnsupportedError`にする。
    */
   async resolve(sessionId: string): Promise<readonly PinnedRoot[]> {
     const own = await this.read(sessionId);
     if (own !== undefined) return own;
-    const { parentOf, unread } = await this.readAncestors(sessionId);
+    const { parentOf, unread, unsupported } = await this.readAncestors(sessionId);
     const inherited = await this.findInherited(sessionId, parentOf);
     // どの会話にも足していなければ、分岐元を読めなくても守るものは無い
-    if (inherited === undefined && unread && (await this.hasAnyRoots()))
+    if (inherited === undefined && unread && (await this.hasAnyRoots())) {
+      if (unsupported) throw new ForkParentsUnsupportedError();
       throw new Error(
         'この会話の分岐元を確かめられないため、足したリポジトリを引き継ぐべきか分かりません。時間をおいて開き直してください',
       );
+    }
     const roots = inherited ?? [];
     if (parentOf.has(sessionId)) await this.set(sessionId, roots);
     return roots;

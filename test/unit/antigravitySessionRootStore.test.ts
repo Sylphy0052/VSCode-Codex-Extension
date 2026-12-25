@@ -13,7 +13,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AgySessionRootStore } from '../../src/antigravity/sessionRootStore';
+import {
+  AgySessionRootStore,
+  ForkParentsUnsupportedError,
+} from '../../src/antigravity/sessionRootStore';
 
 const read = [{ path: '/ro', access: 'read' as const, realPath: '/real/ro' }];
 const write = [{ path: '/rw', access: 'write' as const, realPath: '/rw' }];
@@ -85,6 +88,23 @@ describe('会話に足したリポジトリの記録（Issue #2776）', () => {
     // 途中まで読めて記録が見つかれば、その先を読めなくてもよい
     parentOf.set('child', 'other');
     await expect(create().resolve('child')).resolves.toEqual(read);
+  });
+
+  it('分岐元を読む手段が無ければ、足した会話があるときだけ、待っても直らない失敗として投げる', async () => {
+    const store = new AgySessionRootStore(dir, async () => ({
+      parentOf,
+      unread: true,
+      unsupported: true,
+    }));
+    await expect(store.resolve('child')).resolves.toEqual([]);
+    await store.set('other', read);
+    const failure = await store.resolve('child').catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(ForkParentsUnsupportedError);
+    expect(String(failure)).toContain('VS Codeを更新');
+    expect(String(failure)).not.toContain('時間をおいて');
+    // 足した会話そのものは、分岐元を読まなくても開ける
+    await expect(store.resolve('other')).resolves.toEqual(read);
+    await expect(store.read('child')).resolves.toBeUndefined();
   });
 
   it('ほかの利用者に読ませず、書きかけの古い残りだけを片付ける', async () => {
