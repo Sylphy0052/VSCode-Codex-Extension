@@ -90,6 +90,6 @@ Antigravityの「旧版で合格」の行には、クラウドのモデルで確
 ## 最終確認を始める条件
 
 - [x] 先行確認の62件が、すべて合格か、条件から外す部分に入っている（2026-12-25）
-- [ ] 総合検証の後に加えた変更の全体を、実装した会話とは別の文脈でレビューし、重大度が中以上の未解決の指摘が無い
+- [x] 総合検証の後に加えた変更の全体を、実装した会話とは別の文脈でレビューし、重大度が中以上の未解決の指摘が無い（2026-12-26。中の3件と、直す途中で見つけた1件を、[#2858](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2858)・[#2859](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2859)・[#2862](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2862)で直した。影響の小さい指摘は[#2860](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2860)に集めた）
 - [ ] 性能の許容値が決まっている（未定）
 - [x] 横断試験の残りが、性能と、条件から外した「別アカウント」を除いてすべて合格している（2026-12-26）
