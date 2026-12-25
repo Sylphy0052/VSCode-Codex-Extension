@@ -532,7 +532,6 @@ export class MissionControlConversations {
         }
         break;
       case 'approval':
-        if (state.target.provider === 'claude') s.requests.clear();
         if (!s.requests.has(event.approvalId))
           s.requests.set(event.approvalId, { createdAt: Date.now() });
         break;

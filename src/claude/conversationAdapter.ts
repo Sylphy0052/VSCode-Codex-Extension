@@ -223,16 +223,43 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
       });
       return;
     }
+    const live = sub && this.session?.threadId === target.sessionId;
+    const resolved = (approvalId: string) => {
+      if (live && this.subscription === sub)
+        sub.emit({
+          target,
+          subscriptionId: sub.id,
+          revision: ++this.version,
+          kind: 'resolved',
+          pendingRequestId: approvalId,
+        });
+    };
+    if (notice.kind === 'resolved') {
+      // 共通画面から拒否した分は、応答を送る前に`approvals`から外してある。ここへ来るのは
+      // 通常タブで許可・拒否・回答した分だけ
+      for (const [approvalId, requestId] of this.approvals) {
+        if (requestId !== notice.requestId) continue;
+        this.approvals.delete(approvalId);
+        resolved(approvalId);
+        return;
+      }
+      return;
+    }
     const turnId = this.turnId;
     this.turnId = undefined;
+    const dropped = [...this.approvals.keys()];
     this.approvals.clear();
-    if (turnId && sub && this.session?.threadId === target.sessionId) {
+    if (turnId && live) {
       const base = { target, subscriptionId: sub.id, turnId };
       if (notice.kind === 'ended' && notice.text) {
         sub.emit({ ...base, revision: ++this.version, kind: 'output', text: notice.text });
       }
       if (this.subscription === sub)
         sub.emit({ ...base, revision: ++this.version, kind: 'turnEnded' });
+    } else {
+      // 通常タブから始めたターンにはターンIDが無く、終了を通知できない。残っていた承認を
+      // 1件ずつ外さないと、共通画面に答えられない承認が残る
+      dropped.forEach(resolved);
     }
     if (notice.kind === 'closed') {
       this.onClose();
