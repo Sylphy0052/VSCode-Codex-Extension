@@ -100,6 +100,18 @@ interface UndoEntry {
   written: string | null | undefined;
   /** 今の内容を書いておいた、同じフォルダーの一時ファイル（`reserve`）。 */
   spare?: string | undefined;
+  /** 書いている間に人が保存した。人の内容が新しいので、元へ返さない。 */
+  isSavedByUser?: boolean;
+}
+
+/** 元へ返した結果。どれも空なら、全部が戻す前の内容のまま。 */
+export interface UndoResult {
+  /** 別の変更が入ったか書き込めなかったため、返せなかったファイル。 */
+  left: string[];
+  /** 控えられなかったファイル。途中まで書かれていても分からない。 */
+  missed: readonly string[];
+  /** 返せなかったファイルの、戻す前の内容を残した一時ファイル。 */
+  spares: string[];
 }
 
 /** 戻す前の内容の控え。 */
@@ -147,12 +159,13 @@ export class FileUndo {
   release(): string[] {
     const left: string[] = [];
     for (const entry of this.entries) {
-      if (entry.spare === undefined) continue;
+      const { spare } = entry;
+      if (spare === undefined) continue;
       try {
-        fs.rmSync(entry.spare, { force: true });
+        fs.rmSync(spare, { force: true });
         entry.spare = undefined;
       } catch {
-        left.push(entry.spare);
+        left.push(spare);
       }
     }
     return left;
@@ -161,10 +174,12 @@ export class FileUndo {
   /** 拡張の外（CLI）が書いた後の内容を、書いた内容として覚える。`saved`は人が保存した絶対パス。 */
   seal(saved: ReadonlySet<string>): void {
     // 人が保存したファイルと読めなくなったファイルは一致しない値にし、元へ返さずに知らせる
-    for (const entry of this.entries)
-      entry.written = saved.has(path.resolve(this.cwd, entry.path))
+    for (const entry of this.entries) {
+      entry.isSavedByUser = saved.has(path.resolve(this.cwd, entry.path));
+      entry.written = entry.isSavedByUser
         ? ''
         : (currentHash(this.cwd, entry.path) ?? (this.isAbsent(entry.path) ? null : ''));
+    }
   }
 
   private isAbsent(file: string): boolean {
@@ -210,28 +225,35 @@ export class FileUndo {
 
   /**
    * 書いたファイルを逆順で元へ返す。書いた内容のままでないファイルは上書きしない。
-   * 返せなかったファイルを返す。
+   * 返せなかったファイルに控えの一時ファイルがあれば、戻す前の内容を失わないよう残す。
    */
-  undo(): string[] {
+  undo(): UndoResult {
     const left: string[] = [];
+    const spares: string[] = [];
     for (const entry of [...this.entries].reverse()) {
-      if (entry.written === undefined) continue;
-      const original = entry.original === null ? null : hashOf(entry.original);
-      try {
-        const now = currentHash(this.cwd, entry.path);
-        if (now !== original) {
-          if (now !== entry.written) {
-            left.push(entry.path);
-            continue;
-          }
-          this.giveBack(entry);
-        }
-        entry.written = undefined;
-      } catch {
-        left.push(entry.path);
+      if (entry.written === undefined || this.restore(entry)) continue;
+      left.push(entry.path);
+      if (entry.spare !== undefined && !entry.isSavedByUser) {
+        spares.push(entry.spare);
+        entry.spare = undefined;
       }
     }
-    return [...left.reverse(), ...this.missed];
+    return { left: left.reverse(), missed: this.missed, spares: spares.reverse() };
+  }
+
+  private restore(entry: UndoEntry): boolean {
+    const original = entry.original === null ? null : hashOf(entry.original);
+    try {
+      const now = currentHash(this.cwd, entry.path);
+      if (now !== original) {
+        if (now !== entry.written) return false;
+        this.giveBack(entry);
+      }
+      entry.written = undefined;
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private giveBack(entry: UndoEntry): void {
@@ -251,10 +273,21 @@ export function asSentence(reason: string): string {
 }
 
 /** 元へ返した結果の文。`directory`は控えの置き場。 */
-export function undoNote(left: readonly string[], directory?: string): string {
-  if (left.length === 0) return 'ファイルは戻す前の内容のままです。';
-  const kept = directory === undefined ? '' : `戻す前の内容の控え: ${directory}`;
-  return `次のファイルは、別の変更が入ったか書き込めなかったため、元へ返していません: ${left.join('、')}。${kept}`;
+export function undoNote({ left, missed, spares }: UndoResult, directory?: string): string {
+  const notes: string[] = [];
+  if (left.length > 0) {
+    notes.push(
+      `次のファイルは、別の変更が入ったか書き込めなかったため、元へ返していません: ${left.join('、')}。`,
+    );
+    const kept = directory === undefined ? spares : [directory];
+    if (kept.length > 0) notes.push(`戻す前の内容の控え: ${kept.join('、')}`);
+  }
+  if (missed.length > 0) {
+    notes.push(
+      `次のファイルは控えを取れない種類のため、元へ返していません。内容を確かめてください: ${missed.join('、')}`,
+    );
+  }
+  return notes.length === 0 ? 'ファイルは戻す前の内容のままです。' : notes.join(' ');
 }
 
 /** 期限を過ぎた控えを消す。`root`の直下に、この機能が作った名前のフォルダーだけを対象にする。 */
