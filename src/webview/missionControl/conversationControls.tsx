@@ -161,9 +161,9 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
               : ''}
       </div>
       {view.warning && (
-        <div class="notice" role="alert">
+        <p class="warn" role="alert">
           {view.warning}
-        </div>
+        </p>
       )}
       {/* 関連文書・成果物はVS Codeの選択欄やエディタで開くので、ブラウザーでは出さない（Issue #2518。中身の表示は#2519） */}
       {selected && view.subscribed && !channel.busy && bridge.browser !== true && (
