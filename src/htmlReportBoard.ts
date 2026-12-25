@@ -500,7 +500,7 @@ export const BOARD_STYLE = `
 .bcol h2, .bsub { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--sp-4) var(--sp-8); font-size: var(--fs-16); line-height: 1.4; margin: 0 0 var(--sp-8); }
 .bcount { font-size: var(--fs-14); font-weight: 400; color: var(--text-muted); }
 .bcol .bsub { font-size: var(--fs-14); border-top: 1px solid var(--border); padding-top: var(--sp-12); margin: var(--sp-12) 0 var(--sp-4); }
-.bcol ul { list-style: none; margin: 0; padding: 0; }
+.bcol ul { list-style: none; margin: 0; padding: 0; max-width: none; }
 .bcard { background: var(--bg); border-radius: var(--radius); padding: var(--sp-8) var(--sp-12); margin: 0 0 var(--sp-8); max-width: none; }
 .bcard p { font-size: var(--fs-14); line-height: 1.7; margin: 0; max-width: none; }
 .bcard .src { font-size: var(--fs-12); }
