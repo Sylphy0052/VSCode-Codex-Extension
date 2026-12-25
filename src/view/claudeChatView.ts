@@ -2449,6 +2449,8 @@ export class ClaudeChatViewManager
       unavailableReason: () => (entry.inputLock ? INPUT_LOCKED_MESSAGE : undefined),
       send: (text) => {
         this.noteUserSent(entry);
+        // 届くのは他の会話の出力で、利用者の発言ではない（Issue #2862）
+        this.webGptToolRequests.noteSend(entry, false);
         this.dispatch(entry, text);
       },
     };

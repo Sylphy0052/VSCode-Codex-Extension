@@ -1255,7 +1255,8 @@ describe('ChatViewManager', () => {
         expect(await request()).toMatchObject({ accepted: true });
       });
 
-      it.each<[string, boolean, SessionControlAction, boolean]>([
+      it.each<[string, boolean, SessionControlAction | 'debateResult', boolean]>([
+        ['議論をしていない会話へ戻った、他の会話どうしの議論の結果', false, 'debateResult', false],
         ['議論の後の、利用者の発言でない送信', true, { kind: 'send', text: '続けて' }, false],
         [
           '議論をしていない会話への、利用者の発言でない送信',
@@ -1295,7 +1296,14 @@ describe('ChatViewManager', () => {
         if (discussed) chat.internals.webGptToolRequests.noteDiscussionStarted(chat.entry);
         __mock.showWarningMessageAnswer = undefined;
 
-        expect(chat.manager.controlSession('thread-orig', action)).toMatchObject({ ok: true });
+        if (action === 'debateResult') {
+          const { debateOrigin } = chat.manager as unknown as {
+            debateOrigin(entry: unknown): { send(text: string): Promise<void> | void };
+          };
+          void debateOrigin.call(chat.manager, chat.entry).send('議論の結論');
+        } else {
+          expect(chat.manager.controlSession('thread-orig', action)).toMatchObject({ ok: true });
+        }
         await vi.waitFor(() => expect(chat.sentOf('turn/start')).toHaveLength(1));
         const result = await chat.internals.webGptToolRequests.request(chat.entry, {
           topic: '議題',

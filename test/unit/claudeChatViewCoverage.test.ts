@@ -3084,7 +3084,8 @@ describe('引き継ぎの失敗系と後始末', () => {
       },
     );
 
-    it.each<[string, boolean, SessionControlAction, boolean]>([
+    it.each<[string, boolean, SessionControlAction | 'debateResult', boolean]>([
+      ['議論をしていない会話へ戻った、他の会話どうしの議論の結果', false, 'debateResult', false],
       ['議論の後の、利用者の発言でない送信', true, { kind: 'send', text: '続けて' }, false],
       [
         '議論をしていない会話への、利用者の発言でない送信',
@@ -3134,7 +3135,14 @@ describe('引き継ぎの失敗系と後始末', () => {
       __mock.showWarningMessageAnswer = undefined;
 
       const id = [...internals.panels.keys()][0]!;
-      expect(manager.controlSession(id, action)).toMatchObject({ ok: true });
+      if (action === 'debateResult') {
+        const { debateOrigin } = manager as unknown as {
+          debateOrigin(entry: unknown): { send(text: string): Promise<void> | void };
+        };
+        void debateOrigin.call(manager, entry).send('議論の結論');
+      } else {
+        expect(manager.controlSession(id, action)).toMatchObject({ ok: true });
+      }
       const result = await requests.request(entry, {
         topic: '議題',
         urls: undefined,

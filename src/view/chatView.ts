@@ -754,6 +754,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       unavailableReason: () => (entry.inputLock ? INPUT_LOCKED_MESSAGE : undefined),
       send: async (text) => {
         this.noteUserSent(entry);
+        // 届くのは他の会話の出力で、利用者の発言ではない（Issue #2862）
+        this.webGptToolRequests.noteSend(entry, false);
         await entry.session.send(text, this.configFor(entry));
         this.reportActivity(entry, text);
       },
