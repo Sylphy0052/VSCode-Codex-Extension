@@ -15,6 +15,7 @@ import type { SessionHandoffModelOption } from './sessionHub';
 import {
   decideProfileChangeAction,
   resolveProfile,
+  resolveStageProfile,
   type CostPreset,
   type TaskAssessment,
 } from './handoffRouter';
@@ -47,6 +48,8 @@ export interface HandoffModelChoiceDeps {
   /** 分類の待ち時間（Issue #1097）。省略時は `CLASSIFIER_TIMEOUT_MS`。 */
   timeoutMs?: number;
   logWarn?: (message: string) => void;
+  /** 値を使う先。省略時は引き継ぎ先。`stage`はオーケストレータの工程（2段のまま）。 */
+  target?: 'handoff' | 'stage';
 }
 
 export interface HandoffModelChoice {
@@ -139,13 +142,15 @@ export async function proposeHandoffModelSettings(
     if (assessment === undefined) {
       reasons.push('作業の分類に失敗したため引き継ぎ元を踏襲');
     } else {
-      const resolved = resolveProfile(
+      const resolve = deps.target === 'stage' ? resolveStageProfile : resolveProfile;
+      const resolved = resolve(
+        deps.provider,
         assessment,
         { turnFailed: input.turnFailed },
         deps.models,
         current,
-        deps.fallbackEfforts,
         readAutoHandoffCostPreset(deps.provider),
+        deps.fallbackEfforts,
       );
       settings.model = resolved.model;
       settings.effort = resolved.effort;
@@ -199,20 +204,29 @@ export async function pickHandoffCostPreset(
   const choices: PresetItem[] = [
     {
       label: '低（コスト優先）',
-      description: 'xhighを使わない',
-      detail: '使用量の上限が近いときに選ぶ。effortはhighまで（モデルの割り当ては変わらない）',
+      description: 'model・effortを1段下げる',
+      detail:
+        agent === 'codex'
+          ? '使用量の上限が近いときに選ぶ。原因調査とセキュリティレビューのeffortはhigh以上を保つ'
+          : '使用量の上限が近いときに選ぶ。計画や設計もSonnetになる',
       preset: 'low',
     },
     {
       label: '中（常用）',
-      description: '制限なし（常用）',
-      detail: 'モデルもeffortも作業の見立てだけで決める',
+      description: '作業の見立てどおり',
+      detail:
+        agent === 'codex'
+          ? '作業の難しさに合わせてLuna・Terra・Sol・Astraを使い分ける'
+          : '作業の難しさに合わせてSonnetとOpusを使い分ける（Fableは使わない）',
       preset: 'balanced',
     },
     {
       label: '高（最適優先）',
-      description: '制限なし',
-      detail: '作業の見立てだけでmodel / effortを決める',
+      description: 'model・effortを1段上げる',
+      detail:
+        agent === 'codex'
+          ? '作業の見立てより1段上のモデルとeffortを使う'
+          : '1段上を使う。Fableはプランによって利用クレジットに請求される',
       preset: 'full',
     },
   ];

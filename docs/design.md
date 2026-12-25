@@ -9154,7 +9154,7 @@ KPI やタイムラインへ広く `aria-live` を付ける案は採らない。
 
 #### escalation段はどの役割の既定にもならない
 
-`RoleTier`は`light`/`standard`/`deep`の3段で、拡張全体のモデルは2段（Codex: `gpt-6-luna` < `gpt-6.1-sol`、Claude: `sonnet` < `opus`）である。Astra・Fableは扱わない（Issue #1803。以前あった`escalation`段と`escalationModel`は削除した）。
+`RoleTier`は`light`/`standard`/`deep`の3段で、工程ごとのモデルは2段（Codex: `gpt-6-luna` < `gpt-6.1-sol`、Claude: `sonnet` < `opus`）である。工程の既定にAstra・Fableは使わない（Issue #1803。以前あった`escalation`段と`escalationModel`は削除した）。自動引き継ぎの引き継ぎ先は別の規則で、Claude Codeは`sonnet`・`opus`・`fable`、CodexはLuna・Terra・Sol・Astraから、難しさの4段とコスト方針で選ぶ（Issue #2843、`src/view/handoffRouter.ts`の`selectProfile`）。
 
 #### ファイル受け渡し
 

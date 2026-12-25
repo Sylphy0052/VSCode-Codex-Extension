@@ -28,6 +28,9 @@ export interface ModelMismatch {
 /** 作り直しの上限。サーバ側の振替は作り直しても再び起きることがあり、無限に繰り返さない。 */
 export const MAX_HANDOFF_MODEL_REBUILDS = 1;
 
+/** 完全なIDと照合できる別名。`fable` はモデル一覧が取れないときの退避先には含めない。 */
+const VERIFIABLE_ALIASES: readonly string[] = [...CLAUDE_MODEL_ALIASES, 'fable'];
+
 /**
  * 設定値のmodelと、CLIが使ったmodelが同じかどうか。
  *
@@ -42,7 +45,7 @@ export function modelMatches(expected: string, actual: string): boolean {
   if (want === '' || got === '' || want === got) {
     return true;
   }
-  if ((CLAUDE_MODEL_ALIASES as readonly string[]).includes(want)) {
+  if (VERIFIABLE_ALIASES.includes(want)) {
     return got.split(/[-_.]/).includes(want);
   }
   if (!/[-\d]/.test(want)) {

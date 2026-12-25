@@ -603,6 +603,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
         models,
         fallbackEfforts,
         logWarn: warn,
+        target: 'stage',
       });
       return {
         model: choice.settings.model,
