@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -162,6 +170,20 @@ describe('nodeRevertFilePort: 書けなかったとき', () => {
     expect(existsSync(file)).toBe(false);
   });
 
+  it('createNew: 書きかけのファイルを消せなければ、残ったことも伝える', async () => {
+    const target = path.join(root, 'sub', 'a.txt');
+    mkdirSync(path.dirname(target));
+    vi.spyOn(proto, 'write').mockImplementation((async () => {
+      // 親をファイルへ替え、後片付けの照合をENOTDIRで失敗させる
+      renameSync(path.dirname(target), path.join(root, 'moved'));
+      writeFileSync(path.dirname(target), '');
+      throw noSpace();
+    }) as never);
+    await expect(nodeRevertFilePort.createNew(target, 'restored')).rejects.toThrow(
+      /ENOSPC.*書きかけのファイルを消せませんでした.*ENOTDIR/,
+    );
+  });
+
   it('createNew: 書いている間に別のファイルへ替わっていたら、そのファイルは消さない', async () => {
     vi.spyOn(proto, 'write').mockImplementation((async () => {
       const other = path.join(root, 'other.txt');
@@ -195,6 +217,8 @@ class LimitedFile implements RewritableHandle {
   ) {}
   /** 操作のたびの長さ。途中で縮めていないかを見る。 */
   readonly lengths: number[] = [];
+  /** 書いた位置。元の範囲へいつ触れたかを見る。 */
+  readonly positions: number[] = [];
   private hasFailedWrite = false;
   private syncs = 0;
 
@@ -210,6 +234,7 @@ class LimitedFile implements RewritableHandle {
     buffer.copy(next, position, offset, offset + room);
     this.bytes = next;
     this.lengths.push(next.length);
+    this.positions.push(position);
     return { bytesWritten: room };
   }
 
@@ -258,6 +283,8 @@ describe('replaceContent', () => {
     await expect(replaceContent(file, small, large)).rejects.toThrow('ENOSPC');
     expect(file.bytes.equals(small)).toBe(true);
     expect(Math.min(...file.lengths)).toBe(small.length);
+    // 増える分を確保できるまで、元の範囲には一度も書かない
+    expect(Math.min(...file.positions)).toBeGreaterThanOrEqual(small.length);
   });
 
   it('同期に対応しないファイルシステムでも置き換える', async () => {

@@ -173,8 +173,17 @@ async function closeAfter<T>(handle: fs.FileHandle, run: () => Promise<T>): Prom
  */
 async function removeCreated(handle: fs.FileHandle, absolutePath: string): Promise<void> {
   const created = await handle.stat();
-  const now = await nodeRevertFilePort.identify(absolutePath);
-  if (now !== undefined && sameFileIdentity(created, now)) {
+  let now: FileIdentity;
+  try {
+    now = await fs.lstat(absolutePath);
+  } catch (error) {
+    // 無いと確かめられたときだけ済んだことにする。ほかの失敗は、残ったかもしれないと知らせる
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return;
+    }
+    throw error;
+  }
+  if (sameFileIdentity(created, now)) {
     await fs.rm(absolutePath, { force: true });
   }
 }
