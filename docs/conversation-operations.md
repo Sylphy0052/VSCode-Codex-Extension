@@ -143,9 +143,9 @@ Codex 0.177.3とAntigravity 1.5.30のどちらも、#2391の同時保留を再�
 
 ## 接続の契約テスト（#2442、#2839）
 
-[契約テスト](../test/unit/conversationContract.test.ts)は、CLIからの通知と画面の操作を、同じ順序でClaude Code・Codex・Antigravityに与え、結果が一致することを確かめる。模擬にするのはCLIのプロセスだけで、各CLIの接続処理と[画面側](../src/view/missionControlConversations.ts)は実物を使う（[テスト用の共通部品](../test/helpers/conversationContractRig.ts)）。実物のCLIは起動しないので、CLIの版ごとの通知の形は確かめられない。
+[契約テスト](../test/unit/conversationContract.test.ts)は、CLIからの通知と画面の操作を、同じ順序でClaude Code・Codex・Antigravityに与え、結果が一致することを確かめる。模擬にするのはCLIのプロセスだけで、各CLIの接続処理と[画面側](../src/view/missionControlConversations.ts)の処理は実物を使う（[テスト用の共通部品](../test/helpers/conversationContractRig.ts)）。実物のCLIは起動しないので、CLIの版ごとの通知の形は確かめられない。
 
-テストは49件ある。3つのCLIに共通する14の場面を、CLIごとに1件ずつ確かめる42件と、下の「共通の場面のほかに確かめること」の7件。
+テストは51件ある。3つのCLIに共通する14の場面を、CLIごとに1件ずつ確かめる42件と、下の「共通の場面のほかに確かめること」の9件。
 
 共通の14場面は次のとおり。
 
@@ -158,7 +158,7 @@ Codex 0.177.3とAntigravity 1.5.30のどちらも、#2391の同時保留を再�
 - 質問は、共通画面で答えられるCLIだけ回答欄を出し、選んだ答えを1回返す
 - 別の画面で解決した承認には、もう応答しない
 - 別の画面で答えた質問は、共通画面からも消える
-- 中断すると、保留中の承認と遅れて届いた本文を出さない
+- 中断すると、保留中の承認と、遅れて届いた本文と承認を出さない
 - 購読を解除しても会話は残り、再開すると新しい購読で続きを送れる
 - 購読し直すと、前の購読の承認IDでは拒否できない。承認が待ち続けるCLIでは、新しいIDで届く
 - 対象・版・ターン・購読・承認のどれかが違う要求は、CLIへ何も送らずに断る
@@ -168,19 +168,28 @@ CLIごとの差として認めるのは、次の3つだけ。どれも文書に�
 
 - 本文の通知: CodexとAntigravityは断片ごとに通知する。Claude Codeは最終応答をまとめて通知する（[Claude Codeの会話接続](claude-conversation.md)の「送信」）
 - 質問への回答: CodexとAntigravityは共通画面で答えられる（上の「会話行の質問と承認待ち」）。Claude Codeは質問も承認として届き、共通画面でできるのは拒否だけ（[Claude Codeの会話接続](claude-conversation.md)の「拒否」と、表の下の説明）
-- 中断と購読解除のときに待たせている承認: CodexとAntigravityは、CLIへ取り消しを返す（[Codexの会話接続](codex-conversation-operations.md)と[Antigravityの会話操作](antigravity-conversation.md)の「中断」「購読解除」）。Claude Codeは返さない。購読を解除しても承認は通常タブで待ち続け、購読し直すと新しい承認IDで届く（[Claude Codeの会話接続](claude-conversation.md)の「中断」「購読解除」）
+- 中断と購読解除のときに待たせている承認: CodexとAntigravityは、CLIへ取り消しを返す（[Codexの会話接続](codex-conversation-operations.md)と[Antigravityの会話操作](antigravity-conversation.md)の「中断」「購読解除」）。Claude Codeは返さない。中断すると、承認は共通画面と通常タブの両方から消える。購読を解除しても承認は通常タブで待ち続け、購読し直すと新しい承認IDで届く（[Claude Codeの会話接続](claude-conversation.md)の「中断」「購読解除」）
 
-共通の場面のほかに確かめること（7件）。
+共通の場面のほかに確かめること（9件）。
 
-- Claude Codeだけにある、通常タブとの共有（5件）
+- Claude Codeだけにある、通常タブとの共有（7件）
   - 共通画面から送ったターンを通常タブで中断すると、保留中の承認も消える
   - 通常タブから始めたターンの承認は、通常タブで中断すると消え、次の承認を拒否できる
   - 共通画面で中断した後に、通常タブから始めたターンの承認も拒否できる
   - 購読を解除している間に通常タブで決着した承認は、購読し直しても出ない
   - 通知を画面へ渡せなくても、残りの承認を外し、終わったプロセスの登録を消す
+  - 共通画面から送ったターンでも、通知を渡せないまま終わったプロセスの登録を消す
+  - 本文の通知を画面へ渡せなくても、ターンの終了は届き、次の指示を送れる
 - CodexとAntigravityで、別の会話の本文をこの会話へ出さない（各1件）
 
-2026-12-25に、v2026.1225.19で49件すべてが通った。修正前の`742e1f3c`では、Claude Codeの7件が不合格だった。通常タブで決着した承認と質問、通常タブで中断したターンの承認が、共通画面に残った。2件並んだ承認は新しい方しか拒否できなかった。共通画面で一度中断すると、その後に通常タブから始めたターンの承認が出なかった（[#2839](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2839)で修正）。実物のCLIと画面では確かめていない。
+2026-12-25に、v2026.1225.19で51件すべてが通った。実物のCLIと、VS Codeの画面を開いた確認はしていない。
+
+修正前の`742e1f3c`では、Claude Codeの9件が不合格だった。起きていたのは次の4つで、[#2839](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2839)で直した。
+
+- 通常タブで決着した承認や質問、通常タブで中断したターンの承認が、共通画面に残った
+- 2件並んだ承認は、新しい方しか拒否できなかった
+- 共通画面で一度中断すると、その後に通常タブから始めたターンの承認が出なかった
+- 通知を1件画面へ渡せないと、残りの通知や、終わったプロセスの登録の解除が止まった
 
 ```bash
 npx vitest run --maxWorkers=1 test/unit/conversationContract.test.ts

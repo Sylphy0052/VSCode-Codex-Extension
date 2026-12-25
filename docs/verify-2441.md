@@ -275,8 +275,8 @@
     - [#2832](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2832)（v2026.1225.14で修正）: 途中までの応答が2回表示されました。画面での確認は、レビューの指摘を直す前の版で行い、直した後はテストで確かめました。
     - [#2834](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2834)（v2026.1225.15で修正）: やり直しの間、画面は「応答中…」のままで、通信が切れたことが分かりませんでした。直した後は、やり直しの回数と止め方が出ます。
   - これらを調べる途中で見つけた不具合: [#2833](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2833)（v2026.1225.17で修正）。Claude Codeの応答の終わりに動くhookの文が自分の発言として表示され、別のClaude Codeの会話から届いた連絡は表示されませんでした。直した後は、どちらも専用の見出しで表示されました。画面で確かめた後に直した未読の通知の扱いは、テストだけで確かめました。
-  - 接続の契約（Claude Code・Codex・Antigravity）: 合格（v2026.1225.19）。CLIからの通知と画面の操作を、同じ順序で3つのCLIの接続処理へ渡す[試験](../test/unit/conversationContract.test.ts)を作りました。模擬にしたのはCLIのプロセスだけで、接続処理と画面側は実物です。3つのCLIに共通する14の場面を、CLIごとに1件ずつ確かめる42件と、Claude Codeだけの5件、CodexとAntigravityの各1件の、合わせて49件が通りました。場面の一覧は、[会話操作の文書](conversation-operations.md)の「接続の契約テスト」にあります。実物のCLIは起動していないので、CLIの版ごとの通知の形は、この試験では確かめていません。
-    - 途中で見つけた不具合: [#2839](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2839)（v2026.1225.19で修正）。Claude Codeの承認を通常タブで許可・拒否しても、Mission Controlの「会話の接続」に「拒否」ボタンが残りました。承認が2件並ぶと、古い方を拒否できませんでした。「会話の接続」で一度中断すると、その後に通常タブから始めたターンの承認が出ませんでした。直す前は49件のうちClaude Codeの7件が不合格で、直した後は49件すべてが通りました。画面では確かめていません。
+  - 接続の契約（Claude Code・Codex・Antigravity）: 合格（v2026.1225.19）。CLIからの通知と画面の操作を、同じ順序で3つのCLIの接続処理へ渡す[試験](../test/unit/conversationContract.test.ts)を作りました。模擬にしたのはCLIのプロセスだけです。接続処理と、画面の操作を受ける拡張側の処理（`missionControlConversations.ts`）は実物です。3つのCLIに共通する14の場面を、CLIごとに1件ずつ確かめる42件と、Claude Codeだけの7件、CodexとAntigravityの各1件の、合わせて51件が通りました。場面の一覧は、[会話操作の文書](conversation-operations.md)の「接続の契約テスト」にあります。実物のCLIは起動していないので、CLIの版ごとの通知の形は、この試験では確かめていません。
+    - 途中で見つけた不具合: [#2839](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2839)（v2026.1225.19で修正）。Claude Codeの承認を通常タブで許可・拒否しても、Mission Controlの「会話の接続」（共通画面）に「拒否」ボタンが残りました。承認が2件並ぶと、古い方を拒否できませんでした。「会話の接続」で一度中断すると、その後に通常タブから始めたターンの承認が出ませんでした。通知を1件画面へ渡せないと、残りの通知や、終わったプロセスの登録の解除が止まりました。直す前は51件のうちClaude Codeの9件が不合格で、直した後は51件すべてが通りました。VS Codeの画面を開いた確認はしていません。
 
 ## 横断試験
 
@@ -299,7 +299,7 @@ VS Code統合の初回の失敗では、ファイル監視の上限に達した�
 自動の検査は、候補版で次のコマンドを実行すると再現できます。
 
 - 単体・静的検査: `npm run lint`、`npm run format:check`、`npm run typecheck`、`npm test`
-- 接続の契約: `npm run test:external-cli`
+- 接続の契約: `npm run test:external-cli`（実物のCLIを使う試験）、`npx vitest run --maxWorkers=1 test/unit/conversationContract.test.ts`（模擬のCLIを使う51件）
 - VS Code統合: `npm run test:integration:xvfb`
 
 ### 安全性・復旧
