@@ -512,7 +512,12 @@ export class MissionControlConversations {
       (event.kind === 'output' && s.interrupted?.has(event.turnId)) ||
       (event.kind === 'question' && event.turnId !== s.turn) ||
       // 承認通知にはturnIdがないので、送信時に渡したコールバックのターンで照合する。
-      (event.kind === 'approval' && (sentTurn ? sentTurn !== s.turn : !s.turn && s.interrupted)) ||
+      // Claude Codeは通常タブから始めたターンの承認も届くので、ターンが無いことを、中断した
+      // ターンの遅れた承認の印にしない。遅れた承認は、セッションが接続処理へ通知しない
+      (event.kind === 'approval' &&
+        (sentTurn
+          ? sentTurn !== s.turn
+          : !s.turn && s.interrupted && state.target.provider !== 'claude')) ||
       !Number.isSafeInteger(event.revision) ||
       event.revision < state.revision ||
       event.revision <= (s.lastEvent ?? -1)

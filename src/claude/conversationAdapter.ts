@@ -224,8 +224,9 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
       return;
     }
     const live = sub && this.session?.threadId === target.sessionId;
-    const resolved = (approvalId: string) => {
-      if (live && this.subscription === sub)
+    const emitResolved = (approvalId: string) => {
+      if (!live || this.subscription !== sub) return;
+      try {
         sub.emit({
           target,
           subscriptionId: sub.id,
@@ -233,14 +234,18 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
           kind: 'resolved',
           pendingRequestId: approvalId,
         });
+      } catch (error) {
+        // 1件の通知の失敗で、残りの承認の通知と、プロセス終了の後始末を止めない
+        this.session?.reportConversationError(error);
+      }
     };
     if (notice.kind === 'resolved') {
-      // 共通画面から拒否した分は、応答を送る前に`approvals`から外してある。ここへ来るのは
-      // 通常タブで許可・拒否・回答した分だけ
+      // 共通画面から拒否した分は、応答を送る前に`approvals`から外してあるので、ここでは
+      // 一致しない。一致するのは、通常タブなど共通画面の外で決着した分
       for (const [approvalId, requestId] of this.approvals) {
         if (requestId !== notice.requestId) continue;
         this.approvals.delete(approvalId);
-        resolved(approvalId);
+        emitResolved(approvalId);
         return;
       }
       return;
@@ -259,7 +264,7 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
     } else {
       // 通常タブから始めたターンにはターンIDが無く、終了を通知できない。残っていた承認を
       // 1件ずつ外さないと、共通画面に答えられない承認が残る
-      dropped.forEach(resolved);
+      dropped.forEach(emitResolved);
     }
     if (notice.kind === 'closed') {
       this.onClose();

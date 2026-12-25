@@ -67,6 +67,8 @@ export interface Rig {
   /** 画面から操作する。 */
   act(feature: ConversationRequest['feature'], extra?: Json): Promise<McConversationView>;
   inspect(pendingRequestId: string): Promise<McConversationView>;
+  /** 次に届く通知1件を、画面へ渡すところで失敗させる。 */
+  failNextEvent(): void;
   /** 画面の照合を通さず、今の対象と版で接続処理へ直接渡す。`change`で食い違いを作る。 */
   direct(
     feature: ConversationRequest['feature'],
@@ -123,14 +125,14 @@ function fakeProcess(receive: (line: Json) => void) {
 }
 
 type Host = Pick<MissionControlConversations, 'register'>;
+type Spawn = ReturnType<typeof vi.fn>;
 
-function claudeCli(host: Host, spawn: ReturnType<typeof vi.fn>): FakeCli {
-  const sessionId = '11111111-1111-4111-8111-111111111111';
+/** Claude Codeの偽のプロセス。届いた指示と応答を控え、制御要求には成功を返す。 */
+function claudeProcess(sessionId: string) {
   const prompts: string[] = [];
   const replies: CliReply[] = [];
-  let interrupts = 0;
-  let turn = 0;
-  let answer = '';
+  /** `responseText`は、今のターンで出した応答の本文。 */
+  const state = { interrupts: 0, turn: 0, responseText: '' };
   const child = fakeProcess((line) => {
     if (line['type'] === 'user') {
       const { content } = rec(line['message']);
@@ -138,11 +140,11 @@ function claudeCli(host: Host, spawn: ReturnType<typeof vi.fn>): FakeCli {
         ? content.map((block) => rec(block)['text'] ?? '').join('')
         : String(content);
       prompts.push(text);
-      turn += 1;
-      answer = '';
+      state.turn += 1;
+      state.responseText = '';
       child.write({ type: 'system', subtype: 'init', session_id: sessionId });
     } else if (line['type'] === 'control_request') {
-      if (rec(line['request'])['subtype'] === 'interrupt') interrupts += 1;
+      if (rec(line['request'])['subtype'] === 'interrupt') state.interrupts += 1;
       child.write({
         type: 'control_response',
         response: { subtype: 'success', request_id: line['request_id'], response: {} },
@@ -156,6 +158,13 @@ function claudeCli(host: Host, spawn: ReturnType<typeof vi.fn>): FakeCli {
       });
     }
   });
+  return { child, prompts, replies, state };
+}
+
+/** 偽のClaude Codeを起動し、通常タブと同じセッションを共通画面へ登録する。 */
+function connectClaude(host: Host, spawn: Spawn): FakeCli {
+  const sessionId = '11111111-1111-4111-8111-111111111111';
+  const { child, prompts, replies, state } = claudeProcess(sessionId);
   spawn.mockReturnValueOnce(child.proc);
   let session: ClaudeStreamSession | undefined;
   const registry = new ClaudeConversationRegistry(
@@ -185,9 +194,9 @@ function claudeCli(host: Host, spawn: ReturnType<typeof vi.fn>): FakeCli {
   return {
     prompts,
     replies,
-    interrupts: () => interrupts,
+    interrupts: () => state.interrupts,
     text(text) {
-      answer += text;
+      state.responseText += text;
       child.write({
         type: 'stream_event',
         session_id: sessionId,
@@ -220,16 +229,20 @@ function claudeCli(host: Host, spawn: ReturnType<typeof vi.fn>): FakeCli {
     endTurn() {
       child.write({
         type: 'assistant',
-        uuid: `a${turn}`,
+        uuid: `a${state.turn}`,
         session_id: sessionId,
-        message: { id: `m${turn}`, model: 'claude', content: [{ type: 'text', text: answer }] },
+        message: {
+          id: `m${state.turn}`,
+          model: 'claude',
+          content: [{ type: 'text', text: state.responseText }],
+        },
       });
       child.write({
         type: 'result',
         subtype: 'success',
         is_error: false,
-        result: answer,
-        uuid: `r${turn}`,
+        result: state.responseText,
+        uuid: `r${state.turn}`,
         session_id: sessionId,
       });
     },
@@ -238,7 +251,7 @@ function claudeCli(host: Host, spawn: ReturnType<typeof vi.fn>): FakeCli {
         type: 'result',
         subtype: 'error_during_execution',
         is_error: true,
-        uuid: `r${turn}`,
+        uuid: `r${state.turn}`,
         session_id: sessionId,
       }),
     exit: child.exit,
@@ -249,13 +262,13 @@ function claudeCli(host: Host, spawn: ReturnType<typeof vi.fn>): FakeCli {
   };
 }
 
-async function codexCli(host: Host, spawn: ReturnType<typeof vi.fn>): Promise<FakeCli> {
-  const threadId = 'th-1';
+/** Codexのapp-serverの偽のプロセス。届いた指示と応答を控え、要求には成功を返す。 */
+function codexProcess(threadId: string) {
   const prompts: string[] = [];
   const replies: CliReply[] = [];
+  /** 承認と質問の呼び名。添字を、JSON-RPCの要求IDに使う。 */
   const keys: string[] = [];
-  let interrupts = 0;
-  let turn = 0;
+  const state = { interrupts: 0, turn: 0 };
   const notify = (method: string, params: Json) => child.write({ method, params });
   const child = fakeProcess(({ id, method, params, result }) => {
     if (typeof method !== 'string') {
@@ -283,17 +296,24 @@ async function codexCli(host: Host, spawn: ReturnType<typeof vi.fn>): Promise<Fa
       case 'turn/start': {
         const input = rec(params)['input'] as Json[];
         prompts.push(String(input[0]?.['text']));
-        turn += 1;
-        reply({ turn: { id: `turn-${turn}` } });
-        return notify('turn/started', { threadId, turn: { id: `turn-${turn}` } });
+        state.turn += 1;
+        reply({ turn: { id: `turn-${state.turn}` } });
+        return notify('turn/started', { threadId, turn: { id: `turn-${state.turn}` } });
       }
       case 'turn/interrupt':
-        interrupts += 1;
+        state.interrupts += 1;
         return reply({});
       default:
         return reply({});
     }
   });
+  return { child, prompts, replies, keys, state, notify };
+}
+
+/** 偽のCodexを起動し、作業場所の新規会話を共通画面へ登録する。 */
+async function connectCodex(host: Host, spawn: Spawn): Promise<FakeCli> {
+  const threadId = 'th-1';
+  const { child, prompts, replies, keys, state, notify } = codexProcess(threadId);
   spawn.mockReturnValueOnce(child.proc);
   // `ChatViewManager`と同じ振り分け。会話の持ち主を引き、その接続処理へ渡す
   const connection: AppServerConnection = new AppServerConnection(
@@ -316,20 +336,20 @@ async function codexCli(host: Host, spawn: ReturnType<typeof vi.fn>): Promise<Fa
     child.write({
       id,
       method,
-      params: { threadId, turnId: `turn-${turn}`, itemId: `item-${key}`, ...params },
+      params: { threadId, turnId: `turn-${state.turn}`, itemId: `item-${key}`, ...params },
     });
   };
   const complete = (status: string) =>
-    notify('turn/completed', { threadId, turn: { id: `turn-${turn}`, status } });
+    notify('turn/completed', { threadId, turn: { id: `turn-${state.turn}`, status } });
   return {
     prompts,
     replies,
-    interrupts: () => interrupts,
+    interrupts: () => state.interrupts,
     text: (delta, session = threadId) =>
       notify('item/agentMessage/delta', {
         threadId: session,
-        turnId: `turn-${turn}`,
-        itemId: `message-${turn}`,
+        turnId: `turn-${state.turn}`,
+        itemId: `message-${state.turn}`,
         delta,
       }),
     askApproval: (key) =>
@@ -353,13 +373,13 @@ async function codexCli(host: Host, spawn: ReturnType<typeof vi.fn>): Promise<Fa
   };
 }
 
-async function antigravityCli(host: Host, spawn: ReturnType<typeof vi.fn>): Promise<FakeCli> {
-  const sessionId = 'agy-1';
+/** agyの偽のプロセス。ACPの初期化と会話の作成に答え、届いた指示と応答を控える。 */
+function antigravityProcess(sessionId: string) {
   const prompts: string[] = [];
   const replies: CliReply[] = [];
+  /** `promptId`は、応答を待たせている`session/prompt`の要求ID。 */
+  const state: { interrupts: number; promptId: unknown } = { interrupts: 0, promptId: undefined };
   const write = (fields: Json) => child.write({ jsonrpc: '2.0', ...fields });
-  let interrupts = 0;
-  let promptId: unknown;
   const child = fakeProcess(({ id, method, params, result }) => {
     if (typeof method !== 'string') {
       const { outcome, action, content } = rec(result);
@@ -387,17 +407,24 @@ async function antigravityCli(host: Host, spawn: ReturnType<typeof vi.fn>): Prom
         return write({ id, result: { sessionId } });
       case 'session/prompt':
         prompts.push(String((rec(params)['prompt'] as Json[])[0]?.['text']));
-        promptId = id;
+        state.promptId = id;
         return;
       case 'session/cancel':
-        interrupts += 1;
+        state.interrupts += 1;
         return;
       default:
         if (id !== undefined) write({ id, result: {} });
     }
   });
+  return { child, prompts, replies, state, write };
+}
+
+/** 偽のagyを起動し、新規会話を共通画面へ登録する。 */
+async function connectAntigravity(host: Host, spawn: Spawn): Promise<FakeCli> {
+  const sessionId = 'agy-1';
+  const { child, prompts, replies, state, write } = antigravityProcess(sessionId);
   spawn.mockReturnValueOnce(child.proc);
-  const state = {
+  const initial = {
     target: {
       provider: 'antigravity',
       environmentId: 'env',
@@ -410,20 +437,20 @@ async function antigravityCli(host: Host, spawn: ReturnType<typeof vi.fn>): Prom
     revision: 0,
   } as const;
   const conversation = new AntigravityConversation(
-    state,
+    initial,
     CWD,
     () => true,
     (failure) => registration.dispose(failure),
   );
-  const registration = host.register(state, conversation, () => conversation.state.revision);
+  const registration = host.register(initial, conversation, () => conversation.state.revision);
   await conversation.ready;
   const update = (fields: Json, session = sessionId) =>
     write({ method: 'session/update', params: { sessionId: session, update: fields } });
-  const finish = (stopReason: string) => write({ id: promptId, result: { stopReason } });
+  const finish = (stopReason: string) => write({ id: state.promptId, result: { stopReason } });
   return {
     prompts,
     replies,
-    interrupts: () => interrupts,
+    interrupts: () => state.interrupts,
     text: (text, session) =>
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }, session),
     askApproval: (key) =>
@@ -466,14 +493,12 @@ async function antigravityCli(host: Host, spawn: ReturnType<typeof vi.fn>): Prom
 }
 
 /** CLIを1つ起動し、画面で会話を選ぶところまで進める。開始はまだ押さない。 */
-export async function openRig(
-  provider: SessionProvider,
-  spawn: ReturnType<typeof vi.fn>,
-): Promise<Rig> {
+export async function openRig(provider: SessionProvider, spawn: Spawn): Promise<Rig> {
   let latest: McConversationView | undefined;
   const events: ConversationEvent[] = [];
   const turns: Rig['turns'] = [];
   let adapter: ConversationAdapter | undefined;
+  let failNext = false;
   const screen = new MissionControlConversations(
     (view) => (latest = view),
     () => undefined,
@@ -492,6 +517,10 @@ export async function openRig(
           async execute(request, emit) {
             const result = await source.execute(request, (event) => {
               events.push(event);
+              if (failNext) {
+                failNext = false;
+                throw new Error('画面へ通知を渡せません');
+              }
               emit(event);
             });
             if (result.ok && result.feature === 'send')
@@ -503,7 +532,9 @@ export async function openRig(
       );
     },
   };
-  const open = { claude: claudeCli, codex: codexCli, antigravity: antigravityCli }[provider];
+  const open = { claude: connectClaude, codex: connectCodex, antigravity: connectAntigravity }[
+    provider
+  ];
   const cli = await open(host, spawn);
   await settle();
 
@@ -524,7 +555,7 @@ export async function openRig(
     if (!entry) throw new Error('会話の登録がありません');
     return entry;
   };
-  let lastState = current();
+  let lastEntry = current();
   return {
     cli,
     events,
@@ -539,15 +570,16 @@ export async function openRig(
         ...extra,
       }),
     inspect: (pendingRequestId) => receive({ action: 'inspect', key, pendingRequestId }),
+    failNextEvent: () => void (failNext = true),
     async direct(feature, payload, change = (request) => request) {
       if (!adapter) throw new Error('接続処理が登録されていません');
       // 登録が消えた後は、最後に見えていた対象と版で渡す
-      lastState = view().entries.find((candidate) => candidate.key === key) ?? lastState;
+      lastEntry = view().entries.find((candidate) => candidate.key === key) ?? lastEntry;
       const request = {
         feature,
         requestId: `direct-${++seq}`,
-        target: lastState.target,
-        expectedRevision: lastState.revision,
+        target: lastEntry.target,
+        expectedRevision: lastEntry.revision,
         payload,
       } as ConversationRequest;
       const result = await adapter.execute(change(request), (event) => events.push(event));

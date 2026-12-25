@@ -34,11 +34,17 @@ const DIFFERENCES: Record<
      * （docs/claude-conversation.md「拒否」）。
      */
     answersHere: boolean;
+    /**
+     * 共通画面の中断と購読解除で、待たせている承認へ取り消しを返す（各CLIの文書の「中断」と
+     * 「購読解除」）。Claude Codeは返さない。購読を解除しても通常タブで待ち続け、再開すると
+     * 新しい承認IDで届く（docs/claude-conversation.md「購読解除」）。
+     */
+    cancelsApprovals: boolean;
   }
 > = {
-  claude: { streamsText: false, answersHere: false },
-  codex: { streamsText: true, answersHere: true },
-  antigravity: { streamsText: true, answersHere: true },
+  claude: { streamsText: false, answersHere: false, cancelsApprovals: false },
+  codex: { streamsText: true, answersHere: true, cancelsApprovals: true },
+  antigravity: { streamsText: true, answersHere: true, cancelsApprovals: true },
 };
 
 afterEach(() => {
@@ -91,7 +97,10 @@ function trace(events: readonly ConversationEvent[]): object[] {
   });
 }
 
-/** 通知は確定した対象と購読を持ち、版は送信の応答からも、前の通知からも進む。 */
+/**
+ * 通知は、確定した対象と1つの購読を持つ。版は前の通知より大きく、ターンの通知の版は、
+ * そのターンを始めた送信の応答の版より大きい。
+ */
 function expectConsistent({ events, turns, view }: Rig): void {
   const target = view().entries[0]?.target;
   expect(new Set(events.map((event) => event.subscriptionId)).size).toBeLessThanOrEqual(1);
@@ -114,7 +123,7 @@ function lastApproval({ events }: Rig): string {
 const stale = { ok: false, reason: 'stale', recovery: 'reload' };
 
 describe.each(PROVIDERS)('接続の契約: %s', (provider) => {
-  const { streamsText, answersHere } = DIFFERENCES[provider];
+  const { streamsText, answersHere, cancelsApprovals } = DIFFERENCES[provider];
 
   it('開始で一時IDが確定IDに変わり、購読が付く', async () => {
     const rig = await openRig(provider, mocks.spawn);
@@ -212,6 +221,29 @@ describe.each(PROVIDERS)('接続の契約: %s', (provider) => {
     expectConsistent(rig);
   });
 
+  it('承認が2件並び、新しい方だけが別の画面で解決したら、古い方を拒否できる', async () => {
+    const rig = await sending(provider);
+    rig.cli.askApproval('a1');
+    rig.cli.askApproval('a2');
+    await settle();
+    rig.cli.resolveElsewhere('a2');
+    await settle();
+    expect(trace(rig.events)).toEqual([
+      { kind: 'approval', request: 'R1' },
+      { kind: 'approval', request: 'R2' },
+      { kind: 'resolved', request: 'R2' },
+    ]);
+    expect(rig.view()).toMatchObject({ approval: true, failure: undefined });
+
+    await rig.act('reject', { pendingRequestId: rig.view().approvalId });
+    expect(rig.view()).toMatchObject({ approval: false, failure: undefined, completed: 'reject' });
+    // この画面からの拒否は、待っているa1へ1回だけ届く。解決済みのa2へは届かない
+    const rejected = [{ key: 'a1', answer: 'reject' }];
+    expect(rig.cli.replies.filter(({ key }) => key === 'a1')).toEqual(rejected);
+    expect(rig.cli.replies.filter(({ answer }) => answer === 'reject')).toEqual(rejected);
+    expectConsistent(rig);
+  });
+
   it('質問は、この画面で答えられるCLIだけ回答欄を出し、選んだ答えを1回返す', async () => {
     const rig = await sending(provider);
     rig.cli.askQuestion('q');
@@ -242,7 +274,6 @@ describe.each(PROVIDERS)('接続の契約: %s', (provider) => {
     rig.cli.askApproval('a1');
     await settle();
     const approvalId = lastApproval(rig);
-    const repliedHere = () => rig.cli.replies.filter(({ answer }) => answer === 'reject');
 
     rig.cli.resolveElsewhere('a1');
     await settle();
@@ -251,8 +282,12 @@ describe.each(PROVIDERS)('接続の契約: %s', (provider) => {
       { kind: 'resolved', request: 'R1' },
     ]);
     expect(rig.view()).toMatchObject({ approval: false, pendingIds: [], failure: undefined });
+    // 別の画面の決着でCLIへ届く応答は1件まで。この画面からの拒否は混ざらない
+    const settled = [...rig.cli.replies];
+    expect(settled.length).toBeLessThanOrEqual(1);
+    expect(settled.filter(({ answer }) => answer === 'reject')).toEqual([]);
     expect(await rig.direct('reject', { approvalId })).toMatchObject(stale);
-    expect(repliedHere()).toEqual([]);
+    expect(rig.cli.replies).toEqual(settled);
 
     rig.cli.endTurn();
     await settle();
@@ -292,12 +327,14 @@ describe.each(PROVIDERS)('接続の契約: %s', (provider) => {
     await settle();
     rig.cli.endInterruptedTurn();
     await settle();
+    // 止めたターンの終了は、版を合わせるために1回だけ届いてよい。本文と承認は届かない
     expect(rig.events.filter(({ kind }) => kind !== 'turnEnded')).toEqual([]);
+    expect(rig.events.length).toBeLessThanOrEqual(1);
     expect(rig.view()).toMatchObject({ running: false, approval: false, output });
     expect(await rig.direct('interrupt', { turnId })).toMatchObject(stale);
     expect(await rig.direct('reject', { approvalId })).toMatchObject(stale);
     expect(rig.cli.interrupts()).toBe(1);
-    expect(rig.cli.replies.filter(({ answer }) => answer === 'accept')).toEqual([]);
+    expect(rig.cli.replies).toEqual(cancelsApprovals ? [{ key: 'a1', answer: 'cancel' }] : []);
 
     // 止めた後の指示は、新しいターンとして最後まで届く
     await rig.act('send', { text: '次' });
@@ -335,17 +372,33 @@ describe.each(PROVIDERS)('接続の契約: %s', (provider) => {
     expect(rig.events[0]?.subscriptionId).not.toBe(first?.subscriptionId);
   });
 
-  it('購読し直すと、前の購読の承認IDでは拒否できない', async () => {
+  it('購読し直すと、前の承認IDでは拒否できず、待っている承認は新しいIDで届く', async () => {
     const rig = await sending(provider);
     rig.cli.askApproval('a1');
     await settle();
     const approvalId = lastApproval(rig);
-    await rig.act('unsubscribe');
-    await rig.act('resume');
-    expect(rig.view()).toMatchObject({ subscribed: true, failure: undefined });
+    const cancelled = cancelsApprovals ? [{ key: 'a1', answer: 'cancel' }] : [];
 
+    await rig.act('unsubscribe');
+    expect(rig.cli.replies).toEqual(cancelled);
+    await rig.act('resume');
+    expect(rig.view()).toMatchObject({
+      subscribed: true,
+      failure: undefined,
+      approval: !cancelsApprovals,
+    });
     expect(await rig.direct('reject', { approvalId })).toMatchObject(stale);
-    expect(rig.cli.replies.filter(({ answer }) => answer === 'reject')).toEqual([]);
+    expect(rig.cli.replies).toEqual(cancelled);
+    if (cancelsApprovals) {
+      // 取り消した承認を、再開で出し直さない
+      expect(rig.events.filter(({ kind }) => kind === 'approval')).toHaveLength(1);
+      return;
+    }
+
+    expect(lastApproval(rig)).not.toBe(approvalId);
+    await rig.act('reject', { pendingRequestId: rig.view().approvalId });
+    expect(rig.view()).toMatchObject({ approval: false, failure: undefined, completed: 'reject' });
+    expect(rig.cli.replies).toEqual([{ key: 'a1', answer: 'reject' }]);
   });
 
   it('対象・版・ターン・購読・承認のどれかが違う要求は、CLIへ何も送らず断る', async () => {
@@ -446,6 +499,60 @@ describe('接続の契約: Claude Codeの通常タブとの共有', () => {
     expect(rig.view()).toMatchObject({ approval: false, failure: undefined, completed: 'reject' });
     expect(rig.cli.replies).toEqual([{ key: 'a2', answer: 'reject' }]);
     expectConsistent(rig);
+  });
+
+  it('共通画面で中断した後に、通常タブから始めたターンの承認も拒否できる', async () => {
+    const rig = await shared();
+    await rig.act('send', { text: '依頼' });
+    await rig.act('interrupt');
+    rig.cli.endInterruptedTurn();
+    await settle();
+
+    rig.tab.send('通常タブから');
+    await settle();
+    rig.cli.askApproval('a1');
+    await settle();
+    expect(rig.view()).toMatchObject({ approval: true, failure: undefined });
+    await rig.act('reject');
+    expect(rig.view()).toMatchObject({ approval: false, failure: undefined, completed: 'reject' });
+    expect(rig.cli.replies).toEqual([{ key: 'a1', answer: 'reject' }]);
+    expectConsistent(rig);
+  });
+
+  it('購読を解除している間に通常タブで決着した承認は、再開しても出ない', async () => {
+    const rig = await shared();
+    await rig.act('send', { text: '依頼' });
+    rig.cli.askApproval('a1');
+    await settle();
+    await rig.act('unsubscribe');
+    rig.cli.resolveElsewhere('a1');
+    await settle();
+
+    await rig.act('resume');
+    expect(rig.view()).toMatchObject({ subscribed: true, approval: false, failure: undefined });
+    expect(rig.events.filter(({ kind }) => kind === 'approval')).toHaveLength(1);
+    expect(rig.cli.replies).toEqual([{ key: 'a1', answer: 'accept' }]);
+  });
+
+  it('通知を画面へ渡せなくても、残りの承認を外し、終わったプロセスの登録を消す', async () => {
+    const rig = await shared();
+    rig.tab.send('通常タブから');
+    await settle();
+    rig.cli.askApproval('a1');
+    rig.cli.askApproval('a2');
+    await settle();
+    const { sessionId } = rig.view().entries[0]?.target ?? {};
+
+    rig.failNextEvent();
+    rig.cli.exit();
+    await settle();
+    expect(trace(rig.events)).toEqual([
+      { kind: 'approval', request: 'R1' },
+      { kind: 'approval', request: 'R2' },
+      { kind: 'resolved', request: 'R1' },
+      { kind: 'resolved', request: 'R2' },
+    ]);
+    expect(rig.view().entries.map(({ target }) => target.sessionId)).not.toContain(sessionId);
   });
 });
 
