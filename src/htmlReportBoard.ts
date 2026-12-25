@@ -5,6 +5,7 @@ import {
   type BoardKind,
   type BoardSection,
 } from './htmlReportBoardNotes';
+import { HANDOFF_ACCEPTED_TOKEN } from './view/handoffAcceptance';
 
 export interface BoardTask {
   /** `T01`の形。詳細は`#e-T01`にある。 */
@@ -26,6 +27,8 @@ export interface BoardInput {
   pending: readonly { id: string; text: string; refs: readonly string[] }[];
   /** 冒頭に出す現在の状況。 */
   summary: string;
+  /** 各回答の全文があるタブの名前。雛形の版で違う。 */
+  detailTab: string;
   escape: (text: string) => string;
 }
 
@@ -95,7 +98,10 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
 
 const CARD_TEXT_MAX = 160;
 const TITLE_MAX = 90;
+const LEAD_MAX = TITLE_MAX * 2;
 const OLDER_CARDS_MAX = 20;
+/** 上段の列で、折り畳まずに見せる件数。下段の「やったこと」が遠くならないようにする。 */
+const CURRENT_CARDS_MAX = 5;
 /** 「残りの作業」の列で、折り畳まずに見せる以前の記載の数。 */
 const RECENT_CARDS_MAX = 3;
 /**
@@ -123,15 +129,44 @@ function formatTime(at: string): string {
   return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/** 引き継ぎの受領だけを伝える行。作業の中身ではないので、題名や冒頭の文には使わない。 */
+const RECEIPT_LINE = new RegExp(`^\\s*${HANDOFF_ACCEPTED_TOKEN}\\s+\\S+\\s*$`, 'u');
+const RECEIPT_ONLY = '引き継ぎの受領のみ';
+
+function withoutReceipt(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !RECEIPT_LINE.test(line))
+    .join('\n')
+    .trim();
+}
+
+/** 冒頭に出す文。最新の回答が受領だけなら、中身のある回答までさかのぼる。 */
+function lead(input: BoardInput): string {
+  if (!input.isChat) return `進捗｜${clip(input.summary, LEAD_MAX)}`;
+  const latest = withoutReceipt(input.summary);
+  if (latest) return `最新の回答｜${clip(latest, LEAD_MAX)}`;
+  const results = byTime(input.tasks)
+    .reverse()
+    .map((task) => withoutReceipt(task.result));
+  const age = results.findIndex(Boolean);
+  const label = age > 0 ? `${age}件前の回答` : '最新の回答';
+  return `${label}｜${clip(results[age] ?? RECEIPT_ONLY, LEAD_MAX)}`;
+}
+
 /** 依頼文を保存していない回答では、見出しや記号を飛ばした最初の1文を題名にする。 */
 function taskTitle(task: BoardTask): string {
   if (!task.requestOmitted) return clip(task.title, TITLE_MAX);
+  if (!withoutReceipt(task.result)) return RECEIPT_ONLY;
   const skipped = new Set(task.exampleLines);
   const line = task.result
     .split('\n')
     .find(
       (row, index) =>
-        row.trim() && !skipped.has(index) && !/^\s*(?:#{1,6}\s|-{3,}|\||```)/u.test(row),
+        row.trim() &&
+        !skipped.has(index) &&
+        !RECEIPT_LINE.test(row) &&
+        !/^\s*(?:#{1,6}\s|-{3,}|\||```)/u.test(row),
     );
   return clip((line ?? task.title).replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, ''), TITLE_MAX);
 }
@@ -316,7 +351,7 @@ export function renderBoard(source: BoardInput): string {
       ? `<details class="bfold"><summary>${title}（${cards.length}件）</summary>
          <p class="bnote">済んだかどうかは判定していません。</p>
          <ul>${cards.slice(0, OLDER_CARDS_MAX).map(card).join('')}</ul>
-         ${cards.length > OLDER_CARDS_MAX ? `<p class="bnote">ほか${cards.length - OLDER_CARDS_MAX}件は「エンジニア向け」の各回答にあります。</p>` : ''}</details>`
+         ${cards.length > OLDER_CARDS_MAX ? `<p class="bnote">ほか${cards.length - OLDER_CARDS_MAX}件は「${escape(input.detailTab)}」の各回答にあります。</p>` : ''}</details>`
       : '';
   const newest = byTime(input.tasks).reverse();
   const nothing = (kind: BoardKind, age: number | undefined, empty: string, unjudged: string) => {
@@ -344,6 +379,10 @@ export function renderBoard(source: BoardInput): string {
         : age === undefined
           ? '該当なし'
           : '表示項目なし';
+    const folded = cards.slice(CURRENT_CARDS_MAX);
+    const more = folded.length
+      ? `<details class="bfold"><summary>続き（${folded.length}件）</summary><ul>${folded.map(card).join('')}</ul></details>`
+      : '';
     const shown = kind === 'todo' ? recent.slice(0, RECENT_CARDS_MAX) : [];
     const before = shown.length
       ? `<h3 class="bsub">以前の記載<span class="bcount">${shown.length < recent.length ? `${recent.length}件のうち${shown.length}件` : `${recent.length}件`}</span></h3>
@@ -356,7 +395,7 @@ export function renderBoard(source: BoardInput): string {
     return `<section class="bcol bcol-${kind}" aria-labelledby="b-${kind}">
       <h2 id="b-${kind}">${title}<span class="bcount">${count}</span></h2>
       ${note ? `<p class="bnote">${note}</p>` : ''}
-      ${cards.length ? `<ul>${cards.map(card).join('')}</ul>` : nothing(kind, age, empty, unjudged)}
+      ${cards.length ? `<ul>${cards.slice(0, CURRENT_CARDS_MAX).map(card).join('')}</ul>${more}` : nothing(kind, age, empty, unjudged)}
       ${before}${rest}${oldest}</section>`;
   }).join('');
 
@@ -426,11 +465,11 @@ export function renderBoard(source: BoardInput): string {
   const ordered = [...segments].reverse();
   const hidden = ordered.slice(RECENT_SEGMENTS);
   const done = isChat
-    ? `${ordered.slice(0, RECENT_SEGMENTS).map(segment).join('')}${
+    ? `<div class="bsessions">${ordered.slice(0, RECENT_SEGMENTS).map(segment).join('')}</div>${
         hidden.length
-          ? `<details class="bfold"><summary>それより前の区間（${hidden.length}件）</summary>${hidden
+          ? `<details class="bfold"><summary>それより前の区間（${hidden.length}件）</summary><div class="bsessions">${hidden
               .map((item, i) => segment(item, RECENT_SEGMENTS + i))
-              .join('')}</details>`
+              .join('')}</div></details>`
           : ''
       }`
     : doneList(byTime(input.tasks));
@@ -439,7 +478,7 @@ export function renderBoard(source: BoardInput): string {
     : `${input.tasks.length}件`;
 
   return `<div class="bhead"><h1>${headline(columns, isChat)}</h1>
-    <p>${isChat ? '最新の回答' : '進捗'}｜${escape(clip(input.summary, TITLE_MAX * 2))}</p>
+    <p>${escape(lead(input))}</p>
     <p class="src"><a href="#e-conclusion">現在の状況の全文を見る→</a></p></div>
     <div class="board" id="c-board">${remaining}
     <section class="bcol bcol-done" aria-labelledby="b-done">
@@ -451,12 +490,13 @@ export const BOARD_STYLE = `
 .bhead { margin-bottom: var(--sp-24); }
 .bhead h1 { font-size: var(--fs-24); line-height: 1.4; margin: 0 0 var(--sp-8); }
 .bhead p { max-width: 45em; margin: 0 0 var(--sp-8); }
-.board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.4fr); gap: var(--sp-16); align-items: start; margin-bottom: var(--sp-24); }
+.board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-16); align-items: start; margin-bottom: var(--sp-24); }
 .bcol { background: var(--surface); border: 1px solid var(--border); border-top: 4px solid var(--text-muted); border-radius: var(--radius); padding: var(--sp-12); min-width: 0; }
 .bcol-ask { border-top-color: var(--err); }
 .bcol-todo { border-top-color: var(--accent); }
 .bcol-unverified { border-top-color: var(--warn); }
-.bcol-done { border-top-color: var(--ok); }
+.bcol-done { border-top-color: var(--ok); grid-column: 1 / -1; }
+.bsessions, .bcol-done > ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 26em), 1fr)); gap: 0 var(--sp-24); align-items: start; }
 .bcol h2, .bsub { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--sp-4) var(--sp-8); font-size: var(--fs-16); line-height: 1.4; margin: 0 0 var(--sp-8); }
 .bcount { font-size: var(--fs-14); font-weight: 400; color: var(--text-muted); }
 .bcol .bsub { font-size: var(--fs-14); border-top: 1px solid var(--border); padding-top: var(--sp-12); margin: var(--sp-12) 0 var(--sp-4); }
@@ -478,6 +518,5 @@ export const BOARD_STYLE = `
 .bflow dd { margin: 0; }
 .bflow .src { font-size: var(--fs-12); }
 .bflow .src a { display: inline-block; min-width: 24px; min-height: 24px; line-height: 24px; }
-@media (max-width: 1000px) { .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 640px) { .board { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 800px) { .board { grid-template-columns: minmax(0, 1fr); } }
 `;

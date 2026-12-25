@@ -63,14 +63,25 @@ function excerpt(text: string, limit: number): string {
   return escapeText(line.length <= limit ? line : `${line.slice(0, limit)}…`);
 }
 
-/** 信頼済みskillの共通部分だけを採用し、記入例・部品見本を持ち込まない。 */
+export type TemplateVersion = 'classic' | 'phased';
+
+/** 対応する雛形。skillは拡張機能と別に導入されるため、旧版のままの環境でも更新を続ける。 */
+const TEMPLATE_VERSIONS: ReadonlyMap<string, TemplateVersion> = new Map([
+  ['a487324b231fb3b154c2b5e9bf78ae37db76bdc140bbeb548f7d9bc1d2494810', 'classic'],
+  // 結論・流れ・結果・仕組み・詳細のタブに分かれ、共有用の保存がある版。
+  ['e6839ac724ead3750cf46be2034c3751bc8a10a990f7629b26a95b181291480e', 'phased'],
+]);
+
 function readLayout(template: string) {
   const source = template.replace(/\r\n?/gu, '\n');
-  // 雛形には版番号がないため、改行を統一した配布版のSHA-256で照合する。
-  const digest = createHash('sha256').update(source).digest('hex');
-  if (digest !== 'a487324b231fb3b154c2b5e9bf78ae37db76bdc140bbeb548f7d9bc1d2494810') {
-    throw new Error('未対応のhtml-report-templateです。');
-  }
+  // 改行を統一した配布版のSHA-256で照合する。中のスクリプトを報告で動かすため、部分一致では許可しない。
+  const version = TEMPLATE_VERSIONS.get(createHash('sha256').update(source).digest('hex'));
+  if (!version) throw new Error('未対応のhtml-report-templateです。');
+  return extractLayout(source, version);
+}
+
+/** 信頼済みskillの共通部分だけを採用し、記入例・部品見本を持ち込まない。 */
+export function extractLayout(source: string, version: TemplateVersion) {
   function between(start: string, end: string): string {
     const from = source.indexOf(start);
     const to = source.indexOf(end, from + start.length);
@@ -78,25 +89,45 @@ function readLayout(template: string) {
     return source.slice(from + start.length, to);
   }
   const style = between('<style>', '</style>');
-  const tabs = between('<nav class="tabs"', '<main class="wrap">');
-  const panels = between('<div class="view" id="results"', '</main>');
+  const templateTabs = between('<nav class="tabs"', '<main class="wrap">');
+  const templatePanels = between('<div class="view" id="results"', '</main>');
   const script = between('<script>', '</script>');
   if (
     !source.includes('<script type="application/json" id="brief-record">') ||
     !['customer', 'results', 'logic', 'engineering', 'ai'].every((id) =>
-      tabs.includes(`data-view="${id}"`),
+      templateTabs.includes(`data-view="${id}"`),
     ) ||
     !['results-grid', 'ai', 'ai-save', 'ai-panes', 'lightbox'].every((id) =>
-      panels.includes(`id="${id}"`),
+      templatePanels.includes(`id="${id}"`),
     ) ||
     !script.includes('#brief-record') ||
     !script.includes('#results-grid') ||
-    /\{\{(?:IMG|SVG):/u.test(tabs + panels)
+    /\{\{(?:IMG|SVG):/u.test(templateTabs + templatePanels)
   ) {
     throw new Error('html-report-templateの雛形に対応していません。');
   }
+  const isPhased = version === 'phased';
+  const boardTabs = templateTabs.replace(/(data-view="customer"[^>]*>)[^<]*/u, '$1ボード');
+  // 「流れ」は自動更新では書く内容が無い。
+  const tabs = isPhased
+    ? boardTabs.replace(/[ \t]*<a [^>]*data-view="story"[^>]*>[^<]*<\/a>\n?/u, '')
+    : boardTabs;
+  // 雛形の案内文とスクリプトが、この名前でタブを指す。
+  const detailTab = isPhased ? '詳細' : 'エンジニア向け';
+  // 回答の全文は詳細のタブにあり、「結果」にも写る。確かめずに渡さないよう、共有用の保存では両方を初めから外しておく。
+  const share = isPhased ? ' data-share="ask"' : '';
+  const panels = isPhased
+    ? share +
+      templatePanels.replace(/[ \t]*<section [^>]*id="r-summary"[^>]*>[\s\S]*?<\/section>\n?/u, '')
+    : templatePanels;
+  // 変更の一覧は、版ごとのスクリプトが書き換える要素に合わせる。
+  const changes = isPhased
+    ? `<details class="fold changes" id="c-changes" data-share="no" hidden>
+    <summary>前回からの変更</summary><ul id="changes-list"></ul></details>`
+    : `<section class="block changes" id="c-changes" hidden>
+    <h2>前回からの変更</h2><ul id="changes-list"></ul></section>`;
   const hash = createHash('sha256').update(script).digest('base64');
-  return { style, tabs, panels, script, hash };
+  return { style, tabs, detailTab, share, panels, changes, script, hash };
 }
 
 function explanation(item: Explanation, index: number): string {
@@ -429,6 +460,7 @@ export function renderReport(
     })),
     pending: record.pending,
     summary,
+    detailTab: layout.detailTab,
     escape: escapeText,
   });
   const links = tasks.map(
@@ -457,12 +489,11 @@ export function renderReport(
 .report-text { white-space: pre-wrap; }${BOARD_STYLE}</style></head><body>
 <div class="topbar"><div class="in">
 <p class="ttl">進捗報告<span>${scope}</span></p>
-<nav class="tabs"${layout.tabs.replace('マネージャ・顧客向け', 'ボード')}
+<nav class="tabs"${layout.tabs}
 <main class="wrap">
 <div class="view" id="customer" data-title="ボード">
   ${board}
-  <section class="block changes" id="c-changes" hidden>
-    <h2>前回からの変更</h2><ul id="changes-list"></ul></section>
+  ${layout.changes}
 </div>
 <div class="view" id="logic" data-title="仕組み" hidden>
   <section class="block" id="l-overview"><h1>報告の仕組み</h1>
@@ -471,8 +502,8 @@ export function renderReport(
     <a href="#engineering">記録の詳細を見る→</a></section>
   ${explanations.map(explanation).join('')}
 </div>
-<div class="view" id="engineering" data-title="エンジニア向け" hidden>
-  <div class="eng-grid"><nav class="side" aria-label="エンジニア向け目次">
+<div class="view" id="engineering" data-title="${layout.detailTab}"${layout.share} hidden>
+  <div class="eng-grid"><nav class="side" aria-label="${layout.detailTab}の目次">
     <ul><li><a href="#e-conclusion">現在の状況</a></li>${links.join('')}</ul></nav>
     <div><section class="block" id="e-conclusion"><h2>現在の状況</h2>
       <p class="report-text">${escapeText(summary)}</p></section>${details.join('')}</div>
