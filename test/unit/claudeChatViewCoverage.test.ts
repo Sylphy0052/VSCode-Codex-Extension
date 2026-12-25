@@ -15,6 +15,7 @@ import type { FileSystemPort } from '../../src/session/ports';
 import { FileMentionCatalog, type FileScanPort } from '../../src/provider/fileMentions';
 import { STATE_POST_INTERVAL_MS } from '../../src/view/chatShared';
 import type { SettingsProvider } from '../../src/view/settingsProvider';
+import type { SessionControlAction } from '../../src/view/chatManagerBase';
 import { ClaudeChatViewManager } from '../../src/view/claudeChatView';
 import { ClaudeSandboxProbe } from '../../src/claude/sandbox';
 import { MESSAGING_MCP_SERVER_NAME } from '../../src/orchestrator/messaging';
@@ -3082,6 +3083,52 @@ describe('引き継ぎの失敗系と後始末', () => {
         expect(await requests.request(successor, args)).toMatchObject({ accepted: true });
       },
     );
+
+    it.each<[string, SessionControlAction, boolean]>([
+      ['利用者の発言でない送信', { kind: 'send', text: '続けて' }, false],
+      ['利用者の発言でない割り込み', { kind: 'send', text: '続けて', interrupt: true }, false],
+      ['Mission Controlからの発言', { kind: 'send', text: '続けて', fromUser: true }, true],
+      [
+        'Mission Controlからの画像付きの発言',
+        {
+          kind: 'sendWithAttachments',
+          text: '続けて',
+          attachments: [{ name: 'a.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }],
+        },
+        true,
+      ],
+    ])('議論の後、%sで確認を省くか（Issue #2862）', async (_name, action, skipped) => {
+      const { manager, internals, entry } = await setup();
+      const requests = (
+        manager as unknown as {
+          webGptToolRequests: {
+            autoStart: object;
+            noteDiscussionStarted(entry: unknown): void;
+            request(entry: unknown, args: object): Promise<{ accepted: boolean }>;
+          };
+        }
+      ).webGptToolRequests;
+      requests.autoStart = {
+        isEnabled: () => true,
+        prepare: async (values: object) => ({ endpoint: 'http://127.0.0.1:9222', ...values }),
+        graceMs: 10_000,
+      };
+      requests.noteDiscussionStarted(entry);
+      __mock.showWarningMessageAnswer = undefined;
+
+      const id = [...internals.panels.keys()][0]!;
+      expect(manager.controlSession(id, action)).toMatchObject({ ok: true });
+      const result = await requests.request(entry, {
+        topic: '議題',
+        urls: undefined,
+        maxSends: 3,
+      });
+      expect(result).toMatchObject(
+        skipped
+          ? { accepted: true }
+          : { accepted: false, reason: expect.stringContaining('確認をキャンセル') as string },
+      );
+    });
 
     it('照合を通った後の準備が失敗したら、準備中に終わったターンでは始め直さない', async () => {
       let fail: (reason: Error) => void = () => undefined;

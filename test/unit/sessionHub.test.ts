@@ -1017,6 +1017,21 @@ describe('SessionHubRequestWatcher', () => {
     expect(reqs.find((r) => r.kind === 'rewind')).toMatchObject({ messageId: 'u-1' });
   });
 
+  it('利用者の発言の印は、trueのときだけ渡す（Issue #2862）', async () => {
+    const handler = vi.fn((): SessionHubRequestOutcome => ({ ok: true }));
+    const marked = await putRequest(target, { kind: 'send', text: '印あり', fromUser: true });
+    const old = await putRequest(target, { kind: 'send', text: '古い版' });
+    const broken = await putRequest(target, { kind: 'send', text: '不正な値', fromUser: 'true' });
+    makeWatcher(handler).start();
+    for (const { requestId } of [marked, old, broken]) {
+      await until(() => exists(replyPath(requestId)));
+    }
+    const reqs = handler.mock.calls.map((c) => (c as unknown as [SessionHubRequest])[0]);
+    expect(reqs.find((r) => r.text === '印あり')?.fromUser).toBe(true);
+    expect(reqs.find((r) => r.text === '古い版')?.fromUser).toBeUndefined();
+    expect(reqs.find((r) => r.text === '不正な値')?.fromUser).toBeUndefined();
+  });
+
   it('start後に置かれた要求もfs.watchで拾い、同期ハンドラの結果も返せる', async () => {
     const handler = vi.fn((): SessionHubRequestOutcome => ({ ok: false, error: 'nope' }));
     makeWatcher(handler).start();

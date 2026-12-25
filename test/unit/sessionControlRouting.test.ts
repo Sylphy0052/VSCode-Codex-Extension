@@ -66,6 +66,7 @@ describe('toRemoteControlInput', () => {
     { kind: 'rewindPreview', messageId: 'm1' },
     { kind: 'rewind', messageId: 'm1' },
     { kind: 'send', text: 'hello' },
+    { kind: 'send', text: 'hello', fromUser: true },
     { kind: 'cancelQueued', index: 2, queuedId: 'q1' },
     { kind: 'changeSetting', change: { setting: 'planMode', value: true } },
     { kind: 'changeSetting', change: { setting: 'compactThreshold', value: 60 } },
