@@ -1,4 +1,5 @@
 import { effortsFor, type ModelInfo } from '../codex/modelCatalog';
+import type { HeadlessProvider } from '../loop/headlessCli';
 
 /**
  * 引き継ぎ先セッションのmodel / effortを、作業の見立て（assessment）から決める（Issue #1082）。
@@ -145,41 +146,50 @@ export function isTaskType(value: unknown): value is TaskType {
 }
 
 /**
- * モデルのティア（低い順）。カタログ（`ModelInfo`）はティア情報を持たないため、slugの部分
- * 一致で順位付けする。
- *
- * Claude CodeはSonnetとOpus、CodexはLunaとCLIの既定モデルの2段（Issue #1803、#2254）。
- * Codexの既定モデルが分からない場合、上位候補はGPT-6.1-Solへフォールバックする。
+ * モデルの並び（軽い順、Issue #2843）。カタログ（`ModelInfo`）は序列を持たないため、系統名で
+ * 並べる。版の数字は書かず、同じ系統では一覧の中の最新版を選ぶ（`pickFamilyModel`）。
  * haikuは載せない——引き継ぎ先は「続きの作業をする側」であり、Claudeの最下位モデルまで落とさない。
- *
- * 求めたティアのモデルがカタログに無ければモデルを変えない（引き継ぎ元をそのまま使う）。
- * 知らないモデルを順位の分からないまま並べて選ぶより、変えない方が壊れ方が小さい。
  */
-export const MODEL_TIERS: readonly (readonly string[])[] = [
-  ['sonnet', 'gpt-6-luna'],
-  ['opus', 'gpt-6.1-sol'],
-];
+export const MODEL_LADDERS: Record<HeadlessProvider, readonly string[]> = {
+  claude: ['sonnet', 'opus', 'fable'],
+  codex: ['luna', 'terra', 'sol', 'astra'],
+};
 
-/** 最大のティア（`MODEL_TIERS` の添字）。 */
-const MAX_TIER = MODEL_TIERS.length - 1;
+/** 難しさの4段。1=定型、2=進め方が決まっている、3=考えて決めることが要る、4=特に難しい。 */
+export type ModelLevel = 1 | 2 | 3 | 4;
+
+/** 段ごとの、コスト方針が `balanced` のときの並びの位置（`MODEL_LADDERS`の添字）。 */
+const LADDER_POSITIONS: Record<HeadlessProvider, Record<ModelLevel, number>> = {
+  claude: { 1: 0, 2: 0, 3: 1, 4: 2 },
+  codex: { 1: 0, 2: 1, 3: 2, 4: 3 },
+};
+
+/** Claude Codeで `full` 以外が使える並びの上限。Fableは費用が大きいため `full` だけが使う。 */
+const CLAUDE_CAPPED_POSITION = 1;
 
 /**
- * 使うeffortを低い順に並べたもの。difficultyの0 / 1 / 2にそのまま対応する。
+ * 使うeffortを低い順に並べたもの。difficultyの0 / 1 / 2は `medium` / `high` / `xhigh` に対応し、
+ * `low` はコスト方針で下げたときだけ使う。
  *
- * `low` と `max` は載せない。`low` は引き継ぎ先（続きの作業をする側）の既定として選ぶ理由が
- * 無く、`max` はdiminishing returnsの可能性がある。どちらも人が `agent.autoHandoff.effort`
- * で明示すれば使える。カタログが返す一覧との積を取って使うため、ここに書いた値がその
- * モデルで選べなければ落ちる。
+ * `max` は載せない（diminishing returnsの可能性がある）。人が `agent.autoHandoff.effort` で
+ * 明示すれば使える。
  */
-export const EFFORT_LADDER: readonly string[] = ['medium', 'high', 'xhigh'];
+export const EFFORT_LADDER = ['low', 'medium', 'high', 'xhigh'] as const;
+export type EffortName = (typeof EFFORT_LADDER)[number];
+
+const DIFFICULTY_EFFORTS: Record<AssessmentScore, EffortName> = {
+  0: 'medium',
+  1: 'high',
+  2: 'xhigh',
+};
 
 /**
- * 引き継ぎ先へどれだけコストを掛けてよいかの方針（Issue #1214）。低い順。
+ * 引き継ぎ先へどれだけコストを掛けてよいかの方針（Issue #1214、#2843）。低い順。
  *
- * 見立て（assessment）からティアとeffortを決める規則そのものは変えず、**決まった結果へ
- * 上限を被せる**。分類器のプロンプトにも触れない。判定の意味（この作業はどれだけ重いか）と
- * 予算の都合（いまどれだけ払えるか）は別の話で、後者のために前者を歪めると、方針を戻した
- * ときに元の判定へ戻らなくなる。
+ * 見立て（assessment）から段とeffortを決めた後で、`low` はmodelとeffortを1段下げ、`full` は
+ * 1段上げる。`balanced` はそのまま。分類器のプロンプトには触れない。判定の意味（この作業は
+ * どれだけ重いか）と予算の都合（いまどれだけ払えるか）は別の話で、後者のために前者を歪めると、
+ * 方針を戻したときに元の判定へ戻らなくなる。
  */
 export const COST_PRESETS = ['low', 'balanced', 'full'] as const;
 export type CostPreset = (typeof COST_PRESETS)[number];
@@ -188,13 +198,8 @@ export function isCostPreset(value: unknown): value is CostPreset {
   return typeof value === 'string' && (COST_PRESETS as readonly string[]).includes(value);
 }
 
-/**
- * プリセットごとのeffortの段の上限（`EFFORT_LADDER`の添字）。
- *
- * `low` だけ `high` で止める。`balanced` でxhighを残すのは、effortを削るとモデルを落とす
- * よりも失敗（同じところで詰まって再試行）が増えやすく、結果としてかえって高くつくため。
- */
-const EFFORT_CAP: Record<CostPreset, number> = { low: 1, balanced: 2, full: 2 };
+/** コスト方針が段を動かす幅。 */
+const PRESET_SHIFT: Record<CostPreset, number> = { low: -1, balanced: 0, full: 1 };
 
 /** 引き継ぎ先のmodel / effort。 */
 export interface HandoffProfile {
@@ -204,8 +209,7 @@ export interface HandoffProfile {
 
 /** 見立てからの解決結果。`reasons` には補正の内訳を残す。 */
 export interface ResolvedProfile extends HandoffProfile {
-  tier: number;
-  effortIndex: number;
+  level: ModelLevel;
   reasons: string[];
 }
 
@@ -268,132 +272,209 @@ export function applyCorrections(
   };
 }
 
-/**
- * difficultyからeffortの段（`EFFORT_LADDER`の添字）へ。補正の最低線も含む。
- *
- * 最低線（`effort floor`）と上限（コスト方針）がぶつかったときは上限が勝つ。`low` を
- * 選んでいる人にとっては、危ない作業だからこそ安く済ませたい局面のはずで、ここで最低線を
- * 優先すると方針が効かない場面が残る。
- *
- * @param preset 省略時は `full`（上限なし）
- */
-export function effortIndexFor(
-  assessment: TaskAssessment,
-  preset: CostPreset = 'full',
-): { index: number; notes: string[] } {
-  const notes: string[] = [];
-  let index: number = assessment.difficulty;
-  // 深く考えないと危ない種類の作業は、difficultyが低く出てもhigh以上にする
-  const needsHigh =
+/** 深く考えないと危ない種類の作業。コスト方針が `low` でもeffortはhigh以上にする。 */
+function needsHighEffort(assessment: TaskAssessment): boolean {
+  return (
     assessment.taskType === 'debugging' ||
     assessment.taskType === 'security_review' ||
     assessment.taskType === 'review_spec' ||
-    assessment.risk === 2;
-  if (needsHigh && index < 1) {
-    index = 1;
-    notes.push('effort floor: high');
-  }
-  const cap = EFFORT_CAP[preset];
-  if (index > cap) {
-    index = cap;
-    notes.push(`コスト方針=${preset}: effortを${EFFORT_LADDER[cap] ?? ''}へ制限`);
-  }
-  return { index, notes };
+    assessment.risk === 2
+  );
+}
+
+/** effortをコスト方針で1段動かす。並びの端で止める。 */
+function shiftEffort(effort: EffortName, preset: CostPreset): EffortName {
+  const index = EFFORT_LADDER.indexOf(effort) + PRESET_SHIFT[preset];
+  return EFFORT_LADDER[Math.max(0, Math.min(EFFORT_LADDER.length - 1, index))] ?? effort;
 }
 
 /**
- * scope / ambiguity / risk / autonomy の合計（0〜8）からティアへ。
+ * scope / ambiguity / risk / autonomy の合計（0〜8）から、軽い・重いの2段へ。
  *
- * 2以下は最下位（局所的で明確な作業）、3以上は上位（Opus / Codexの既定モデル）。ティアは2段で、
- * コスト方針（`preset`）はティアを動かさない（Issue #1803。方針で変わるのはeffortの上限だけ）。
- * 結果は `MAX_TIER` で頭打ちにする。
+ * 会話ごとのモデルの自動選択（`autoModel.ts`、Issue #2426）が使う。引き継ぎ先の4段は `levelFor`。
  */
 export function tierFor(assessment: TaskAssessment): { tier: number; score: number } {
   const score = assessment.scope + assessment.ambiguity + assessment.risk + assessment.autonomy;
-  const tier = Math.min(score <= 2 ? 0 : 1, MAX_TIER);
-  return { tier, score };
+  return { tier: score <= 2 ? 0 : 1, score };
 }
 
-/** ティアに合うモデルを一覧から選ぶ。見つからなければ `undefined`（＝据え置き）。 */
-export function pickModel(models: readonly ModelInfo[], tier: number): string | undefined {
-  if (tier === MAX_TIER) {
-    const defaultModel = models.find((model) => model.isDefault === true);
-    if (defaultModel !== undefined) {
-      return defaultModel.slug;
-    }
+/** 同じ4軸の合計から、引き継ぎ先の難しさの4段へ（0 / 1〜2 / 3〜6 / 7〜8）。 */
+export function levelFor(assessment: TaskAssessment): { level: ModelLevel; score: number } {
+  const { score } = tierFor(assessment);
+  if (score === 0) {
+    return { level: 1, score };
   }
+  if (score <= 2) {
+    return { level: 2, score };
+  }
+  return { level: score <= 6 ? 3 : 4, score };
+}
 
-  for (const keyword of MODEL_TIERS[tier] ?? []) {
-    const hit = models.find((m) => m.slug.toLowerCase().includes(keyword));
-    if (hit !== undefined) {
-      return hit.slug;
+/** `6.10` を `6.9` より新しいと扱うため、版は数の組として比べる。 */
+function compareVersions(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) {
+      return diff;
     }
   }
-  return undefined;
+  return 0;
 }
 
 /**
- * モデルとeffortの段から、そのモデルで実際に選べるeffortへ。
+ * 系統の最新版を一覧から選ぶ。無ければ `undefined`。
  *
- * `EFFORT_LADDER` とカタログの一覧の積を取り、段が足りなければ選べる中の最上位へ丸める。
+ * Claude Codeの一覧は別名（`opus`など）で最新版を指せるのでそれを使う。Codexは
+ * `gpt-<版>-<系統>` のうち版が最大のものを使う。
+ */
+export function pickFamilyModel(
+  provider: HeadlessProvider,
+  family: string,
+  models: readonly ModelInfo[],
+): string | undefined {
+  if (provider === 'claude') {
+    const exact = models.find((m) => m.slug.toLowerCase() === family);
+    return (exact ?? models.find((m) => m.slug.toLowerCase().includes(family)))?.slug;
+  }
+  const pattern = new RegExp(`^gpt-(\\d+(?:\\.\\d+)*)-${family}$`, 'i');
+  let latest: { slug: string; version: number[] } | undefined;
+  for (const { slug } of models) {
+    const version = pattern.exec(slug)?.[1]?.split('.').map(Number);
+    if (
+      version !== undefined &&
+      (latest === undefined || compareVersions(version, latest.version) > 0)
+    ) {
+      latest = { slug, version };
+    }
+  }
+  return latest?.slug;
+}
+
+/** 方針で動かした後の並びの位置。端で止め、Claude Codeは `full` 以外ならOpusで止める。 */
+function ladderPosition(provider: HeadlessProvider, level: ModelLevel, preset: CostPreset): number {
+  const top =
+    provider === 'claude' && preset !== 'full'
+      ? CLAUDE_CAPPED_POSITION
+      : MODEL_LADDERS[provider].length - 1;
+  return Math.max(0, Math.min(top, LADDER_POSITIONS[provider][level] + PRESET_SHIFT[preset]));
+}
+
+/**
+ * モデルで実際に選べるeffortへ。求めた値が無ければ下の値を、それも無ければ上の値を使う。
  * effortの概念を持たないモデルでは空文字。
  */
-export function effortFor(
+function availableEffort(
   models: readonly ModelInfo[],
   model: string,
-  index: number,
+  effort: EffortName,
   fallbackEfforts?: readonly string[],
 ): string {
   const available =
     fallbackEfforts === undefined
       ? effortsFor([...models], model)
       : effortsFor([...models], model, fallbackEfforts);
-  if (available.length === 0) {
-    return '';
+  const index = EFFORT_LADDER.indexOf(effort);
+  const candidates = [
+    ...EFFORT_LADDER.slice(0, index + 1).reverse(),
+    ...EFFORT_LADDER.slice(index + 1),
+  ];
+  return candidates.find((e) => available.includes(e)) ?? '';
+}
+
+/** `selectProfile` への入力。 */
+export interface ProfileRequest {
+  provider: HeadlessProvider;
+  level: ModelLevel;
+  /** コスト方針で動かす前のeffort。 */
+  effort: EffortName;
+  preset: CostPreset;
+  models: readonly ModelInfo[];
+  /** 今のmodel / effort。並びのモデルが一覧に1つも無いときの据え置き先。 */
+  current: HandoffProfile;
+  /** カタログからeffort一覧を取れないときの退避先（Claude Codeは `CLAUDE_EFFORTS`）。 */
+  fallbackEfforts?: readonly string[];
+  /** 方針で動かした後に当てるeffortの下限。 */
+  minEffort?: EffortName;
+}
+
+/**
+ * 段とeffortの希望に、コスト方針とモデル一覧を当てて、CLIへ渡すmodel / effortを決める。
+ *
+ * **モデル名と版の静的な対応表は持たない。** 持つのは系統の順位だけで、実在するかどうかは
+ * カタログに訊く。求めた系統が一覧に無ければ、並びの1つ下を順に探す。
+ */
+export function selectProfile(request: ProfileRequest): HandoffProfile & { notes: string[] } {
+  const { provider, level, preset, models, current, minEffort } = request;
+  const notes: string[] = [];
+  const ladder = MODEL_LADDERS[provider];
+  const position = ladderPosition(provider, level, preset);
+  if (position !== ladderPosition(provider, level, 'balanced')) {
+    notes.push(`コスト方針=${preset}: モデルを1段${preset === 'full' ? '上げる' : '下げる'}`);
   }
-  const ladder = EFFORT_LADDER.filter((e) => available.includes(e));
-  if (ladder.length === 0) {
-    return '';
+
+  let model: string | undefined;
+  for (let i = position; i >= 0 && model === undefined; i -= 1) {
+    model = pickFamilyModel(provider, ladder[i] ?? '', models);
+    if (model !== undefined && i !== position) {
+      notes.push(`${ladder[position] ?? ''}が一覧に無いため${ladder[i] ?? ''}を使う`);
+    }
   }
-  return ladder[Math.min(index, ladder.length - 1)] ?? '';
+
+  let effort = shiftEffort(request.effort, preset);
+  if (effort !== request.effort) {
+    notes.push(`コスト方針=${preset}: effortを${effort}にする`);
+  }
+  if (minEffort !== undefined && EFFORT_LADDER.indexOf(effort) < EFFORT_LADDER.indexOf(minEffort)) {
+    effort = minEffort;
+    notes.push(`effort floor: ${minEffort}`);
+  }
+
+  const chosen = model ?? current.model;
+  return {
+    model: chosen,
+    effort: availableEffort(models, chosen, effort, request.fallbackEfforts),
+    notes,
+  };
 }
 
 /**
  * 見立てをmodel / effortへ解決する。
  *
- * **静的な対応表（`スコア6 = gpt-6.1-sol / xhigh` のような）は持たない。** このリポジトリは
- * モデル一覧もeffort一覧もCLIから動的に取っており（`modelCatalog.ts` の `effortsFor`）、
- * 静的表を持つとその仕組みを迂回して、存在しないモデル名や非対応のeffortをCLIへ渡すことに
- * なる。ここで持つのは順位（どちらが重いか）だけで、実在するかどうかはカタログに訊く。
- *
- * @param current 引き継ぎ元のmodel / effort。ティアに合うモデルが無いときの据え置き先
+ * @param current 引き継ぎ元のmodel / effort。並びのモデルが一覧に無いときの据え置き先
+ * @param preset コスト方針（Issue #1214）
  * @param fallbackEfforts カタログからeffort一覧を取れないときの退避先（Claude Codeは `CLAUDE_EFFORTS`）
- * @param preset コスト方針（Issue #1214）。省略時は `full`（従来どおり）
  */
 export function resolveProfile(
+  provider: HeadlessProvider,
   raw: TaskAssessment,
   context: { turnFailed: boolean },
   models: readonly ModelInfo[],
   current: HandoffProfile,
+  preset: CostPreset,
   fallbackEfforts?: readonly string[],
-  preset: CostPreset = 'full',
 ): ResolvedProfile {
   const corrected = applyCorrections(raw, context);
   const assessment = corrected.assessment;
-  const effort = effortIndexFor(assessment, preset);
-  const { tier, score } = tierFor(assessment);
+  const { level, score } = levelFor(assessment);
+  const selected = selectProfile({
+    provider,
+    level,
+    effort: DIFFICULTY_EFFORTS[assessment.difficulty],
+    preset,
+    models,
+    current,
+    ...(fallbackEfforts === undefined ? {} : { fallbackEfforts }),
+    ...(needsHighEffort(assessment) ? { minEffort: 'high' as const } : {}),
+  });
 
-  const model = pickModel(models, tier) ?? current.model;
-  const reasons = [
-    `${assessment.taskType} difficulty=${assessment.difficulty} scope=${assessment.scope} ambiguity=${assessment.ambiguity} risk=${assessment.risk} autonomy=${assessment.autonomy} (model score=${score})`,
-    ...corrected.notes,
-    ...effort.notes,
-  ];
   return {
-    model,
-    effort: effortFor(models, model, effort.index, fallbackEfforts),
-    tier,
-    effortIndex: effort.index,
-    reasons,
+    model: selected.model,
+    effort: selected.effort,
+    level,
+    reasons: [
+      `${assessment.taskType} difficulty=${assessment.difficulty} scope=${assessment.scope} ambiguity=${assessment.ambiguity} risk=${assessment.risk} autonomy=${assessment.autonomy} (model score=${score})`,
+      ...corrected.notes,
+      ...selected.notes,
+    ],
   };
 }

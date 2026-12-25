@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { ModelInfo } from '../../src/codex/modelCatalog';
 import {
   EFFORT_LADDER,
-  MODEL_TIERS,
+  MODEL_LADDERS,
   applyCorrections,
-  effortIndexFor,
   isProfileChange,
+  levelFor,
   resolveProfile,
   tierFor,
   type TaskAssessment,
@@ -57,70 +57,62 @@ function assess(over: Partial<TaskAssessment> = {}): TaskAssessment {
 const current = { model: 'gpt-6.1-sol', effort: 'high' };
 const noFailure = { turnFailed: false };
 
+type Profile = { model: string; effort: string };
+
+function resolveCodex(
+  assessment: TaskAssessment,
+  models: ModelInfo[] = codexModels(),
+  from: Profile = current,
+  fallback?: readonly string[],
+) {
+  return resolveProfile('codex', assessment, noFailure, models, from, 'balanced', fallback);
+}
+
+function resolveClaude(assessment: TaskAssessment, from: Profile) {
+  return resolveProfile('claude', assessment, noFailure, claudeModels(), from, 'balanced');
+}
+
 describe('段の定義', () => {
-  it('ティアは2段で、haikuを含めない', () => {
-    expect(MODEL_TIERS).toHaveLength(2);
-    const flat = MODEL_TIERS.flat();
-    expect(flat).not.toContain('haiku');
-    expect(flat).toContain('gpt-6-luna');
-    expect(flat).toContain('gpt-6.1-sol');
-    expect(flat).not.toContain('gpt-6-astra');
-    expect(flat).not.toContain('fable');
+  it('系統は軽い順で、haikuを含めない', () => {
+    expect(MODEL_LADDERS.claude).toEqual(['sonnet', 'opus', 'fable']);
+    expect(MODEL_LADDERS.codex).toEqual(['luna', 'terra', 'sol', 'astra']);
   });
 
-  it('effortは3段でlowとmaxを含めない', () => {
-    expect([...EFFORT_LADDER]).toEqual(['medium', 'high', 'xhigh']);
-  });
-});
-
-describe('effortはdifficultyだけで決まる', () => {
-  it('difficulty 0/1/2 → medium/high/xhigh', () => {
-    expect(effortIndexFor(assess({ difficulty: 0 })).index).toBe(0);
-    expect(effortIndexFor(assess({ difficulty: 1 })).index).toBe(1);
-    expect(effortIndexFor(assess({ difficulty: 2 })).index).toBe(2);
-  });
-
-  it('scopeやriskが高くてもdifficultyが低ければeffortは上がらない（riskは2を除く）', () => {
-    expect(effortIndexFor(assess({ difficulty: 0, scope: 2, ambiguity: 2 })).index).toBe(0);
-  });
-
-  it('debugging / security_review / review_spec / risk=2 はhigh以上', () => {
-    for (const taskType of ['debugging', 'security_review', 'review_spec'] as const) {
-      const result = effortIndexFor(assess({ difficulty: 0, taskType }));
-      expect(result.index).toBe(1);
-      expect(result.notes).toContain('effort floor: high');
-    }
-    expect(effortIndexFor(assess({ difficulty: 0, risk: 2 })).index).toBe(1);
+  it('effortは4段でmaxを含めない', () => {
+    expect([...EFFORT_LADDER]).toEqual(['low', 'medium', 'high', 'xhigh']);
   });
 });
 
 describe('modelはscope+ambiguity+risk+autonomyで決まる', () => {
-  it('合計2以下は最下位、3以上は上位（最大ティアは1）', () => {
-    expect(tierFor(assess()).tier).toBe(0);
+  it('軽い・重いの2段は合計2以下と3以上で分かれる（autoModelが使う）', () => {
     expect(tierFor(assess({ scope: 1, ambiguity: 1 })).tier).toBe(0);
     expect(tierFor(assess({ scope: 1, ambiguity: 1, risk: 1 })).tier).toBe(1);
-    expect(tierFor(assess({ scope: 2, ambiguity: 2, risk: 1 })).tier).toBe(1);
-    expect(tierFor(assess({ scope: 2, ambiguity: 2, risk: 2 })).tier).toBe(1);
-    expect(tierFor(assess({ scope: 2, ambiguity: 2, risk: 2, autonomy: 2 })).tier).toBe(
-      MODEL_TIERS.length - 1,
-    );
+    expect(tierFor(assess({ scope: 2, ambiguity: 2, risk: 2, autonomy: 2 })).tier).toBe(1);
+  });
+
+  it('引き継ぎ先の4段は合計0 / 1〜2 / 3〜6 / 7〜8で分かれる', () => {
+    const levels = [
+      assess(),
+      assess({ scope: 1 }),
+      assess({ scope: 1, ambiguity: 1 }),
+      assess({ scope: 1, ambiguity: 1, risk: 1 }),
+      assess({ scope: 2, ambiguity: 2, risk: 2 }),
+      assess({ scope: 2, ambiguity: 2, risk: 2, autonomy: 1 }),
+      assess({ scope: 2, ambiguity: 2, risk: 2, autonomy: 2 }),
+    ].map((assessment) => levelFor(assessment).level);
+    expect(levels).toEqual([1, 2, 2, 3, 3, 4, 4]);
   });
 
   it('difficultyが高くてもmodelは上がらない（Sonnet/xhigh を表現できる）', () => {
-    const resolved = resolveProfile(assess({ difficulty: 2 }), noFailure, claudeModels(), {
-      model: 'opus',
-      effort: 'high',
-    });
+    const resolved = resolveClaude(assess({ difficulty: 2 }), { model: 'opus', effort: 'high' });
     expect(resolved).toMatchObject({ model: 'sonnet', effort: 'xhigh' });
   });
 
   it('広く曖昧でもdifficultyが低ければ Opus/medium になりうる', () => {
-    const resolved = resolveProfile(
-      assess({ difficulty: 0, scope: 2, ambiguity: 1, autonomy: 1 }),
-      noFailure,
-      claudeModels(),
-      { model: 'sonnet', effort: 'high' },
-    );
+    const resolved = resolveClaude(assess({ difficulty: 0, scope: 2, ambiguity: 1, autonomy: 1 }), {
+      model: 'sonnet',
+      effort: 'high',
+    });
     expect(resolved).toMatchObject({ model: 'opus', effort: 'medium' });
   });
 });
@@ -167,39 +159,30 @@ describe('補正', () => {
 
 describe('resolveProfile: Codexのカタログ', () => {
   it('局所・明確・定型 → GPT-6-Luna / medium', () => {
-    expect(resolveProfile(assess(), noFailure, codexModels(), current)).toMatchObject({
+    expect(resolveCodex(assess())).toMatchObject({ model: 'gpt-6-luna', effort: 'medium' });
+  });
+
+  it('terraが無い一覧では、2段目はlunaへ下げる', () => {
+    expect(resolveCodex(assess({ difficulty: 1, scope: 1 }))).toMatchObject({
       model: 'gpt-6-luna',
-      effort: 'medium',
+      effort: 'high',
     });
   });
 
-  it('複数ファイル・複数ステップ → GPT-6-Luna / high', () => {
+  it('astraが無い一覧では、4段目はSolを使う', () => {
     expect(
-      resolveProfile(assess({ difficulty: 1, scope: 1 }), noFailure, codexModels(), current),
-    ).toMatchObject({ model: 'gpt-6-luna', effort: 'high' });
-  });
-
-  it('リポジトリ横断・曖昧・高リスク・自律 → Sol / xhigh', () => {
-    expect(
-      resolveProfile(
-        assess({ difficulty: 2, scope: 2, ambiguity: 2, risk: 2, autonomy: 2 }),
-        noFailure,
-        codexModels(),
-        current,
-      ),
+      resolveCodex(assess({ difficulty: 2, scope: 2, ambiguity: 2, risk: 2, autonomy: 2 })),
     ).toMatchObject({ model: 'gpt-6.1-sol', effort: 'xhigh' });
-  });
-
-  it('軽い見立てではGPT-6-Lunaを選ぶ', () => {
-    expect(resolveProfile(assess(), noFailure, codexModels(), current).model).toBe('gpt-6-luna');
   });
 
   it('理由に見立ての内訳と補正を残す', () => {
     const resolved = resolveProfile(
+      'codex',
       assess({ taskType: 'debugging' }),
       { turnFailed: true },
       codexModels(),
       current,
+      'balanced',
     );
     expect(resolved.reasons[0]).toContain('debugging difficulty=2');
     expect(resolved.reasons).toContain('debugging: difficulty=2');
@@ -207,36 +190,40 @@ describe('resolveProfile: Codexのカタログ', () => {
 });
 
 describe('resolveProfile: カタログが揃わないとき', () => {
-  it('ティアに合うモデルがカタログに無ければ引き継ぎ元のモデルを据え置く', () => {
+  it('段のモデルも下の系統もカタログに無ければ、引き継ぎ元のモデルを据え置く', () => {
     const onlyTop = [model('gpt-6.1-sol', FIVE)];
-    expect(resolveProfile(assess(), noFailure, onlyTop, current).model).toBe(current.model);
-    expect(
-      resolveProfile(assess({ scope: 2, ambiguity: 2, risk: 2 }), noFailure, onlyTop, current)
-        .model,
-    ).toBe('gpt-6.1-sol');
+    expect(resolveCodex(assess(), onlyTop).model).toBe(current.model);
+    expect(resolveCodex(assess({ scope: 2, ambiguity: 2, risk: 2 }), onlyTop).model).toBe(
+      'gpt-6.1-sol',
+    );
   });
 
   it('effort非対応のモデルにはeffortを渡さない', () => {
     const models = [model('sonnet', [])];
     expect(
-      resolveProfile(assess({ difficulty: 2 }), noFailure, models, { model: 'sonnet', effort: '' }),
+      resolveProfile(
+        'claude',
+        assess({ difficulty: 2 }),
+        noFailure,
+        models,
+        { model: 'sonnet', effort: '' },
+        'balanced',
+      ),
     ).toMatchObject({ model: 'sonnet', effort: '' });
   });
 
-  it('カタログのeffortが一部しか無ければ、選べる中の最上位へ丸める', () => {
+  it('カタログのeffortが一部しか無ければ、下の値へ丸める', () => {
     const models = [model('gpt-6.1-sol', ['low', 'medium'])];
-    expect(resolveProfile(assess({ difficulty: 2 }), noFailure, models, current).effort).toBe(
-      'medium',
-    );
+    expect(resolveCodex(assess({ difficulty: 2 }), models).effort).toBe('medium');
   });
 
-  it('カタログのeffortがladderに載っていない値だけなら未指定にする', () => {
+  it('カタログのeffortが並びに無い値だけなら未指定にする', () => {
     const models = [model('gpt-6.1-sol', ['max'])];
-    expect(resolveProfile(assess(), noFailure, models, current).effort).toBe('');
+    expect(resolveCodex(assess(), models).effort).toBe('');
   });
 
   it('カタログが空ならfallbackのeffort一覧から選び、モデルは据え置く', () => {
-    const resolved = resolveProfile(assess({ difficulty: 1 }), noFailure, [], current, FIVE);
+    const resolved = resolveCodex(assess({ difficulty: 1 }), [], current, FIVE);
     expect(resolved.model).toBe(current.model);
     expect(resolved.effort).toBe('high');
   });
