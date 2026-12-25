@@ -31,7 +31,7 @@ const DIFFERENCES: Record<
     streamsText: boolean;
     /**
      * 質問への回答を扱う。Claude Codeの許可と回答は通常タブで行い、質問も承認として届く
-     * （docs/claude-conversation.md「拒否」）。
+     * （docs/claude-conversation.md「拒否」と、表の下の説明）。
      */
     answersHere: boolean;
     /**
@@ -305,7 +305,7 @@ describe.each(PROVIDERS)('接続の契約: %s', (provider) => {
     expectConsistent(rig);
   });
 
-  it('中断すると、保留中の承認と遅れて届いた本文を画面へ出さない', async () => {
+  it('中断すると、保留中の承認と、遅れて届いた本文と承認を画面へ出さない', async () => {
     const rig = await sending(provider);
     rig.cli.askApproval('a1');
     await settle();
@@ -324,7 +324,9 @@ describe.each(PROVIDERS)('接続の契約: %s', (provider) => {
     rig.events.length = 0;
 
     rig.cli.text('遅れた本文');
+    rig.cli.askApproval('late');
     await settle();
+    expect(rig.view().approval).toBe(false);
     rig.cli.endInterruptedTurn();
     await settle();
     // 止めたターンの終了は、版を合わせるために1回だけ届いてよい。本文と承認は届かない
@@ -334,7 +336,11 @@ describe.each(PROVIDERS)('接続の契約: %s', (provider) => {
     expect(await rig.direct('interrupt', { turnId })).toMatchObject(stale);
     expect(await rig.direct('reject', { approvalId })).toMatchObject(stale);
     expect(rig.cli.interrupts()).toBe(1);
-    expect(rig.cli.replies).toEqual(cancelsApprovals ? [{ key: 'a1', answer: 'cancel' }] : []);
+    expect(rig.cli.replies.filter(({ key }) => key === 'a1')).toEqual(
+      cancelsApprovals ? [{ key: 'a1', answer: 'cancel' }] : [],
+    );
+    // 遅れた承認への返し方は文書に無い。許可だけは返さない
+    expect(rig.cli.replies.filter(({ answer }) => answer === 'accept')).toEqual([]);
 
     // 止めた後の指示は、新しいターンとして最後まで届く
     await rig.act('send', { text: '次' });
@@ -552,7 +558,40 @@ describe('接続の契約: Claude Codeの通常タブとの共有', () => {
       { kind: 'resolved', request: 'R1' },
       { kind: 'resolved', request: 'R2' },
     ]);
+    expect(rig.reportedFailures()).toBe(1);
     expect(rig.view().entries.map(({ target }) => target.sessionId)).not.toContain(sessionId);
+  });
+
+  it('共通画面から送ったターンでも、通知を渡せないまま終わったプロセスの登録を消す', async () => {
+    const rig = await shared();
+    await rig.act('send', { text: '依頼' });
+    const { sessionId } = rig.view().entries[0]?.target ?? {};
+
+    rig.failNextEvent();
+    rig.cli.exit();
+    await settle();
+    expect(trace(rig.events)).toEqual([{ kind: 'turnEnded', turn: 'T1' }]);
+    expect(rig.reportedFailures()).toBe(1);
+    expect(rig.view().entries.map(({ target }) => target.sessionId)).not.toContain(sessionId);
+  });
+
+  it('本文の通知を画面へ渡せなくても、ターンの終了は届き、次の指示を送れる', async () => {
+    const rig = await shared();
+    await rig.act('send', { text: '依頼' });
+    rig.cli.text('本文');
+    rig.failNextEvent();
+    rig.cli.endTurn();
+    await settle();
+    expect(trace(rig.events)).toEqual([
+      { kind: 'output', turn: 'T1', text: '本文' },
+      { kind: 'turnEnded', turn: 'T1' },
+    ]);
+    expect(rig.reportedFailures()).toBe(1);
+    expect(rig.view()).toMatchObject({ running: false, failure: undefined });
+
+    await rig.act('send', { text: '次' });
+    expect(rig.view()).toMatchObject({ running: true, failure: undefined, completed: 'send' });
+    expect(rig.cli.prompts).toEqual(['依頼', '次']);
   });
 });
 

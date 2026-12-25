@@ -11,6 +11,10 @@ import {
 import type { ClaudeConversationNotice, ClaudeStreamSession } from './streamSession';
 
 type Emit = (event: ConversationEvent) => void;
+type TurnOrResolved =
+  | { kind: 'output'; turnId: string; text: string }
+  | { kind: 'turnEnded'; turnId: string }
+  | { kind: 'resolved'; pendingRequestId: string };
 type Open = (feature: 'start' | 'resume') => Promise<ClaudeStreamSession | undefined>;
 
 /** ホストが解決した1会話・1世代に1個。プロセスの所有者は通常のチャット画面。 */
@@ -224,21 +228,17 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
       return;
     }
     const live = sub && this.session?.threadId === target.sessionId;
-    const emitResolved = (approvalId: string) => {
+    const notify = (event: TurnOrResolved) => {
       if (!live || this.subscription !== sub) return;
       try {
-        sub.emit({
-          target,
-          subscriptionId: sub.id,
-          revision: ++this.version,
-          kind: 'resolved',
-          pendingRequestId: approvalId,
-        });
+        sub.emit({ target, subscriptionId: sub.id, revision: ++this.version, ...event });
       } catch (error) {
-        // 1件の通知の失敗で、残りの承認の通知と、プロセス終了の後始末を止めない
+        // 1件の通知の失敗で、残りの通知と、プロセス終了の後始末を止めない
         this.session?.reportConversationError(error);
       }
     };
+    const emitResolved = (approvalId: string) =>
+      notify({ kind: 'resolved', pendingRequestId: approvalId });
     if (notice.kind === 'resolved') {
       // 共通画面から拒否した分は、応答を送る前に`approvals`から外してあるので、ここでは
       // 一致しない。一致するのは、通常タブなど共通画面の外で決着した分
@@ -254,13 +254,11 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
     this.turnId = undefined;
     const dropped = [...this.approvals.keys()];
     this.approvals.clear();
-    if (turnId && live) {
-      const base = { target, subscriptionId: sub.id, turnId };
+    if (turnId) {
       if (notice.kind === 'ended' && notice.text) {
-        sub.emit({ ...base, revision: ++this.version, kind: 'output', text: notice.text });
+        notify({ kind: 'output', turnId, text: notice.text });
       }
-      if (this.subscription === sub)
-        sub.emit({ ...base, revision: ++this.version, kind: 'turnEnded' });
+      notify({ kind: 'turnEnded', turnId });
     } else {
       // 通常タブから始めたターンにはターンIDが無く、終了を通知できない。残っていた承認を
       // 1件ずつ外さないと、共通画面に答えられない承認が残る

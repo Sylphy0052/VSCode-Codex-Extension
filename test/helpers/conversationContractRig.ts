@@ -69,6 +69,8 @@ export interface Rig {
   inspect(pendingRequestId: string): Promise<McConversationView>;
   /** 次に届く通知1件を、画面へ渡すところで失敗させる。 */
   failNextEvent(): void;
+  /** `failNextEvent`の失敗を記録した警告の数。 */
+  reportedFailures(): number;
   /** 画面の照合を通さず、今の対象と版で接続処理へ直接渡す。`change`で食い違いを作る。 */
   direct(
     feature: ConversationRequest['feature'],
@@ -78,11 +80,14 @@ export interface Rig {
 }
 
 const CWD = '/w';
+const EVENT_FAILURE = '画面へ通知を渡せません';
 const QUESTION = { id: 'q1', text: '言語は？', options: ['日本語', '英語'] };
 
+/** 接続処理やセッションが残した警告。`openRig`のたびに空にする。 */
+const warnings: string[] = [];
 const log = {
   info: () => undefined,
-  warn: () => undefined,
+  warn: (message: string) => void warnings.push(message),
   error: () => undefined,
   show: () => undefined,
 } as unknown as Logger;
@@ -494,6 +499,7 @@ async function connectAntigravity(host: Host, spawn: Spawn): Promise<FakeCli> {
 
 /** CLIを1つ起動し、画面で会話を選ぶところまで進める。開始はまだ押さない。 */
 export async function openRig(provider: SessionProvider, spawn: Spawn): Promise<Rig> {
+  warnings.length = 0;
   let latest: McConversationView | undefined;
   const events: ConversationEvent[] = [];
   const turns: Rig['turns'] = [];
@@ -519,7 +525,7 @@ export async function openRig(provider: SessionProvider, spawn: Spawn): Promise<
               events.push(event);
               if (failNext) {
                 failNext = false;
-                throw new Error('画面へ通知を渡せません');
+                throw new Error(EVENT_FAILURE);
               }
               emit(event);
             });
@@ -571,6 +577,7 @@ export async function openRig(provider: SessionProvider, spawn: Spawn): Promise<
       }),
     inspect: (pendingRequestId) => receive({ action: 'inspect', key, pendingRequestId }),
     failNextEvent: () => void (failNext = true),
+    reportedFailures: () => warnings.filter((text) => text.includes(EVENT_FAILURE)).length,
     async direct(feature, payload, change = (request) => request) {
       if (!adapter) throw new Error('接続処理が登録されていません');
       // 登録が消えた後は、最後に見えていた対象と版で渡す
