@@ -75,7 +75,7 @@ F093を除く結果は[修正後の再確認](verify-2441.md#修正後の再確�
 - 権限外の送信: 本物のClaude CodeとCodexで、再起動した場合と、履歴から会話を開いた場合
 - 権限の無い履歴: Claude CodeとAntigravityの会話、本文の全文検索
 - 通信断: Claude Codeでの切断と、3つのCLIの応答の途中での切断。途中で見つけた不具合は、すべて直しました
-- 接続の契約: CLIからの通知と画面の操作を、同じ順序で3つのCLIの接続処理へ渡す試験を作り、51件すべてが通りました。途中で見つけた不具合（[#2839](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2839)）は直しました。CLIのプロセスは模擬で、実物のCLIと、VS Codeの画面を開いた確認はしていません
+- 接続の契約: CLIからの通知と画面の操作を、同じ順序で3つのCLIの接続処理へ渡す試験を作り、51件すべてが通りました。途中で見つけた不具合（[#2839](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2839)）は直しました。CLIのプロセスは模擬で、実物のCLIを使った確認と、VS Codeの画面を開いた確認はしていません
 
 まだ確かめていないもの:
 

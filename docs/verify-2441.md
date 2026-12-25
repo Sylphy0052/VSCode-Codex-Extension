@@ -299,7 +299,7 @@ VS Code統合の初回の失敗では、ファイル監視の上限に達した�
 自動の検査は、候補版で次のコマンドを実行すると再現できます。
 
 - 単体・静的検査: `npm run lint`、`npm run format:check`、`npm run typecheck`、`npm test`
-- 接続の契約: `npm run test:external-cli`（実物のCLIを使う試験）、`npx vitest run --maxWorkers=1 test/unit/conversationContract.test.ts`（模擬のCLIを使う51件）
+- 接続の契約（実物のCLIを使う1件）: `npm run test:external-cli`
 - VS Code統合: `npm run test:integration:xvfb`
 
 ### 安全性・復旧
