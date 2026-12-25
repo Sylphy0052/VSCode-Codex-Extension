@@ -4169,6 +4169,14 @@ export function chatScript(
     vscode.postMessage({ type: 'toggleReflex' }),
   );
 
+  // 作業の変わり目でのmodelとeffortの切り替え（Issue #2844）
+  el('taskProfileToggle').addEventListener('click', () =>
+    vscode.postMessage({
+      type: 'setTaskProfile',
+      enabled: el('taskProfileToggle').getAttribute('aria-checked') !== 'true',
+    }),
+  );
+
   el('skillConfirmToggle').addEventListener('click', () =>
     vscode.postMessage({
       type: 'setSkillConfirmBeforeSend',
@@ -4736,6 +4744,10 @@ export function chatScript(
     }
     if (data.type === 'claudeAutoSwitch' && typeof data.enabled === 'boolean') {
       applyClaudeAutoSwitchEnabled(data.enabled);
+    }
+    if (data.type === 'taskProfile' && typeof data.enabled === 'boolean') {
+      el('taskProfileToggle').setAttribute('aria-checked', String(data.enabled));
+      el('taskProfileStatus').textContent = data.enabled ? 'オン' : 'オフ';
     }
     if (data.type === 'skillConfirmBeforeSend' && typeof data.enabled === 'boolean') {
       el('skillConfirmToggle').setAttribute('aria-checked', String(data.enabled));

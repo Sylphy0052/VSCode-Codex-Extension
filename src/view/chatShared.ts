@@ -1338,6 +1338,8 @@ export interface ChatShellOptions {
    */
   reflexEnabled?: boolean;
   skillConfirmBeforeSend?: boolean;
+  /** 作業の変わり目でmodelとeffortを自動で切り替えるか（Issue #2844）。 */
+  taskProfileEnabled?: boolean;
 }
 
 /** 設定から来る文字列をHTMLへ埋め込む前に無害化する。 */
@@ -1853,6 +1855,7 @@ ${chatStyles()}
           }
           <button id="reflexToggle"type="button" class="secondary" role="menuitem" aria-pressed="${options.reflexEnabled === true}" aria-label="Reflexモードを${options.reflexEnabled === true ? '無効にする' : '有効にする'}" title="会話しているCLIの軽量モデルで、自動返信の完了検証・質問への自動回答・危険度ゲート、条件付きループの完了宣言の検証、依頼ごとのskill選択を判定します。判定1回に数秒〜十数秒かかり、利用枠も使います。Codexのskill選択は、有効にした後に開いた会話から効きます。設定として保存され、すべての会話に効きます">${COMPOSER_ICONS.reflex}<span class="composerOverflowLabel">Reflexモードを${options.reflexEnabled === true ? '無効にする' : '有効にする'}</span></button>
           <button id="skillConfirmToggle" type="button" class="secondary" role="menuitemcheckbox" aria-checked="${options.skillConfirmBeforeSend === true}" title="Reflexでskillを選ぶとき、送信前に今回使うskillを追加・解除できます">${COMPOSER_ICONS.review}<span class="composerOverflowLabel">送信前にskillを確認（<span id="skillConfirmStatus">${options.skillConfirmBeforeSend === true ? 'オン' : 'オフ'}</span>）</span></button>
+          <button id="taskProfileToggle" type="button" class="secondary" role="menuitemcheckbox" aria-checked="${options.taskProfileEnabled === true}" title="送る前に作業の変わり目かどうかを軽量モデルで判定し、変わり目なら、難しさに合うモデルとeffortへ切り替えます。判定に数秒かかり、利用枠も使います。手で選んだ直後の送信では判定しません。設定として保存され、すべての会話に効きます">${COMPOSER_ICONS.reflex}<span class="composerOverflowLabel">作業でモデル切替（<span id="taskProfileStatus">${options.taskProfileEnabled === true ? 'オン' : 'オフ'}</span>）</span></button>
           <button id="favoriteToggle" type="button" class="secondary" role="menuitem" aria-pressed="false" aria-label="後で実施に追加" title="サイドバーの「後で実施」ビューへ追加します。タブを閉じても一覧に残り、クリックで再開できます（Issue #1366）" hidden>${COMPOSER_ICONS.favorite}<span class="composerOverflowLabel">後で実施に追加</span></button>
         </div>
       </div>

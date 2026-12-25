@@ -149,6 +149,7 @@ import {
   readChatEndSummaryConfig,
   readChatProsConsConfig,
   readSkillSelectConfig,
+  readTaskProfileEnabled,
   setChatTurnSummaryEnabled,
   setChatEndSummaryEnabled,
   setChatProsConsEnabled,
@@ -406,7 +407,7 @@ import {
   createLoopAdvisorConfig,
 } from './loopAdvisorFactory';
 import { buildGoalDraftReply, planGoalDraft } from './goalDraftFactory';
-import { CLAUDE_EFFORTS, CLAUDE_PERMISSION_MODES } from '../claude/types';
+import { claudeDefaultEffort, CLAUDE_EFFORTS, CLAUDE_PERMISSION_MODES } from '../claude/types';
 import { SessionModelSettingsStore, type SessionModelSettings } from '../sessionModelSettings';
 import {
   APPROVAL_LEVEL_CYCLE,
@@ -2127,6 +2128,8 @@ export class ClaudeChatViewManager
     local?: LocalInferenceChoice,
     /** 見ているタブを隠さず、背面で開く（Issue #2439）。ローカルの推論先では使わない。 */
     preserveFocus = false,
+    /** modelかeffortを選んで開いたか。最初の指示を、判定せずその値で送る（Issue #2844）。 */
+    isProfilePicked = false,
   ): Promise<string | undefined> {
     const sessionId =
       local === undefined
@@ -2136,8 +2139,14 @@ export class ClaudeChatViewManager
     if (confirmSend && !(await confirmSend())) return undefined;
     const entry = this.panels.get(sessionId);
     if (entry === undefined) return undefined;
-    this.dispatch(entry, prompt);
-    return sessionId;
+    if (isProfilePicked) this.notePickedAtLaunch(sessionId);
+    const delivered = await this.sendOutsideComposer(
+      entry,
+      prompt,
+      () => this.dispatch(entry, prompt),
+      () => this.postState(entry),
+    );
+    return delivered ? sessionId : undefined;
   }
 
   /**
@@ -2384,11 +2393,16 @@ export class ClaudeChatViewManager
 
   /**
    * 自動引き継ぎを今は始めないか。起動済みか、失敗したターンの後にまだ次のターンが
-   * 終わっていない（Issue #1746）。契機の判定（`decideAutoHandoff`の`alreadyStarted`）と
-   * `requestHandoff`で同じ条件を使う。
+   * 終わっていない（Issue #1746）。送る指示の判定中も、その指示を置き去りにしないよう始めない
+   * （Issue #2844）。契機の判定（`decideAutoHandoff`の`alreadyStarted`）と`requestHandoff`で
+   * 同じ条件を使う。
    */
   private autoHandoffHeld(entry: ClaudePanel, state: ChatState): boolean {
-    return entry.autoHandoffStarted || entry.autoHandoffFailedTurnSeq === state.turnCompletionSeq;
+    return (
+      entry.autoHandoffStarted ||
+      entry.autoHandoffFailedTurnSeq === state.turnCompletionSeq ||
+      this.isPreparingSend(entry)
+    );
   }
 
   private readonly webGptPreparing = new Set<ClaudePanel>();
@@ -4005,7 +4019,12 @@ export class ClaudeChatViewManager
       entry.trace.info('分類器を待つ間に状況が変わったため発火しない');
       return;
     }
-    if (onProfileChange && probe.switchSafe && probe.switchInPlaceModel !== undefined) {
+    if (
+      onProfileChange &&
+      !this.taskProfileApplies(entry) &&
+      probe.switchSafe &&
+      probe.switchInPlaceModel !== undefined
+    ) {
       await this.switchModelInPlace(entry, probe.switchInPlaceModel);
       latest = entry.session.getState();
     }
@@ -4025,7 +4044,8 @@ export class ClaudeChatViewManager
       // 前段の決定論の検知（末尾行だけを見る）が取りこぼした回答待ちをここで止める
       // （Issue #1191）
       awaitingUserAnswer: probe.awaitingUserAnswer,
-      profileChanged: onProfileChange && probe.profileChanged,
+      // 作業の変わり目で切り替える会話では、modelの違いだけでは引き継がない（Issue #2844）
+      profileChanged: onProfileChange && !this.taskProfileApplies(entry) && probe.profileChanged,
       profile: probe.profile,
       switchReason: probe.switchReason,
     });
@@ -4165,7 +4185,12 @@ export class ClaudeChatViewManager
       entry.trace.info('Reflexの判定を待つ間に状況が変わったため発火しない');
       return;
     }
-    if (ctx.onProfileChange && reading.switchSafe && probe?.switchInPlaceModel !== undefined) {
+    if (
+      ctx.onProfileChange &&
+      !this.taskProfileApplies(entry) &&
+      reading.switchSafe &&
+      probe?.switchInPlaceModel !== undefined
+    ) {
       await this.switchModelInPlace(entry, probe.switchInPlaceModel);
       latest = entry.session.getState();
     }
@@ -4191,7 +4216,8 @@ export class ClaudeChatViewManager
       awaitingUserAnswer:
         reading.awaitingUserAnswer || (ctx.questionEnded && !reading.handoffSuggested),
       readingAnswer: reading.readingAnswer,
-      profileChanged: ctx.onProfileChange && probe?.profileDiffers === true,
+      profileChanged:
+        ctx.onProfileChange && !this.taskProfileApplies(entry) && probe?.profileDiffers === true,
       ...(probe === undefined ? {} : { profile: probe.profile }),
       switchReason: reasons.switchReason,
     });
@@ -4760,8 +4786,13 @@ export class ClaudeChatViewManager
       return false;
     }
     if (resendText !== undefined) {
-      this.dispatch(opened, resendText);
-      return true;
+      this.inheritProfilePick(source, opened);
+      return this.sendOutsideComposer(
+        opened,
+        resendText,
+        () => this.dispatch(opened, resendText),
+        () => this.postState(opened),
+      );
     }
     this.prefillComposer(sessionId, opened, prefill);
     return true;
@@ -4820,7 +4851,17 @@ export class ClaudeChatViewManager
       this.prefillComposer(forkId, entry, prefill);
       return true;
     }
-    this.dispatch(entry, resendText);
+    const source = this.panels.get(sessionId);
+    if (source !== undefined) this.inheritProfilePick(source, entry);
+    const delivered = await this.sendOutsideComposer(
+      entry,
+      resendText,
+      () => this.dispatch(entry, resendText),
+      () => this.postState(entry),
+    );
+    if (!delivered) {
+      return false;
+    }
     return vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -6161,6 +6202,7 @@ export class ClaudeChatViewManager
       claudeAutoSwitchEnabled: readClaudeAutoSwitchConfig().enabled,
       reflexEnabled: this.reflexEnabledFor(entry),
       skillConfirmBeforeSend: readSkillSelectConfig().confirmBeforeSend,
+      taskProfileEnabled: readTaskProfileEnabled(),
       // effort・エージェントだけ扱いが違う。黙って効かないより、効くタイミングを書くほうがまし
       settingsNote:
         'モデルと承認は今の会話にすぐ効きます。Effortは送りますが、CLIが結果を返さないため反映は確かめられません。エージェントは起動引数でのみ決まるため、変更は次のセッションから効きます。「既定」へ戻す操作も次のセッションから効きます。',
@@ -6740,7 +6782,7 @@ export class ClaudeChatViewManager
       return;
     }
     entry.trace.info(`contextが軽いため引き継がず、modelをその場で ${model} へ切り替える`);
-    await this.applyConfig(entry, 'model', model);
+    await this.applyConfig(entry, 'model', model, 'auto');
   }
 
   /**
@@ -6752,7 +6794,11 @@ export class ClaudeChatViewManager
     entry: ClaudePanel,
     next: SessionProfile,
     send: readonly ('model' | 'effort')[],
+    origin: 'hand' | 'agent' | 'auto',
   ): Promise<boolean> {
+    if (origin === 'hand') {
+      this.noteProfilePickedByHand(entry, next);
+    }
     if (next.model !== entry.modelSettings.model) {
       this.noteModelChangedByHand(entry, next.model);
     }
@@ -6847,6 +6893,112 @@ export class ClaudeChatViewManager
     };
   }
 
+  protected override taskProfilePort(
+    entry: ClaudePanel,
+  ): ReturnType<BaseChatViewManager<ClaudePanel>['taskProfilePort']> {
+    return {
+      current: () => ({ model: entry.modelSettings.model, effort: entry.modelSettings.effort }),
+      models: () => this.modelsFor(entry),
+      fallbackEfforts: CLAUDE_EFFORTS,
+      switchProfile: (next) => this.switchTaskProfile(entry, next),
+      log: (text) => this.log.info(text),
+    };
+  }
+
+  /**
+   * 作業の変わり目でmodelとeffortを変える（Issue #2844）。CLIがmodelを受け付けるまで設定を
+   * 書き換えない。応答が無いときは、CLIを休止して次の起動で元のmodelに戻す（#2426と同じ）。
+   */
+  private async switchTaskProfile(
+    entry: ClaudePanel,
+    next: SessionModelSettings,
+  ): Promise<UndoSwitch> {
+    const settingsBefore = { ...entry.modelSettings };
+    // コマンドで直接指定された値は設定値に載っていない。戻すときはその値へ戻す
+    const before = { ...settingsBefore, ...this.commandedProfile(entry) };
+    const observed = entry.session.getState().observedModel;
+    let applied: 'applied' | 'nextLaunch' = 'applied';
+    if (next.model !== '') {
+      try {
+        applied = await entry.session.switchModel(next.model, AUTO_MODEL_SWITCH_TIMEOUT_MS);
+      } catch (error) {
+        if (error instanceof ControlTimeoutError) {
+          await this.restoreModelAfterTimeout(entry);
+        }
+        throw error;
+      }
+      if (entry.modelSettings.model !== settingsBefore.model) {
+        // 応答を待つ間に、利用者が別のmodelを選んだ。後から送られたそちらが効く
+        return () => Promise.resolve();
+      }
+      if (entry.modelSettings.effort !== settingsBefore.effort) {
+        // 選ばれたのはeffortだけで、CLIのmodelはもう変わっている。元のmodelへ戻す
+        if (applied === 'applied') {
+          await this.restoreModelKeepingEffort(
+            entry,
+            before.model || (observed?.model ?? ''),
+            next.model,
+          );
+        }
+        return () => Promise.resolve();
+      }
+    }
+    const apply = async (settings: SessionModelSettings): Promise<void> => {
+      entry.modelSettings.model = settings.model;
+      entry.modelSettings.effort = settings.effort;
+      if (applied === 'applied') {
+        entry.session.setEffort(settings.effort, true);
+      }
+      await this.persistModelSettings(entry);
+      this.refreshSettings(entry);
+    };
+    entry.autoModelHeldEffort = undefined;
+    entry.profileByCommand = undefined;
+    await apply(next);
+    return async () => {
+      // 切り替えた後に利用者が変えた値は、戻さない
+      if (entry.modelSettings.model !== next.model || entry.modelSettings.effort !== next.effort) {
+        return;
+      }
+      if (applied === 'nextLaunch') {
+        await apply(before);
+        return;
+      }
+      // 動いているCLIを「既定」へ戻す手段は無い。観測したmodelと、その既定のeffortを明示する
+      const model = before.model || (observed?.model ?? '');
+      if (model === '') {
+        // 動いているCLIは戻せないが、保存した値は「既定」へ戻し、次の起動から元のとおりにする
+        entry.modelSettings.model = before.model;
+        entry.modelSettings.effort = before.effort;
+        await this.persistModelSettings(entry);
+        this.refreshSettings(entry);
+        throw new Error('元のモデルが「既定」で、実際のモデルをまだ確かめられていません');
+      }
+      if (next.model !== '') {
+        entry.session.setModel(model);
+      }
+      await apply({
+        model: next.model === '' ? before.model : model,
+        effort: before.effort || (observed?.effort ?? claudeDefaultEffort(model)),
+      });
+    };
+  }
+
+  /** 切り替えを待つ間に手で選ばれたeffortを残し、modelだけを元へ戻す（Issue #2844）。 */
+  private async restoreModelKeepingEffort(
+    entry: ClaudePanel,
+    model: string,
+    switchedTo: string,
+  ): Promise<void> {
+    if (model !== '') {
+      entry.session.setModel(model);
+    }
+    // 元のmodelを確かめられないときは戻せない。設定を、CLIで動いているmodelに合わせる
+    entry.modelSettings.model = model === '' ? switchedTo : model;
+    await this.persistModelSettings(entry);
+    this.refreshSettings(entry);
+  }
+
   private async restoreModelAfterTimeout(entry: ClaudePanel): Promise<void> {
     const isSuspended = await entry.session
       .suspend({ cwd: entry.cwd, config: () => this.configFor(entry) })
@@ -6932,11 +7084,16 @@ export class ClaudeChatViewManager
         models: () => this.modelsFor(entry),
         fallbackEfforts: CLAUDE_EFFORTS,
         apply: ({ next, modelChanged, effortChanged }) =>
-          this.updateModelSettings(entry, next, [
-            ...(modelChanged ? (['model'] as const) : []),
-            // 既定（空文字）へ戻した分は実セッションへ送れない（`applyToSession`）
-            ...(effortChanged && next.effort !== '' ? (['effort'] as const) : []),
-          ]),
+          this.updateModelSettings(
+            entry,
+            next,
+            [
+              ...(modelChanged ? (['model'] as const) : []),
+              // 既定（空文字）へ戻した分は実セッションへ送れない（`applyToSession`）
+              ...(effortChanged && next.effort !== '' ? (['effort'] as const) : []),
+            ],
+            'agent',
+          ),
         note: (text) => entry.session.noteLocalEvent(`sessionProfile:${Date.now()}`, text),
         log: (text) => entry.trace.info(text),
         effortUnverified: true,
@@ -6989,12 +7146,22 @@ export class ClaudeChatViewManager
       return;
     }
     entry.trace.info(`推奨行のボタンで model=${rec.model} / effort=${rec.effort} へ切り替える`);
-    await this.updateModelSettings(entry, { model: rec.model, effort: rec.effort }, ['model']);
+    await this.updateModelSettings(
+      entry,
+      { model: rec.model, effort: rec.effort },
+      ['model'],
+      'hand',
+    );
     entry.session.setEffortBySlashCommand(rec.effort);
   }
 
   /** 設定行のキーはCodex画面と共通なので、Claude側のキーへ読み替える。 */
-  private async applyConfig(entry: ClaudePanel, key: unknown, value: unknown): Promise<void> {
+  private async applyConfig(
+    entry: ClaudePanel,
+    key: unknown,
+    value: unknown,
+    origin: 'hand' | 'auto' = 'hand',
+  ): Promise<void> {
     if (typeof value !== 'string') {
       return;
     }
@@ -7029,7 +7196,7 @@ export class ClaudeChatViewManager
       } else {
         effort = value;
       }
-      await this.updateModelSettings(entry, { model, effort }, [mapped]);
+      await this.updateModelSettings(entry, { model, effort }, [mapped], origin);
       return;
     }
     if (mapped === 'permissionMode') {

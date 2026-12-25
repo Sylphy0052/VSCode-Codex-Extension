@@ -3655,7 +3655,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     },
   );
   /** Mission Controlからの新規起動で会話を開く（Issue #2137。`prompt`が空なら開くだけ）。 */
-  const openMissionControlChat = (
+  const startMissionControlChat = (
     provider: McProvider,
     cwd: string,
     prompt: string,
@@ -3690,6 +3690,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             profileId,
             launchSettings?.local,
             background,
+            launchSettings?.isProfilePicked,
           );
     }
     const config: ClaudeConfig | undefined =
@@ -3714,7 +3715,19 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           launchSettings?.profile,
           launchSettings?.local,
           background,
+          launchSettings?.isProfilePicked,
         );
+  };
+  const openMissionControlChat = async (
+    ...args: Parameters<typeof startMissionControlChat>
+  ): Promise<string | undefined> => {
+    const [provider, , prompt, launchSettings] = args;
+    const id = await startMissionControlChat(...args);
+    // 入力欄に下書きを残して開いたときも、選んだmodelとeffortで最初の指示を送る（Issue #2844）
+    if (prompt.trim() === '' && launchSettings?.isProfilePicked === true) {
+      (provider === 'codex' ? chat : claudeChat).notePickedAtLaunch(id);
+    }
+    return id;
   };
   // 起動値に効くCLIの設定ファイル（採用元を開く・確認のやり直し。Issue #2405）
   const launchSettingFiles = (): { claude: string; codex: string } => ({
@@ -4690,6 +4703,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       if (e.affectsConfiguration('claude.accounts.autoSwitch.enabled')) {
         claudeChat.refreshAutoSwitch();
       }
+      if (e.affectsConfiguration('agent.chat.taskProfile.enabled')) {
+        chat.refreshTaskProfile();
+        claudeChat.refreshTaskProfile();
+      }
       if (e.affectsConfiguration('agent.chat.skillSelect.confirmBeforeSend')) {
         chat.refreshSkillConfirmation();
         claudeChat.refreshSkillConfirmation();
@@ -5118,6 +5135,8 @@ async function applyPresetChat(
     return;
   }
 
+  // プリセットで選んだmodelとeffortは、最初の指示までそのまま使う（Issue #2844）
+  const picksProfile = preset.model !== '' || preset.effort !== '';
   if (preset.provider === 'codex') {
     const base = readConfig().codex;
     const config: CodexConfig = {
@@ -5127,7 +5146,8 @@ async function applyPresetChat(
       approvalMode: effective.approvalMode,
       sandbox: effective.sandbox,
     };
-    await chat.openNew(cwd, config);
+    const id = await chat.openNew(cwd, config);
+    if (picksProfile) chat.notePickedAtLaunch(id);
   } else {
     const base = readClaudeConfig().claude;
     const config: ClaudeConfig = {
@@ -5136,7 +5156,8 @@ async function applyPresetChat(
       effort: effective.effort,
       permissionMode: effective.approvalMode,
     };
-    await claudeChat.openNew(cwd, config);
+    const id = await claudeChat.openNew(cwd, config);
+    if (picksProfile) claudeChat.notePickedAtLaunch(id);
   }
 }
 

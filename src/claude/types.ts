@@ -16,6 +16,20 @@ export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
 
 /**
+ * モデルの既定のeffort。CLIは一覧に載せないため、公式資料の表に合わせる
+ * （https://code.claude.com/docs/en/model-config 、2026-12-26確認）。
+ */
+export function claudeDefaultEffort(model: string): ClaudeEffort {
+  const [, family = '', major = '0', minor = '0'] =
+    /(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(model.toLowerCase()) ?? [];
+  const version = Number(major) * 100 + Number(minor);
+  if (family === 'opus' && version === 407) {
+    return 'xhigh';
+  }
+  return version >= (family === 'fable' ? 502 : 505) ? 'medium' : 'high';
+}
+
+/**
  * モデル一覧をCLIから取れなかったときの退避先。CLIのヘルプが案内するエイリアス。
  *
  * 通常は `initialize` の応答（`readModelList`）から取る。ここは表示名も説明も持たない

@@ -183,6 +183,8 @@ export type LocalInferenceResolver = (launch: {
 const SUSPEND_GRACE_MS = 5_000;
 /** 使えるスキル・ツールの照会（mcp_status・reload_skills）を待つ時間。 */
 const CAPABILITIES_QUERY_TIMEOUT_MS = 10_000;
+/** 先に出した`get_usage`の応答を待って、モデルの切り替えの時間切れを延ばす上限（Issue #2844）。 */
+const USAGE_WAIT_MAX_MS = 45_000;
 
 /**
  * `claude` プロセスの起動（統合テストの差し替え口。Issue #186）。
@@ -1413,6 +1415,9 @@ export class ClaudeStreamSession {
   /**
    * モデルを変え、CLIが受け付けたことを確かめてから返す（Issue #2426）。
    *
+   * CLIは要求を届いた順に1つずつ処理し、`get_usage`には10秒以上かかる（2026-12-26実測）。先に出した
+   * `get_usage`の応答を待つ間は時間切れにしない。その間は発言も処理されないので、送信は遅れない。
+   *
    * @returns `nextLaunch`はCLIが休止中（または休止の途中）で、次の起動の引数で決まること
    * @throws {ControlTimeoutError} 応答が無い。後から受け付けられることがある
    * @throws {Error} CLIが断った、または動いていない
@@ -1428,6 +1433,7 @@ export class ClaudeStreamSession {
       { subtype: 'set_model', model },
       timeoutMs,
       'モデルの切り替えの応答が時間切れになりました',
+      USAGE_WAIT_MAX_MS,
     );
     return 'applied';
   }
@@ -1545,16 +1551,19 @@ export class ClaudeStreamSession {
    * 会話中にeffortを変える。
    *
    * 専用の制御要求が無いため `apply_flag_settings` に載せる。**効いたことは観測できない**
-   * ので、画面には「送った」までしか出さない（`control.ts` の説明を参照）。
+   * ので、画面には「送った」までしか出さない（`control.ts` の説明を参照）。`isQuiet`なら、
+   * 呼び出し側が会話に出す案内に含めるので、ここでは断られたときだけ知らせる。
    */
-  setEffort(effort: string): void {
+  setEffort(effort: string, isQuiet = false): void {
     if (this.proc === undefined || effort === '') {
       return;
     }
     const requestId = this.claim(
       'settings',
       'effort',
-      `effort を ${effort} で送りました（CLIが結果を返さないため、効いたかどうかは確かめられません）`,
+      isQuiet
+        ? ''
+        : `effort を ${effort} で送りました（CLIが結果を返さないため、効いたかどうかは確かめられません）`,
     );
     this.write(buildSetEffortRequest(requestId, effort));
   }
@@ -1944,24 +1953,45 @@ export class ClaudeStreamSession {
     }
   }
 
+  /** `requestId`より先に出した`get_usage`の応答を、まだ待っているか。 */
+  private isUsagePendingBefore(requestId: string): boolean {
+    for (const [id, sent] of this.outgoing) {
+      if (id === requestId) return false;
+      if (sent.kind === 'sessionCost') return true;
+    }
+    return false;
+  }
+
   /** 設定を変える要求を送り、応答を待つ（MCPの接続とモデルの切り替え）。 */
   private requestConfiguration(
     request: Record<string, unknown>,
     timeoutMs: number,
     timeoutMessage = 'MCP接続の応答が時間切れになりました。議論は送信していません',
+    /** 先に出した`get_usage`の応答を待つ間、時間切れを延ばす上限。0なら延ばさない。 */
+    usageWaitMaxMs = 0,
   ): Promise<ControlResponse> {
     if (this.proc === undefined) return Promise.reject(new Error('Claude Codeが終了しました'));
     const requestId = this.claim('configure');
+    const startedAt = Date.now();
     return new Promise((resolve, reject) => {
       const finish = () => {
         clearTimeout(timer);
         this.configurationWaiting.delete(requestId);
         this.outgoing.delete(requestId);
       };
-      const timer = setTimeout(() => {
+      let wasBehindUsage = this.isUsagePendingBefore(requestId);
+      const onTimeout = (): void => {
+        // 待つ間に`get_usage`の応答が届いていても、そこから処理が始まるので、もう1回待つ
+        const remaining = usageWaitMaxMs - (Date.now() - startedAt);
+        if (wasBehindUsage && remaining > 0) {
+          wasBehindUsage = this.isUsagePendingBefore(requestId);
+          timer = setTimeout(onTimeout, Math.min(timeoutMs, remaining));
+          return;
+        }
         finish();
         reject(new ControlTimeoutError(timeoutMessage));
-      }, timeoutMs);
+      };
+      let timer = setTimeout(onTimeout, timeoutMs);
       this.configurationWaiting.set(requestId, {
         resolve: (response) => {
           finish();

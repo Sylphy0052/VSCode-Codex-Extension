@@ -23,6 +23,7 @@ import { MESSAGING_MCP_SERVER_NAME } from '../../src/orchestrator/messaging';
 import type { TaskHandoffRequest, TaskSessionConfig } from '../../src/orchestrator/taskSession';
 import { buildControlResponse } from '../../src/claude/control';
 import { AutoModelStore } from '../../src/autoModelStore';
+import { judgeTaskProfile, type TaskProfileReading } from '../../src/view/taskProfile';
 import type { AutoModelRequest } from '../../src/view/sessionHub';
 import { SessionModelSettingsStore } from '../../src/sessionModelSettings';
 import type { McpServerView } from '../../src/provider/mcpServers';
@@ -4839,6 +4840,299 @@ describe('自動圧縮のしきい値（Issue #2417）', () => {
     finishTurn(session, written, 't4', 90);
     await flush();
     expect(compactCount(written)).toBe(1);
+  });
+});
+
+// 作業の変わり目の判定（Issue #2844）は実CLIを起動するため、判定の呼び出しだけ差し替える
+vi.mock('../../src/view/taskProfile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/view/taskProfile')>()),
+  judgeTaskProfile: vi.fn(),
+}));
+
+/** 難しい作業への変わり目。会話の最初でなくても3段目・highになる。 */
+const HARD_TASK: TaskProfileReading = {
+  moves: [0, 0, 1, 0],
+  levels: [0, 0, 1, 0],
+  depths: [0, 1, 0],
+};
+
+describe('ClaudeChatViewManager: 作業の変わり目での切り替え（Issue #2844）', () => {
+  async function open(config: Record<string, unknown> = {}) {
+    __mock.setConfig('agent', { 'chat.taskProfile.enabled': true, ...config });
+    const { sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    const id = (await manager.openNew('/workspace/a'))!;
+    const session = sessions.at(-1)!;
+    session.setProfile({ id: 'p1', configDir: '/p1', settingsPath: '/p1/settings.json' });
+    session.receive(initLine(id));
+    session.receive(
+      `${JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: 'init-models',
+          response: {
+            models: ['sonnet', 'opus'].map((value) => ({
+              value,
+              displayName: value,
+              supportsEffort: true,
+              supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'],
+            })),
+          },
+        },
+      })}\n`,
+    );
+    session.receive(resultLine());
+    const entry = (
+      manager as unknown as {
+        panels: Map<
+          string,
+          {
+            composerDraft?: string;
+            composerSend?: { phase: string };
+            modelSettings: { model: string; effort: string };
+            taskManaged: boolean;
+          }
+        >;
+      }
+    ).panels.get(id)!;
+    Object.assign(entry.modelSettings, { model: 'sonnet', effort: 'medium' });
+    const switchModel = vi.spyOn(session, 'switchModel').mockResolvedValue('applied');
+    const setModel = vi.spyOn(session, 'setModel').mockImplementation(() => undefined);
+    const setEffort = vi.spyOn(session, 'setEffort').mockImplementation(() => undefined);
+    const sent = vi.spyOn(session, 'sendOrQueue').mockReturnValue('sent');
+    const send = async (text = 'ここを修正して') => {
+      delete entry.composerSend;
+      await manager.simulateWebviewMessage(id, { type: 'send', text });
+      await vi.waitFor(() =>
+        expect(['sent', 'failed', 'cancelled']).toContain(entry.composerSend?.phase),
+      );
+    };
+    const notes = () =>
+      session
+        .getState()
+        .items.map((item) => `${item.text}${item.detail}`)
+        .filter((text) => /変わり目|自動切り替え/.test(text));
+    return { entry, id, manager, notes, send, sent, session, setEffort, setModel, switchModel };
+  }
+
+  beforeEach(() => {
+    __mock.reset();
+    vi.restoreAllMocks();
+    vi.mocked(judgeTaskProfile).mockReset().mockResolvedValue(HARD_TASK);
+  });
+
+  it('CLIがmodelを受け付けた後に、effortの案内を出さずに変えて送り、1行で知らせる', async () => {
+    const { entry, notes, send, sent, setEffort, switchModel } = await open();
+    sent.mockImplementation(() => {
+      expect(entry.modelSettings).toMatchObject({ model: 'opus', effort: 'high' });
+      return 'sent';
+    });
+    await send();
+    expect(switchModel.mock.calls.map(([model]) => model)).toEqual(['opus']);
+    expect(setEffort.mock.calls).toEqual([['high', true]]);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(notes()).toEqual([expect.stringContaining('opus / high')]);
+  });
+
+  it('送信に失敗したら、CLIと設定を元の値へ戻し、指示を残す', async () => {
+    const { entry, send, sent, setEffort, setModel } = await open();
+    sent.mockImplementation(() => {
+      throw new Error('送れない');
+    });
+    await send();
+    await vi.waitFor(() => expect(setModel).toHaveBeenCalledWith('sonnet'));
+    expect(setEffort).toHaveBeenLastCalledWith('medium', true);
+    expect(entry.modelSettings).toMatchObject({ model: 'sonnet', effort: 'medium' });
+    expect(entry.composerDraft).toBe('ここを修正して');
+  });
+
+  it('元が「既定」なら、観測したmodelとその既定のeffortを明示して戻す', async () => {
+    const { entry, send, sent, session, setEffort, setModel } = await open();
+    Object.assign(entry.modelSettings, { model: '', effort: '' });
+    vi.spyOn(session, 'getState').mockReturnValue({
+      ...session.getState(),
+      observedModel: { model: 'claude-sonnet-5-6', source: 'messageStart' },
+    });
+    sent.mockImplementation(() => {
+      throw new Error('送れない');
+    });
+    await send();
+    await vi.waitFor(() => expect(setModel).toHaveBeenCalledWith('claude-sonnet-5-6'));
+    expect(setEffort).toHaveBeenLastCalledWith('medium', true);
+  });
+
+  it('元のmodelを確かめられないまま送信に失敗したら、保存した値は「既定」へ戻して知らせる', async () => {
+    const { entry, send, sent, session } = await open();
+    Object.assign(entry.modelSettings, { model: '', effort: '' });
+    vi.spyOn(session, 'getState').mockReturnValue({
+      ...session.getState(),
+      observedModel: undefined,
+    } as never);
+    sent.mockImplementation(() => {
+      throw new Error('送れない');
+    });
+    const noted = vi.spyOn(session, 'noteLocalEvent');
+    await send();
+    await vi.waitFor(() =>
+      expect(noted.mock.calls.flat().join()).toContain('元のモデルとeffortへ戻せませんでした'),
+    );
+    expect(entry.modelSettings).toMatchObject({ model: '', effort: '' });
+  });
+
+  it('modelの切り替えを待つ間にeffortだけを手で選んだら、modelを元へ戻して選んだeffortで送る', async () => {
+    const { entry, id, manager, send, sent, setModel, switchModel } = await open();
+    switchModel.mockImplementation(async () => {
+      await manager.simulateWebviewMessage(id, {
+        type: 'config',
+        key: 'reasoningEffort',
+        value: 'xhigh',
+      });
+      return 'applied';
+    });
+    sent.mockImplementation(() => {
+      expect(setModel).toHaveBeenLastCalledWith('sonnet');
+      return 'sent';
+    });
+    await send();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(entry.modelSettings).toMatchObject({ model: 'sonnet', effort: 'xhigh' });
+  });
+
+  it('/modelで指定した後の切り替えで送信に失敗したら、指定したmodelへ戻す', async () => {
+    const { entry, send, sent, setModel } = await open();
+    await send('/model haiku');
+    await send('続けて');
+    sent.mockImplementation(() => {
+      throw new Error('送れない');
+    });
+    await send();
+    await vi.waitFor(() => expect(setModel).toHaveBeenLastCalledWith('haiku'));
+    expect(entry.modelSettings).toMatchObject({ model: 'haiku', effort: 'medium' });
+  });
+
+  it('/modelの後に別の経路でmodelが変わったら、送信の失敗ではその値へ戻す', async () => {
+    const { entry, send, sent, setModel } = await open();
+    await send('/model haiku');
+    await send('続けて');
+    Object.assign(entry.modelSettings, { model: 'fable' });
+    sent.mockImplementation(() => {
+      throw new Error('送れない');
+    });
+    await send();
+    await vi.waitFor(() => expect(setModel).toHaveBeenLastCalledWith('fable'));
+    expect(entry.modelSettings).toMatchObject({ model: 'fable', effort: 'medium' });
+  });
+
+  it('送る指示の判定中は、自動引き継ぎを始めない', async () => {
+    const { entry, manager, session } = await open();
+    const held = () =>
+      (
+        manager as unknown as { autoHandoffHeld: (entry: unknown, state: unknown) => boolean }
+      ).autoHandoffHeld(entry, session.getState());
+    expect(held()).toBe(false);
+    entry.composerSend = { phase: 'choosingModel' };
+    expect(held()).toBe(true);
+    entry.composerSend = { phase: 'sent' };
+    expect(held()).toBe(false);
+  });
+
+  it('手で選んだ後にCLIのコマンドを挟んでも、次の指示は選んだ値で送る', async () => {
+    const { id, manager, send } = await open();
+    await manager.simulateWebviewMessage(id, { type: 'config', key: 'model', value: 'opus' });
+    await vi.waitFor(() => expect(manager['panels'].get(id)?.modelSettings.model).toBe('opus'));
+    await send('/context');
+    await send();
+    expect(judgeTaskProfile).not.toHaveBeenCalled();
+    await send();
+    expect(judgeTaskProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('ローカルの推論先と、自動選択が有効な会話では判定しない', async () => {
+    const local = await open();
+    vi.spyOn(
+      local.manager as unknown as { conversationInferenceOf: (entry: unknown) => string },
+      'conversationInferenceOf',
+    ).mockReturnValue('local');
+    await local.send();
+    const chosen = await open();
+    vi.spyOn(
+      chosen.manager as unknown as { autoModelOf: (entry: unknown) => unknown },
+      'autoModelOf',
+    ).mockReturnValue({
+      isActive: true,
+      prepare: async () => ({ kind: 'send', onSent: async () => {}, onFailed: async () => {} }),
+    });
+    await chosen.send();
+    expect(local.sent).toHaveBeenCalledTimes(1);
+    expect(chosen.sent).toHaveBeenCalledTimes(1);
+    expect(judgeTaskProfile).not.toHaveBeenCalled();
+  });
+
+  it('CLIがmodelの変更に応答しなければ、休止して元の値で送る', async () => {
+    const { entry, notes, send, sent, session, switchModel } = await open();
+    const suspend = vi.spyOn(session, 'suspend').mockResolvedValue(true);
+    switchModel.mockRejectedValue(new ControlTimeoutError('時間切れ'));
+    await send();
+    expect(suspend).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(entry.modelSettings).toMatchObject({ model: 'sonnet', effort: 'medium' });
+    expect(notes()[0]).toContain('今のモデルとeffortで送ります');
+  });
+
+  it('手で選んだ直後の1回は判定せず送り、次の送信から判定する', async () => {
+    const { id, manager, send, sent, switchModel } = await open();
+    await manager.simulateWebviewMessage(id, { type: 'config', key: 'model', value: 'opus' });
+    await vi.waitFor(() => expect(manager['panels'].get(id)?.modelSettings.model).toBe('opus'));
+    await send();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(judgeTaskProfile).not.toHaveBeenCalled();
+    expect(switchModel).not.toHaveBeenCalled();
+    await send();
+    expect(judgeTaskProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('/modelをCLIへ直接送った次の1回も判定しない', async () => {
+    const { send } = await open();
+    await send('/model opus');
+    await send();
+    expect(judgeTaskProfile).not.toHaveBeenCalled();
+    await send();
+    expect(judgeTaskProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('OFF・タスク用の会話・応答中・CLIのコマンドでは判定しない', async () => {
+    await (await open({ 'chat.taskProfile.enabled': false })).send();
+    const task = await open();
+    task.entry.taskManaged = true;
+    await task.send();
+    const busy = await open();
+    vi.spyOn(busy.session, 'getState').mockReturnValue({ ...busy.session.getState(), busy: true });
+    await busy.send();
+    await (await open()).send('/compact');
+    expect(judgeTaskProfile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['指定なしで開いたら判定する', false, 1],
+    ['modelを選んで開いたら、その値で送る', true, 0],
+  ])('新しい会話の最初の指示も、%s', async (_name, isPicked, calls) => {
+    const { manager } = await open();
+    vi.spyOn(ClaudeStreamSession.prototype, 'switchModel').mockResolvedValue('applied');
+    const sent = vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
+    const id = await manager.openNewWithPrompt(
+      '/workspace/a',
+      '設計して',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      isPicked,
+    );
+    expect(id).toBeDefined();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(judgeTaskProfile).toHaveBeenCalledTimes(calls);
   });
 });
 

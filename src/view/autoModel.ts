@@ -153,7 +153,23 @@ function estimate(input: AutoModelInput, model: string, price: TokenPrice): numb
   return Number.isFinite(amount) ? amount : undefined;
 }
 
-function windowOf(input: AutoModelInput, model: string): number {
+/** 添付1件を見込むトークン数（画像1枚の目安を多めに取る）。 */
+const ASSUMED_ATTACHMENT_TOKENS = 2_000;
+
+export const attachmentTokens = (count: number): number => count * ASSUMED_ATTACHMENT_TOKENS;
+
+type ContextInput = Pick<
+  AutoModelInput,
+  'current' | 'currentWindow' | 'contextTokens' | 'textLength'
+>;
+
+/** 今の文脈とこれから送る指示が、モデルの文脈の上限に収まるか。 */
+export function fitsContext(model: string, input: ContextInput): boolean {
+  const needed = (input.contextTokens ?? ASSUMED_CONTEXT_TOKENS) + input.textLength;
+  return needed <= windowOf(input, model);
+}
+
+function windowOf(input: ContextInput, model: string): number {
   if (model === input.current && input.currentWindow !== undefined) {
     return input.currentWindow;
   }
@@ -220,8 +236,7 @@ export function chooseModel(input: AutoModelInput): AutoModelDecision {
   for (const model of new Set(models)) {
     const price = priceOfModel(model, input.prices, input.day);
     const amount = price === undefined ? undefined : estimate(input, model, price);
-    const needed = (input.contextTokens ?? ASSUMED_CONTEXT_TOKENS) + input.textLength;
-    if (needed > windowOf(input, model)) {
+    if (!fitsContext(model, input)) {
       skipped.push(`「${model}」は文脈が収まらない`);
     } else if (amount === undefined) {
       skipped.push(`「${model}」の費用を見積もれない`);

@@ -1420,6 +1420,23 @@ export async function setSkillConfirmBeforeSend(enabled: boolean): Promise<void>
   await config.update(key, enabled, target);
 }
 
+const TASK_PROFILE_KEY = 'chat.taskProfile.enabled';
+
+/** 作業の変わり目でmodelとeffortを自動で切り替えるか（Issue #2844）。Reflexの親スイッチとは別に働く。 */
+export function readTaskProfileEnabled(): boolean {
+  return vscode.workspace.getConfiguration('agent').get<boolean>(TASK_PROFILE_KEY) === true;
+}
+
+/** 既にワークスペースで指定された値は同じ場所に保存する。通常はユーザー設定に保存する。 */
+export async function setTaskProfileEnabled(enabled: boolean): Promise<void> {
+  const config = vscode.workspace.getConfiguration('agent');
+  const target =
+    config.inspect<boolean>(TASK_PROFILE_KEY)?.workspaceValue === undefined
+      ? vscode.ConfigurationTarget.Global
+      : vscode.ConfigurationTarget.Workspace;
+  await config.update(TASK_PROFILE_KEY, enabled, target);
+}
+
 /**
  * 回答者判定（Issue #1708）の設定を読む。閾値が0〜1の範囲外なら既定値に戻す。
  * `enabled`はReflexモードの親スイッチ（`readReflexEnabled`）がOFFなら常にfalse。

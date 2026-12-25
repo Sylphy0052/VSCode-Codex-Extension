@@ -185,6 +185,8 @@ export interface EffectiveLaunchSettings {
   confirmSend?: () => Promise<boolean>;
   model: string;
   effort: string;
+  /** modelかeffortを選んで起動するか。最初の指示は、作業での切り替えをせずその値で送る（Issue #2844）。 */
+  isProfilePicked?: true;
   approvalMode: string;
   /** Codexのみ。プリセットの`sandbox`をクランプした値（空文字は設定のまま）。 */
   sandbox: string;
@@ -238,10 +240,18 @@ export function resolveLaunchSettings(
   if (local !== undefined && resolved !== undefined && !('error' in resolved)) {
     return { ...resolved, model: local.modelId, effort: '', local };
   }
-  if (resolved === undefined || 'error' in resolved || settings.profile === undefined) {
+  if (resolved === undefined || 'error' in resolved) {
     return resolved;
   }
-  return { ...resolved, profile: settings.profile };
+  const preset = catalog.presets.find((p) => p.name === settings.preset);
+  const isProfilePicked = [settings.model, settings.effort, preset?.model, preset?.effort].some(
+    (value) => value !== undefined && value !== '',
+  );
+  return {
+    ...resolved,
+    ...(settings.profile === undefined ? {} : { profile: settings.profile }),
+    ...(isProfilePicked ? { isProfilePicked: true } : {}),
+  };
 }
 
 function resolveModelSettings(
