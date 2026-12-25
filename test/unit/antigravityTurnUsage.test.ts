@@ -231,9 +231,12 @@ describe('会話の保存先の空き（Issue #2850）', () => {
     /残り0\.0MB.*保存されず.*antigravity-cli.conversations/u,
   ) as unknown;
   /** 1ターン送り、終わりの処理まで待つ。`during`は応答の途中で起きること。 */
-  async function turn(during: () => void = () => undefined, options: object = {}): Promise<void> {
-    agy(() => {
-      during();
+  async function turn(
+    during: () => unknown = () => undefined,
+    options: object = {},
+  ): Promise<void> {
+    agy(async () => {
+      await during();
       return { stopReason: 'end_turn' };
     });
     await chats.launch({
@@ -270,11 +273,26 @@ describe('会話の保存先の空き（Issue #2850）', () => {
   });
 
   it('空きが戻ったら、警告を消す', async () => {
-    // 送った後の1回目だけ空きが無い
-    bridge.freeBytes.mockResolvedValueOnce(0);
-    free = 500 * MB;
-    await turn();
+    free = 0;
+    await turn(async () => {
+      // 警告が出た後、応答の途中で空く
+      await vi.waitFor(() => expect(warnings()).toEqual([LOW]));
+      free = 500 * MB;
+    });
     expect(warnings()).toEqual([LOW, '']);
+  });
+
+  it('送った後の測定が応答の後の測定より遅れても、古い結果で上書きしない', async () => {
+    let finishFirst: (bytes: number) => void = () => undefined;
+    bridge.freeBytes.mockImplementationOnce(
+      () => new Promise((resolve) => (finishFirst = resolve)),
+    );
+    free = 0;
+    await turn();
+    expect(warnings()).toEqual([LOW]);
+    finishFirst(500 * MB);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(warnings()).toEqual([LOW]);
   });
 
   it('送信が失敗しても、失敗の理由は別の欄に残る', async () => {

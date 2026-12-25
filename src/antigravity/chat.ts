@@ -2083,6 +2083,8 @@ class Chat implements ActiveComposerTarget {
   private agyHome = homedir();
   /** 画面に出している、保存先の空きの警告。 */
   private storageWarning = '';
+  /** 空きを測った回数。後から始めた測定の結果だけを使う。 */
+  private storageChecks = 0;
   private checkpoints: WorkspaceCheckpoints | undefined;
   private queueId = 0;
   /** 項目idの接頭辞。番号はタブごとに1から振るので、別のタブが積んだ項目と区別する。 */
@@ -3887,12 +3889,13 @@ class Chat implements ActiveComposerTarget {
     }
   }
   /**
-   * 会話の保存先の空きを測り、ほとんど無ければ画面に警告を出す（Issue #2850）。空けば消す。
+   * 会話の保存先の空きを測り、ほとんど無ければ画面に警告を出す（Issue #2850）。次に測って空いていれば消す。
    * 送信は止めない。
    */
   private async checkStorage(): Promise<void> {
+    const check = ++this.storageChecks;
     const text = (await lowStorageWarning(this.agyHome)) ?? '';
-    if (text === this.storageWarning) return;
+    if (check !== this.storageChecks || text === this.storageWarning) return;
     this.storageWarning = text;
     if (text !== '') this.manager.log.warn(text);
     this.post({ type: 'storage', text });

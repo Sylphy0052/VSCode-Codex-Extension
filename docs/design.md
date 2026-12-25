@@ -10262,7 +10262,7 @@ Mission ControlのClaude Code、Codex、Antigravityの会話で、手動で送�
 
 `src/antigravity/autoModel.ts`の`AgyAutoModel`が、Claude Code・Codexと同じ`AutoModelRunner`へ会話の状態を渡す。送信の関所は`AntigravityChat.sendChosen`で、会話タブの手動送信とMission Controlの一覧からの送信だけが通る。待ち行列と割り込みの送信は選び直さない。
 
-- 保存の失敗: 会話を保存するのはagyで、ディスクの空きが無くて保存できなくても、拡張機能へは成功として応答を返す（agy 1.6.1で確認、Issue #2850）。失敗を直接は知れないので、送った後と応答の後に会話の保存先の空きを測り、32MB未満なら、このやり取りが保存されないおそれを画面に出し、空きが戻るまで残す（`src/antigravity/storageSpace.ts`）。送信は止めない。空きを測れないときは何も出さない。割り当て（quota）の上限は空きに表れないため、見つけられない
+- 保存の失敗: 会話を保存するのはagyで、ディスクの空きが無くて保存できなくても、拡張機能へは成功として応答を返す（agy 1.6.1で確認、Issue #2850）。失敗を直接は知れないので、送った後と応答の後に会話の保存先の空きを測り、32MB未満なら、このやり取りが保存されないおそれを画面に出し、次に測って空きが戻っていれば消す（`src/antigravity/storageSpace.ts`）。会話を開き直した直後は出さず、次の送信で測る。送信は止めない。空きを測れないときは何も出さない。割り当て（quota）の上限は空きに表れないため、見つけられない
 - 利用量: `session/prompt`の応答の`usage`を1ターン分として読む。agy 1.6.1で同じ会話へ3回送ると、`totalTokens`が13,092・13,215・13,338と1ターン分ずつ届いた。`totalTokens`は`inputTokens`（キャッシュ読み取りを除く）、`cachedReadTokens`、`outputTokens`（思考を含む）の和だった
 - 文脈: `usage_update`の通知の`used`と`size`を今の文脈量とモデルの上限に使う。履歴の再生中の通知は使わない
 - 分類しない: Reflexを動かせるのはClaude CodeとCodexだけで、指示文をAntigravityの外へ送らないため。Reflexが無効なときと同じ選び方になる
