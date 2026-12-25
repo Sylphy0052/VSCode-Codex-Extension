@@ -198,7 +198,9 @@ export type ClaudeSpawnPort = (
 ) => ChildProcessWithoutNullStreams;
 
 export type ClaudeConversationNotice =
-  { kind: 'approval'; requestId: string } | { kind: 'ended'; text: string } | { kind: 'closed' };
+  | { kind: 'approval' | 'resolved'; requestId: string }
+  | { kind: 'ended'; text: string }
+  | { kind: 'closed' };
 
 /**
  * `claude --print --input-format stream-json` を1会話につき1つ常駐させる。
@@ -2410,6 +2412,7 @@ export class ClaudeStreamSession {
       return;
     }
     this.waiting.delete(key);
+    this.notifyConversation({ kind: 'resolved', requestId: key });
     // AskUserQuestion（issue #685）は「選んだ回答」を運べない汎用の4値decisionでは
     // 応答を組めない。ここへ`accept`が誤って渡ってきても（想定外の呼び出し元、または
     // ワークフロー実行系からの汎用accept）、答えの無い`allow`をCLIへ送らないよう
@@ -2441,6 +2444,7 @@ export class ClaudeStreamSession {
       return;
     }
     this.waiting.delete(key);
+    this.notifyConversation({ kind: 'resolved', requestId: key });
     this.write(buildControlResponse(key, buildAskUserQuestionResponse(waiting.input, selections)));
     this.log.info('AskUserQuestion回答を送信しました');
     this.update(removeApproval(this.state, requestId));
