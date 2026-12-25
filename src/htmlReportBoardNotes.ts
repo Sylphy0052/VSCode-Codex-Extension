@@ -1,5 +1,7 @@
 // HTML報告のボードに出す「残り」を、回答の本文から取り出す。追加のAI呼び出しは行わない。
 
+import { HANDOFF_ACCEPTED_TOKEN } from './view/handoffAcceptance';
+
 export const BOARD_KINDS = ['ask', 'todo', 'unverified'] as const;
 export type BoardKind = (typeof BOARD_KINDS)[number];
 
@@ -10,6 +12,12 @@ export interface BoardSection {
 }
 
 const MAX_LABEL_LENGTH = 40;
+const RECEIPT_LINE = new RegExp(`^\\s*${HANDOFF_ACCEPTED_TOKEN}\\s+\\S+\\s*$`, 'u');
+
+/** 引き継ぎの受領だけを伝える行か。作業の中身ではないので、題名・冒頭の文・残りには使わない。 */
+export function isReceiptLine(line: string): boolean {
+  return RECEIPT_LINE.test(line);
+}
 
 const KINDS: readonly { kind: BoardKind; pattern: RegExp }[] = [
   {
@@ -177,7 +185,7 @@ export function boardSections(result: string, excluded: readonly number[] = []):
     current = undefined;
   };
   for (const [index, line] of result.split('\n').entries()) {
-    if (skipped.has(index)) continue;
+    if (skipped.has(index) || isReceiptLine(line)) continue;
     const text = line.trim();
     const heading = readHeading(text);
     if (heading) {

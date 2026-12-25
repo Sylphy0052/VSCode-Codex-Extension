@@ -66,7 +66,7 @@ function excerpt(text: string, limit: number): string {
 export type TemplateVersion = 'classic' | 'phased';
 
 /** 対応する雛形。skillは拡張機能と別に導入されるため、旧版のままの環境でも更新を続ける。 */
-const TEMPLATE_VERSIONS: ReadonlyMap<string, TemplateVersion> = new Map([
+export const TEMPLATE_VERSIONS: ReadonlyMap<string, TemplateVersion> = new Map([
   ['a487324b231fb3b154c2b5e9bf78ae37db76bdc140bbeb548f7d9bc1d2494810', 'classic'],
   // 結論・流れ・結果・仕組み・詳細のタブに分かれ、共有用の保存がある版。
   ['e6839ac724ead3750cf46be2034c3751bc8a10a990f7629b26a95b181291480e', 'phased'],
@@ -114,7 +114,8 @@ export function extractLayout(source: string, version: TemplateVersion) {
     : boardTabs;
   // 雛形の案内文とスクリプトが、この名前でタブを指す。
   const detailTab = isPhased ? '詳細' : 'エンジニア向け';
-  // 回答の全文は詳細のタブにあり、「結果」にも写る。確かめずに渡さないよう、共有用の保存では両方を初めから外しておく。
+  // 回答の全文は詳細のタブにあり、「結果」にも写る。「仕組み」には仕上げで作った説明と図が入る。
+  // 確かめずに渡さないよう、共有用の保存ではどれも初めから外しておく。
   const share = isPhased ? ' data-share="ask"' : '';
   const panels = isPhased
     ? share +
@@ -495,7 +496,7 @@ export function renderReport(
   ${board}
   ${layout.changes}
 </div>
-<div class="view" id="logic" data-title="仕組み" hidden>
+<div class="view" id="logic" data-title="仕組み"${layout.share} hidden>
   <section class="block" id="l-overview"><h1>報告の仕組み</h1>
     <p>${chat ? '依頼に対する応答が完了した時点で、回答を記録します。依頼文は保存を選んだ場合だけ表示します。' : 'タスクやrunの完了を保存した時点で、結果と全体の進捗を記録します。'}
     検証結果の記載がない項目は未確認です。</p>

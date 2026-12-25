@@ -1,11 +1,11 @@
 // HTML報告の先頭に出すボード。JavaScriptは使わず、CSSと`details`だけで組む。
 import {
   boardSections,
+  isReceiptLine,
   plainText,
   type BoardKind,
   type BoardSection,
 } from './htmlReportBoardNotes';
-import { HANDOFF_ACCEPTED_TOKEN } from './view/handoffAcceptance';
 
 export interface BoardTask {
   /** `T01`の形。詳細は`#e-T01`にある。 */
@@ -129,14 +129,12 @@ function formatTime(at: string): string {
   return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** 引き継ぎの受領だけを伝える行。作業の中身ではないので、題名や冒頭の文には使わない。 */
-const RECEIPT_LINE = new RegExp(`^\\s*${HANDOFF_ACCEPTED_TOKEN}\\s+\\S+\\s*$`, 'u');
 const RECEIPT_ONLY = '引き継ぎの受領のみ';
 
 function withoutReceipt(text: string): string {
   return text
     .split('\n')
-    .filter((line) => !RECEIPT_LINE.test(line))
+    .filter((line) => !isReceiptLine(line))
     .join('\n')
     .trim();
 }
@@ -157,7 +155,8 @@ function lead(input: BoardInput): string {
 /** 依頼文を保存していない回答では、見出しや記号を飛ばした最初の1文を題名にする。 */
 function taskTitle(task: BoardTask): string {
   if (!task.requestOmitted) return clip(task.title, TITLE_MAX);
-  if (!withoutReceipt(task.result)) return RECEIPT_ONLY;
+  const body = withoutReceipt(task.result);
+  if (!body) return RECEIPT_ONLY;
   const skipped = new Set(task.exampleLines);
   const line = task.result
     .split('\n')
@@ -165,10 +164,10 @@ function taskTitle(task: BoardTask): string {
       (row, index) =>
         row.trim() &&
         !skipped.has(index) &&
-        !RECEIPT_LINE.test(row) &&
+        !isReceiptLine(row) &&
         !/^\s*(?:#{1,6}\s|-{3,}|\||```)/u.test(row),
     );
-  return clip((line ?? task.title).replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, ''), TITLE_MAX);
+  return clip((line ?? body).replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, ''), TITLE_MAX);
 }
 
 function byTime(tasks: readonly BoardTask[]): BoardTask[] {

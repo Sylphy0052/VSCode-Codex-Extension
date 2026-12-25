@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { renderBoard, type BoardTask } from '../../src/htmlReportBoard';
-import { extractLayout } from '../../src/htmlReportRender';
+import { extractLayout, TEMPLATE_VERSIONS } from '../../src/htmlReportRender';
 
 const escape = (text: string) => text.replaceAll('<', '&lt;');
 const RECEIPT = 'HANDOFF_ACCEPTED 20261225T091303-8aaba4';
@@ -50,6 +50,13 @@ it.each([
   expect(detailTab).toBe(detail);
 });
 
+it('配布された雛形を、それぞれの版として扱う', () => {
+  expect([...TEMPLATE_VERSIONS]).toEqual([
+    ['a487324b231fb3b154c2b5e9bf78ae37db76bdc140bbeb548f7d9bc1d2494810', 'classic'],
+    ['e6839ac724ead3750cf46be2034c3751bc8a10a990f7629b26a95b181291480e', 'phased'],
+  ]);
+});
+
 it('新版では記入例を出さず、回答の全文が入る2つのタブを共有の初期選択から外す', () => {
   const { panels, changes, share } = extractLayout(PHASED, 'phased');
   expect(share).toBe(' data-share="ask"');
@@ -91,6 +98,20 @@ it('受領の行に続く本文は、最新の回答として出す', () => {
 it('受領だけの回答しか無ければ、その旨を出す', () => {
   const html = board([task('T01', '2026-12-25T01:00:00.000Z', RECEIPT)], RECEIPT);
   expect(html).toContain('<p>最新の回答｜引き継ぎの受領のみ</p>');
+});
+
+it('見出ししか続かない回答でも、題名に受領の行を出さない', () => {
+  const result = `${RECEIPT}\n\n## 点検完了`;
+  const html = board([task('T01', '2026-12-25T01:00:00.000Z', result)], result);
+  expect(html).not.toContain('HANDOFF_ACCEPTED');
+  expect(html).toMatch(/id="c-T01"><p>[^<]*点検完了/u);
+});
+
+it('残りの節に続く受領の行を、残りに数えない', () => {
+  const result = `## 次の一手\n\n設定を直す。\n${RECEIPT}`;
+  const html = board([task('T01', '2026-12-25T01:00:00.000Z', result)], result);
+  expect(html).toContain('残りの作業<span class="bcount">1件</span>');
+  expect(html).not.toContain('HANDOFF_ACCEPTED');
 });
 
 it('文中で受領の合図に触れた回答は、受領の行とみなさない', () => {
