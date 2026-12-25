@@ -3,6 +3,7 @@ import type { AutoModelProvider, AutoModelSession, AutoModelStore } from '../aut
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import type { ReflexCliDeps } from '../reflex/reflexCli';
 import {
+  attachmentTokens,
   chooseModel,
   classifyNextRequest,
   priceCurrencyOf,
@@ -13,9 +14,6 @@ import {
 import { formatAmount } from './formatAmount';
 import { findModelMismatch } from './handoffModelVerify';
 import type { TokenPrice } from './tokenHistory';
-
-/** 添付1件を見込むトークン数（画像1枚の目安を多めに取る）。 */
-const ASSUMED_ATTACHMENT_TOKENS = 2_000;
 
 /** 切り替えを取り消す。切り替えた後に、利用者がモデルを変えていれば何もしない。 */
 export type UndoSwitch = () => Promise<void>;
@@ -205,7 +203,7 @@ export class AutoModelRunner {
       contextTokens: state.context?.usedTokens,
       currentWindow: state.context?.modelWindow ?? state.context?.contextWindow,
       lastTurn: state.turnTokens,
-      textLength: text.length + attachmentCount * ASSUMED_ATTACHMENT_TOKENS,
+      textLength: text.length + attachmentTokens(attachmentCount),
       usedPercent: this.host.usedPercent(),
       prices: this.host.prices(),
       day: this.host.today(),

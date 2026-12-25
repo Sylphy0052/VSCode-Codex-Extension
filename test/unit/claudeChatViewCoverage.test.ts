@@ -3741,6 +3741,27 @@ describe('自動引き継ぎ: 区切り待ちの契機（Reflex・分類器）',
     expect(requestHandoff.mock.calls[0]?.[2]).toBe(assessment);
   });
 
+  it.each([true, false])(
+    '作業の変わり目で切り替える会話では、モデルの違いだけでは引き継がず、提案では引き継ぐ（Issue #2844、Reflex=%s）',
+    async (reflex) => {
+      const config = { 'chat.taskProfile.enabled': true };
+      vi.mocked(judgeHandoffBoundary).mockResolvedValue(verdict());
+      vi.mocked(probeSafeBoundary).mockResolvedValue(
+        probeOf({ profileDiffers: true, profileChanged: true, switchInPlaceModel: 'opus' }),
+      );
+      const { requestHandoff, manager, id } = await finishedTurn({ reflex, router: true, config });
+      await vi.waitFor(() => expect(probeSafeBoundary).toHaveBeenCalledTimes(1));
+      await flush();
+      expect(requestHandoff).not.toHaveBeenCalled();
+      expect(manager['panels'].get(id)?.modelSettings.model).not.toBe('opus');
+
+      vi.mocked(judgeHandoffBoundary).mockResolvedValue(verdict({ suggested: 0.9 }));
+      vi.mocked(probeSafeBoundary).mockResolvedValue(probeOf({ handoffSuggested: true }));
+      const suggested = await finishedTurn({ reflex, router: true, config });
+      await vi.waitFor(() => expect(suggested.requestHandoff).toHaveBeenCalledTimes(1));
+    },
+  );
+
   it('質問で終わった応答は、引き継ぎの提案があってもReflexを起動せずに止める（Issue #2727）', async () => {
     vi.mocked(judgeHandoffBoundary).mockResolvedValue(verdict({ suggested: 0.9 }));
 

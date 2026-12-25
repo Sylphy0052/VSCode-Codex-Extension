@@ -112,6 +112,7 @@ import {
   readChatEndSummaryConfig,
   readChatProsConsConfig,
   readSkillSelectConfig,
+  readTaskProfileEnabled,
   setChatTurnSummaryEnabled,
   setChatEndSummaryEnabled,
   setChatProsConsEnabled,
@@ -1777,7 +1778,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * 呼び出し（Issue #2053）の共通経路。実セッションへは次の`turn/start`で載る
    * （`appserver/chatSession.ts`）。
    */
-  private async updateModelSettings(entry: ChatPanel, next: SessionProfile): Promise<boolean> {
+  private async updateModelSettings(
+    entry: ChatPanel,
+    next: SessionProfile,
+    origin: 'hand' | 'agent',
+  ): Promise<boolean> {
+    if (origin === 'hand') {
+      this.noteProfilePickedByHand(entry, next);
+    }
     const modelChanged = next.model !== entry.modelSettings.model;
     if (modelChanged) {
       this.noteModelChangedByHand(entry, next.model);
@@ -1839,6 +1847,44 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     };
   }
 
+  protected override taskProfilePort(
+    entry: ChatPanel,
+  ): ReturnType<BaseChatViewManager<ChatPanel>['taskProfilePort']> {
+    return {
+      current: () => ({ model: entry.modelSettings.model, effort: entry.modelSettings.effort }),
+      models: () => this.snapshotForEntry(entry).models,
+      fallbackEfforts: undefined,
+      switchProfile: (next) => this.switchTaskProfile(entry, next),
+      log: (text) => this.log.info(text),
+    };
+  }
+
+  /** 作業の変わり目でmodelとeffortを変える（Issue #2844）。次の`turn/start`で載る。 */
+  private async switchTaskProfile(
+    entry: ChatPanel,
+    next: SessionModelSettings,
+  ): Promise<UndoSwitch> {
+    const before = { ...entry.modelSettings };
+    const apply = async (settings: SessionModelSettings): Promise<void> => {
+      const modelChanged = settings.model !== entry.modelSettings.model;
+      entry.modelSettings.model = settings.model;
+      entry.modelSettings.effort = settings.effort;
+      if (modelChanged) {
+        this.discardObservedModelOfPreviousSetting(entry);
+      }
+      await this.persistModelSettings(entry);
+      this.postState(entry);
+    };
+    entry.autoModelHeldEffort = undefined;
+    await apply(next);
+    return async () => {
+      // 切り替えた後に利用者が変えた値は、戻さない
+      if (entry.modelSettings.model === next.model && entry.modelSettings.effort === next.effort) {
+        await apply(before);
+      }
+    };
+  }
+
   /** エージェントが`start_roadmap_orchestrator`でロードマップのrunを起動する（Issue #2070）。 */
   private startRoadmapOrchestratorFromTool(
     entry: ChatPanel,
@@ -1873,7 +1919,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       {
         current: () => ({ model: entry.modelSettings.model, effort: entry.modelSettings.effort }),
         models: () => this.snapshotForEntry(entry).models,
-        apply: ({ next }) => this.updateModelSettings(entry, next),
+        apply: ({ next }) => this.updateModelSettings(entry, next, 'agent'),
         note: (text) => entry.session.noteLocalEvent(`sessionProfile:${Date.now()}`, text),
         log: (text) => entry.trace.info(text),
         effectiveFrom: '次の発言（turn/start）から効きます。今のターンは今の設定のまま続きます',
@@ -2589,6 +2635,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     local?: LocalInferenceChoice,
     /** 見ているタブを隠さず、背面で開く（Issue #2439）。ローカルの推論先では使わない。 */
     preserveFocus = false,
+    /** modelかeffortを選んで開いたか。最初の指示を、判定せずその値で送る（Issue #2844）。 */
+    isProfilePicked = false,
   ): Promise<string | undefined> {
     if (local !== undefined && profileId !== undefined) {
       this.reportProfileFailure('プロファイルとローカルの推論先は、同時に使えません');
@@ -2598,6 +2646,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       local === undefined
         ? await this.openNew(cwd, config, undefined, preserveFocus, undefined, profileId)
         : await this.openNewLocal(cwd, local, config);
+    if (isProfilePicked) this.notePickedAtLaunch(threadId);
     return this.sendFirstPrompt(threadId, prompt, beforeSend, confirmSend);
   }
 
@@ -2611,8 +2660,16 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (confirmSend && !(await confirmSend())) return undefined;
     const entry = this.panels.get(threadId);
     if (entry === undefined) return undefined;
-    beforeSend?.();
-    await entry.session.sendOrQueue(prompt, this.configFor(entry));
+    const delivered = await this.sendOutsideComposer(
+      entry,
+      prompt,
+      () => {
+        beforeSend?.();
+        return entry.session.sendOrQueue(prompt, this.configFor(entry));
+      },
+      () => this.postState(entry),
+    );
+    if (!delivered) return undefined;
     this.reportActivity(entry, prompt);
     return threadId;
   }
@@ -4179,7 +4236,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       entry.trace.info('分類器を待つ間に状況が変わったため発火しない');
       return;
     }
-    if (onProfileChange && probe.switchSafe && probe.switchInPlaceModel !== undefined) {
+    if (
+      onProfileChange &&
+      !this.taskProfileApplies(entry) &&
+      probe.switchSafe &&
+      probe.switchInPlaceModel !== undefined
+    ) {
       await this.switchModelInPlace(entry, probe.switchInPlaceModel);
       latest = entry.session.getState();
     }
@@ -4199,7 +4261,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       // 前段の決定論の検知（末尾行だけを見る）が取りこぼした回答待ちをここで止める
       // （Issue #1191）
       awaitingUserAnswer: probe.awaitingUserAnswer,
-      profileChanged: onProfileChange && probe.profileChanged,
+      // 作業の変わり目で切り替える会話では、modelの違いだけでは引き継がない（Issue #2844）
+      profileChanged: onProfileChange && !this.taskProfileApplies(entry) && probe.profileChanged,
       profile: probe.profile,
       switchReason: probe.switchReason,
     });
@@ -4358,7 +4421,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       entry.trace.info('Reflexの判定を待つ間に状況が変わったため発火しない');
       return;
     }
-    if (ctx.onProfileChange && reading.switchSafe && probe?.switchInPlaceModel !== undefined) {
+    if (
+      ctx.onProfileChange &&
+      !this.taskProfileApplies(entry) &&
+      reading.switchSafe &&
+      probe?.switchInPlaceModel !== undefined
+    ) {
       await this.switchModelInPlace(entry, probe.switchInPlaceModel);
       latest = entry.session.getState();
     }
@@ -4384,7 +4452,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       awaitingUserAnswer:
         reading.awaitingUserAnswer || (ctx.questionEnded && !reading.handoffSuggested),
       readingAnswer: reading.readingAnswer,
-      profileChanged: ctx.onProfileChange && probe?.profileDiffers === true,
+      profileChanged:
+        ctx.onProfileChange && !this.taskProfileApplies(entry) && probe?.profileDiffers === true,
       ...(probe === undefined ? {} : { profile: probe.profile }),
       switchReason: reasons.switchReason,
     });
@@ -4924,6 +4993,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       limitAutoResumeEnabled: readChatLimitAutoResumeEnabled(),
       reflexEnabled: this.reflexEnabledFor(entry),
       skillConfirmBeforeSend: readSkillSelectConfig().confirmBeforeSend,
+      taskProfileEnabled: readTaskProfileEnabled(),
       // review/startはapp-serverの標準機能なので、コマンド一覧を待たずに常に出す
       review: { mode: 'quickPick' },
       // 会話の1行要約（issue #228、design.md §14.41）。拡張機能の独自機能として、
@@ -5887,7 +5957,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             } else {
               effort = value;
             }
-            await this.updateModelSettings(entry, { model, effort });
+            await this.updateModelSettings(entry, { model, effort }, 'hand');
             return;
           }
           // 取り消された場合も表示を現在値へ戻すため、結果によらず再送する
@@ -6676,10 +6746,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     try {
       if (forked.session.getState().restore?.state === 'failed')
         throw new Error('新しいタブの復元に失敗しました');
-      beforeSend?.();
-      const journal = this.fileJournals.get(entry);
-      if (journal) this.fileJournals.set(forked, journal.copy());
-      await forked.session.sendOrQueue(text, this.configFor(forked));
+      const delivered = await this.sendOutsideComposer(
+        forked,
+        text,
+        () => {
+          beforeSend?.();
+          const journal = this.fileJournals.get(entry);
+          if (journal) this.fileJournals.set(forked, journal.copy());
+          return forked.session.sendOrQueue(text, this.configFor(forked));
+        },
+        () => this.postState(forked),
+      );
+      if (!delivered) return false;
     } catch (e) {
       this.reportError(e);
       this.postState(forked);
@@ -7129,7 +7207,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           effort = change.value;
         }
         // 次のターンの`configFor`がこの値を載せる
-        await this.updateModelSettings(entry, { model, effort });
+        await this.updateModelSettings(entry, { model, effort }, 'hand');
         return undefined;
       }
       case 'approvalLevel': {

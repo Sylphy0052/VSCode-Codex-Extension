@@ -28,7 +28,10 @@ import {
   readNotificationsConfig,
   readReflexEnabled,
   readSkillSelectConfig,
+  readAutoHandoffCostPreset,
+  readTaskProfileEnabled,
   setSkillConfirmBeforeSend,
+  setTaskProfileEnabled,
   readSessionPurposeConfig,
 } from '../config';
 import {
@@ -76,6 +79,8 @@ import { PendingHandoffChoice } from './handoffPending';
 import { SkillSelectGate } from './skillSelectGate';
 import type { AutoModelStore } from '../autoModelStore';
 import { AutoModelRunner, type AutoModelHost, type AutoModelPreparation } from './autoModelRunner';
+import { changesProfileByCommand } from './taskProfile';
+import { TaskProfileRunner, type TaskProfileHost } from './taskProfileRunner';
 import { parseTokenPrices } from './tokenHistory';
 import { localDay } from './workUnits';
 import { buildEndSummaryMaterial, EndSummaryRunner, type EndSummaryDisplay } from './endSummary';
@@ -319,6 +324,10 @@ export interface BaseChatPanel {
   autoModel?: AutoModelRunner;
   /** 自動で選んだモデルで使えず外したeffort。使えるモデルへ戻ったら入れ直す（Issue #2426）。 */
   autoModelHeldEffort?: string | undefined;
+  /** 作業の変わり目でのmodelとeffortの切り替え（Issue #2844）。初めて使うときに作る。 */
+  taskProfile?: TaskProfileRunner;
+  /** 手でmodelかeffortを変えてから、まだ1回も手動で送っていないか（Issue #2844）。 */
+  isProfilePickedByHand?: boolean;
   composerSend?: {
     phase: 'checkingSkill' | 'choosingModel' | 'sending' | 'sent' | 'cancelled' | 'failed';
     attachmentCount: number;
@@ -1406,6 +1415,64 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     void this.autoModelOf(entry)?.changedByHand(model);
   }
 
+  /** 作業の変わり目での切り替えの、CLIごとに違う部分（Issue #2844）。 */
+  protected abstract taskProfilePort(
+    entry: TPanel,
+  ): Pick<TaskProfileHost, 'current' | 'models' | 'fallbackEfforts' | 'switchProfile' | 'log'>;
+
+  /**
+   * 作業の変わり目での切り替えが、この会話で働くか（Issue #2844）。タスク用の会話は工程の設定を、
+   * ローカルの推論先の会話は始めたときのモデルを、#2426が有効な会話はその選択を優先する。
+   */
+  protected taskProfileApplies(entry: TPanel): boolean {
+    return (
+      readTaskProfileEnabled() &&
+      !entry.taskManaged &&
+      !this.autoModelPort(entry).isModelFixed() &&
+      this.conversationInferenceOf(entry) !== 'local' &&
+      this.autoModelOf(entry)?.isActive !== true
+    );
+  }
+
+  protected taskProfileOf(entry: TPanel): TaskProfileRunner {
+    if (entry.taskProfile === undefined) {
+      const { executable, note, warn } = this.autoModelPort(entry);
+      entry.taskProfile = new TaskProfileRunner({
+        ...this.taskProfilePort(entry),
+        provider: this.favoriteProvider,
+        applies: () => this.taskProfileApplies(entry),
+        isPickedByHand: () => entry.isProfilePickedByHand === true,
+        state: () => entry.session.getState(),
+        preset: () => readAutoHandoffCostPreset(this.favoriteProvider),
+        judgeDeps: (signal) =>
+          reflexJudgeDeps(
+            this.favoriteProvider,
+            this.conversationInferenceOf(entry),
+            executable(),
+            warn,
+            signal,
+          ),
+        note,
+        warn,
+      });
+    }
+    return entry.taskProfile;
+  }
+
+  /** 手でmodelかeffortを変えたときに呼ぶ。次の手動の送信は、判定せずその値で送る（Issue #2844）。 */
+  protected noteProfilePickedByHand(entry: TPanel, next: SessionModelSettings): void {
+    entry.isProfilePickedByHand = true;
+    this.taskProfileOf(entry).changedByHand(next);
+  }
+
+  /** modelかeffortを選んで開いた会話に付ける印（Issue #2844）。最初の指示をその値で送る。 */
+  notePickedAtLaunch(id: string | undefined): void {
+    const entry = id === undefined ? undefined : this.panels.get(id);
+    if (entry !== undefined) {
+      entry.isProfilePickedByHand = true;
+    }
+  }
+
   /**
    * 自動で選んだモデルで使うeffort。使えなければ既定（空文字）にし、外した値は覚えておいて、
    * 使えるモデルへ戻ったときに入れ直す（Issue #2426）。
@@ -1892,6 +1959,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           if (status !== undefined) void entry.panel?.webview.postMessage(status);
         }
       }
+      this.postTaskProfile(entry);
       this.flushPendingComposerText(entry);
     }
     if (!entry.inputLock) {
@@ -1905,6 +1973,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           .catch((error: unknown) =>
             vscode.window.showErrorMessage(
               `skillの送信前確認を変更できませんでした: ${String(error)}`,
+            ),
+          );
+        return;
+      }
+      if (type === 'setTaskProfile' && typeof data['enabled'] === 'boolean') {
+        void setTaskProfileEnabled(data['enabled'])
+          .then(() => this.postTaskProfile(entry))
+          .catch((error: unknown) =>
+            vscode.window.showErrorMessage(
+              `作業でのモデル切替を変更できませんでした: ${String(error)}`,
             ),
           );
         return;
@@ -2064,6 +2142,17 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       type: 'skillConfirmBeforeSend',
       enabled: readSkillSelectConfig().confirmBeforeSend,
     });
+  }
+
+  private postTaskProfile(entry: TPanel): void {
+    void entry.panel?.webview.postMessage({
+      type: 'taskProfile',
+      enabled: readTaskProfileEnabled(),
+    });
+  }
+
+  refreshTaskProfile(): void {
+    for (const entry of this.allPanels()) this.postTaskProfile(entry);
   }
 
   refreshSkillConfirmation(): void {
@@ -3753,19 +3842,33 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const deliver = async (selection: T | undefined): Promise<'sent' | 'queued'> => {
       setStatus('sending');
       let result: 'sent' | 'queued';
+      // 手で選んだ値は、この1回の送信で使う。送る間に選び直されたら、次の送信まで残す
+      const isPicked = entry.isProfilePickedByHand === true;
+      entry.isProfilePickedByHand = false;
       try {
         result = await send(attachments, selection);
       } catch (error) {
+        if (isPicked) entry.isProfilePickedByHand = true;
         restore();
         setStatus('failed');
         throw error;
       }
       // 待ち行列は既存の一覧に表示する。入力欄に追加結果を残すと、取り消しや送信後も表示が残る。
       setStatus(result === 'sent' ? 'sent' : undefined);
+      if (this.favoriteProvider === 'claude' && changesProfileByCommand(text)) {
+        entry.isProfilePickedByHand = true;
+        this.taskProfileOf(entry).changedByCommand();
+      }
       return result;
     };
     const autoModel = this.autoModelOf(entry);
-    if (!useSkillGate && autoModel?.isActive !== true && !entry.skillSelectGate?.busy) {
+    const taskProfile = this.taskProfileOf(entry);
+    if (
+      !useSkillGate &&
+      autoModel?.isActive !== true &&
+      !taskProfile.wants(text) &&
+      !entry.skillSelectGate?.busy
+    ) {
       await deliver(undefined);
       return true;
     }
@@ -3790,14 +3893,20 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         return false;
       }
       // 前の送信が済んでから選ぶ。動いているターンのモデルは変えない（Issue #2426）
-      if (autoModel?.isActive !== true) {
+      const chooser =
+        autoModel?.isActive === true
+          ? autoModel
+          : taskProfile.wants(text)
+            ? taskProfile
+            : undefined;
+      if (chooser === undefined) {
         await deliver(selection);
         return true;
       }
       setStatus('choosingModel');
       let prepared: AutoModelPreparation;
       try {
-        prepared = await autoModel.prepare(text, attachments.length, signal);
+        prepared = await chooser.prepare(text, attachments.length, signal);
       } catch (error) {
         restore();
         setStatus('failed');
@@ -3819,6 +3928,26 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       await prepared.onSent(route);
       return true;
     });
+  }
+
+  /**
+   * 入力欄を通らない手動の指示（新しい会話の最初の指示、書き直しての送り直し）を送る。作業の
+   * 変わり目で切り替える会話では、入力欄からの送信と同じ関所を通す（Issue #2844）。
+   *
+   * @returns 取り消されて送らなかったときは`false`。指示は入力欄に残る
+   */
+  protected async sendOutsideComposer(
+    entry: TPanel,
+    text: string,
+    send: () => 'sent' | 'queued' | Promise<'sent' | 'queued'>,
+    postState: () => void,
+  ): Promise<boolean> {
+    if (!this.taskProfileOf(entry).wants(text)) {
+      await send();
+      entry.isProfilePickedByHand = false;
+      return true;
+    }
+    return this.runComposerSend(entry, text, false, undefined, async () => send(), postState);
   }
 
   protected postSecondOpinionView(entry: TPanel, message: SecondOpinionViewMessage): void {

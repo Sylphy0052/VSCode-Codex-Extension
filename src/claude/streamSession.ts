@@ -1545,16 +1545,19 @@ export class ClaudeStreamSession {
    * 会話中にeffortを変える。
    *
    * 専用の制御要求が無いため `apply_flag_settings` に載せる。**効いたことは観測できない**
-   * ので、画面には「送った」までしか出さない（`control.ts` の説明を参照）。
+   * ので、画面には「送った」までしか出さない（`control.ts` の説明を参照）。`isQuiet`なら、
+   * 呼び出し側が会話に出す案内に含めるので、ここでは断られたときだけ知らせる。
    */
-  setEffort(effort: string): void {
+  setEffort(effort: string, isQuiet = false): void {
     if (this.proc === undefined || effort === '') {
       return;
     }
     const requestId = this.claim(
       'settings',
       'effort',
-      `effort を ${effort} で送りました（CLIが結果を返さないため、効いたかどうかは確かめられません）`,
+      isQuiet
+        ? ''
+        : `effort を ${effort} で送りました（CLIが結果を返さないため、効いたかどうかは確かめられません）`,
     );
     this.write(buildSetEffortRequest(requestId, effort));
   }
