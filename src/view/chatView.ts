@@ -2746,6 +2746,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     this.handoffPreparing.add(entry);
     this.compactedWhilePreparing.delete(entry);
+    const hasUserSent = this.watchUserSend(entry);
     if (!manual) {
       entry.autoHandoffStarted = true;
     }
@@ -2756,7 +2757,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       if (
         manual ||
         !this.needsGoalGuard(entry) ||
-        (await this.passesGoalGuard(entry, threadId, trigger))
+        (await this.passesGoalGuard(entry, threadId, trigger, hasUserSent))
       ) {
         if (!manual) {
           entry.session.noteLocalEvent(
@@ -2765,7 +2766,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           );
         }
         stoppedTurnSeq = undefined;
-        outcome = await this.startHandoff(entry, threadId, trigger, manual, preassessed);
+        outcome = await this.startHandoff(
+          entry,
+          threadId,
+          trigger,
+          manual,
+          hasUserSent,
+          preassessed,
+        );
       }
     } catch (e) {
       const message = `引き継ぎが例外で止まりました: ${errorMessage(e)}`;
@@ -2807,6 +2815,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry: ChatPanel,
     threadId: string,
     trigger: HandoffTrigger,
+    hasUserSent: () => boolean,
   ): Promise<boolean> {
     return passesHandoffGoalGuard({
       provider: 'codex',
@@ -2834,6 +2843,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       getState: () => entry.session.getState(),
       isDisposed: () => entry.disposed,
       continuesByItself: () => entry.loop.running || entry.session.getState().autoReply,
+      hasUserSent,
       trace: entry.trace,
       note: (text) => entry.session.noteLocalEvent(`autoHandoffGoal:${Date.now()}`, text),
     });
@@ -2954,6 +2964,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     threadId: string,
     trigger: HandoffTrigger,
     notifyFailure: boolean,
+    hasUserSent: () => boolean,
     preassessed?: TaskAssessment,
   ): Promise<HandoffOutcome> {
     if (this.handoffDeclinedByDelegate(entry, trigger, this.log)) {
@@ -3113,6 +3124,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (savedPromptPath === undefined) {
       firstText = pointerText;
     }
+    // 準備を待つ間に利用者が指示を送っていれば取りやめる。続けると、その指示は元の会話で動き、
+    // 引き継ぎ先は古い残作業を進める（Issue #2858）
+    if (trigger.kind !== 'manual' && hasUserSent()) {
+      entry.session.noteLocalEvent(
+        `autoHandoffAwaiting:${Date.now()}`,
+        '準備中に指示が送られたため、自動引き継ぎを取りやめました。次のターンが終わってから判定し直します',
+      );
+      return 'failed';
+    }
     // 準備を待つ間に質問・承認が届いていれば、人が確認していない引き継ぎは取りやめる（Issue #2727）
     if (
       trigger.kind !== 'manual' &&
@@ -3250,6 +3270,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       target.session.setAutoHandoff(state.autoHandoff);
       // 自動承認のON/OFFも同じ理由で引き継ぎ先へ持ち越す（Issue #1350）
       target.session.setAutoHandoffAutoApprove(state.autoHandoffAutoApprove);
+      this.webGptToolRequests.inheritDiscussionStarted(entry, target);
       // タブ単位のReflexの上書き（Issue #1505）も引き継ぎ先へ持ち越す。画面の表示は開いた
       // 時点のグローバル設定で描かれているため、上書きした値で描き直す
       target.reflexOverride = entry.reflexOverride;

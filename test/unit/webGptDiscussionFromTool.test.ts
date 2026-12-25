@@ -228,6 +228,22 @@ describe('WebGptToolRequestsの確認の省略（Issue #2732）', () => {
     expect(modal).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['議論を始めた会話', true, false],
+    ['議論をしていない会話', false, true],
+  ])('%sから引き継いだ先で確認を省くか（Issue #2858）', async (_name, discussed, accepted) => {
+    const { panel, requests } = setUp();
+    const from: Panel = { open: true, idle: true, listeners: new Set() };
+    if (discussed) requests.noteDiscussionStarted(from);
+
+    requests.inheritDiscussionStarted(from, panel);
+    expect((await requests.request(panel, args())).accepted).toBe(accepted);
+    if (accepted) return;
+
+    requests.noteUserSend(panel);
+    expect((await requests.request(panel, args())).accepted).toBe(true);
+  });
+
   it('別の会話で議論を始めても、この会話の確認は省く', async () => {
     const { panel, requests } = setUp();
 

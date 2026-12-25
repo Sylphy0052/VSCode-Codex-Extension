@@ -2231,6 +2231,7 @@ export class ClaudeChatViewManager
     }
     this.handoffPreparing.add(entry);
     this.compactedWhilePreparing.delete(entry);
+    const hasUserSent = this.watchUserSend(entry);
     if (!manual) {
       entry.autoHandoffStarted = true;
     }
@@ -2241,7 +2242,7 @@ export class ClaudeChatViewManager
       if (
         manual ||
         !this.needsGoalGuard(entry) ||
-        (await this.passesGoalGuard(entry, sessionId, trigger))
+        (await this.passesGoalGuard(entry, sessionId, trigger, hasUserSent))
       ) {
         if (!manual) {
           entry.session.noteLocalEvent(
@@ -2250,7 +2251,14 @@ export class ClaudeChatViewManager
           );
         }
         stoppedTurnSeq = undefined;
-        outcome = await this.startHandoff(entry, sessionId, trigger, manual, preassessed);
+        outcome = await this.startHandoff(
+          entry,
+          sessionId,
+          trigger,
+          manual,
+          hasUserSent,
+          preassessed,
+        );
       }
     } catch (e) {
       const message = `引き継ぎが例外で止まりました: ${e instanceof Error ? e.message : String(e)}`;
@@ -2295,6 +2303,7 @@ export class ClaudeChatViewManager
     entry: ClaudePanel,
     sessionId: string,
     trigger: HandoffTrigger,
+    hasUserSent: () => boolean,
   ): Promise<boolean> {
     return passesHandoffGoalGuard({
       provider: 'claude',
@@ -2320,6 +2329,7 @@ export class ClaudeChatViewManager
       getState: () => entry.session.getState(),
       isDisposed: () => entry.disposed,
       continuesByItself: () => entry.loop.running || entry.session.getState().autoReply,
+      hasUserSent,
       trace: entry.trace,
       note: (text) => entry.session.noteLocalEvent(`autoHandoffGoal:${Date.now()}`, text),
     });
@@ -2586,6 +2596,7 @@ export class ClaudeChatViewManager
    *
    * @param notifyFailure 失敗をダイアログで知らせるか。自動発火では出さない
    *   （ユーザーが操作していないため、突然のエラー表示は驚かせるだけ。ログには残す）
+   * @param hasUserSent 準備を始めた後に、利用者がこの会話へ指示を送ったか（Issue #2858）
    * @param preassessed 区切り判定で既に取ってある見立て（Issue #1090）。分類器の再起動を避ける
    */
   private async startHandoff(
@@ -2593,6 +2604,7 @@ export class ClaudeChatViewManager
     sessionId: string,
     trigger: HandoffTrigger,
     notifyFailure: boolean,
+    hasUserSent: () => boolean,
     preassessed?: TaskAssessment,
   ): Promise<HandoffOutcome> {
     if (this.handoffDeclinedByDelegate(entry, trigger, this.log)) {
@@ -2743,6 +2755,15 @@ export class ClaudeChatViewManager
     if (savedPromptPath === undefined) {
       firstText = pointerText;
     }
+    // 準備を待つ間に利用者が指示を送っていれば取りやめる。続けると、その指示は元の会話で動き、
+    // 引き継ぎ先は古い残作業を進める（Issue #2858）
+    if (trigger.kind !== 'manual' && hasUserSent()) {
+      entry.session.noteLocalEvent(
+        `autoHandoffAwaiting:${Date.now()}`,
+        '準備中に指示が送られたため、自動引き継ぎを取りやめました。次のターンが終わってから判定し直します',
+      );
+      return 'failed';
+    }
     // 準備を待つ間に質問・承認が届いていれば、人が確認していない引き継ぎは取りやめる（Issue #2727）
     if (
       trigger.kind !== 'manual' &&
@@ -2858,6 +2879,7 @@ export class ClaudeChatViewManager
         newEntry.session.setAutoHandoff(state.autoHandoff);
         // 自動承認のON/OFFも同じ理由で持ち越す（Issue #1350）
         newEntry.session.setAutoHandoffAutoApprove(state.autoHandoffAutoApprove);
+        this.webGptToolRequests.inheritDiscussionStarted(entry, newEntry);
         // タブ単位のReflexの上書き（Issue #1505）も引き継ぎ先へ持ち越す。画面の表示は開いた
         // 時点のグローバル設定で描かれているため、上書きした値で描き直す
         newEntry.reflexOverride = entry.reflexOverride;

@@ -338,6 +338,8 @@ export interface BaseChatPanel {
     phase: 'checkingSkill' | 'choosingModel' | 'sending' | 'sent' | 'cancelled' | 'failed';
     attachmentCount: number;
   };
+  /** 手動の指示を送り始めた回数。引き継ぎの準備中に送られたかを見分ける（Issue #2858）。 */
+  userSendCount?: number;
   /** 要約エージェント（issue #1473）の実行役。初めて要約するときに作る。 */
   endSummary?: EndSummaryRunner;
   /** セッションの目的の1文要約の実行役。最初の対象ターンで作る。 */
@@ -1486,6 +1488,15 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   protected isPreparingSend(entry: TPanel): boolean {
     const phase = entry.composerSend?.phase;
     return phase === 'checkingSkill' || phase === 'choosingModel';
+  }
+
+  /**
+   * 今から後に、利用者がこの会話へ指示を送ったかを答える関数を返す。判定の途中の指示も数える
+   * （Issue #2858）。ループ・自動返信・背景タスクの通知で始まったターンは数えない。
+   */
+  protected watchUserSend(entry: TPanel): () => boolean {
+    const before = entry.userSendCount ?? 0;
+    return () => this.isPreparingSend(entry) || (entry.userSendCount ?? 0) !== before;
   }
 
   /** 手で選んだ値のまま別の会話で送り直すとき、その値で送る印を引き継ぐ（Issue #2844）。 */
@@ -3879,6 +3890,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
     };
     const deliver = async (selection: T | undefined): Promise<'sent' | 'queued'> => {
+      entry.userSendCount = (entry.userSendCount ?? 0) + 1;
       setStatus('sending');
       let result: 'sent' | 'queued';
       // 手で選んだ値は、この1回の送信で使う。送る間に選び直されたら、次の送信まで残す

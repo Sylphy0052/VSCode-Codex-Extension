@@ -168,11 +168,12 @@ describe('finalMessageSinceLastInstruction', () => {
 describe('handoffGoalWaitInterrupted', () => {
   const check = (
     state: Partial<ChatState>,
-    options: { disposed?: boolean; continuesByItself?: boolean } = {},
+    options: { disposed?: boolean; continuesByItself?: boolean; hasUserSent?: boolean } = {},
   ): boolean =>
     handoffGoalWaitInterrupted({
       disposed: options.disposed ?? false,
       continuesByItself: options.continuesByItself ?? false,
+      hasUserSent: options.hasUserSent ?? false,
       startedSeq: 1,
       state: stateOf(state),
     });
@@ -193,6 +194,11 @@ describe('handoffGoalWaitInterrupted', () => {
       expect(check(state, { continuesByItself: true })).toBe(false);
     },
   );
+
+  it('利用者が指示を送ったら、まだ応答中でなくても、自動で続く会話でも取りやめる（Issue #2858）', () => {
+    expect(check({}, { hasUserSent: true })).toBe(true);
+    expect(check({}, { hasUserSent: true, continuesByItself: true })).toBe(true);
+  });
 
   it('自動で続く会話でも、承認か質問が残れば取りやめる', () => {
     const waiting = [{}] as never;
@@ -244,6 +250,7 @@ describe('passesHandoffGoalGuard', () => {
       getState: () => stateOf(),
       isDisposed: () => false,
       continuesByItself: () => false,
+      hasUserSent: () => false,
       trace: { info: () => undefined, warn: () => undefined },
       note: (text) => void notes.push(text),
       ...overrides,
@@ -257,6 +264,18 @@ describe('passesHandoffGoalGuard', () => {
     expect(stub.prompts).toHaveLength(1);
     expect(stub.prompts[0]).toContain('一覧画面を作って');
     expect(stub.prompts[0]).toContain('半分まで作りました');
+  });
+
+  it('続きと答えが出ても、待つ間に利用者が指示を送っていれば通さない（Issue #2858）', async () => {
+    let hasSent = false;
+    const { passed, notes } = await run(reflexStub(answer(0.9, 0.05, 0.05)), {
+      hasUserSent: () => hasSent,
+      resolveTranscriptPath: async () => {
+        hasSent = true;
+        return transcript('sent', ['一覧画面を作って']);
+      },
+    });
+    expect({ passed, notes }).toEqual({ passed: false, notes: [] });
   });
 
   it.each([

@@ -1089,6 +1089,111 @@ describe('ChatViewManager', () => {
       expect(judgeTaskProfile).not.toHaveBeenCalled();
     });
 
+    describe('引き継ぎの準備中に送った指示と議論の印（Issue #2858）', () => {
+      /** 履歴の解決で自動引き継ぎの準備を止めた会話を開く。 */
+      async function openHandoff(config: Record<string, unknown> = {}) {
+        __mock.setConfig('agent', {
+          'chat.taskProfile.enabled': true,
+          'autoHandoff.router': false,
+          ...config,
+        });
+        let release: () => void = () => undefined;
+        const resolveHandoffRolloutPath = vi.fn(
+          () =>
+            new Promise<string>((resolve) => {
+              release = () => resolve('/home/user/.codex/sessions/rollout-x.jsonl');
+            }),
+        );
+        const { manager, connection } = createManager({
+          store: fakeSessionStore({ resolveHandoffRolloutPath }),
+        });
+        const sentOf = (method: string) => connection.requests.filter((r) => r.method === method);
+        const opening = manager.openNew('/workspace/root');
+        await tick();
+        connection.resolveFirst('thread/start', threadStartResult('thread-orig'));
+        await opening;
+        const internals = manager as unknown as {
+          panels: Map<string, { composerSend?: { phase: string }; session: ChatSession }>;
+          requestHandoff(entry: unknown, trigger: { kind: string }): Promise<void>;
+          webGptToolRequests: {
+            autoStart: object;
+            noteDiscussionStarted(entry: unknown): void;
+            request(entry: unknown, args: object): Promise<{ accepted: boolean }>;
+          };
+        };
+        const entry = internals.panels.get('thread-orig')!;
+        const start = async (): Promise<void> => {
+          void internals.requestHandoff(entry, { kind: 'compactBoundary' });
+          await vi.waitFor(() => expect(resolveHandoffRolloutPath).toHaveBeenCalled());
+        };
+        const isCancelled = (): boolean =>
+          JSON.stringify(entry.session.getState().items).includes('準備中に指示が送られたため');
+        return {
+          connection,
+          entry,
+          internals,
+          isCancelled,
+          manager,
+          release: () => release(),
+          sentOf,
+          start,
+        };
+      }
+
+      it.each([
+        ['判定中', false],
+        ['送った後', true],
+      ])('モデルの%sなら取りやめ、指示は元の会話で1回だけ動く', async (_name, finishFirst) => {
+        let finish: () => void = () => undefined;
+        vi.mocked(judgeTaskProfile).mockImplementation(
+          () => new Promise((resolve) => (finish = () => resolve(undefined))),
+        );
+        const chat = await openHandoff();
+        await chat.start();
+        void chat.manager.simulateWebviewMessage('thread-orig', { type: 'send', text: '待って' });
+        await vi.waitFor(() => expect(chat.entry.composerSend?.phase).toBe('choosingModel'));
+        if (finishFirst) {
+          finish();
+          await vi.waitFor(() => expect(chat.sentOf('turn/start')).toHaveLength(1));
+        }
+        chat.release();
+        await vi.waitFor(() => expect(chat.isCancelled()).toBe(true));
+        finish();
+        await vi.waitFor(() => expect(chat.sentOf('turn/start')).toHaveLength(1));
+        expect(chat.sentOf('turn/start')[0]?.params).toMatchObject({ threadId: 'thread-orig' });
+        expect(chat.sentOf('thread/start')).toHaveLength(1);
+      });
+
+      it('議論の後に引き継いだ先では、利用者が発言するまで確認を省かない', async () => {
+        const chat = await openHandoff({ 'chat.taskProfile.enabled': false });
+        // 確認を省く側は実際のChromeへつなぎに行くため、準備だけ差し替える
+        chat.internals.webGptToolRequests.autoStart = {
+          isEnabled: () => true,
+          prepare: async (values: object) => ({ endpoint: 'http://127.0.0.1:9222', ...values }),
+          graceMs: 10_000,
+        };
+        chat.internals.webGptToolRequests.noteDiscussionStarted(chat.entry);
+        await chat.start();
+        chat.release();
+        await vi.waitFor(() => expect(chat.sentOf('thread/start')).toHaveLength(2));
+        chat.connection.resolveFirst('thread/start', threadStartResult('thread-new'));
+        await vi.waitFor(() => expect(chat.sentOf('turn/start')).toHaveLength(1));
+        const successor = chat.internals.panels.get('thread-new')!;
+        const request = () =>
+          chat.internals.webGptToolRequests.request(successor, {
+            topic: '議題',
+            urls: undefined,
+            maxSends: 3,
+          });
+        __mock.showWarningMessageAnswer = undefined;
+
+        expect((await request()).accepted).toBe(false);
+        void chat.manager.simulateWebviewMessage('thread-new', { type: 'send', text: '議論して' });
+        await tick();
+        expect(await request()).toMatchObject({ accepted: true });
+      });
+    });
+
     it('引き継ぎ先の最初のターンでは判定しない', async () => {
       // 引き継ぎ先のレベル判定は実CLIを起動するため切る
       __mock.setConfig('agent', { 'chat.taskProfile.enabled': true, 'autoHandoff.router': false });

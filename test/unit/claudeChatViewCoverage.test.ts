@@ -2897,6 +2897,101 @@ describe('引き継ぎの失敗系と後始末', () => {
       expect(guard.mock.calls[1]?.[0].trigger).toMatchObject({ kind: 'compactBoundary' });
     });
 
+    describe('準備中に送られた指示（Issue #2858）', () => {
+      type Entry = { composerSend?: { phase: string }; session: ClaudeStreamSession };
+
+      /** transcriptの解決で準備を止め、その間に`during`を行ってから先へ進める。 */
+      async function handoffWhile(
+        during: (entry: Entry, send: (text: string) => Promise<void>) => Promise<void> | void,
+      ) {
+        let release: (path: string) => void = () => undefined;
+        const resolveTranscriptPath = vi.fn(
+          () => new Promise<string>((resolve) => (release = resolve)),
+        );
+        const context = await setup(fakeStore({ resolveTranscriptPath }));
+        const { manager, entry, request, localEvents, internals } = context;
+        const id = [...internals.panels.keys()][0]!;
+        await manager.simulateWebviewMessage(id, { type: 'autoHandoffAutoApprove', on: true });
+        const handoff = request('threshold');
+        await vi.waitFor(() => expect(resolveTranscriptPath).toHaveBeenCalled());
+        await during(entry as unknown as Entry, (text) =>
+          manager.simulateWebviewMessage(id, { type: 'send', text }),
+        );
+        release(TRANSCRIPT);
+        await handoff;
+        const cancelled = localEvents().some((text) => text.includes('準備中に指示が送られたため'));
+        return { cancelled, opened: internals.panels.size - 1 };
+      }
+
+      it('モデルを判定している間なら取りやめる', async () => {
+        const result = await handoffWhile((entry) => {
+          entry.composerSend = { phase: 'choosingModel' };
+        });
+        expect(result).toEqual({ cancelled: true, opened: 0 });
+      });
+
+      it('送り終えていれば取りやめ、指示は元の会話へ1回だけ送る', async () => {
+        const result = await handoffWhile((_entry, send) => send('方針を変える'));
+        expect(result).toEqual({ cancelled: true, opened: 0 });
+        const sent = vi.mocked(ClaudeStreamSession.prototype.sendOrQueue).mock.calls;
+        expect(sent.map(([text]) => text)).toEqual([expect.stringContaining('方針を変える')]);
+      });
+
+      it('ループや自動返信の指示だけなら引き継ぐ', async () => {
+        const result = await handoffWhile((entry) => {
+          entry.session.sendOrQueue('続けて');
+        });
+        expect(result).toEqual({ cancelled: false, opened: 1 });
+      });
+
+      it('照合へも、準備を始めた後の指示を伝える', async () => {
+        const { manager, internals, request } = await setup();
+        const id = [...internals.panels.keys()][0]!;
+        await manager.simulateWebviewMessage(id, { type: 'send', text: '前の指示' });
+        const seen: boolean[] = [];
+        guard.mockImplementationOnce(async (input) => {
+          seen.push(input.hasUserSent());
+          await manager.simulateWebviewMessage(id, { type: 'send', text: '待って' });
+          seen.push(input.hasUserSent());
+          return false;
+        });
+        await request('threshold');
+        expect(seen).toEqual([false, true]);
+      });
+    });
+
+    it.each(['threshold', 'manual'])(
+      '議論の後に引き継いだ先では、利用者が発言するまで確認を省かない（%s、Issue #2858）',
+      async (kind) => {
+        const { manager, internals, entry, request } = await setup();
+        const requests = (
+          manager as unknown as {
+            webGptToolRequests: {
+              autoStart: object;
+              noteDiscussionStarted(entry: unknown): void;
+              request(entry: unknown, args: object): Promise<{ accepted: boolean }>;
+            };
+          }
+        ).webGptToolRequests;
+        // 確認を省く側は実際のChromeへつなぎに行くため、準備だけ差し替える
+        requests.autoStart = {
+          isEnabled: () => true,
+          prepare: async (values: object) => ({ endpoint: 'http://127.0.0.1:9222', ...values }),
+          graceMs: 10_000,
+        };
+        requests.noteDiscussionStarted(entry);
+        await request(kind);
+        const [id, successor] = [...internals.panels.entries()].at(-1)!;
+        expect(successor).not.toBe(entry);
+        const args = { topic: '議題', urls: undefined, maxSends: 3 };
+        __mock.showWarningMessageAnswer = undefined;
+
+        expect((await requests.request(successor, args)).accepted).toBe(false);
+        await manager.simulateWebviewMessage(id, { type: 'send', text: '続けて議論して' });
+        expect(await requests.request(successor, args)).toMatchObject({ accepted: true });
+      },
+    );
+
     it('照合を通った後の準備が失敗したら、準備中に終わったターンでは始め直さない', async () => {
       let fail: (reason: Error) => void = () => undefined;
       const resolveTranscriptPath = vi.fn(

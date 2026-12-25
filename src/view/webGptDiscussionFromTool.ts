@@ -124,6 +124,16 @@ export class WebGptToolRequests<TPanel extends object> {
     this.discussedSinceUserSend.delete(entry);
   }
 
+  /**
+   * 引き継ぎ先を開いたとき、初回の指示を送る前に呼ぶ（Issue #2858）。引き継ぎの指示は利用者の
+   * 発言ではないため、元の会話で確認を省かないなら、引き継ぎ先でも省かない。
+   */
+  inheritDiscussionStarted(from: TPanel, to: TPanel): void {
+    if (this.discussedSinceUserSend.has(from)) {
+      this.discussedSinceUserSend.add(to);
+    }
+  }
+
   /** 会話を閉じたときに呼ぶ。確認中なら入力欄を閉じ、予約中なら破棄する。 */
   cancel(entry: TPanel): void {
     this.inFlight.get(entry)?.();
