@@ -2046,10 +2046,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     // 相談先を選んでいる間はまだthread/resumeがloadingにならない。再開を重ねても
     // 同じタブに二つのMCP接続を発行しない。
     if (entry.advisorResume) return entry.advisorResume;
-    const resume =
-      this.local.selectionOf(threadId) === undefined
+    const connect = async (): Promise<void> => {
+      await (this.local.selectionOf(threadId) === undefined
         ? this.connectHistoryThread(entry, threadId, cwd)
-        : this.connectLocalThread(entry, threadId, cwd);
+        : this.connectLocalThread(entry, threadId, cwd));
+      // 記録から作業ディレクトリを読めなかった会話は、再開の応答の値を採る（Issue #2869）
+      entry.cwd ??= entry.session.threadCwd;
+    };
+    const resume = connect();
     if (!advisorEnabled()) return resume;
     entry.advisorResume = resume;
     try {
@@ -4825,14 +4829,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       panel.dispose();
       return;
     }
+    // 復元されたパネルはcwdを保持していないため、会話の記録から取り戻す（Issue #2869）
+    const cwd = await this.recordedCwd(threadId);
     if (this.panels.has(threadId)) {
       launch?.profile?.release();
       panel.dispose();
       return;
     }
-    // 復元されたパネルはcwdを保持していないため、このウィンドウのフォルダを充てる
     const entry = this.buildEntry(
-      currentWorkspaceFolder()?.uri.fsPath,
+      cwd,
       'Codex',
       false,
       undefined,
@@ -4845,6 +4850,20 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     this.panels.set(threadId, entry);
     entry.session.deferResume(threadId);
     entry.limitAutoResume.restore(state);
+  }
+
+  /**
+   * 会話の記録にある作業ディレクトリ（Issue #2869）。読めなければ`undefined`を返す。ウィンドウの
+   * フォルダで補うと、会話が別のフォルダで続いてしまう。`undefined`なら`thread/resume`へcwdを
+   * 渡さず、Codexが持つ元のcwdで再開する。
+   */
+  private async recordedCwd(threadId: string): Promise<string | undefined> {
+    try {
+      return (await this.store?.getSessions([threadId]))?.[0]?.cwd;
+    } catch (error) {
+      this.log.warn(`会話の作業ディレクトリを読めませんでした: ${errorMessage(error)}`);
+      return undefined;
+    }
   }
 
   /** 元の会話と同じアカウントの接続を引き継ぐ（分岐・脇道の質問など）。既定なら`undefined`。 */

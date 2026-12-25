@@ -2342,6 +2342,63 @@ describe('ChatViewManager', () => {
     });
   });
 
+  describe('復元した会話の作業ディレクトリ（Issue #2869）', () => {
+    type Internals = {
+      dispatchMessage(entry: unknown, message: unknown): void;
+      panels: Map<string, { cwd: string | undefined }>;
+    };
+    const restore = async (getSessions: SessionStore['getSessions']) => {
+      const { manager, connection } = createManager({ store: fakeSessionStore({ getSessions }) });
+      const panel = fakeWindow.createWebviewPanel('codex.chat', 'x', ViewColumn.Active, {});
+      await manager.restorePanel(panel, { threadId: 'thread-r' });
+      const internals = manager as unknown as Internals;
+      return { connection, internals, entry: internals.panels.get('thread-r')! };
+    };
+
+    it('ウィンドウのフォルダではなく、会話の記録にあるフォルダで再開する', async () => {
+      const { connection, internals, entry } = await restore(async (ids) =>
+        ids.map((id) => ({
+          id,
+          provider: 'codex',
+          threadName: undefined,
+          updatedAt: '2026-12-26T00:00:00.000Z',
+          cwd: '/other/repo',
+          archived: false,
+        })),
+      );
+      expect(entry.cwd).toBe('/other/repo');
+
+      internals.dispatchMessage(entry, { type: 'resume' });
+      await tick(30);
+      const resume = connection.requests.find((r) => r.method === 'thread/resume');
+      expect(resume?.params).toMatchObject({ threadId: 'thread-r', cwd: '/other/repo' });
+    });
+
+    it.each([
+      ['見つからない', async () => []],
+      [
+        '読めない',
+        async () => {
+          throw new Error('EACCES');
+        },
+      ],
+    ])('記録が%sときは別のフォルダを渡さず、再開の応答の値を採る', async (_, getSessions) => {
+      const { connection, internals, entry } = await restore(getSessions);
+      expect(entry.cwd).toBeUndefined();
+
+      internals.dispatchMessage(entry, { type: 'resume' });
+      await tick(30);
+      const resume = connection.requests.find((r) => r.method === 'thread/resume');
+      expect(resume?.params).not.toHaveProperty('cwd');
+      connection.resolveFirst('thread/resume', {
+        thread: { id: 'thread-r', turns: [] },
+        cwd: '/original/repo',
+      });
+      await tick(30);
+      expect(entry.cwd).toBe('/original/repo');
+    });
+  });
+
   describe('ターン結果の確定（issue #939）', () => {
     /**
      * 実機のCodex（CLI 0.148.0）が1ターンで送る通知を、届く順に流す。
