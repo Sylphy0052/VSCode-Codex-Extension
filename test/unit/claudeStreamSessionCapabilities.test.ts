@@ -247,9 +247,10 @@ describe('ClaudeStreamSession.switchModel（Issue #2426）', () => {
       const { session, written } = createSession();
       session.refreshSessionCost();
       const pending = session.switchModel('opus', 1_000);
-      await vi.advanceTimersByTimeAsync(5_500);
+      // 数え直しの直前に届いても、そこから`timeoutMs`は待つ
+      await vi.advanceTimersByTimeAsync(5_990);
       respond(session, { ok: true, payload: {} });
-      await vi.advanceTimersByTimeAsync(400);
+      await vi.advanceTimersByTimeAsync(900);
       respond(session, { ok: true });
       await expect(pending).resolves.toBe('applied');
       expect(written).toHaveLength(2);
@@ -258,7 +259,9 @@ describe('ClaudeStreamSession.switchModel（Issue #2426）', () => {
       const failed = expect(session.switchModel('opus', 1_000)).rejects.toBeInstanceOf(
         ControlTimeoutError,
       );
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(44_900);
+      expect(internals(session).configurationWaiting.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(100);
       await failed;
     } finally {
       vi.useRealTimers();

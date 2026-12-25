@@ -1,4 +1,5 @@
 import { judge, type ReflexAnswer, type ReflexJudgeDeps } from '../reflex/reflexJudge';
+import { CLAUDE_EFFORTS } from '../claude/types';
 import type { EffortName, ModelLevel } from './handoffRouter';
 
 /**
@@ -194,13 +195,19 @@ export function isCliCommand(text: string): boolean {
   return CLI_COMMAND.test(text);
 }
 
-/** CLIへ直接打ってmodelかeffortを手で変える入力なら、指定した値を返す。 */
+/**
+ * CLIへ直接打ってmodelかeffortを手で変える入力なら、指定した値を返す。`default`や`auto`など、
+ * 起動の引数に使えない値は「既定」（空文字）にする。
+ */
 export function profileFromCommand(text: string): { model?: string; effort?: string } | undefined {
   const [, kind, value = ''] = /^\s*\/(model|effort)\s+(\S+)/.exec(text) ?? [];
   if (kind === undefined) {
     return undefined;
   }
-  return kind === 'model' ? { model: value } : { effort: value };
+  if (kind === 'model') {
+    return { model: value === 'default' ? '' : value };
+  }
+  return { effort: CLAUDE_EFFORTS.some((effort) => effort === value) ? value : '' };
 }
 
 const percents = (values: readonly number[] | undefined): string =>

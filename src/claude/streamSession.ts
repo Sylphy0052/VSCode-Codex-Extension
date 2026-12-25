@@ -1953,7 +1953,6 @@ export class ClaudeStreamSession {
     }
   }
 
-  /** 設定を変える要求を送り、応答を待つ（MCPの接続とモデルの切り替え）。 */
   /** `requestId`より先に出した`get_usage`の応答を、まだ待っているか。 */
   private isUsagePendingBefore(requestId: string): boolean {
     for (const [id, sent] of this.outgoing) {
@@ -1963,6 +1962,7 @@ export class ClaudeStreamSession {
     return false;
   }
 
+  /** 設定を変える要求を送り、応答を待つ（MCPの接続とモデルの切り替え）。 */
   private requestConfiguration(
     request: Record<string, unknown>,
     timeoutMs: number,
@@ -1979,9 +1979,13 @@ export class ClaudeStreamSession {
         this.configurationWaiting.delete(requestId);
         this.outgoing.delete(requestId);
       };
+      let wasBehindUsage = this.isUsagePendingBefore(requestId);
       const onTimeout = (): void => {
-        if (this.isUsagePendingBefore(requestId) && Date.now() - startedAt < usageWaitMaxMs) {
-          timer = setTimeout(onTimeout, timeoutMs);
+        // 待つ間に`get_usage`の応答が届いていても、そこから処理が始まるので、もう1回待つ
+        const remaining = usageWaitMaxMs - (Date.now() - startedAt);
+        if (wasBehindUsage && remaining > 0) {
+          wasBehindUsage = this.isUsagePendingBefore(requestId);
+          timer = setTimeout(onTimeout, Math.min(timeoutMs, remaining));
           return;
         }
         finish();

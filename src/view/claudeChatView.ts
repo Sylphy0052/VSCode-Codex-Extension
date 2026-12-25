@@ -6915,7 +6915,7 @@ export class ClaudeChatViewManager
   ): Promise<UndoSwitch> {
     const settingsBefore = { ...entry.modelSettings };
     // コマンドで直接指定された値は設定値に載っていない。戻すときはその値へ戻す
-    const before = { ...settingsBefore, ...entry.profileByCommand };
+    const before = { ...settingsBefore, ...this.commandedProfile(entry) };
     const observed = entry.session.getState().observedModel;
     let applied: 'applied' | 'nextLaunch' = 'applied';
     if (next.model !== '') {

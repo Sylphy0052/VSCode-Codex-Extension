@@ -328,8 +328,12 @@ export interface BaseChatPanel {
   taskProfile?: TaskProfileRunner;
   /** 手でmodelかeffortを変えてから、まだ1回も手動で送っていないか（Issue #2844）。 */
   isProfilePickedByHand?: boolean;
-  /** `/model`・`/effort`でCLIへ直接指定され、設定値にまだ載っていない値（Issue #2844）。 */
-  profileByCommand?: Partial<SessionModelSettings> | undefined;
+  /**
+   * `/model`・`/effort`でCLIへ直接指定され、設定値に載っていない値（Issue #2844）。指定したときの
+   * 設定値（`settings`）が後から変わったら、もう効いていないので使わない。
+   */
+  profileByCommand?:
+    { settings: SessionModelSettings; value: Partial<SessionModelSettings> } | undefined;
   composerSend?: {
     phase: 'checkingSkill' | 'choosingModel' | 'sending' | 'sent' | 'cancelled' | 'failed';
     attachmentCount: number;
@@ -1466,6 +1470,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     entry.isProfilePickedByHand = true;
     entry.profileByCommand = undefined;
     this.taskProfileOf(entry).changedByHand(next);
+  }
+
+  /** CLIへ直接指定され、今も効いている値。無ければ空。 */
+  protected commandedProfile(entry: TPanel): Partial<SessionModelSettings> {
+    const commanded = entry.profileByCommand;
+    const current = this.taskProfilePort(entry).current();
+    return commanded?.settings.model === current.model &&
+      commanded.settings.effort === current.effort
+      ? commanded.value
+      : {};
   }
 
   /** 送る指示のskillかモデルを判定している途中か。 */
@@ -3880,7 +3894,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       const commanded = this.favoriteProvider === 'claude' ? profileFromCommand(text) : undefined;
       if (commanded !== undefined) {
         entry.isProfilePickedByHand = true;
-        entry.profileByCommand = { ...entry.profileByCommand, ...commanded };
+        entry.profileByCommand = {
+          settings: this.taskProfilePort(entry).current(),
+          value: { ...this.commandedProfile(entry), ...commanded },
+        };
         this.taskProfileOf(entry).changedByCommand();
       }
       return result;

@@ -159,6 +159,8 @@ describe('コマンドの見分け（Issue #2844）', () => {
   it('値を付けた/modelと/effortだけを、手での変更とみなす', () => {
     expect(profileFromCommand('/model opus')).toEqual({ model: 'opus' });
     expect(profileFromCommand(' /effort high')).toEqual({ effort: 'high' });
+    expect(profileFromCommand('/model default')).toEqual({ model: '' });
+    expect(profileFromCommand('/effort auto')).toEqual({ effort: '' });
     expect(profileFromCommand('/model')).toBeUndefined();
     expect(profileFromCommand('/compact')).toBeUndefined();
   });

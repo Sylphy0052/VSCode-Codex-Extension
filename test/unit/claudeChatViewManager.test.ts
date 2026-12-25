@@ -4965,8 +4965,10 @@ describe('ClaudeChatViewManager: 作業の変わり目での切り替え（Issue
   it('元のmodelを確かめられないまま送信に失敗したら、保存した値は「既定」へ戻して知らせる', async () => {
     const { entry, send, sent, session } = await open();
     Object.assign(entry.modelSettings, { model: '', effort: '' });
-    const { observedModel: _unknown, ...state } = session.getState();
-    vi.spyOn(session, 'getState').mockReturnValue(state);
+    vi.spyOn(session, 'getState').mockReturnValue({
+      ...session.getState(),
+      observedModel: undefined,
+    } as never);
     sent.mockImplementation(() => {
       throw new Error('送れない');
     });
@@ -5007,6 +5009,32 @@ describe('ClaudeChatViewManager: 作業の変わり目での切り替え（Issue
     await send();
     await vi.waitFor(() => expect(setModel).toHaveBeenLastCalledWith('haiku'));
     expect(entry.modelSettings).toMatchObject({ model: 'haiku', effort: 'medium' });
+  });
+
+  it('/modelの後に別の経路でmodelが変わったら、送信の失敗ではその値へ戻す', async () => {
+    const { entry, send, sent, setModel } = await open();
+    await send('/model haiku');
+    await send('続けて');
+    Object.assign(entry.modelSettings, { model: 'fable' });
+    sent.mockImplementation(() => {
+      throw new Error('送れない');
+    });
+    await send();
+    await vi.waitFor(() => expect(setModel).toHaveBeenLastCalledWith('fable'));
+    expect(entry.modelSettings).toMatchObject({ model: 'fable', effort: 'medium' });
+  });
+
+  it('送る指示の判定中は、自動引き継ぎを始めない', async () => {
+    const { entry, manager, session } = await open();
+    const held = () =>
+      (
+        manager as unknown as { autoHandoffHeld: (entry: unknown, state: unknown) => boolean }
+      ).autoHandoffHeld(entry, session.getState());
+    expect(held()).toBe(false);
+    entry.composerSend = { phase: 'choosingModel' };
+    expect(held()).toBe(true);
+    entry.composerSend = { phase: 'sent' };
+    expect(held()).toBe(false);
   });
 
   it('手で選んだ後にCLIのコマンドを挟んでも、次の指示は選んだ値で送る', async () => {
