@@ -241,6 +241,30 @@ describe('ClaudeStreamSession.switchModel（Issue #2426）', () => {
     expect(written).toEqual([]);
   });
 
+  it('先に出したget_usageの応答を待つ間は時間切れにせず、上限を過ぎたら時間切れにする', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, written } = createSession();
+      session.refreshSessionCost();
+      const pending = session.switchModel('opus', 1_000);
+      await vi.advanceTimersByTimeAsync(5_500);
+      respond(session, { ok: true, payload: {} });
+      await vi.advanceTimersByTimeAsync(400);
+      respond(session, { ok: true });
+      await expect(pending).resolves.toBe('applied');
+      expect(written).toHaveLength(2);
+
+      session.refreshSessionCost();
+      const failed = expect(session.switchModel('opus', 1_000)).rejects.toBeInstanceOf(
+        ControlTimeoutError,
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('応答が無ければ、断られたのとは別の例外にする', async () => {
     const { session } = createSession();
     await expect(session.switchModel('opus', 10)).rejects.toBeInstanceOf(ControlTimeoutError);

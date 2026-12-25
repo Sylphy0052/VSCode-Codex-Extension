@@ -4,10 +4,10 @@ import type { ModelInfo } from '../../src/codex/modelCatalog';
 import { runReflexJson } from '../../src/reflex/reflexCli';
 import type { SessionModelSettings } from '../../src/sessionModelSettings';
 import {
-  changesProfileByCommand,
   decideTaskProfile,
   isCliCommand,
   judgeTaskProfile,
+  profileFromCommand,
   type TaskProfileReading,
 } from '../../src/view/taskProfile';
 import { TaskProfileRunner, type TaskProfileHost } from '../../src/view/taskProfileRunner';
@@ -157,10 +157,10 @@ describe('コマンドの見分け（Issue #2844）', () => {
   });
 
   it('値を付けた/modelと/effortだけを、手での変更とみなす', () => {
-    expect(changesProfileByCommand('/model opus')).toBe(true);
-    expect(changesProfileByCommand('/effort high')).toBe(true);
-    expect(changesProfileByCommand('/model')).toBe(false);
-    expect(changesProfileByCommand('/compact')).toBe(false);
+    expect(profileFromCommand('/model opus')).toEqual({ model: 'opus' });
+    expect(profileFromCommand(' /effort high')).toEqual({ effort: 'high' });
+    expect(profileFromCommand('/model')).toBeUndefined();
+    expect(profileFromCommand('/compact')).toBeUndefined();
   });
 });
 

@@ -1079,6 +1079,92 @@ describe('ChatViewManager', () => {
       expect(entry.modelSettings).toMatchObject({ model: 'gpt-6-luna', effort: 'low' });
     });
 
+    it('ループの指示では判定しない', async () => {
+      const { panel, turns } = await openChat();
+      panel.webview.simulateMessage({
+        type: 'loop/start',
+        plan: { initialPrompt: '', continuePrompt: '次へ', maxIterations: 3, condition: '' },
+      });
+      await vi.waitFor(() => expect(turns()).toHaveLength(1));
+      expect(judgeTaskProfile).not.toHaveBeenCalled();
+    });
+
+    it('引き継ぎ先の最初のターンでは判定しない', async () => {
+      // 引き継ぎ先のレベル判定は実CLIを起動するため切る
+      __mock.setConfig('agent', { 'chat.taskProfile.enabled': true, 'autoHandoff.router': false });
+      const store = fakeSessionStore({
+        resolveHandoffRolloutPath: async () => '/home/user/.codex/sessions/rollout-x.jsonl',
+      });
+      const { manager, connection } = createManager({ store });
+      const sentOf = (method: string) => connection.requests.filter((r) => r.method === method);
+      const opening = manager.openNew('/workspace/root');
+      await tick();
+      connection.resolveFirst('thread/start', threadStartResult('thread-orig'));
+      await opening;
+      const handoff = manager.handoffToNewSession();
+      await vi.waitFor(() => expect(sentOf('thread/start')).toHaveLength(2));
+      connection.resolveFirst('thread/start', threadStartResult('thread-new'));
+      await vi.waitFor(() => expect(sentOf('turn/start')).toHaveLength(1));
+      connection.resolveFirst('turn/start', {});
+      await handoff;
+      expect(judgeTaskProfile).not.toHaveBeenCalled();
+    });
+
+    describe('最初の発言の書き直し', () => {
+      async function resend(isPicked = false) {
+        let finish: () => void = () => undefined;
+        vi.mocked(judgeTaskProfile).mockImplementation(
+          () => new Promise((resolve) => (finish = () => resolve(HARD_TASK))),
+        );
+        const chat = await openChat();
+        if (isPicked) {
+          await chat.manager.simulateWebviewMessage('thread-A', {
+            type: 'config',
+            key: 'model',
+            value: 'gpt-6-terra',
+          });
+        }
+        chat.panel.webview.simulateMessage({ type: 'editResend', text: '書き直した指示' });
+        await vi.waitFor(() =>
+          expect(chat.connection.requests.at(-1)?.method).toBe('thread/start'),
+        );
+        chat.connection.resolveFirst('thread/start', threadStartResult('thread-B'));
+        const result = () =>
+          (chat.panel.webview.sent as { type?: string; ok?: boolean }[]).find(
+            (message) => message.type === 'editResendResult',
+          )?.ok;
+        return { ...chat, finish: () => finish(), opened: __mock.lastCreatedPanel, result };
+      }
+
+      it('判定を取り消したら、判定だけをやめて元の設定で送る', async () => {
+        const { connection, finish, opened, result, turns } = await resend();
+        await vi.waitFor(() => expect(judgeTaskProfile).toHaveBeenCalledTimes(1));
+        opened()!.webview.simulateMessage({ type: 'cancelSkillSelection' });
+        finish();
+        await vi.waitFor(() => expect(turns()).toHaveLength(1));
+        expect(turns()[0]?.params).toMatchObject({ model: 'gpt-6-luna', effort: 'low' });
+        connection.resolveFirst('turn/start', { turn: { id: 'turn-1' } });
+        await vi.waitFor(() => expect(result()).toBe(true));
+      });
+
+      it('判定中に会話を閉じたら、送らなかったと返し、指示を写し取れるようにする', async () => {
+        const { finish, opened, result, turns } = await resend();
+        await vi.waitFor(() => expect(judgeTaskProfile).toHaveBeenCalledTimes(1));
+        opened()!.dispose();
+        finish();
+        await vi.waitFor(() => expect(result()).toBe(false));
+        expect(turns()).toHaveLength(0);
+        expect(__mock.messages.warnings.join()).toContain('指示を送っていません');
+      });
+
+      it('手で選んだ値は、書き直した先の会話でも判定せずに使う', async () => {
+        const { turns } = await resend(true);
+        await vi.waitFor(() => expect(turns()).toHaveLength(1));
+        expect(turns()[0]?.params).toMatchObject({ model: 'gpt-6-terra' });
+        expect(judgeTaskProfile).not.toHaveBeenCalled();
+      });
+    });
+
     it('手で選んだ直後の1回は判定せずその値で送り、次の送信から判定する', async () => {
       const { connection, entry, manager, send, turns } = await openChat();
       await manager.simulateWebviewMessage('thread-A', {
@@ -1177,12 +1263,22 @@ describe('ChatViewManager', () => {
     });
 
     it.each([
-      [true, 0],
-      [false, 1],
+      [true, 0, true],
+      [false, 1, true],
+      [true, 0, false],
+      [false, 1, false],
     ])(
-      '切り替えが%sのとき、モデルの違いだけを理由にした引き継ぎは%i回。残量の引き継ぎは起きる',
-      async (isEnabled, calls) => {
-        const { entry, manager } = await openChat({ 'chat.taskProfile.enabled': isEnabled });
+      '切り替えが%sのとき、モデルの違いだけを理由にした引き継ぎは%i回。残量の引き継ぎと、送る指示の判定中の保留は変わらない（Reflex=%s）',
+      async (isEnabled, calls, isReflex) => {
+        const { entry, manager } = await openChat({
+          'chat.taskProfile.enabled': isEnabled,
+          'chat.reflex.enabled': isReflex,
+          'autoHandoff.enabled': true,
+          'autoHandoff.router': true,
+          'autoHandoff.onProfileChange': true,
+          'autoHandoff.onAssistantSuggestion': false,
+          'autoHandoff.softThresholdPercent': 40,
+        });
         vi.spyOn(handoffBoundary, 'judgeHandoffBoundary').mockResolvedValue({
           suggested: 0,
           reading: 0,
@@ -1199,12 +1295,14 @@ describe('ChatViewManager', () => {
             confidence: 0.8,
             reasons: [],
           },
+          switchSafe: true,
           profileDiffers: true,
+          profileChanged: true,
           profile: { model: 'gpt-6.2-sol', effort: 'high' },
         } as never);
         const internals = manager as unknown as {
           requestHandoff: unknown;
-          maybeAutoHandoffByReflex: (entry: unknown, state: unknown, ctx: object) => Promise<void>;
+          maybeAutoHandoffAtSafeBoundary: (entry: unknown, state: unknown) => Promise<void>;
         };
         const requestHandoff = vi.fn().mockResolvedValue(undefined);
         internals.requestHandoff = requestHandoff;
@@ -1219,21 +1317,15 @@ describe('ChatViewManager', () => {
         vi.spyOn(entry.session, 'getState').mockReturnValue(state as never);
         const judgeAt = (remainingPercent: number | undefined, text: string) => {
           state.items[1]!.text = text;
-          return internals.maybeAutoHandoffByReflex(entry, state, {
-            reflex: {
-              enabled: true,
-              suggestThreshold: 0.6,
-              readingThreshold: 0.6,
-              boundaryThreshold: 0.6,
-            },
-            assistantMessages: [text],
-            questionEnded: false,
-            remainingPercent,
-            softThresholdPercent: 40,
-            onProfileChange: true,
-            onAssistantSuggestion: false,
+          return internals.maybeAutoHandoffAtSafeBoundary(entry, {
+            ...state,
+            context: { remainingPercent },
           });
         };
+        entry.composerSend = { phase: 'choosingModel' };
+        await judgeAt(30, '判定中です。');
+        expect(requestHandoff).not.toHaveBeenCalled();
+        delete entry.composerSend;
         await judgeAt(undefined, '作りました。');
         expect(requestHandoff).toHaveBeenCalledTimes(calls);
         requestHandoff.mockClear();

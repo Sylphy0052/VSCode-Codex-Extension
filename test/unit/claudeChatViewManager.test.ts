@@ -4962,6 +4962,85 @@ describe('ClaudeChatViewManager: 作業の変わり目での切り替え（Issue
     expect(setEffort).toHaveBeenLastCalledWith('medium', true);
   });
 
+  it('元のmodelを確かめられないまま送信に失敗したら、保存した値は「既定」へ戻して知らせる', async () => {
+    const { entry, send, sent, session } = await open();
+    Object.assign(entry.modelSettings, { model: '', effort: '' });
+    const { observedModel: _unknown, ...state } = session.getState();
+    vi.spyOn(session, 'getState').mockReturnValue(state);
+    sent.mockImplementation(() => {
+      throw new Error('送れない');
+    });
+    const noted = vi.spyOn(session, 'noteLocalEvent');
+    await send();
+    await vi.waitFor(() =>
+      expect(noted.mock.calls.flat().join()).toContain('元のモデルとeffortへ戻せませんでした'),
+    );
+    expect(entry.modelSettings).toMatchObject({ model: '', effort: '' });
+  });
+
+  it('modelの切り替えを待つ間にeffortだけを手で選んだら、modelを元へ戻して選んだeffortで送る', async () => {
+    const { entry, id, manager, send, sent, setModel, switchModel } = await open();
+    switchModel.mockImplementation(async () => {
+      await manager.simulateWebviewMessage(id, {
+        type: 'config',
+        key: 'reasoningEffort',
+        value: 'xhigh',
+      });
+      return 'applied';
+    });
+    sent.mockImplementation(() => {
+      expect(setModel).toHaveBeenLastCalledWith('sonnet');
+      return 'sent';
+    });
+    await send();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(entry.modelSettings).toMatchObject({ model: 'sonnet', effort: 'xhigh' });
+  });
+
+  it('/modelで指定した後の切り替えで送信に失敗したら、指定したmodelへ戻す', async () => {
+    const { entry, send, sent, setModel } = await open();
+    await send('/model haiku');
+    await send('続けて');
+    sent.mockImplementation(() => {
+      throw new Error('送れない');
+    });
+    await send();
+    await vi.waitFor(() => expect(setModel).toHaveBeenLastCalledWith('haiku'));
+    expect(entry.modelSettings).toMatchObject({ model: 'haiku', effort: 'medium' });
+  });
+
+  it('手で選んだ後にCLIのコマンドを挟んでも、次の指示は選んだ値で送る', async () => {
+    const { id, manager, send } = await open();
+    await manager.simulateWebviewMessage(id, { type: 'config', key: 'model', value: 'opus' });
+    await vi.waitFor(() => expect(manager['panels'].get(id)?.modelSettings.model).toBe('opus'));
+    await send('/context');
+    await send();
+    expect(judgeTaskProfile).not.toHaveBeenCalled();
+    await send();
+    expect(judgeTaskProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('ローカルの推論先と、自動選択が有効な会話では判定しない', async () => {
+    const local = await open();
+    vi.spyOn(
+      local.manager as unknown as { conversationInferenceOf: (entry: unknown) => string },
+      'conversationInferenceOf',
+    ).mockReturnValue('local');
+    await local.send();
+    const chosen = await open();
+    vi.spyOn(
+      chosen.manager as unknown as { autoModelOf: (entry: unknown) => unknown },
+      'autoModelOf',
+    ).mockReturnValue({
+      isActive: true,
+      prepare: async () => ({ kind: 'send', onSent: async () => {}, onFailed: async () => {} }),
+    });
+    await chosen.send();
+    expect(local.sent).toHaveBeenCalledTimes(1);
+    expect(chosen.sent).toHaveBeenCalledTimes(1);
+    expect(judgeTaskProfile).not.toHaveBeenCalled();
+  });
+
   it('CLIがmodelの変更に応答しなければ、休止して元の値で送る', async () => {
     const { entry, notes, send, sent, session, switchModel } = await open();
     const suspend = vi.spyOn(session, 'suspend').mockResolvedValue(true);

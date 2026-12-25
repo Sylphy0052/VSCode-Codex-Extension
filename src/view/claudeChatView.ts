@@ -2393,11 +2393,16 @@ export class ClaudeChatViewManager
 
   /**
    * 自動引き継ぎを今は始めないか。起動済みか、失敗したターンの後にまだ次のターンが
-   * 終わっていない（Issue #1746）。契機の判定（`decideAutoHandoff`の`alreadyStarted`）と
-   * `requestHandoff`で同じ条件を使う。
+   * 終わっていない（Issue #1746）。送る指示の判定中も、その指示を置き去りにしないよう始めない
+   * （Issue #2844）。契機の判定（`decideAutoHandoff`の`alreadyStarted`）と`requestHandoff`で
+   * 同じ条件を使う。
    */
   private autoHandoffHeld(entry: ClaudePanel, state: ChatState): boolean {
-    return entry.autoHandoffStarted || entry.autoHandoffFailedTurnSeq === state.turnCompletionSeq;
+    return (
+      entry.autoHandoffStarted ||
+      entry.autoHandoffFailedTurnSeq === state.turnCompletionSeq ||
+      this.isPreparingSend(entry)
+    );
   }
 
   private readonly webGptPreparing = new Set<ClaudePanel>();
@@ -4781,6 +4786,7 @@ export class ClaudeChatViewManager
       return false;
     }
     if (resendText !== undefined) {
+      this.inheritProfilePick(source, opened);
       return this.sendOutsideComposer(
         opened,
         resendText,
@@ -4845,6 +4851,8 @@ export class ClaudeChatViewManager
       this.prefillComposer(forkId, entry, prefill);
       return true;
     }
+    const source = this.panels.get(sessionId);
+    if (source !== undefined) this.inheritProfilePick(source, entry);
     const delivered = await this.sendOutsideComposer(
       entry,
       resendText,
@@ -6905,7 +6913,9 @@ export class ClaudeChatViewManager
     entry: ClaudePanel,
     next: SessionModelSettings,
   ): Promise<UndoSwitch> {
-    const before = { ...entry.modelSettings };
+    const settingsBefore = { ...entry.modelSettings };
+    // コマンドで直接指定された値は設定値に載っていない。戻すときはその値へ戻す
+    const before = { ...settingsBefore, ...entry.profileByCommand };
     const observed = entry.session.getState().observedModel;
     let applied: 'applied' | 'nextLaunch' = 'applied';
     if (next.model !== '') {
@@ -6917,11 +6927,19 @@ export class ClaudeChatViewManager
         }
         throw error;
       }
-      if (
-        entry.modelSettings.model !== before.model ||
-        entry.modelSettings.effort !== before.effort
-      ) {
-        // 応答を待つ間に、利用者が別の値を選んだ。そちらを残す
+      if (entry.modelSettings.model !== settingsBefore.model) {
+        // 応答を待つ間に、利用者が別のmodelを選んだ。後から送られたそちらが効く
+        return () => Promise.resolve();
+      }
+      if (entry.modelSettings.effort !== settingsBefore.effort) {
+        // 選ばれたのはeffortだけで、CLIのmodelはもう変わっている。元のmodelへ戻す
+        if (applied === 'applied') {
+          await this.restoreModelKeepingEffort(
+            entry,
+            before.model || (observed?.model ?? ''),
+            next.model,
+          );
+        }
         return () => Promise.resolve();
       }
     }
@@ -6935,6 +6953,7 @@ export class ClaudeChatViewManager
       this.refreshSettings(entry);
     };
     entry.autoModelHeldEffort = undefined;
+    entry.profileByCommand = undefined;
     await apply(next);
     return async () => {
       // 切り替えた後に利用者が変えた値は、戻さない
@@ -6948,6 +6967,11 @@ export class ClaudeChatViewManager
       // 動いているCLIを「既定」へ戻す手段は無い。観測したmodelと、その既定のeffortを明示する
       const model = before.model || (observed?.model ?? '');
       if (model === '') {
+        // 動いているCLIは戻せないが、保存した値は「既定」へ戻し、次の起動から元のとおりにする
+        entry.modelSettings.model = before.model;
+        entry.modelSettings.effort = before.effort;
+        await this.persistModelSettings(entry);
+        this.refreshSettings(entry);
         throw new Error('元のモデルが「既定」で、実際のモデルをまだ確かめられていません');
       }
       if (next.model !== '') {
@@ -6958,6 +6982,21 @@ export class ClaudeChatViewManager
         effort: before.effort || (observed?.effort ?? claudeDefaultEffort(model)),
       });
     };
+  }
+
+  /** 切り替えを待つ間に手で選ばれたeffortを残し、modelだけを元へ戻す（Issue #2844）。 */
+  private async restoreModelKeepingEffort(
+    entry: ClaudePanel,
+    model: string,
+    switchedTo: string,
+  ): Promise<void> {
+    if (model !== '') {
+      entry.session.setModel(model);
+    }
+    // 元のmodelを確かめられないときは戻せない。設定を、CLIで動いているmodelに合わせる
+    entry.modelSettings.model = model === '' ? switchedTo : model;
+    await this.persistModelSettings(entry);
+    this.refreshSettings(entry);
   }
 
   private async restoreModelAfterTimeout(entry: ClaudePanel): Promise<void> {

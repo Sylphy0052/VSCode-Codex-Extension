@@ -2900,11 +2900,16 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
   /**
    * 自動引き継ぎを今は始めないか。起動済みか、失敗したターンの後にまだ次のターンが
-   * 終わっていない（Issue #1746）。契機の判定（`decideAutoHandoff`の`alreadyStarted`）と
-   * `requestHandoff`で同じ条件を使う。
+   * 終わっていない（Issue #1746）。送る指示の判定中も、その指示を置き去りにしないよう始めない
+   * （Issue #2844）。契機の判定（`decideAutoHandoff`の`alreadyStarted`）と`requestHandoff`で
+   * 同じ条件を使う。
    */
   private autoHandoffHeld(entry: ChatPanel, state: ChatState): boolean {
-    return entry.autoHandoffStarted || entry.autoHandoffFailedTurnSeq === state.turnCompletionSeq;
+    return (
+      entry.autoHandoffStarted ||
+      entry.autoHandoffFailedTurnSeq === state.turnCompletionSeq ||
+      this.isPreparingSend(entry)
+    );
   }
 
   /**
@@ -6715,15 +6720,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         const opened = await this.openLocal(cwd, inference.launch, this.inheritedConfigOf(entry));
         return (await this.sendFirstPrompt(opened, text, beforeSend)) !== undefined;
       }
-      await this.openNewWithPrompt(
+      // 手で選んだ直後なら、選んだmodelとeffortで開き、判定せずその値で送る（Issue #2844）
+      const isPicked = this.taskProfileApplies(entry) && entry.isProfilePickedByHand === true;
+      const opened = await this.openNew(
         cwd,
-        text,
-        beforeSend,
         this.inheritedConfigOf(entry),
+        isPicked ? { ...entry.modelSettings } : undefined,
+        false,
         undefined,
         entry.profileId,
       );
-      return true;
+      if (isPicked) this.notePickedAtLaunch(opened);
+      return (await this.sendFirstPrompt(opened, text, beforeSend)) !== undefined;
     }
     const newThreadId = await this.forkFrom(
       entry,
@@ -6746,6 +6754,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     try {
       if (forked.session.getState().restore?.state === 'failed')
         throw new Error('新しいタブの復元に失敗しました');
+      this.inheritProfilePick(entry, forked);
       const delivered = await this.sendOutsideComposer(
         forked,
         text,

@@ -12,10 +12,15 @@ import { AutoReplyAgent, type AutoReplyTurnResult } from '../../src/chat/autoRep
 import { STATE_POST_INTERVAL_MS } from '../../src/view/chatShared';
 import type { SettingsProvider } from '../../src/view/settingsProvider';
 import { ClaudeChatViewManager } from '../../src/view/claudeChatView';
+import { judgeTaskProfile } from '../../src/view/taskProfile';
 import { __mock } from '../mocks/vscode';
 
 // ターン完了のたびに`refreshUsage()`が実CLI (`claude --print /usage`) を起動しないようにする。
 // managerごとに使い捨ての`globalStorageDir`を渡すため、実物では間隔制御もロックも効かない。
+vi.mock('../../src/view/taskProfile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/view/taskProfile')>()),
+  judgeTaskProfile: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('../../src/claude/usageProbe', () => ({
   ClaudeUsageProbe: class {
     read(): Promise<undefined> {
@@ -180,7 +185,10 @@ function deferredReply(): {
  * 設定`agent.chat.autoReply.enabled`をONにしてあるため、開いた時点でモードはON
  * （`claudeChatView.ts`の`buildEntry`）。以降のテストはここから`receive`で状況を作る。
  */
-async function openAutoReplyPanel(maxTurns = 10): Promise<{
+async function openAutoReplyPanel(
+  maxTurns = 10,
+  config: Record<string, unknown> = {},
+): Promise<{
   manager: ClaudeChatViewManager;
   session: ClaudeStreamSession;
   sessionId: string;
@@ -191,6 +199,7 @@ async function openAutoReplyPanel(maxTurns = 10): Promise<{
     'chat.autoReply.timeoutSeconds': 60,
     // 返信役の配線だけを見る。Reflex判定（Issue #1435）は実際のCLIを起動するため切る
     'chat.autoReply.reflex.enabled': false,
+    ...config,
   });
   const sessions = stubStartCapturing();
   const manager = createManager();
@@ -214,6 +223,19 @@ describe('Claude Code画面の自動返信モードの配線（Issue #1360）', 
   });
 
   describe('発火の契機', () => {
+    it('自動返信の送信では、作業の変わり目でのモデル切替を判定しない（Issue #2844）', async () => {
+      vi.spyOn(AutoReplyAgent.prototype, 'reply').mockResolvedValue(ok('続けて'));
+      const send = vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
+      const { session } = await openAutoReplyPanel(undefined, {
+        'chat.taskProfile.enabled': true,
+      });
+      session.receive(assistantTextLine('a1', '作業を1つ終えました'));
+      session.receive(resultLine());
+      await flush();
+      expect(send).toHaveBeenCalledWith('続けて', []);
+      expect(judgeTaskProfile).not.toHaveBeenCalled();
+    });
+
     it('ターンの完了で1回だけ返信役へ問い合わせ、同じturnCompletionSeqのまま状態が動いても問い直さない', async () => {
       const reply = vi.spyOn(AutoReplyAgent.prototype, 'reply').mockResolvedValue(ok('続けて'));
       const send = vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');

@@ -194,9 +194,13 @@ export function isCliCommand(text: string): boolean {
   return CLI_COMMAND.test(text);
 }
 
-/** CLIへ直接打って、modelかeffortを手で変える入力か。 */
-export function changesProfileByCommand(text: string): boolean {
-  return /^\s*\/(?:model|effort)\s+\S/.test(text);
+/** CLIへ直接打ってmodelかeffortを手で変える入力なら、指定した値を返す。 */
+export function profileFromCommand(text: string): { model?: string; effort?: string } | undefined {
+  const [, kind, value = ''] = /^\s*\/(model|effort)\s+(\S+)/.exec(text) ?? [];
+  if (kind === undefined) {
+    return undefined;
+  }
+  return kind === 'model' ? { model: value } : { effort: value };
 }
 
 const percents = (values: readonly number[] | undefined): string =>
