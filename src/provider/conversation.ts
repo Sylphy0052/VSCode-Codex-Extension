@@ -65,7 +65,9 @@ export type ConversationEventBody =
   | { kind: 'approval'; approvalId: string }
   | { kind: 'question'; turnId: string; prompt: PendingPrompt }
   | { kind: 'resolved'; pendingRequestId: string }
-  | { kind: 'turnEnded'; turnId: string };
+  | { kind: 'turnEnded'; turnId: string }
+  /** 会話に出し続ける警告（Issue #2856）。空文字なら消す。 */
+  | { kind: 'warning'; text: string };
 
 export type ConversationEvent = ConversationState & {
   subscriptionId: string;

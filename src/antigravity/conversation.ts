@@ -1,5 +1,6 @@
 import { beginConversationReport } from '../htmlReport';
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
 import { buildPromptResponse, type PendingPrompt } from '../appserver/prompts';
 import { formPrompt } from './questions';
 import { validPromptAnswer } from '../view/pendingItem';
@@ -29,6 +30,7 @@ import {
 } from './acp';
 import { childIdOf } from './childId';
 import { additionalDirectoriesOf, NO_ROOTS, type RootGuard } from './rootGuard';
+import { lowStorageWarning } from './storageSpace';
 
 function loginFailure(error: unknown) {
   const message = error instanceof Error ? error.message : error;
@@ -88,6 +90,9 @@ export class AntigravityConversation implements ConversationAdapter {
   private emit?: Emit;
   private opening = false;
   private closed = false;
+  /** 画面へ最後に知らせた、保存先の空きの警告（Issue #2856）。 */
+  private storageWarning = '';
+  private storageChecks = 0;
   private current: ConversationState;
   private readonly runSpans = new AcpRunSpans((p) => p.sessionId === this.current.target.sessionId);
 
@@ -369,6 +374,22 @@ export class AntigravityConversation implements ConversationAdapter {
       kind: 'turnEnded',
       turnId,
     });
+    // 応答の途中で空きが無くなることも、空くこともある
+    void this.checkStorage();
+  }
+
+  /**
+   * 会話の保存先の空きを測り、警告が変わったら画面へ知らせる（Issue #2856）。送信は止めない。
+   * この接続のagyは、利用者のHOMEへ会話を保存する。
+   */
+  private async checkStorage(): Promise<void> {
+    const check = ++this.storageChecks;
+    const text = (await lowStorageWarning(homedir())) ?? '';
+    // 読み込み中と購読解除中は知らせられない。再開と次の送信で測り直す
+    if (check !== this.storageChecks || this.closed || this.opening || !this.emit) return;
+    if (text === this.storageWarning) return;
+    this.storageWarning = text;
+    this.emit({ ...this.nextEvent(), kind: 'warning', text });
   }
 
   private advisorTurn() {
@@ -482,6 +503,8 @@ export class AntigravityConversation implements ConversationAdapter {
             emit({ ...this.nextEvent(), kind: 'output', turnId, text });
             if (!this.turn) emit({ ...this.nextEvent(), kind: 'turnEnded', turnId });
           }
+          // 購読を解除している間に終わった応答の分を測る
+          void this.checkStorage();
           return { ...success, feature: 'resume', data: { subscriptionId } };
         } catch (error) {
           return { ...base, ...this.loadFailure(error) };
@@ -541,6 +564,7 @@ export class AntigravityConversation implements ConversationAdapter {
               this.dispose(loginFailure(error));
             },
           );
+        void this.checkStorage();
         return { ...success, feature: 'send', data: { turnId } };
       }
       case 'answerPrompt': {

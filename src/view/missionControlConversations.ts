@@ -35,6 +35,8 @@ interface Entry {
   state: ConversationState;
   pending?: { id: string; feature: ConversationRequest['feature']; cancel(): void };
   adapter: RegisteredConversation;
+  /** 会話に出し続ける警告。別の会話を選んでも残す（Issue #2856）。 */
+  warning?: string;
   reload: (target: ConversationTarget) => number;
 }
 
@@ -286,6 +288,7 @@ export class MissionControlConversations {
       ...(prompt ? { question: promptDetail(prompt) } : {}),
       ...(focusRequest ? { focusRequest } : {}),
       output: s?.output ?? '',
+      ...(s?.entry.warning ? { warning: s.entry.warning } : {}),
     });
   }
 
@@ -549,6 +552,9 @@ export class MissionControlConversations {
       }
       case 'resolved':
         s.requests.delete(event.pendingRequestId);
+        break;
+      case 'warning':
+        s.entry.warning = event.text;
         break;
     }
     this.publish();

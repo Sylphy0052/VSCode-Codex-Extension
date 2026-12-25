@@ -1500,6 +1500,8 @@ export interface McConversationView {
   focusRequest?: string;
   question?: McApprovalDetail;
   output: string;
+  /** 選んだ会話に出し続ける警告（Issue #2856）。 */
+  warning?: string;
 }
 
 export type McConversationAction =
