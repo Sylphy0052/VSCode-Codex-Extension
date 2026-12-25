@@ -223,7 +223,7 @@ describe('WebGptToolRequestsの確認の省略（Issue #2732）', () => {
     expect(modal).toHaveBeenCalledTimes(1);
     expect(prompt).toHaveBeenCalledTimes(1);
 
-    requests.noteUserSend(panel);
+    requests.noteSend(panel, true);
     expect((await requests.request(panel, args())).accepted).toBe(true);
     expect(modal).toHaveBeenCalledTimes(1);
   });
@@ -240,7 +240,7 @@ describe('WebGptToolRequestsの確認の省略（Issue #2732）', () => {
     expect((await requests.request(panel, args())).accepted).toBe(accepted);
     if (accepted) return;
 
-    requests.noteUserSend(panel);
+    requests.noteSend(panel, true);
     expect((await requests.request(panel, args())).accepted).toBe(true);
   });
 

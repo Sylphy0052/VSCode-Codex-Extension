@@ -1,11 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import type { SessionControlAction } from '../../src/view/chatManagerBase';
 import { LONG_REPLY_TIMEOUT_MS } from '../../src/view/sessionHub';
-import { toSessionControlAction } from '../../src/view/sessionControlMessage';
+import { toSessionControlAction, type SessionControl } from '../../src/view/sessionControlMessage';
 import {
   fromRemoteReply,
   remoteReplyTimeoutMs,
   routeSessionControl,
+  sendAgentMessage,
   toRemoteControlInput,
 } from '../../src/view/sessionControlRouting';
 
@@ -47,6 +50,35 @@ describe('routeSessionControl', () => {
   });
 });
 
+describe('sendAgentMessage', () => {
+  it.each([
+    ['このウィンドウ', selfTarget],
+    ['別ウィンドウ', otherTarget],
+  ])('%s宛てでも、利用者の発言の印を付けずに送る（Issue #2862）', async (_name, target) => {
+    const control = vi.fn<SessionControl>(async () => ({ ok: true }));
+
+    expect(await sendAgentMessage(control, target, '続けて')).toEqual({ ok: true });
+    expect(control.mock.calls).toStrictEqual([[target, { kind: 'send', text: '続けて' }]]);
+  });
+
+  it('拡張の起動処理は、エージェントの送信をこの関数だけで組み立てる（Issue #2862）', () => {
+    // `activate`の中のクロージャは呼べないため、ソースで確かめる
+    const source = readFileSync(path.resolve(__dirname, '../../src/extension.ts'), 'utf8');
+
+    expect(source).toMatch(/return sendAgentMessage\(\s*controlSessionAnywhere,/u);
+    expect(source).not.toMatch(/kind: 'send'/u);
+  });
+
+  it('断られた理由を返す', async () => {
+    const control: SessionControl = async () => ({ ok: false, error: '閉じられています' });
+
+    expect(await sendAgentMessage(control, selfTarget, '続けて')).toEqual({
+      ok: false,
+      error: '閉じられています',
+    });
+  });
+});
+
 describe('toRemoteControlInput', () => {
   it('操作の種類に合う欄だけ埋める', () => {
     const input = toRemoteControlInput(otherTarget, { kind: 'rename', name: '新しい名前' });
@@ -66,6 +98,7 @@ describe('toRemoteControlInput', () => {
     { kind: 'rewindPreview', messageId: 'm1' },
     { kind: 'rewind', messageId: 'm1' },
     { kind: 'send', text: 'hello' },
+    { kind: 'send', text: 'hello', fromUser: true },
     { kind: 'cancelQueued', index: 2, queuedId: 'q1' },
     { kind: 'changeSetting', change: { setting: 'planMode', value: true } },
     { kind: 'changeSetting', change: { setting: 'compactThreshold', value: 60 } },

@@ -879,3 +879,27 @@ export class TreeItem {
 
 /** `vscode.EventEmitter` の代わり。上で定義済みの `Emitter` をそのまま公開する。 */
 export { Emitter as EventEmitter };
+
+/** 取り消しの合図。取り消すと、登録済みのlistenerを1回ずつ呼ぶ。 */
+export class CancellationTokenSource {
+  private readonly listeners = new Set<() => void>();
+  readonly token = {
+    isCancellationRequested: false,
+    onCancellationRequested: (listener: () => void): Disposable => {
+      this.listeners.add(listener);
+      return new Disposable(() => {
+        this.listeners.delete(listener);
+      });
+    },
+  };
+
+  cancel(): void {
+    if (this.token.isCancellationRequested) return;
+    this.token.isCancellationRequested = true;
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  dispose(): void {
+    this.listeners.clear();
+  }
+}

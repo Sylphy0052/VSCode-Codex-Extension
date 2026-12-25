@@ -175,6 +175,7 @@ describe('MissionControlViewManager 参照資料（Issue #2416）', () => {
       {
         kind: 'send',
         text: '前置き\n--- 参照資料「設計メモ」（出典: メモ、版1） ---\n本文\n--- 参照資料ここまで ---\n後書き',
+        fromUser: true,
       },
     );
     await vi.waitFor(() =>

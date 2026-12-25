@@ -61,9 +61,17 @@ describe('parseAction', () => {
     expect(parseAction({ action: 1 })).toBeUndefined();
   });
 
-  it('send', () => {
-    expect(parseAction({ action: 'send', text: 'hi' })).toEqual({ kind: 'send', text: 'hi' });
-    expect(parseAction({ action: 'send', text: '' })).toEqual({ kind: 'send', text: '' });
+  it('sendは利用者の発言として読む（Issue #2862）', () => {
+    expect(parseAction({ action: 'send', text: 'hi' })).toEqual({
+      kind: 'send',
+      text: 'hi',
+      fromUser: true,
+    });
+    expect(parseAction({ action: 'send', text: '' })).toEqual({
+      kind: 'send',
+      text: '',
+      fromUser: true,
+    });
     expect(parseAction({ action: 'send' })).toBeUndefined();
     expect(parseAction({ action: 'send', text: 1 })).toBeUndefined();
   });

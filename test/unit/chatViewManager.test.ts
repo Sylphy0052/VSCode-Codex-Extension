@@ -15,6 +15,7 @@ import { SessionModelSettingsStore } from '../../src/sessionModelSettings';
 import type { MementoLike } from '../../src/util/memento';
 import { FileMentionCatalog, type FileScanPort } from '../../src/provider/fileMentions';
 import type { SettingsProvider } from '../../src/view/settingsProvider';
+import type { SessionControlAction } from '../../src/view/chatManagerBase';
 import { ChatViewManager, deriveTitle } from '../../src/view/chatView';
 import { passesHandoffGoalGuard } from '../../src/view/handoffGoalGuard';
 import * as handoffBoundary from '../../src/view/handoffBoundaryReflex';
@@ -1252,6 +1253,68 @@ describe('ChatViewManager', () => {
         void chat.manager.simulateWebviewMessage('thread-new', { type: 'send', text: '議論して' });
         await tick();
         expect(await request()).toMatchObject({ accepted: true });
+      });
+
+      it.each<[string, boolean, SessionControlAction | 'debateResult', boolean]>([
+        ['議論をしていない会話へ戻った、他の会話どうしの議論の結果', false, 'debateResult', false],
+        ['議論の後の、利用者の発言でない送信', true, { kind: 'send', text: '続けて' }, false],
+        [
+          '議論をしていない会話への、利用者の発言でない送信',
+          false,
+          { kind: 'send', text: '続けて' },
+          false,
+        ],
+        [
+          '議論の後の、利用者の発言でない割り込み',
+          true,
+          { kind: 'send', text: '続けて', interrupt: true },
+          false,
+        ],
+        [
+          '議論の後の、Mission Controlからの発言',
+          true,
+          { kind: 'send', text: '続けて', fromUser: true },
+          true,
+        ],
+        [
+          '議論の後の、Mission Controlからの画像付きの発言',
+          true,
+          {
+            kind: 'sendWithAttachments',
+            text: '続けて',
+            attachments: [{ name: 'a.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }],
+          },
+          true,
+        ],
+      ])('%sで確認を省くか（Issue #2862）', async (_name, discussed, action, skipped) => {
+        const chat = await openHandoff({ 'chat.taskProfile.enabled': false });
+        chat.internals.webGptToolRequests.autoStart = {
+          isEnabled: () => true,
+          prepare: async (values: object) => ({ endpoint: 'http://127.0.0.1:9222', ...values }),
+          graceMs: 10_000,
+        };
+        if (discussed) chat.internals.webGptToolRequests.noteDiscussionStarted(chat.entry);
+        __mock.showWarningMessageAnswer = undefined;
+
+        if (action === 'debateResult') {
+          const { debateOrigin } = chat.manager as unknown as {
+            debateOrigin(entry: unknown): { send(text: string): Promise<void> | void };
+          };
+          void debateOrigin.call(chat.manager, chat.entry).send('議論の結論');
+        } else {
+          expect(chat.manager.controlSession('thread-orig', action)).toMatchObject({ ok: true });
+        }
+        await vi.waitFor(() => expect(chat.sentOf('turn/start')).toHaveLength(1));
+        const result = await chat.internals.webGptToolRequests.request(chat.entry, {
+          topic: '議題',
+          urls: undefined,
+          maxSends: 3,
+        });
+        expect(result).toMatchObject(
+          skipped
+            ? { accepted: true }
+            : { accepted: false, reason: expect.stringContaining('確認をキャンセル') as string },
+        );
       });
     });
 

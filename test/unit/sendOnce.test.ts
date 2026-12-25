@@ -48,7 +48,12 @@ describe('sendOnce（Issue #2400）', () => {
       text: 'hi',
       interrupt: true,
       sendId: 's1',
+      fromUser: true,
     });
-    expect(parseAction({ action: 'send', text: 'hi' })).toEqual({ kind: 'send', text: 'hi' });
+    expect(parseAction({ action: 'send', text: 'hi' })).toEqual({
+      kind: 'send',
+      text: 'hi',
+      fromUser: true,
+    });
   });
 });

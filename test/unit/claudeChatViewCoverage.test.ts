@@ -15,6 +15,7 @@ import type { FileSystemPort } from '../../src/session/ports';
 import { FileMentionCatalog, type FileScanPort } from '../../src/provider/fileMentions';
 import { STATE_POST_INTERVAL_MS } from '../../src/view/chatShared';
 import type { SettingsProvider } from '../../src/view/settingsProvider';
+import type { SessionControlAction } from '../../src/view/chatManagerBase';
 import { ClaudeChatViewManager } from '../../src/view/claudeChatView';
 import { ClaudeSandboxProbe } from '../../src/claude/sandbox';
 import { MESSAGING_MCP_SERVER_NAME } from '../../src/orchestrator/messaging';
@@ -3082,6 +3083,77 @@ describe('引き継ぎの失敗系と後始末', () => {
         expect(await requests.request(successor, args)).toMatchObject({ accepted: true });
       },
     );
+
+    it.each<[string, boolean, SessionControlAction | 'debateResult', boolean]>([
+      ['議論をしていない会話へ戻った、他の会話どうしの議論の結果', false, 'debateResult', false],
+      ['議論の後の、利用者の発言でない送信', true, { kind: 'send', text: '続けて' }, false],
+      [
+        '議論をしていない会話への、利用者の発言でない送信',
+        false,
+        { kind: 'send', text: '続けて' },
+        false,
+      ],
+      [
+        '議論の後の、利用者の発言でない割り込み',
+        true,
+        { kind: 'send', text: '続けて', interrupt: true },
+        false,
+      ],
+      [
+        '議論の後の、Mission Controlからの発言',
+        true,
+        { kind: 'send', text: '続けて', fromUser: true },
+        true,
+      ],
+      [
+        '議論の後の、Mission Controlからの画像付きの発言',
+        true,
+        {
+          kind: 'sendWithAttachments',
+          text: '続けて',
+          attachments: [{ name: 'a.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }],
+        },
+        true,
+      ],
+    ])('%sで確認を省くか（Issue #2862）', async (_name, discussed, action, skipped) => {
+      const { manager, internals, entry } = await setup();
+      const requests = (
+        manager as unknown as {
+          webGptToolRequests: {
+            autoStart: object;
+            noteDiscussionStarted(entry: unknown): void;
+            request(entry: unknown, args: object): Promise<{ accepted: boolean }>;
+          };
+        }
+      ).webGptToolRequests;
+      requests.autoStart = {
+        isEnabled: () => true,
+        prepare: async (values: object) => ({ endpoint: 'http://127.0.0.1:9222', ...values }),
+        graceMs: 10_000,
+      };
+      if (discussed) requests.noteDiscussionStarted(entry);
+      __mock.showWarningMessageAnswer = undefined;
+
+      const id = [...internals.panels.keys()][0]!;
+      if (action === 'debateResult') {
+        const { debateOrigin } = manager as unknown as {
+          debateOrigin(entry: unknown): { send(text: string): Promise<void> | void };
+        };
+        void debateOrigin.call(manager, entry).send('議論の結論');
+      } else {
+        expect(manager.controlSession(id, action)).toMatchObject({ ok: true });
+      }
+      const result = await requests.request(entry, {
+        topic: '議題',
+        urls: undefined,
+        maxSends: 3,
+      });
+      expect(result).toMatchObject(
+        skipped
+          ? { accepted: true }
+          : { accepted: false, reason: expect.stringContaining('確認をキャンセル') as string },
+      );
+    });
 
     it('照合を通った後の準備が失敗したら、準備中に終わったターンでは始め直さない', async () => {
       let fail: (reason: Error) => void = () => undefined;
