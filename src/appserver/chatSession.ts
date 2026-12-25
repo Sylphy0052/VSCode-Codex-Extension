@@ -283,6 +283,11 @@ export class ChatSession {
     return this.state.threadId;
   }
 
+  /** 開いたスレッドの作業ディレクトリ。`thread/start`・`thread/resume`の応答の値。 */
+  get threadCwd(): string | undefined {
+    return this.threadOrigin.cwd;
+  }
+
   getState(): ChatState {
     return this.state;
   }
