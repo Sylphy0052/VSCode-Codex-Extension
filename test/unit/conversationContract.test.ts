@@ -11,7 +11,10 @@ import { openRig, settle, type Change, type Rig } from '../helpers/conversationC
  * 文書にあるものだけを`DIFFERENCES`へ書く。
  */
 
-const mocks = vi.hoisted(() => ({ spawn: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  lowStorageWarning: vi.fn<() => Promise<string | undefined>>(),
+}));
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawn: mocks.spawn,
@@ -20,6 +23,10 @@ vi.mock('node:child_process', async (original) => ({
 vi.mock('../../src/antigravity/acp', async (original) => ({
   ...(await original<typeof import('../../src/antigravity/acp')>()),
   executable: () => 'agy',
+}));
+// 端末の空きで結果を変えない
+vi.mock('../../src/antigravity/storageSpace', () => ({
+  lowStorageWarning: mocks.lowStorageWarning,
 }));
 
 const PROVIDERS: SessionProvider[] = ['claude', 'codex', 'antigravity'];
@@ -49,6 +56,7 @@ const DIFFERENCES: Record<
 
 afterEach(() => {
   mocks.spawn.mockReset();
+  mocks.lowStorageWarning.mockReset();
 });
 
 /** 開始まで済ませる。 */
@@ -93,6 +101,8 @@ function trace(events: readonly ConversationEvent[]): object[] {
         };
       case 'resolved':
         return { kind: event.kind, request: name('R', event.pendingRequestId) };
+      case 'warning':
+        return { kind: event.kind, text: event.text };
     }
   });
 }
@@ -604,5 +614,92 @@ describe.each(['codex', 'antigravity'] as const)('接続の契約: %sの別会�
     await settle();
     expect(trace(rig.events)).toEqual([{ kind: 'output', turn: 'T1', text: 'この会話' }]);
     expect(rig.view().output).toBe('この会話');
+  });
+});
+
+// 会話を保存するagyは、保存に失敗しても成功として応答を返す（Issue #2850、#2856）
+describe('接続の契約: Antigravityの会話の保存先の空き', () => {
+  const LOW = '空きがほとんどありません';
+  const isStorageLow = (low: boolean): void => {
+    mocks.lowStorageWarning.mockResolvedValue(low ? LOW : undefined);
+  };
+  const warningsOf = (rig: Rig): object[] =>
+    trace(rig.events.filter(({ kind }) => kind === 'warning'));
+
+  it('空きがほとんど無ければ、送信は止めずに警告を1回知らせ、応答の後も出し続ける', async () => {
+    isStorageLow(true);
+    const rig = await started('antigravity');
+    expect(rig.view().warning).toBeUndefined();
+
+    await rig.act('send', { text: '依頼' });
+    await settle();
+    expect(rig.cli.prompts).toEqual(['依頼']);
+    expect(rig.view()).toMatchObject({ running: true, failure: undefined, warning: LOW });
+
+    rig.cli.text('本文');
+    rig.cli.endTurn();
+    await settle();
+    expect(rig.view()).toMatchObject({ running: false, output: '本文', warning: LOW });
+    expect(warningsOf(rig)).toEqual([{ kind: 'warning', text: LOW }]);
+    expectConsistent(rig);
+  });
+
+  it('応答の途中で空きが無くなったら、応答の後に出し、空きが戻った後の送信で消す', async () => {
+    const rig = await sending('antigravity');
+    await settle();
+    expect(rig.view().warning).toBeUndefined();
+
+    isStorageLow(true);
+    rig.cli.endTurn();
+    await settle();
+    expect(rig.view()).toMatchObject({ running: false, warning: LOW });
+
+    isStorageLow(false);
+    await rig.act('send', { text: '次' });
+    await settle();
+    expect(rig.view()).toMatchObject({ running: true, failure: undefined });
+    expect(rig.view().warning).toBeUndefined();
+    expect(rig.cli.prompts).toEqual(['依頼', '次']);
+  });
+
+  it('遅れて届いた古い測定の結果で、新しい結果を上書きしない', async () => {
+    let finishFirst: (text: string | undefined) => void = () => undefined;
+    mocks.lowStorageWarning.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishFirst = resolve;
+      }),
+    );
+    const rig = await sending('antigravity');
+    isStorageLow(true);
+    rig.cli.endTurn();
+    await settle();
+    finishFirst(undefined);
+    await settle();
+    expect(rig.view().warning).toBe(LOW);
+    expect(warningsOf(rig)).toEqual([{ kind: 'warning', text: LOW }]);
+  });
+
+  it('購読を解除しても警告は残り、その間に終わった応答の分は再開で測る', async () => {
+    const rig = await sending('antigravity');
+    await rig.act('unsubscribe');
+    isStorageLow(true);
+    rig.cli.endTurn();
+    await settle();
+    expect(rig.view().warning).toBeUndefined();
+
+    await rig.act('resume');
+    await settle();
+    expect(rig.view()).toMatchObject({ subscribed: true, failure: undefined, warning: LOW });
+    await rig.act('unsubscribe');
+    expect(rig.view()).toMatchObject({ subscribed: false, warning: LOW });
+  });
+
+  it.each(['claude', 'codex'] as const)('%sでは空きを測らず、警告も出さない', async (provider) => {
+    isStorageLow(true);
+    const rig = await sending(provider);
+    rig.cli.endTurn();
+    await settle();
+    expect(mocks.lowStorageWarning).not.toHaveBeenCalled();
+    expect(rig.view().warning).toBeUndefined();
   });
 });

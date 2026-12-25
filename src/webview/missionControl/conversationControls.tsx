@@ -160,6 +160,11 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
               ? labels[view.completed] + 'しました'
               : ''}
       </div>
+      {view.warning && (
+        <p class="warn" role="alert">
+          {view.warning}
+        </p>
+      )}
       {/* 関連文書・成果物はVS Codeの選択欄やエディタで開くので、ブラウザーでは出さない（Issue #2518。中身の表示は#2519） */}
       {selected && view.subscribed && !channel.busy && bridge.browser !== true && (
         <DocumentPanel
