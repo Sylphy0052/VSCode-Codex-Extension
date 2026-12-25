@@ -3036,6 +3036,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         );
       const result = await controlSessionAnywhere(
         { ...target, provider: target.provider },
+        // エージェントからの送信なので`fromUser`は付けない（Issue #2862）
         { kind: 'send', text: body },
       );
       return { ok: result.ok, error: result.error };

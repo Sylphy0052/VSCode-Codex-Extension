@@ -500,7 +500,18 @@ export type SessionControlAction =
   | { kind: 'interrupt' }
   | { kind: 'pauseLoop' }
   | { kind: 'resumeLoop' }
-  | { kind: 'send'; text: string; interrupt?: boolean | undefined; sendId?: string | undefined }
+  /**
+   * 発言を送る。`fromUser`は、利用者が画面から送ったときだけ付ける（Issue #2862）。付いていない
+   * 送信は利用者の発言として数えない。付け忘れや古い版のウィンドウからの要求では、確認を省かない
+   * 側へ倒れる。
+   */
+  | {
+      kind: 'send';
+      text: string;
+      interrupt?: boolean | undefined;
+      sendId?: string | undefined;
+      fromUser?: boolean | undefined;
+    }
   /** 承認待ちの中身を取り寄せる（Issue #1259）。カードを展開したときだけ送る。 */
   | { kind: 'approvalDetail' }
   /** 取り寄せた中身に対する承認・拒否（Issue #1259）。 */
@@ -2990,12 +3001,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         if (!this.sendOnceRegistry.claim(action.sendId)) {
           return { ok: true };
         }
-        this.dispatchMessage(
-          entry,
-          action.interrupt === true
-            ? { type: 'send', text: action.text, interrupt: true }
-            : { type: 'send', text: action.text },
-        );
+        this.dispatchMessage(entry, {
+          type: 'send',
+          text: action.text,
+          fromUser: action.fromUser === true,
+          ...(action.interrupt === true ? { interrupt: true } : {}),
+        });
         return { ok: true };
       case 'pauseLoop':
         if (!entry.loop.running || entry.loop.isPaused) {
@@ -3625,7 +3636,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       added.push(result.attachment.id);
     }
     // 送る処理は添付箱から同期に取り出す（`take`より前に待ちが無い）。ここで残っていれば使われていない
-    this.dispatchMessage(entry, { type: 'send', text });
+    // この操作を作るのは画面だけなので、利用者の発言として送る（Issue #2862）
+    this.dispatchMessage(entry, { type: 'send', text, fromUser: true });
     const left = new Set(entry.attachments.list.map((a) => a.id));
     if (added.some((id) => left.has(id))) {
       rollback();

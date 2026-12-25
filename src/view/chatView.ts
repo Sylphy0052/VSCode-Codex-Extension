@@ -5451,7 +5451,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           return;
         }
         this.noteUserSendAfterHandoff(entry);
-        this.webGptToolRequests.noteUserSend(entry);
+        // 入力欄からの発言には`fromUser`が無い。`false`は利用者の発言でない送信（Issue #2862）
+        if (m['fromUser'] !== false) {
+          this.webGptToolRequests.noteUserSend(entry);
+        }
         if (entry.session.getState().restore !== undefined) {
           return;
         }

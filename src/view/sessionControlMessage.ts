@@ -20,17 +20,19 @@ import {
  * メッセージは`undefined`にする。
  */
 
-/** `send`の操作。割り込み・送信IDは指定があるときだけ載せる（Issue #2400）。 */
+/** `send`の操作。割り込み・送信ID・利用者の発言の印は、あるときだけ載せる（Issue #2400、#2862）。 */
 function sendAction(
   text: string,
   interrupt: boolean,
   sendId: string | undefined,
+  fromUser: boolean,
 ): SessionControlAction {
   return {
     kind: 'send',
     text,
     ...(interrupt ? { interrupt: true } : {}),
     ...(sendId === undefined ? {} : { sendId }),
+    ...(fromUser ? { fromUser: true } : {}),
   };
 }
 
@@ -96,6 +98,8 @@ export function parseAction(message: Record<string, unknown>): SessionControlAct
             message.text,
             message.mode === 'interrupt',
             typeof message.sendId === 'string' ? message.sendId : undefined,
+            // 画面からの操作は利用者の発言（Issue #2862）
+            true,
           )
         : undefined;
     case 'approvalDetail':
@@ -298,6 +302,7 @@ export function toSessionControlAction(
     | 'text'
     | 'interrupt'
     | 'sendId'
+    | 'fromUser'
     | 'approvalRequestId'
     | 'decision'
     | 'limit'
@@ -335,7 +340,7 @@ export function toSessionControlAction(
     case 'send':
       return text === undefined
         ? undefined
-        : sendAction(text, request.interrupt === true, request.sendId);
+        : sendAction(text, request.interrupt === true, request.sendId, request.fromUser === true);
     case 'approvalDetail':
       return { kind: 'approvalDetail' };
     case 'sessionPurpose':

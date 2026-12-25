@@ -119,7 +119,7 @@ export class WebGptToolRequests<TPanel extends object> {
     this.discussedSinceUserSend.add(entry);
   }
 
-  /** 利用者が入力欄から発言したときに呼ぶ。 */
+  /** 利用者が発言したとき（入力欄とMission Control）に呼ぶ。それ以外の送信では呼ばない。 */
   noteUserSend(entry: TPanel): void {
     this.discussedSinceUserSend.delete(entry);
   }

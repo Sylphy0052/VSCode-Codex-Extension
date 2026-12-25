@@ -1542,6 +1542,11 @@ export interface SessionHubRequest {
   /** `kind === 'send'`のときの送信ID。同じIDは1通しか送らない（Issue #2400）。 */
   sendId?: string | undefined;
   /**
+   * `kind === 'send'`のとき、利用者が画面から送った発言か（Issue #2862）。古い版のウィンドウは
+   * 付けないため、無ければ利用者の発言でないものとして扱う。
+   */
+  fromUser?: boolean | undefined;
+  /**
    * `kind === 'approvalDecision'`のときの、対象の承認要求のid（Issue #1259）。
    *
    * この要求そのもののidである`requestId`とは別物なので名前を分ける。
@@ -1701,6 +1706,7 @@ function parseRequest(raw: string): SessionHubRequest | undefined {
     text: typeof v.text === 'string' ? v.text : undefined,
     interrupt: v.interrupt === true ? true : undefined,
     sendId: typeof v.sendId === 'string' && v.sendId.length <= 128 ? v.sendId : undefined,
+    fromUser: v.fromUser === true ? true : undefined,
     approvalRequestId: typeof v.approvalRequestId === 'string' ? v.approvalRequestId : undefined,
     decision: typeof v.decision === 'string' ? v.decision : undefined,
     limit: typeof v.limit === 'number' ? v.limit : undefined,
@@ -2326,6 +2332,7 @@ export class SessionHubRequestPort {
       text?: string | undefined;
       interrupt?: boolean | undefined;
       sendId?: string | undefined;
+      fromUser?: boolean | undefined;
       approvalRequestId?: string | undefined;
       decision?: string | undefined;
       limit?: number | undefined;
