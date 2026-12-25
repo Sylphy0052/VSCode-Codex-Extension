@@ -513,7 +513,8 @@ export class MissionControlConversations {
       (event.kind === 'question' && event.turnId !== s.turn) ||
       // 承認通知にはturnIdがないので、送信時に渡したコールバックのターンで照合する。
       // Claude Codeは通常タブから始めたターンの承認も届くので、ターンが無いことを、中断した
-      // ターンの遅れた承認の印にしない。遅れた承認は、セッションが接続処理へ通知しない
+      // ターンの遅れた承認の印にしない。中断したターンの`result`までに届いた承認は、
+      // セッションが接続処理へ通知しない
       (event.kind === 'approval' &&
         (sentTurn
           ? sentTurn !== s.turn
