@@ -437,6 +437,10 @@ export function selectProfile(request: ProfileRequest): HandoffProfile & { notes
   };
 }
 
+function describeAssessment(assessment: TaskAssessment, score: number): string {
+  return `${assessment.taskType} difficulty=${assessment.difficulty} scope=${assessment.scope} ambiguity=${assessment.ambiguity} risk=${assessment.risk} autonomy=${assessment.autonomy} (model score=${score})`;
+}
+
 /**
  * 見立てをmodel / effortへ解決する。
  *
@@ -471,10 +475,49 @@ export function resolveProfile(
     model: selected.model,
     effort: selected.effort,
     level,
-    reasons: [
-      `${assessment.taskType} difficulty=${assessment.difficulty} scope=${assessment.scope} ambiguity=${assessment.ambiguity} risk=${assessment.risk} autonomy=${assessment.autonomy} (model score=${score})`,
-      ...corrected.notes,
-      ...selected.notes,
-    ],
+    reasons: [describeAssessment(assessment, score), ...corrected.notes, ...selected.notes],
+  };
+}
+
+/**
+ * オーケストレータの工程の推奨値（Issue #2031）。引き継ぎ先の4段（#2843）は使わず、2段のままにする。
+ *
+ * 工程は確認なしで自動開始できるため、Fable・Astraを持ち込まない（#1803）。上位はCodexなら
+ * CLIの既定モデル（分からなければSol）、Claude CodeならOpus。コスト方針は `low` のときだけ
+ * effortをhighまでに抑える。
+ */
+export function resolveStageProfile(
+  provider: HeadlessProvider,
+  raw: TaskAssessment,
+  context: { turnFailed: boolean },
+  models: readonly ModelInfo[],
+  current: HandoffProfile,
+  preset: CostPreset,
+  fallbackEfforts?: readonly string[],
+): ResolvedProfile {
+  const corrected = applyCorrections(raw, context);
+  const assessment = corrected.assessment;
+  const { tier, score } = tierFor(assessment);
+  const level: ModelLevel = tier === 0 ? 1 : 3;
+  const family = MODEL_LADDERS[provider][LADDER_POSITIONS[provider][level]] ?? '';
+  const defaultModel = tier === 0 ? undefined : models.find((m) => m.isDefault === true)?.slug;
+  const model = defaultModel ?? pickFamilyModel(provider, family, models) ?? current.model;
+
+  const notes: string[] = [];
+  let effort = DIFFICULTY_EFFORTS[assessment.difficulty];
+  if (preset === 'low' && effort === 'xhigh') {
+    effort = 'high';
+    notes.push('コスト方針=low: effortをhighへ制限');
+  }
+  if (effort === 'medium' && needsHighEffort(assessment)) {
+    effort = 'high';
+    notes.push('effort floor: high');
+  }
+
+  return {
+    model,
+    effort: availableEffort(models, model, effort, fallbackEfforts),
+    level,
+    reasons: [describeAssessment(assessment, score), ...corrected.notes, ...notes],
   };
 }

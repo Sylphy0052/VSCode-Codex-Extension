@@ -15,6 +15,7 @@ import type { SessionHandoffModelOption } from './sessionHub';
 import {
   decideProfileChangeAction,
   resolveProfile,
+  resolveStageProfile,
   type CostPreset,
   type TaskAssessment,
 } from './handoffRouter';
@@ -47,6 +48,8 @@ export interface HandoffModelChoiceDeps {
   /** 分類の待ち時間（Issue #1097）。省略時は `CLASSIFIER_TIMEOUT_MS`。 */
   timeoutMs?: number;
   logWarn?: (message: string) => void;
+  /** 値を使う先。省略時は引き継ぎ先。`stage`はオーケストレータの工程（2段のまま）。 */
+  target?: 'handoff' | 'stage';
 }
 
 export interface HandoffModelChoice {
@@ -139,7 +142,8 @@ export async function proposeHandoffModelSettings(
     if (assessment === undefined) {
       reasons.push('作業の分類に失敗したため引き継ぎ元を踏襲');
     } else {
-      const resolved = resolveProfile(
+      const resolve = deps.target === 'stage' ? resolveStageProfile : resolveProfile;
+      const resolved = resolve(
         deps.provider,
         assessment,
         { turnFailed: input.turnFailed },
