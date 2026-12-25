@@ -2237,7 +2237,8 @@ export class ClaudeChatViewManager
     }
     let outcome: HandoffOutcome = 'failed';
     // 照合で止めたときは、照合した時点のターンを控える。待つ間に終わったターンは判定し直す
-    let stoppedTurnSeq: number | undefined = entry.session.getState().turnCompletionSeq;
+    const startedTurnSeq = entry.session.getState().turnCompletionSeq;
+    let stoppedTurnSeq: number | undefined = startedTurnSeq;
     try {
       if (
         manual ||
@@ -2271,6 +2272,8 @@ export class ClaudeChatViewManager
     }
     if (!manual && outcome === 'failed') {
       entry.autoHandoffStarted = false;
+      // 準備中に送られた指示のターンが既に終わっていれば、その分をここで判定し直す（Issue #2858）
+      if (hasUserSent()) stoppedTurnSeq = startedTurnSeq;
       // 準備中に別のターンが終わっていることがあるため、試した時点ではなく今のターンを控える
       entry.autoHandoffFailedTurnSeq = stoppedTurnSeq ?? entry.session.getState().turnCompletionSeq;
       if (entry.disposed) {
@@ -2569,6 +2572,7 @@ export class ClaudeChatViewManager
       );
       this.cancelLimitAutoResume(entry);
       this.noteUserAction(entry);
+      this.noteUserSent(entry);
       this.webGptToolRequests.noteDiscussionStarted(entry);
       if (doneCheck === undefined) {
         this.dispatch(entry, prompt);
@@ -2757,11 +2761,15 @@ export class ClaudeChatViewManager
     }
     // 準備を待つ間に利用者が指示を送っていれば取りやめる。続けると、その指示は元の会話で動き、
     // 引き継ぎ先は古い残作業を進める（Issue #2858）
-    if (trigger.kind !== 'manual' && hasUserSent()) {
+    const cancelIfUserSent = (): boolean => {
+      if (trigger.kind === 'manual' || !hasUserSent()) return false;
       entry.session.noteLocalEvent(
         `autoHandoffAwaiting:${Date.now()}`,
         '準備中に指示が送られたため、自動引き継ぎを取りやめました。次のターンが終わってから判定し直します',
       );
+      return true;
+    };
+    if (cancelIfUserSent()) {
       return 'failed';
     }
     // 準備を待つ間に質問・承認が届いていれば、人が確認していない引き継ぎは取りやめる（Issue #2727）
@@ -2846,6 +2854,7 @@ export class ClaudeChatViewManager
       // 同じ内容をもう一度送るため、まとめておく。開けない・送れないときは`undefined`
       // 作業履歴の親子（Issue #2175）に使う、開けた引き継ぎ先のid
       let launchedSessionId: string | undefined;
+      let isCancelledByUser = false;
       const launch = async (): Promise<HandoffDestination<ClaudePanel> | undefined> => {
         const newSessionId = await this.openNew(
           entry.cwd,
@@ -2922,6 +2931,13 @@ export class ClaudeChatViewManager
             `引き継ぎ先の名前を設定できませんでした: ${e instanceof Error ? e.message : String(e)}`,
           );
         }
+        // 新しいタブを開く間に送られた指示も見る（Issue #2858）。ここから送信までは待たない。
+        // 作り直し（Issue #2016）は一度引き継いだ後なので、取りやめない
+        if (launchedSessionId === undefined && cancelIfUserSent()) {
+          isCancelledByUser = true;
+          this.teardown(newEntry);
+          return undefined;
+        }
         // 送信より前に初回ターンの監視を張る（Issue #1162）。`dispatch` は今のところ同期だが、
         // 非同期になった途端にCodex側と同じ取りこぼしが起きるため、順序で先に潰しておく。
         // 送信が失敗したときに監視だけが残らないよう、その場で打ち切るのもCodex側と同じ
@@ -2976,6 +2992,9 @@ export class ClaudeChatViewManager
         return { entry: newEntry, firstResponse, abandon: () => giveUp.abort(), launchMismatch };
       };
       const launched = await launch();
+      if (isCancelledByUser) {
+        return 'failed';
+      }
       if (launched === undefined) {
         continue;
       }
@@ -2993,7 +3012,11 @@ export class ClaudeChatViewManager
         this.stopAutoReply(entry, 'handedOff');
       }
       // 以降に引き継ぎ元が自分で始めるターンを止める。既に走っていればここで止める（Issue #1790）
-      entry.handedOff = { resumedByUser: false, interrupting: false };
+      entry.handedOff = {
+        // 引き継ぎ先へ送る間に届いた利用者の指示は止めない（Issue #2858）
+        resumedByUser: trigger.kind !== 'manual' && hasUserSent(),
+        interrupting: false,
+      };
       if (this.shouldStopTurnAfterHandoff(entry, entry.session.getState())) {
         this.log.info('引き継ぎ済みのため、引き継ぎ元が自分で始めたターンを止めます');
         entry.session.interrupt();
@@ -5470,6 +5493,7 @@ export class ClaudeChatViewManager
       // （`approveSecondOpinionHandoff` が `markApproved()` を通したとき）と、回答の自動送信
       // （`autoSendResult`。Issue #1003）の両方がここを通る
       sendApprovedInstruction: async (text) => {
+        this.noteUserSent(entry);
         const outcome = entry.session.sendOrQueue(text, []);
         // 人が送った指示と同じ扱いで作業記録へ残す（Codex画面の `reportActivity` と揃える）。
         // 承認を経た本人の指示であり、記録から落とすと日報に穴が空く
@@ -7421,6 +7445,7 @@ export class ClaudeChatViewManager
     this.cancelLimitAutoResume(entry);
     this.clearLimitAutoResumeSuppression(entry);
     this.noteUserAction(entry);
+    this.noteUserSent(entry);
     try {
       const sent = appendManualSendInstructions(
         text,

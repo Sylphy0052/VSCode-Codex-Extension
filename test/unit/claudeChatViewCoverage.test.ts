@@ -2902,7 +2902,11 @@ describe('引き継ぎの失敗系と後始末', () => {
 
       /** transcriptの解決で準備を止め、その間に`during`を行ってから先へ進める。 */
       async function handoffWhile(
-        during: (entry: Entry, send: (text: string) => Promise<void>) => Promise<void> | void,
+        during: (
+          entry: Entry,
+          send: (text: string) => Promise<void>,
+          context: Awaited<ReturnType<typeof setup>>,
+        ) => Promise<void> | void,
       ) {
         let release: (path: string) => void = () => undefined;
         const resolveTranscriptPath = vi.fn(
@@ -2914,8 +2918,10 @@ describe('引き継ぎの失敗系と後始末', () => {
         await manager.simulateWebviewMessage(id, { type: 'autoHandoffAutoApprove', on: true });
         const handoff = request('threshold');
         await vi.waitFor(() => expect(resolveTranscriptPath).toHaveBeenCalled());
-        await during(entry as unknown as Entry, (text) =>
-          manager.simulateWebviewMessage(id, { type: 'send', text }),
+        await during(
+          entry as unknown as Entry,
+          (text) => manager.simulateWebviewMessage(id, { type: 'send', text }),
+          context,
         );
         release(TRANSCRIPT);
         await handoff;
@@ -2935,6 +2941,54 @@ describe('引き継ぎの失敗系と後始末', () => {
         expect(result).toEqual({ cancelled: true, opened: 0 });
         const sent = vi.mocked(ClaudeStreamSession.prototype.sendOrQueue).mock.calls;
         expect(sent.map(([text]) => text)).toEqual([expect.stringContaining('方針を変える')]);
+      });
+
+      it('入力欄を通らないレビュー指摘の送信でも取りやめる', async () => {
+        let id = '';
+        const result = await handoffWhile((_entry, _send, context) => {
+          id = [...context.internals.panels.keys()][0]!;
+          expect(context.manager.sendReviewFeedback(id, 'ここを直して')).toBe('sent');
+        });
+        expect(result).toEqual({ cancelled: true, opened: 0 });
+      });
+
+      it('新しいタブを開く間に送られたら、そのタブへは送らずに閉じる', async () => {
+        const { manager, internals, request, localEvents } = await setup();
+        const id = [...internals.panels.keys()][0]!;
+        const openNew = manager.openNew.bind(manager);
+        vi.spyOn(manager, 'openNew').mockImplementation(async (...args) => {
+          const opened = await openNew(...args);
+          await manager.simulateWebviewMessage(id, { type: 'send', text: '待って' });
+          return opened;
+        });
+
+        await request('threshold');
+
+        expect(localEvents().at(-1)).toContain('準備中に指示が送られたため');
+        expect([...internals.panels.keys()]).toEqual([id]);
+        const sent = vi.mocked(ClaudeStreamSession.prototype.sendOrQueue).mock.calls;
+        expect(sent.map(([text]) => text)).toEqual([expect.stringContaining('待って')]);
+      });
+
+      it.each([
+        ['先に終わっていれば、待たずに判定し直せる', true],
+        ['まだ終わっていなければ、終わるまで始めない', false],
+      ])('準備中に送った指示のターンが%s', async (_name, finishes) => {
+        let isHeld: () => boolean = () => false;
+        const result = await handoffWhile(async (entry, send, { manager }) => {
+          const internals = manager as unknown as {
+            autoHandoffHeld(entry: unknown, state: ChatState): boolean;
+          };
+          isHeld = () => internals.autoHandoffHeld(entry, entry.session.getState());
+          await send('先にこちら');
+          if (!finishes) return;
+          entry.session.receive(
+            userLine('u1', '先にこちら') + assistantTextLine('a1', '終わりました') + resultLine,
+          );
+          await flush();
+        });
+        expect(result.cancelled).toBe(true);
+        expect(isHeld()).toBe(!finishes);
       });
 
       it('ループや自動返信の指示だけなら引き継ぐ', async () => {

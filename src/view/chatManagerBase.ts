@@ -1491,6 +1491,14 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /**
+   * 利用者の操作でこの会話へ指示を送り始めたことを記録する（Issue #2858）。入力欄を通らない送信も、
+   * 利用者が始めたものなら呼ぶ。呼ばないと、引き継ぎの準備中の指示が元の会話に取り残される。
+   */
+  protected noteUserSent(entry: TPanel): void {
+    entry.userSendCount = (entry.userSendCount ?? 0) + 1;
+  }
+
+  /**
    * 今から後に、利用者がこの会話へ指示を送ったかを答える関数を返す。判定の途中の指示も数える
    * （Issue #2858）。ループ・自動返信・背景タスクの通知で始まったターンは数えない。
    */
@@ -3890,7 +3898,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
     };
     const deliver = async (selection: T | undefined): Promise<'sent' | 'queued'> => {
-      entry.userSendCount = (entry.userSendCount ?? 0) + 1;
+      this.noteUserSent(entry);
       setStatus('sending');
       let result: 'sent' | 'queued';
       // 手で選んだ値は、この1回の送信で使う。送る間に選び直されたら、次の送信まで残す
@@ -4010,6 +4018,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     postState: () => void,
   ): Promise<boolean> {
     if (!this.taskProfileOf(entry).wants(text)) {
+      this.noteUserSent(entry);
       await send();
       if (!isCliCommand(text)) entry.isProfilePickedByHand = false;
       return true;

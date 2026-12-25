@@ -1113,7 +1113,10 @@ describe('ChatViewManager', () => {
         connection.resolveFirst('thread/start', threadStartResult('thread-orig'));
         await opening;
         const internals = manager as unknown as {
-          panels: Map<string, { composerSend?: { phase: string }; session: ChatSession }>;
+          panels: Map<
+            string,
+            { composerSend?: { phase: string }; handedOff?: object; session: ChatSession }
+          >;
           requestHandoff(entry: unknown, trigger: { kind: string }): Promise<void>;
           webGptToolRequests: {
             autoStart: object;
@@ -1162,6 +1165,64 @@ describe('ChatViewManager', () => {
         await vi.waitFor(() => expect(chat.sentOf('turn/start')).toHaveLength(1));
         expect(chat.sentOf('turn/start')[0]?.params).toMatchObject({ threadId: 'thread-orig' });
         expect(chat.sentOf('thread/start')).toHaveLength(1);
+      });
+
+      it.each([
+        ['入力欄', { type: 'send', text: '待って' }],
+        ['レビュー指摘', undefined],
+      ])(
+        '新しいタブを開く間に%sから送られたら、そのタブへは送らずに閉じる',
+        async (_name, message) => {
+          const chat = await openHandoff({ 'chat.taskProfile.enabled': false });
+          await chat.start();
+          chat.release();
+          await vi.waitFor(() => expect(chat.sentOf('thread/start')).toHaveLength(2));
+          void (message === undefined
+            ? chat.manager.sendReviewFeedback('thread-orig', '待って')
+            : chat.manager.simulateWebviewMessage('thread-orig', message));
+          await vi.waitFor(() => expect(chat.sentOf('turn/start')).toHaveLength(1));
+          chat.connection.resolveFirst('thread/start', threadStartResult('thread-new'));
+
+          await vi.waitFor(() => expect(chat.isCancelled()).toBe(true));
+          await tick(20);
+          expect([...chat.internals.panels.keys()]).toEqual(['thread-orig']);
+          expect(chat.sentOf('turn/start').map((r) => r.params)).toEqual([
+            expect.objectContaining({ threadId: 'thread-orig' }),
+          ]);
+        },
+      );
+
+      it('最初の指示を引き継ぎ先へ送る間に届いた指示は、元の会話で止めない', async () => {
+        const chat = await openHandoff({ 'chat.taskProfile.enabled': false });
+        await chat.start();
+        chat.release();
+        await vi.waitFor(() => expect(chat.sentOf('thread/start')).toHaveLength(2));
+        chat.connection.resolveFirst('thread/start', threadStartResult('thread-new'));
+        await vi.waitFor(() => expect(chat.sentOf('turn/start')).toHaveLength(1));
+        void chat.manager.simulateWebviewMessage('thread-orig', { type: 'send', text: '待って' });
+        await vi.waitFor(() => expect(chat.sentOf('turn/start')).toHaveLength(2));
+        chat.connection.notify('turn/started', {
+          threadId: 'thread-orig',
+          turn: { id: 'turn-user' },
+        });
+        chat.connection.resolveFirst('turn/start', {});
+        await tick(20);
+        expect(chat.entry.handedOff).toMatchObject({ resumedByUser: true });
+        expect(chat.sentOf('turn/interrupt')).toEqual([]);
+      });
+
+      it('照合へも、準備を始めた後の指示を伝える', async () => {
+        const chat = await openHandoff({ 'chat.taskProfile.enabled': false });
+        const seen: boolean[] = [];
+        vi.mocked(passesHandoffGoalGuard).mockImplementationOnce(async (input) => {
+          seen.push(input.hasUserSent());
+          void chat.manager.simulateWebviewMessage('thread-orig', { type: 'send', text: '待って' });
+          await vi.waitFor(() => expect(chat.sentOf('turn/start')).toHaveLength(1));
+          seen.push(input.hasUserSent());
+          return false;
+        });
+        await chat.internals.requestHandoff(chat.entry, { kind: 'compactBoundary' });
+        expect(seen).toEqual([false, true]);
       });
 
       it('議論の後に引き継いだ先では、利用者が発言するまで確認を省かない', async () => {
