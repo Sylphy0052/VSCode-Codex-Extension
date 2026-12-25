@@ -7239,9 +7239,14 @@ export class ClaudeChatViewManager
       return;
     }
     // 取り消された場合も表示を現在値へ戻すため、結果によらず再送する
-    const applied = await this.settings.updateClaude(mapped, value);
-    if (applied) {
-      this.applyToSession(entry, mapped, value);
+    try {
+      const applied = await this.settings.updateClaude(mapped, value);
+      if (applied) {
+        this.applyToSession(entry, mapped, value);
+      }
+    } catch (e) {
+      // 失敗を捨てると、変わったように見えたまま前の設定で動く（Issue #2848）
+      this.reportError(e);
     }
     this.refreshSettings(entry);
   }
