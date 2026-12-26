@@ -740,7 +740,7 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       const state = await load();
       expect(state).toMatchObject(DEFAULTS);
       await vi.waitFor(() =>
-        expect(posted(0, 'chunk')).toEqual([expect.stringContaining('保存ファイルを読めない')]),
+        expect(posted(0, 'chunk')).toEqual([expect.stringContaining('記録を読めない')]),
       );
       panels()[0]!.receive({ type: 'mode', id: 'plan' });
       await vi.waitFor(() => expect(posted(0, 'error').join()).toContain('保存できませんでした'));
@@ -750,14 +750,22 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
     it.each([
       ['文字列でない値', { model: 1, mode: 'plan' }],
       ['オブジェクトでない値', 'plan'],
-    ])('会話の記録が%sでも、既定で開く', async (_name, v) => {
+    ])('会話の記録が%sでも、注記を出して既定で開き、選び直した値を残す', async (_name, v) => {
       const file = join(rootsDir, 'settings.json');
       const entries = { s1: { v, at: 1 }, s2: { v: CHOSEN, at: 1 } };
       writeFileSync(file, JSON.stringify({ version: 1, entries }));
       chats.sessionSettings = new AgySessionSettingStore(file);
       expect(await load()).toMatchObject(DEFAULTS);
+      await vi.waitFor(() =>
+        expect(posted(0, 'chunk')).toEqual([expect.stringContaining('記録を読めない')]),
+      );
       chats.open('test', { kind: 'load', sessionId: 's2' });
       expect(await ready(1)).toMatchObject(CHOSEN);
+      expect(posted(1, 'chunk')).toEqual([]);
+      panels()[0]!.receive({ type: 'mode', id: 'plan' });
+      await vi.waitFor(() =>
+        expect(new AgySessionSettingStore(file).get('s1')).toEqual({ model: '', mode: 'plan' }),
+      );
     });
 
     it('文書レビューの会話の値は残さない', async () => {

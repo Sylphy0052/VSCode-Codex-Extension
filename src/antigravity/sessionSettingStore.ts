@@ -14,10 +14,15 @@ export function agySessionSettingsFilePath(globalStorageDir: string): string {
   return join(globalStorageDir, FILE_NAME);
 }
 
-function readSettings(value: unknown): AgySessionSettings | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
-  const { model, mode } = value as Record<string, unknown>;
-  return typeof model === 'string' && typeof mode === 'string' ? { model, mode } : undefined;
+/** 保存ファイルの1件。`isBroken`は、記録はあるが読めなかったこと。 */
+type StoredSettings = AgySessionSettings & { isBroken?: true };
+
+/** 読めない記録は「無い」にせず、印を付けて残す。黙って既定で開かないため。 */
+function readSettings(value: unknown): StoredSettings {
+  const { model, mode } = (value ?? {}) as Record<string, unknown>;
+  return typeof model === 'string' && typeof mode === 'string'
+    ? { model, mode }
+    : { model: '', mode: '', isBroken: true };
 }
 
 /**
@@ -25,7 +30,7 @@ function readSettings(value: unknown): AgySessionSettings | undefined {
  * 始めるので、開き直したときにここから戻す。`filePath`が`undefined`ならメモリ上にだけ持つ。
  */
 export class AgySessionSettingStore {
-  private readonly file: KeyedStateFile<AgySessionSettings>;
+  private readonly file: KeyedStateFile<StoredSettings>;
 
   constructor(private readonly filePath?: string) {
     this.file = new KeyedStateFile(filePath, readSettings, MAX_ENTRIES);
@@ -33,12 +38,17 @@ export class AgySessionSettingStore {
 
   get(sessionId: string): AgySessionSettings | undefined {
     const stored = this.file.get(sessionId);
-    return stored && { ...stored };
+    return stored && !stored.isBroken ? { model: stored.model, mode: stored.mode } : undefined;
   }
 
   /** 保存ファイルがあるのに読めないか。どの会話の設定が残っていたか分からない状態を表す。 */
   isUnreadable(): boolean {
     return this.file.isUnreadable();
+  }
+
+  /** 前回の値があったかもしれないのに読めない会話か。その会話の記録だけが壊れた場合も含む。 */
+  isUnreadableFor(sessionId: string): boolean {
+    return this.isUnreadable() || this.file.get(sessionId)?.isBroken === true;
   }
 
   /**
@@ -124,9 +134,9 @@ export async function restoreSavedSettings(
   return restored;
 }
 
-/** 保存ファイルを読めずに、既定の設定で開いたことの注記。 */
+/** 保存した記録を読めずに、既定の設定で開いたことの注記。 */
 export const UNREADABLE_SETTINGS_NOTE =
-  '会話ごとの設定の保存ファイルを読めないため、前回の設定に戻せず、CLIの既定で開きました。続ける前に、モデルと実行モードを確かめてください。';
+  '会話の設定の記録を読めないため、前回の設定に戻せず、CLIの既定で開きました。続ける前に、モデルと実行モードを確かめてください。';
 
 /** 設定を保存できなかったことの注記。 */
 export function describeSaveFailure(error: unknown): string {

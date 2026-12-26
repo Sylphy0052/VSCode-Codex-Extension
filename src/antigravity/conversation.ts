@@ -478,7 +478,9 @@ export class AntigravityConversation implements ConversationAdapter {
   private async restoreSettings(state: Parameters<typeof restoreSavedSettings>[1]) {
     const saved = this.settings?.get(state.sessionId);
     if (!saved) {
-      this.settingsNote = this.settings?.isUnreadable() ? UNREADABLE_SETTINGS_NOTE : '';
+      this.settingsNote = this.settings?.isUnreadableFor(state.sessionId)
+        ? UNREADABLE_SETTINGS_NOTE
+        : '';
       return;
     }
     const { mode, notes } = await restoreSavedSettings(this.acp, state, saved);

@@ -3701,7 +3701,7 @@ class Chat implements ActiveComposerTarget {
   private async restoreSaved(state: State, acp: Acp): Promise<string[] | undefined> {
     const store = this.manager.sessionSettings;
     const saved = store?.get(state.sessionId);
-    if (!saved) return store?.isUnreadable() ? [UNREADABLE_SETTINGS_NOTE] : [];
+    if (!saved) return store?.isUnreadableFor(state.sessionId) ? [UNREADABLE_SETTINGS_NOTE] : [];
     // ローカルの会話のモデルは、照合した1つに固定する
     const wanted = this.localPlan ? { ...saved, model: '' } : saved;
     const restored = await restoreSavedSettings(acp, state, wanted);
