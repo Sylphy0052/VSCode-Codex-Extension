@@ -4,12 +4,14 @@ import {
   GATE_OPTION_PROCEED,
   GATE_OPTION_RETRY,
   GATE_OPTION_SEND_BACK,
+  MAX_REVIEW_ROUNDS,
   buildGateQuestion,
   escalateJudgingGatesOnReload,
   findStageGate,
   gateChoiceFromAnswer,
   isRepeatedFailure,
   markGateAwaitingOrchestrator,
+  orchestratorGateScope,
   reviewGateDetail,
 } from '../../src/orchestrator/taskRunGates';
 import { buildStagePrompt } from '../../src/orchestrator/taskStagePrompts';
@@ -17,6 +19,7 @@ import {
   getTask,
   type ReviewLedgerState,
   type StageGate,
+  type StageReviewResult,
   type TaskRun,
 } from '../../src/orchestrator/taskRunState';
 import {
@@ -44,7 +47,7 @@ describe('reviewGateDetail', () => {
   const ledgerOf = (
     unsettledSceneCount: number,
     openFindingCount: number,
-    unsettledScenes: readonly { id: string; text: string }[] = [],
+    unsettledScenes: readonly { id: string; text: string; evidence?: string }[] = [],
   ): ReviewLedgerState => ({
     kind: 'parsed',
     digest: {
@@ -59,7 +62,7 @@ describe('reviewGateDetail', () => {
 
   it('指摘が無く未実測の場面だけが残れば、指摘が残っているとは書かず場面を並べる', () => {
     expect(reviewGateDetail({ ...reviewResult(false, []), ledger: ledgerOf(2, 0, [scene]) })).toBe(
-      '直していない指摘は無いが、未実測の場面が2件残っている\n' +
+      '直していない指摘は無いが、未実測の場面が2件残っている\n- レビューの説明: レビュー結果\n' +
         '- 未実測の場面: S3 Reloadの後 に再開する\n- 未実測の場面: ほか1件',
     );
   });
@@ -92,12 +95,43 @@ describe('reviewGateDetail', () => {
   it.each<[string, ReviewLedgerState | undefined]>([
     ['台帳が無い', { kind: 'none' }],
     ['台帳を集計していない', undefined],
-    ['台帳に残りが無い', ledgerOf(0, 0)],
   ])('%sうえに指摘も無ければ、理由が報告されていないと書く', (_label, ledger) => {
     const review = reviewResult(false, []);
     expect(reviewGateDetail(ledger === undefined ? review : { ...review, ledger })).toBe(
       'レビューは通過していないが、残った指摘も未実測の場面も報告されていない',
     );
+  });
+
+  it('不具合の指摘が無ければ、要約の台帳より前の文と、場面の根拠を上限で切って載せる（Issue #2885）', () => {
+    const review = {
+      ...reviewResult(false, []),
+      summary: `効果が\n基準に届かない${'あ'.repeat(400)}\n対象: 基準1\n場面:\n  S1 x`,
+      ledger: ledgerOf(1, 0, [{ ...scene, evidence: '実機が\n無い' }]),
+    };
+    const lines = reviewGateDetail(review).split('\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toMatch(/^- レビューの説明: 効果が 基準に届かないあ+…$/);
+    expect(lines[1]).toHaveLength('- レビューの説明: '.length + 301);
+    expect(lines[2]).toBe('- 未実測の場面: S3 Reloadの後 に再開する / 根拠: 実機が 無い');
+  });
+
+  it('不具合の指摘が残れば、レビューの説明と場面の根拠は載せない', () => {
+    const ledger = ledgerOf(1, 0, [{ ...scene, evidence: '実機が無い' }]);
+    const detail = reviewGateDetail({ ...reviewResult(false, ['指摘']), ledger });
+    expect(detail).not.toContain('レビューの説明');
+    expect(detail).not.toContain('根拠');
+  });
+
+  it('場面と根拠が上限まで長くても、Reflexの審査で受け付ける2000文字に収まる', () => {
+    const long = Array.from({ length: 5 }, (_, i) => ({
+      id: `S${String(i)}`.padEnd(20, 'x'),
+      text: 'い'.repeat(201),
+      evidence: 'う'.repeat(151),
+    }));
+    const review = { ...reviewResult(false, []), summary: 'あ'.repeat(999) };
+    expect(
+      reviewGateDetail({ ...review, ledger: ledgerOf(9, 0, long) }).length,
+    ).toBeLessThanOrEqual(2000);
   });
 
   it('長い指摘が多くても、未実測の場面を先に出す。場面の文と指摘の件数には上限がある', () => {
@@ -153,6 +187,53 @@ describe('buildGateQuestion', () => {
     ]);
     expect(question.recommended).toBe(GATE_OPTION_SEND_BACK);
     expect(question.reason).toContain('これまで0回');
+  });
+
+  describe('不具合の指摘が無い不合格（Issue #2885）', () => {
+    const digest = {
+      genuineSceneCount: 1,
+      unsettledSceneCount: 1,
+      unsettledScenes: [{ id: 'S1', text: '場面' }],
+      openFindingCount: 0,
+      filled: false,
+    };
+    const ask = (review: Partial<StageReviewResult>, reviewRounds = 0) => {
+      const result = { ...reviewResult(false, []), ledger: { kind: 'parsed', digest }, ...review };
+      const task = reviewedTask('T1', result as StageReviewResult, { reviewRounds });
+      const run = withOpenGate(makeRun([task]), 'T1', 'g1', 'reviewFindings');
+      const gate = gateOf(run, 'T1', 'g1');
+      return { q: buildGateQuestion(task, gate), scope: orchestratorGateScope(task, gate) };
+    };
+
+    it('推奨を付けず、選び方の基準と、ユーザーに上げる3つの場合を示す', () => {
+      const { q, scope } = ask({});
+      expect(q.recommended).toBeUndefined();
+      expect(q.options).toEqual([GATE_OPTION_SEND_BACK, GATE_OPTION_PROCEED, GATE_OPTION_ASK_USER]);
+      for (const text of [q.reason, scope]) {
+        expect(text).toContain('確認を工程の環境で実行できるなら差し戻す');
+        expect(text).toContain('セキュリティ・データの消失・取り消せない操作に関わるとき');
+      }
+    });
+
+    it.each<[string, Partial<StageReviewResult>]>([
+      ['指摘が残る', { remainingFindings: ['不具合'] }],
+      ['台帳を読めない', { ledger: { kind: 'none' } }],
+      [
+        '台帳に未対応の指摘が残る',
+        { ledger: { kind: 'parsed', digest: { ...digest, openFindingCount: 1 } } },
+      ],
+    ])('%s不合格は、差し戻しを推奨のままにする', (_label, review) => {
+      const { q } = ask(review);
+      expect(q.recommended).toBe(GATE_OPTION_SEND_BACK);
+      expect(q.reason).not.toContain('選び方');
+    });
+
+    it('差し戻しの上限に達した後は、差し戻しを選ばせず、ユーザーに上げるのを推奨にする', () => {
+      const { q } = ask({}, MAX_REVIEW_ROUNDS);
+      expect(q.recommended).toBe(GATE_OPTION_ASK_USER);
+      expect(q.options).toEqual([GATE_OPTION_PROCEED, GATE_OPTION_ASK_USER]);
+      expect(q.reason).not.toContain('選び方');
+    });
   });
 
   it('工程の失敗の関門はやり直すかユーザーに上げるかを聞き、推奨を付けない', () => {

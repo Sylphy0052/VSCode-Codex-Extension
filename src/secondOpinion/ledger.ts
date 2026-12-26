@@ -206,6 +206,15 @@ export function isLedgerFilled(ledger: Ledger): boolean {
 export const MAX_DIGEST_SCENES = 5;
 /** `digestLedger`が残す場面の文の長さの上限。 */
 export const MAX_DIGEST_SCENE_TEXT = 200;
+/**
+ * `digestLedger`が残す場面の根拠の長さの上限（Issue #2885）。5件載せても、関門の詳細が
+ * Reflexの審査で受け付ける長さ（2000文字）に収まるようにする。
+ */
+export const MAX_DIGEST_SCENE_EVIDENCE = 150;
+
+function clipDigest(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
 
 /**
  * 台帳の集計（Issue #2192）。TaskRunがreview工程の報告から計算して保存し、Orchestratorへ渡す。
@@ -216,8 +225,11 @@ export interface LedgerDigest {
   genuineSceneCount: number;
   /** 本来の場面のうち未実測（`unsettledScenes`）の数。 */
   unsettledSceneCount: number;
-  /** 未実測の場面の先頭`MAX_DIGEST_SCENES`件。文は`MAX_DIGEST_SCENE_TEXT`で切る。 */
-  unsettledScenes: readonly { id: string; text: string }[];
+  /**
+   * 未実測の場面の先頭`MAX_DIGEST_SCENES`件。文は`MAX_DIGEST_SCENE_TEXT`、根拠（実測できない理由）は
+   * `MAX_DIGEST_SCENE_EVIDENCE`で切る。根拠が無い場面と、根拠を残す前に保存した記録には`evidence`が無い。
+   */
+  unsettledScenes: readonly { id: string; text: string; evidence?: string }[];
   /** 状態が「未対応」の指摘の数。 */
   openFindingCount: number;
   /** `isLedgerFilled`の結果。 */
@@ -236,10 +248,8 @@ export function digestLedger(text: string): LedgerDigest | undefined {
     unsettledSceneCount: unsettled.length,
     unsettledScenes: unsettled.slice(0, MAX_DIGEST_SCENES).map((s) => ({
       id: s.id,
-      text:
-        s.text.length > MAX_DIGEST_SCENE_TEXT
-          ? `${s.text.slice(0, MAX_DIGEST_SCENE_TEXT)}…`
-          : s.text,
+      text: clipDigest(s.text, MAX_DIGEST_SCENE_TEXT),
+      ...(s.evidence === '' ? {} : { evidence: clipDigest(s.evidence, MAX_DIGEST_SCENE_EVIDENCE) }),
     })),
     openFindingCount: ledger.findings.filter((f) => f.state === '未対応').length,
     filled: isLedgerFilled(ledger),

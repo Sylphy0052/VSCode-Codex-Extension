@@ -1,0 +1,51 @@
+import type { StageReviewResult } from './taskRunState';
+import { sanitizeInlineText } from './untrustedText';
+
+/**
+ * 直していない不具合が無いのに通過しなかったレビュー（Issue #2885）。残っているのは、確認できていない
+ * 場面か、測った効果が基準に届かないことだけ。実行できない確認は実装へ差し戻しても終わらないので、
+ * 関門では差し戻しを推奨にせず、確認できない理由を判断の材料に載せる。
+ */
+
+/** 関門と実装の工程へ渡す、通過しなかった理由の長さの上限。 */
+export const MAX_REVIEW_REASON_LENGTH = 300;
+
+/**
+ * 直していない不具合が無い不合格か。台帳を読めないレビューは、不具合の有無が分からないので含めない。
+ */
+export function isFailedWithoutDefect(review: StageReviewResult | undefined): boolean {
+  return (
+    review !== undefined &&
+    !review.passed &&
+    review.remainingFindings.length === 0 &&
+    review.ledger?.kind === 'parsed' &&
+    review.ledger.digest.openFindingCount === 0
+  );
+}
+
+/**
+ * レビューの要約のうち、台帳より前の文（通過しなかった理由）。外部由来なので1行に均して切る。
+ * 台帳だけの要約なら空文字。
+ */
+export function reviewFailureReason(review: StageReviewResult): string {
+  const [head = ''] = review.summary.split(/^[ \t]*(?:```|対象[:：])/m, 1);
+  return sanitizeInlineText(head, MAX_REVIEW_REASON_LENGTH).trim();
+}
+
+/** 未確認のまま進んだときに残件へ残す文（1件1行）。不具合が無い不合格でなければ空。 */
+export function unconfirmedRemainingTexts(review: StageReviewResult | undefined): string[] {
+  if (review === undefined || !isFailedWithoutDefect(review) || review.ledger?.kind !== 'parsed') {
+    return [];
+  }
+  const { unsettledScenes, unsettledSceneCount } = review.ledger.digest;
+  const rest = unsettledSceneCount - unsettledScenes.length;
+  const reason = reviewFailureReason(review);
+  return [
+    ...unsettledScenes.map((scene) => {
+      const evidence = (scene.evidence ?? '').trim();
+      return `未確認のまま進んだ場面: ${scene.id} ${scene.text}${evidence === '' ? '' : `（理由: ${evidence}）`}`;
+    }),
+    ...(rest > 0 ? [`未確認のまま進んだ場面: ほか${String(rest)}件`] : []),
+    ...(reason === '' ? [] : [`不合格のまま進んだレビューの理由: ${reason}`]),
+  ];
+}

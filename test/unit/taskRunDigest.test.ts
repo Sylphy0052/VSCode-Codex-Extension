@@ -163,10 +163,22 @@ describe('digestLedger', () => {
     expect(digest).toEqual({
       genuineSceneCount: 2,
       unsettledSceneCount: 1,
-      unsettledScenes: [{ id: 'S2', text: '基準2の本来の場面' }],
+      unsettledScenes: [{ id: 'S2', text: '基準2の本来の場面', evidence: '読んだ' }],
       openFindingCount: 1,
       filled: false,
     });
+  });
+
+  it('未実測の場面の根拠は上限で切って残し、根拠が無ければ項目を持たない（Issue #2885）', () => {
+    const line = (id: string, evidence: string) =>
+      `${id} 場面 | 種別: 本来の場面 | 状態: 未確認${evidence}`;
+    const digest = digestLedger(
+      ['場面:', line('S1', ` | 根拠: ${'あ'.repeat(200)}`), line('S2', '')].join('\n'),
+    );
+    expect(digest?.unsettledScenes).toEqual([
+      { id: 'S1', text: '場面', evidence: `${'あ'.repeat(150)}…` },
+      { id: 'S2', text: '場面' },
+    ]);
   });
 
   it('台帳が無ければundefined', () => {

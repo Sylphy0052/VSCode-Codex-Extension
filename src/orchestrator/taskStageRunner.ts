@@ -44,6 +44,7 @@ import type { OptimizeLoopHost } from './optimizeLoopHost';
 import type { StartPolicy } from './resourceMonitor';
 import type { RunNotesStore } from './runNotes';
 import { RELOAD_RESUME_PROMPT } from './reloadResumePrompt';
+import { unconfirmedRemainingTexts } from './reviewWithoutDefect';
 import { recordMaxReached, recordReviewRejected } from './runMetrics';
 import { SELF_IMPROVE_RUN_TITLE_PREFIX } from './runRetrospective';
 import { RELOAD_HALT_REASON, restartStageAfterReload } from './taskRunReload';
@@ -742,6 +743,12 @@ export class TaskStageRunner {
         ),
       );
       if (resolved === undefined || findStageGate(resolved, taskId, gateId)?.status !== 'judging') {
+        // 判定の間に人が先に決着させた関門は、決着させたController側が積む
+        const resolution =
+          resolved === undefined ? undefined : findStageGate(resolved, taskId, gateId)?.resolution;
+        if (resolved !== undefined && resolution?.by === 'reflex' && choice === 'proceed') {
+          this.recordProceededReview(resolved, taskId);
+        }
         return;
       }
       summary = `Reflexの判定（${GATE_CHOICE_LABELS[choice]}）を反映できなかった`;
@@ -2125,6 +2132,26 @@ export class TaskStageRunner {
       .catch((e: unknown) => {
         this.warn(runId, taskId, `review後の測り直しに失敗しました: ${errorMessage(e)}`);
       });
+  }
+
+  /**
+   * 直していない不具合が無い不合格のまま「進む」と決まったら、確認できていない場面と理由を残件へ積む
+   * （Issue #2885）。関門を決着させた側（Reflexの判定・Controller）が、反映できた後に1回だけ呼ぶ。
+   * 記録の成否は関門の決着に影響させない。
+   */
+  recordProceededReview(run: TaskRun, taskId: string): void {
+    const texts = unconfirmedRemainingTexts(getTask(run, taskId)?.review);
+    if (this.deps.runNotes === undefined || texts.length === 0) return;
+    void this.deps.runNotes.recordRemaining(
+      run.workspaceRoot,
+      texts.map((text) => ({
+        runId: run.runId,
+        runKind: 'taskRun' as const,
+        source: 'reviewFinding' as const,
+        text,
+        taskId,
+      })),
+    );
   }
 
   /** review工程が直さずに残した指摘を残件へ積む。記録の成否は工程の完了に影響させない。 */
