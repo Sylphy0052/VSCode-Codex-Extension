@@ -46,7 +46,12 @@ function show(autoModel: McAutoModel) {
     });
   render(autoModel);
   const { document } = window;
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  // Preactのeffectは、描画後の`requestAnimationFrame`から`setTimeout`を1回はさんで走る。同じ順で
+  // 後ろに並んで待つ（固定の時間で待つと、フレームの間隔と競って落ちる）
+  const settle = () =>
+    new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
+    });
   return {
     changes,
     update: async (next: McAutoModel) => {
