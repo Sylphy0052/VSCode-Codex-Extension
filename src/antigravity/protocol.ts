@@ -30,6 +30,7 @@ export type AgySettingOrigin =
   | 'branch'
   | 'handoff'
   | 'reopened'
+  | 'saved'
   | 'local'
   | 'repick'
   | 'restored'

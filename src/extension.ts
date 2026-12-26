@@ -242,6 +242,10 @@ import { UnreadNotifications } from './view/unreadNotifications';
 import { AntigravityChats } from './antigravity/chat';
 import { agyConversationsDir, readForkParents } from './antigravity/forkParents';
 import { AgySessionRootStore, agySessionRootsDir } from './antigravity/sessionRootStore';
+import {
+  AgySessionSettingStore,
+  agySessionSettingsFilePath,
+} from './antigravity/sessionSettingStore';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
 import { ApprovalStatusBar, SHOW_APPROVAL_PENDING_COMMAND } from './view/approvalStatusBar';
@@ -1187,6 +1191,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     agySessionRootsDir(context.globalStorageUri.fsPath),
     (sessionId) => readAntigravityForks([sessionId]),
   );
+  // 会話で最後に使ったモデルと実行モード（Issue #2882）
+  const agySettingsPath = agySessionSettingsFilePath(context.globalStorageUri.fsPath);
+  antigravity.sessionSettings = new AgySessionSettingStore(agySettingsPath);
+  if (antigravity.sessionSettings.isUnreadable())
+    log.warn(`Antigravityの会話ごとの設定を読めません。CLIの既定で開きます: ${agySettingsPath}`);
   // 会話ごとのモデルの自動選択（Issue #2426）
   const autoModel = {
     store: new AutoModelStore(autoModelFilePath(context.globalStorageUri.fsPath)),

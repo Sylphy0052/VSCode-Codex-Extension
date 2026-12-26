@@ -31,6 +31,13 @@ import {
 import { childIdOf } from './childId';
 import { additionalDirectoriesOf, NO_ROOTS, type RootGuard } from './rootGuard';
 import { lowStorageWarning } from './storageSpace';
+import {
+  describeSaveFailure,
+  restoreSavedSettings,
+  UNREADABLE_SETTINGS_NOTE,
+  type AgySessionSettings,
+  type AgySessionSettingStore,
+} from './sessionSettingStore';
 
 function loginFailure(error: unknown) {
   const message = error instanceof Error ? error.message : error;
@@ -70,6 +77,11 @@ export class AntigravityConversation implements ConversationAdapter {
   >();
   private httpMcp = false;
   private model = '';
+  private mode = '';
+  /** 会話を読み込み、残した設定を適用し終えたか。 */
+  private hasSettings = false;
+  /** 残した設定に戻せなかったことの注記（Issue #2882）。空きの警告と同じ場所に出す。 */
+  private settingsNote = '';
   private advisor: Advisor | undefined;
   private advisorName = '';
   private refreshMcp = false;
@@ -112,6 +124,10 @@ export class AntigravityConversation implements ConversationAdapter {
     private readonly onAnswered: (sessionId: string, prompt: string) => void = () => undefined,
     /** 再開する会話に足したリポジトリと、その隔離（Issue #2776）。 */
     private readonly guard: RootGuard = NO_ROOTS,
+    /** 会話で最後に使ったモデルと実行モード（Issue #2882）。会話のタブと同じ保存先を使う。 */
+    private readonly settings?: AgySessionSettingStore,
+    /** 設定を戻せない・残せない理由を利用者へ伝える。 */
+    private readonly notify: (text: string) => void = () => undefined,
   ) {
     this.current = { target: { ...state.target }, revision: state.revision };
     this.acp = new Acp(
@@ -198,8 +214,9 @@ export class AntigravityConversation implements ConversationAdapter {
   }
 
   private update(p: Fields) {
-    if (!this.active(p) || !this.turn) return;
     const update = record(p.update);
+    if (update.sessionUpdate === 'current_mode_update') this.noteMode(p, str(update.currentModeId));
+    if (!this.active(p) || !this.turn) return;
     // ACPにturnIdはない。直列のsession/prompt内で開始を観測した呼び出しだけを照合する。
     const toolId = str(update.toolCallId);
     if (this.advisor && toolId && this.emit && !this.refreshMcp) {
@@ -255,6 +272,20 @@ export class AntigravityConversation implements ConversationAdapter {
       // 購読解除中は版を進めず、COREの表示上限まで未配信の本文だけを残す。
       this.unread = { turnId, text: ((this.unread?.text ?? '') + text).slice(-32000) };
     }
+  }
+
+  /** CLIが変えた実行モードを残す。読み込みの途中に届く値は、適用前の既定なので残さない（Issue #2882）。 */
+  private noteMode(p: Fields, mode: string) {
+    if (!this.hasSettings || p.sessionId !== this.current.target.sessionId) return;
+    if (!mode || mode === this.mode) return;
+    this.mode = mode;
+    this.saveSettings(this.current.target.sessionId, { mode });
+  }
+
+  private saveSettings(sessionId: string, changed: Partial<AgySessionSettings>) {
+    this.settings
+      ?.save(sessionId, changed)
+      .catch((e: unknown) => this.notify(describeSaveFailure(e)));
   }
 
   private async question(p: Fields) {
@@ -384,7 +415,8 @@ export class AntigravityConversation implements ConversationAdapter {
    */
   private async checkStorage(): Promise<void> {
     const check = ++this.storageChecks;
-    const text = (await lowStorageWarning(homedir())) ?? '';
+    const storage = (await lowStorageWarning(homedir())) ?? '';
+    const text = this.settingsNote + storage;
     // 読み込み中と購読解除中は知らせられない。再開と次の送信で測り直す
     if (check !== this.storageChecks || this.closed || this.opening || !this.emit) return;
     if (text === this.storageWarning) return;
@@ -413,6 +445,7 @@ export class AntigravityConversation implements ConversationAdapter {
   private async loadSession(start: boolean) {
     const { sessionId } = this.current.target;
     this.refreshMcp = false;
+    this.hasSettings = false;
     // 同名でURLを変えるとagyが別名を割り当てる。認証用URLと無関係の名前を登録ごとに決める。
     this.advisorName = this.advisor ? ADVISOR_SERVER + '_' + randomUUID().replaceAll('-', '') : '';
     const result = await this.acp.request(start ? 'session/new' : 'session/load', {
@@ -424,8 +457,38 @@ export class AntigravityConversation implements ConversationAdapter {
     const id = start ? str(result.sessionId) : sessionId;
     if (!id.trim() || (result.sessionId !== undefined && result.sessionId !== id))
       throw new Error('会話IDが一致しません。');
-    this.model = str(record(result.models).currentModelId);
+    const models = record(result.models);
+    const modes = record(result.modes);
+    const state = {
+      sessionId: id,
+      model: str(models.currentModelId),
+      mode: str(modes.currentModeId),
+      models: rows(models.availableModels).map((m) => ({ id: str(m.modelId) })),
+      modes: rows(modes.availableModes).map((m) => ({ id: str(m.id) })),
+    };
+    if (start) this.saveSettings(id, state);
+    else await this.restoreSettings(state);
+    this.model = state.model;
+    this.mode = state.mode;
+    this.hasSettings = true;
     return id;
+  }
+
+  /** agyは読み込んだ会話を既定の値で始めるので、残した設定に戻す（Issue #2882）。 */
+  private async restoreSettings(state: Parameters<typeof restoreSavedSettings>[1]) {
+    const saved = this.settings?.get(state.sessionId);
+    if (!saved) {
+      this.settingsNote = this.settings?.isUnreadable() ? UNREADABLE_SETTINGS_NOTE : '';
+      return;
+    }
+    const { mode, notes } = await restoreSavedSettings(this.acp, state, saved);
+    if (mode === 'unavailable') {
+      // この画面では選び直せない。既定のモードで送れる状態にしない
+      const text = `前回の実行モード「${saved.mode}」を使えないため、会話を再開できません。Antigravityの会話のタブで開き、実行モードを選び直してください。`;
+      this.notify(text);
+      throw new Error(text);
+    }
+    this.settingsNote = notes.join('');
   }
 
   private loadFailure(error: unknown) {
