@@ -61,7 +61,12 @@ const MAX_FIELD_CHARS = 600;
 
 function clip(text: string): string {
   const t = text.trim();
-  return t.length > MAX_FIELD_CHARS ? `${t.slice(0, MAX_FIELD_CHARS)}…` : t;
+  if (t.length <= MAX_FIELD_CHARS) {
+    return t;
+  }
+  // 切った後では途中で切れた認証情報を見分けられないので、先に伏せる
+  const redacted = redactCredentials(t).text;
+  return redacted.length > MAX_FIELD_CHARS ? `${redacted.slice(0, MAX_FIELD_CHARS)}…` : redacted;
 }
 
 function oneOf<T extends string>(values: readonly T[], raw: string): T | undefined {
@@ -152,28 +157,61 @@ export function parseLedger(text: string): Ledger | undefined {
   return { target, scenes, findings };
 }
 
-/** 場面の行の直前に続く、台帳の一部とみなす行（空行・囲い・「対象:」「場面:」「指摘:」・指摘の行）。 */
-const LEDGER_LEAD_LINE = /^\s*(?:[-*]\s+)?(?:```.*|(?:対象|場面|指摘)[:：].*|F\d+[\s:：.、].*)?$/;
+/** 場面・指摘の行。`parseLedger`が受け付ける形に合わせる。 */
+const ITEM_LINE = /^\s*(?:[-*]\s+)?([SF]\d+)[\s:：.、]/;
+/** 台帳の書式の項目を持つ場面の行。「S1 は…」で始まる普通の文と見分ける。 */
+const FORMATTED_SCENE_LINE = /^\s*(?:[-*]\s+)?S\d+[\s:：.、].* \| (?:種別|状態|根拠)[:：]/;
+/** 台帳の見出しの行。 */
+const HEADING_LINE = /^\s*(?:[-*]\s+)?(?:対象|場面|指摘)[:：]/;
+/** 台帳の前後に挟まる、空行と囲いの行。 */
+const FILLER_LINE = /^\s*(?:```.*)?$/;
 
 /**
- * 台帳より前に書かれた文（Issue #2885）。最初の場面の行から、台帳の一部とみなす行を遡った所までを返す。
- * `parseLedger`が受け付ける書式の揺れ（箇条書きの記号、「対象:」の省略）に合わせる。場面の行が無ければ全文。
- * 台帳より前の文にも「S1 は…」で始まる行がありうるので、項目の区切り（` | `）を持つ場面の行を優先する。
+ * 文を、台帳より前と台帳に分ける（Issue #2885）。最初の場面の行（書式の項目を持つ行を優先する）から、
+ * 見出し・空行・囲いと、見出しより下の場面・指摘の行を遡った所を台帳の始まりとする。場面の行が
+ * 無ければ、全文を台帳より前とする。
  */
-export function textBeforeLedger(text: string): string {
+export function splitAtLedger(text: string): { before: string; ledger: string } {
   const lines = text.split(/\r?\n/);
-  const isScene = (line: string): boolean => /^\s*(?:[-*]\s+)?S\d+[\s:：.、]/.test(line);
-  let start = lines.findIndex((line) => isScene(line) && line.includes(' | '));
+  const isScene = (line: string): boolean => ITEM_LINE.exec(line)?.[1]?.startsWith('S') === true;
+  const formatted = lines.findIndex((line) => FORMATTED_SCENE_LINE.test(line));
+  let start = formatted === -1 ? lines.findIndex(isScene) : formatted;
   if (start === -1) {
-    start = lines.findIndex(isScene);
+    return { before: text, ledger: '' };
   }
-  if (start === -1) {
-    return text;
+  let headingSeen = false;
+  for (; start > 0; start -= 1) {
+    const line = lines[start - 1] ?? '';
+    if (HEADING_LINE.test(line)) {
+      headingSeen = true;
+    } else if (!FILLER_LINE.test(line) && (headingSeen || !ITEM_LINE.test(line))) {
+      break;
+    }
   }
-  while (start > 0 && LEDGER_LEAD_LINE.test(lines[start - 1] ?? '')) {
-    start -= 1;
+  return { before: lines.slice(0, start).join('\n'), ledger: lines.slice(start).join('\n') };
+}
+
+/**
+ * 未実測の場面について書かれた全文（折り返した続きの行を含む）。`parseLedger`は場面の文と根拠を
+ * 長さで切り、続きの行を読まないので、書かれた語を漏れなく調べるときに使う（Issue #2885）。
+ */
+export function unsettledSceneText(text: string): string {
+  const parsed = parseLedger(text);
+  const ids = new Set((parsed === undefined ? [] : unsettledScenes(parsed)).map((s) => s.id));
+  const kept: string[] = [];
+  let inside = false;
+  for (const line of splitAtLedger(text).ledger.split('\n')) {
+    const id = ITEM_LINE.exec(line)?.[1];
+    if (id !== undefined) {
+      inside = ids.has(id);
+    } else if (HEADING_LINE.test(line)) {
+      inside = false;
+    }
+    if (inside) {
+      kept.push(line);
+    }
   }
-  return lines.slice(0, start).join('\n');
+  return kept.join('\n');
 }
 
 /** `formatLedger`が根拠の無い場面に書く印。引き継いだ台帳から読み戻したときは、根拠が無いものとして扱う。 */

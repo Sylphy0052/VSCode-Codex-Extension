@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { recordNotes } from '../../src/htmlReportRender';
 import { buildTaskRunReport } from '../../src/orchestrator/taskRunReport';
-import { digestLedger, MAX_DIGEST_SCENES, textBeforeLedger } from '../../src/secondOpinion/ledger';
+import { digestLedger, MAX_DIGEST_SCENES, splitAtLedger } from '../../src/secondOpinion/ledger';
 import { mergeReviewBody } from '../../src/orchestrator/taskRunOrchestrator';
 import { formatTaskRunState } from '../../src/orchestrator/taskRunOrchestratorTools';
 import { MAX_DETAIL_FINDINGS, tallyTaskRun } from '../../src/orchestrator/taskRunDigest';
@@ -212,11 +212,17 @@ describe('digestLedger', () => {
       'S1 は試せない\n対象: 基準1\nS1 x | 種別: 本来の場面',
       'S1 は試せない',
     ],
+    [
+      '理由の「S1」で始まる行に縦線がある',
+      'S1 は `a | b` を試せない\n対象: 1\nS1 x | 状態: 未確認',
+      'S1 は `a | b` を試せない',
+    ],
+    ['書式の項目が無い場面の行が先にある', '理由\n対象: 1\nS1 x\nS2 y | 状態: 未確認', '理由'],
     ['改行がCRLF', '理由\r\n対象: 基準1\r\nS1 x', '理由'],
     ['台帳だけ', '対象: 基準1\nS1 x', ''],
     ['台帳が無い', '理由だけ', '理由だけ'],
-  ])('textBeforeLedger: %s', (_label, text, expected) => {
-    expect(textBeforeLedger(text)).toBe(expected);
+  ])('splitAtLedger: %s', (_label, text, expected) => {
+    expect(splitAtLedger(text).before).toBe(expected);
   });
 
   it('台帳が無ければundefined', () => {

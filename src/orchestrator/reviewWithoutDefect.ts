@@ -1,4 +1,4 @@
-import { parseLedger, textBeforeLedger, unsettledScenes } from '../secondOpinion/ledger';
+import { splitAtLedger, unsettledSceneText } from '../secondOpinion/ledger';
 import { redactCredentials } from '../secondOpinion/redact';
 import type { StageReviewResult } from './taskRunState';
 import { sanitizeInlineText } from './untrustedText';
@@ -31,23 +31,18 @@ export function isFailedWithoutDefect(review: StageReviewResult | undefined): bo
  * 切った後では途中で切れた認証情報を見分けられないので、先に伏せる。台帳だけの要約なら空文字。
  */
 export function reviewFailureReason(review: StageReviewResult): string {
-  const { text } = redactCredentials(textBeforeLedger(review.summary));
+  const { text } = redactCredentials(splitAtLedger(review.summary).before);
   return sanitizeInlineText(text, MAX_REVIEW_REASON_LENGTH).trim();
 }
 
 /**
- * 危険な語を調べる対象の文。未実測の場面は、`parseLedger`が文と根拠を長さで切るので、IDだけを受け取って
- * 元の行を全文集める。理由は判定に渡す長さまでにする。要約の残りは直した指摘やトークンの使用量の説明が
- * 主で、含めると確かめ終えた話で止まる。
+ * 危険な語を調べる対象の文。未実測の場面は全文、理由は判定に渡す長さまでにする。要約の残りは直した指摘や
+ * トークンの使用量の説明が主で、含めると確かめ終えた話で止まる。伏せると語が消えることがあるので、
+ * 伏せる前の文を返す。表示や記録には使わない。
  */
 export function unconfirmedText(review: StageReviewResult): string {
-  const ledger = parseLedger(review.summary);
-  const ids = new Set((ledger === undefined ? [] : unsettledScenes(ledger)).map((s) => s.id));
-  const lines = review.summary.split(/\r?\n/).filter((line) => {
-    const id = /^\s*(?:[-*]\s+)?(S\d+)[\s:：.、]/.exec(line)?.[1];
-    return id !== undefined && ids.has(id);
-  });
-  return [reviewFailureReason(review), ...lines].join('\n');
+  const reason = sanitizeInlineText(splitAtLedger(review.summary).before, MAX_REVIEW_REASON_LENGTH);
+  return `${reason}\n${unsettledSceneText(review.summary)}`;
 }
 
 /**

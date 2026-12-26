@@ -254,6 +254,12 @@ describe('TaskStageRunner.judgeGate', () => {
       ['根拠に取り返しのつかない操作の語がある', review([], 'テーブルを削除する移行を試せない')],
       ['理由に語がある', withSummary('テーブルを削除する\n対象: 1\nS1 x')],
       ['場面の文の、詳細では切れる所に語がある', withSummary(`対象: 1\nS1 ${long}テーブルを削除`)],
+      ['箇条書きの場面の文に語がある', withSummary(`対象: 1\n- S1 ${long}テーブルを削除`)],
+      [
+        '折り返した根拠に語がある',
+        withSummary('対象: 1\nS1 x | 根拠: 次の行\n  テーブルを削除する'),
+      ],
+      ['伏せ字にすると消える語がある', withSummary('pwd="テーブルを削除する"\n対象: 1\nS1 x')],
       ['内容が渡っていない場面がある', review([], '実機が要る', 2)],
     ])('%sなら、「進める」の判定でも決着させず人へ回す', async (_label, result) => {
       const { t, runNotes } = await judged(GATE_OPTION_PROCEED, result);
