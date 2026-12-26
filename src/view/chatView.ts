@@ -4560,7 +4560,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           : input.disableMcpServers === true
             ? await this.disabledMcpServersConfig(
                 launch?.profile?.connection ?? this.connection,
-                input.researchOnly === true ? input.cwd : undefined,
+                input.cwd,
               )
             : undefined;
     } catch (e) {
@@ -4582,6 +4582,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry.autoHandoffDisabled = input.disableAutoHandoff === true;
     this.applyTaskSessionSwitches(entry, input);
     const pendingKey = this.pendingStarts.begin(entry);
+    // プラグインのMCPサーバは名指しで切れないため、MCPを使わないセッション（Issue #2880）と
+    // 調べるだけの会話ではプラグインごと止める。メッセージングの`mcp`があれば止めない
+    const disablePlugins =
+      input.researchOnly === true || (input.mcp === undefined && input.disableMcpServers === true);
     // skillを提示させないセッション（セカンドオピニオン。Issue #1061）は、`thread/start` の
     // configへ重ねる。MCPの指定とは独立なので、両方指定されたら両方載る
     const threadConfig =
@@ -4591,11 +4595,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             ...(mcpServersConfig === undefined ? {} : { mcp_servers: mcpServersConfig }),
             ...(input.disableSkills === true ? SKILLS_DISABLED_CONFIG_OVERLAY : {}),
             // 調べるだけの会話（Issue #2622）では、組み込みのWeb検索を使わせる。`live`はページを
-            // 直接取りに行き、読んだファイルの中身をURLに載せて送れるため、`cached`にする。
+            // 直接取りに行き、読んだファイルの中身をURLに載せて送れるため、`cached`にする
+            ...(input.researchOnly === true ? { web_search: 'cached' } : {}),
             // プラグインのMCPサーバはsandboxの外で動き、承認も求めないので、まとめて止める
-            ...(input.researchOnly === true
-              ? { web_search: 'cached', ...PLUGINS_DISABLED_CONFIG_OVERLAY }
-              : {}),
+            ...(disablePlugins ? PLUGINS_DISABLED_CONFIG_OVERLAY : {}),
           };
     try {
       const threadId = await this.startOrResumeTaskThread(entry, input, taskConfig, threadConfig);
@@ -4664,13 +4667,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    */
   private async disabledMcpServersConfig(
     connection: AppServerConnectionPort,
-    /** 渡すと、その作業フォルダーの`.codex/config.toml`のサーバも挙げる。 */
-    cwd?: string,
+    /** この作業フォルダーの`.codex/config.toml`のサーバも挙げる。 */
+    cwd: string,
   ): Promise<Record<string, unknown>> {
     let result: DisabledMcpServersOverlayResult;
     try {
       await connection.ensureStarted();
-      const response = await connection.request('config/read', cwd === undefined ? {} : { cwd });
+      const response = await connection.request('config/read', { cwd });
       result = buildDisabledMcpServersOverlay(response.result);
     } catch (e) {
       result = { ok: false, reason: e instanceof Error ? e.message : String(e) };

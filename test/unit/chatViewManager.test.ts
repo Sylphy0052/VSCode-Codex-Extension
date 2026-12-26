@@ -251,6 +251,9 @@ describe('ChatViewManager', () => {
       });
       await tick();
 
+      // 作業フォルダーの設定のサーバも挙げられるよう、cwdを渡す（Issue #2880）
+      const configRead = connection.requests.find((r) => r.method === 'config/read');
+      expect(configRead?.params).toEqual({ cwd: '/workspace/root/task-a' });
       connection.resolveFirst('config/read', {
         config: { mcp_servers: { playwright: { command: 'npx' } } },
       });
@@ -262,7 +265,33 @@ describe('ChatViewManager', () => {
       expect((start?.params as { config?: unknown }).config).toEqual({
         'mcp_servers.codex_apps': { enabled: false, command: 'true' },
         'mcp_servers.playwright': { enabled: false, command: 'npx' },
+        // プラグインのサーバは名指しできないので、プラグインごと切る（Issue #2880）
+        features: { plugins: false },
       });
+
+      connection.resolveFirst('thread/start', threadStartResult('thread-A'));
+      await started;
+    });
+
+    it.each([
+      {
+        name: 'mcpとdisableMcpServersの両方がある会話',
+        options: { mcp: { url: 'http://127.0.0.1:12345/mcp/abc' }, disableMcpServers: true },
+      },
+      { name: '通常の会話', options: {} },
+    ])('$nameではプラグインを切らない（Issue #2880）', async ({ options }) => {
+      const { manager, connection } = createManager();
+      const started = manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: EMPTY_TASK_CONFIG,
+        sandbox: '',
+        ...options,
+      });
+      await tick();
+
+      const start = connection.requests.find((r) => r.method === 'thread/start');
+      expect(start).toBeDefined();
+      expect(start?.params).not.toHaveProperty('config.features');
 
       connection.resolveFirst('thread/start', threadStartResult('thread-A'));
       await started;
