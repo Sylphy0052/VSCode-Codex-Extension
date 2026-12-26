@@ -1,3 +1,5 @@
+import { textBeforeLedger } from '../secondOpinion/ledger';
+import { redactCredentials } from '../secondOpinion/redact';
 import type { StageReviewResult } from './taskRunState';
 import { sanitizeInlineText } from './untrustedText';
 
@@ -25,25 +27,29 @@ export function isFailedWithoutDefect(review: StageReviewResult | undefined): bo
 
 /**
  * レビューの要約のうち、台帳より前の文（通過しなかった理由）。外部由来なので1行に均して切る。
- * 台帳だけの要約なら空文字。
+ * 切った後では途中で切れた認証情報を見分けられないので、先に伏せる。台帳だけの要約なら空文字。
  */
 export function reviewFailureReason(review: StageReviewResult): string {
-  const [head = ''] = review.summary.split(/^[ \t]*(?:```|対象[:：])/m, 1);
-  return sanitizeInlineText(head, MAX_REVIEW_REASON_LENGTH).trim();
+  const { text } = redactCredentials(textBeforeLedger(review.summary));
+  return sanitizeInlineText(text, MAX_REVIEW_REASON_LENGTH).trim();
 }
 
-/** 未確認のまま進んだときに残件へ残す文（1件1行）。不具合が無い不合格でなければ空。 */
+/**
+ * 不合格のまま進んだときに残件へ残す文（1件1行）。合格なら空。残した指摘（`remainingFindings`）は
+ * レビューの報告を受けた時点で積まれているので、ここには含めない。
+ */
 export function unconfirmedRemainingTexts(review: StageReviewResult | undefined): string[] {
-  if (review === undefined || !isFailedWithoutDefect(review) || review.ledger?.kind !== 'parsed') {
+  if (review === undefined || review.passed) {
     return [];
   }
-  const { unsettledScenes, unsettledSceneCount } = review.ledger.digest;
-  const rest = unsettledSceneCount - unsettledScenes.length;
+  const digest = review.ledger?.kind === 'parsed' ? review.ledger.digest : undefined;
+  const unsettledScenes = digest?.unsettledScenes ?? [];
+  const rest = (digest?.unsettledSceneCount ?? 0) - unsettledScenes.length;
   const reason = reviewFailureReason(review);
   return [
     ...unsettledScenes.map((scene) => {
       const evidence = (scene.evidence ?? '').trim();
-      return `未確認のまま進んだ場面: ${scene.id} ${scene.text}${evidence === '' ? '' : `（理由: ${evidence}）`}`;
+      return `未確認のまま進んだ場面: ${scene.id} ${scene.text}${evidence === '' ? '' : `（根拠: ${evidence}）`}`;
     }),
     ...(rest > 0 ? [`未確認のまま進んだ場面: ほか${String(rest)}件`] : []),
     ...(reason === '' ? [] : [`不合格のまま進んだレビューの理由: ${reason}`]),

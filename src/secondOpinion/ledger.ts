@@ -9,6 +9,8 @@
  * advisorへの依頼文）。起動と保存は `view/secondOpinionCommand.ts` が担う。
  */
 
+import { redactCredentials } from './redact';
+
 export const SCENE_KINDS = ['本来の場面', '自明に通る場面'] as const;
 export type SceneKind = (typeof SCENE_KINDS)[number];
 
@@ -150,12 +152,34 @@ export function parseLedger(text: string): Ledger | undefined {
   return { target, scenes, findings };
 }
 
+/** 場面の行の直前に続く、台帳の一部とみなす行（空行・囲い・「対象:」「場面:」「指摘:」・指摘の行）。 */
+const LEDGER_LEAD_LINE = /^\s*(?:[-*]\s+)?(?:```.*|(?:対象|場面|指摘)[:：].*|F\d+[\s:：.、].*)?$/;
+
+/**
+ * 台帳より前に書かれた文（Issue #2885）。最初の場面の行から、台帳の一部とみなす行を遡った所までを返す。
+ * `parseLedger`が受け付ける書式の揺れ（箇条書きの記号、「対象:」の省略）に合わせる。場面の行が無ければ全文。
+ */
+export function textBeforeLedger(text: string): string {
+  const lines = text.split(/\r?\n/);
+  let start = lines.findIndex((line) => /^\s*(?:[-*]\s+)?S\d+[\s:：.、]/.test(line));
+  if (start === -1) {
+    return text;
+  }
+  while (start > 0 && LEDGER_LEAD_LINE.test(lines[start - 1] ?? '')) {
+    start -= 1;
+  }
+  return lines.slice(0, start).join('\n');
+}
+
+/** `formatLedger`が根拠の無い場面に書く印。引き継いだ台帳から読み戻したときは、根拠が無いものとして扱う。 */
+const NO_EVIDENCE = '（なし）';
+
 /** 台帳を書式どおりの文字列にする（次の再考と作業中のAIへ渡す形）。 */
 export function formatLedger(ledger: Ledger): string {
   const lines = [`対象: ${ledger.target}`, '場面:'];
   for (const s of ledger.scenes) {
     lines.push(
-      `  ${s.id} ${s.text} | 種別: ${s.kind} | 状態: ${s.state} | 根拠: ${s.evidence === '' ? '（なし）' : s.evidence}`,
+      `  ${s.id} ${s.text} | 種別: ${s.kind} | 状態: ${s.state} | 根拠: ${s.evidence === '' ? NO_EVIDENCE : s.evidence}`,
     );
   }
   lines.push('指摘:');
@@ -249,7 +273,10 @@ export function digestLedger(text: string): LedgerDigest | undefined {
     unsettledScenes: unsettled.slice(0, MAX_DIGEST_SCENES).map((s) => ({
       id: s.id,
       text: clipDigest(s.text, MAX_DIGEST_SCENE_TEXT),
-      ...(s.evidence === '' ? {} : { evidence: clipDigest(s.evidence, MAX_DIGEST_SCENE_EVIDENCE) }),
+      // 切った後では途中で切れた認証情報を見分けられないので、先に伏せる
+      ...(s.evidence === '' || s.evidence === NO_EVIDENCE
+        ? {}
+        : { evidence: clipDigest(redactCredentials(s.evidence).text, MAX_DIGEST_SCENE_EVIDENCE) }),
     })),
     openFindingCount: ledger.findings.filter((f) => f.state === '未対応').length,
     filled: isLedgerFilled(ledger),

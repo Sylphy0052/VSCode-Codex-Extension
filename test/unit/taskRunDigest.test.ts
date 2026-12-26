@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { recordNotes } from '../../src/htmlReportRender';
 import { buildTaskRunReport } from '../../src/orchestrator/taskRunReport';
-import { digestLedger, MAX_DIGEST_SCENES } from '../../src/secondOpinion/ledger';
+import { digestLedger, MAX_DIGEST_SCENES, textBeforeLedger } from '../../src/secondOpinion/ledger';
 import { mergeReviewBody } from '../../src/orchestrator/taskRunOrchestrator';
 import { formatTaskRunState } from '../../src/orchestrator/taskRunOrchestratorTools';
 import { MAX_DETAIL_FINDINGS, tallyTaskRun } from '../../src/orchestrator/taskRunDigest';
@@ -179,6 +179,33 @@ describe('digestLedger', () => {
       { id: 'S1', text: '場面', evidence: `${'あ'.repeat(150)}…` },
       { id: 'S2', text: '場面' },
     ]);
+  });
+
+  it('引き継いだ台帳の「（なし）」は根拠として残さず、認証情報は切る前に伏せる（Issue #2885）', () => {
+    const ghToken = `ghp_${'a1B2'.repeat(9)}`;
+    const line = (id: string, evidence: string) =>
+      `${id} 場面 | 種別: 本来の場面 | 状態: 未確認 | 根拠: ${evidence}`;
+    const digest = digestLedger(
+      [line('S1', '（なし）'), line('S2', `${'あ'.repeat(130)} ${ghToken}`)].join('\n'),
+    );
+    expect(digest?.unsettledScenes[0]).toEqual({ id: 'S1', text: '場面' });
+    expect(digest?.unsettledScenes[1]?.evidence).not.toContain('ghp_a1B2');
+  });
+
+  it.each([
+    ['対象の行から始まる', '理由\n対象: 基準1\n場面:\n  S1 x', '理由'],
+    ['箇条書きの記号が付く', '理由\n- 対象: 基準1\n- S1 x', '理由'],
+    ['対象の行が無い', '理由\nS1: x', '理由'],
+    ['囲いの中にある', '理由\n\n```\n対象: 基準1\nS1 x\n```', '理由'],
+    [
+      '理由の中に囲いと「対象:」がある',
+      '```\nlog\n```\n対象: a\n届かない\nS1 x',
+      '```\nlog\n```\n対象: a\n届かない',
+    ],
+    ['台帳だけ', '対象: 基準1\nS1 x', ''],
+    ['台帳が無い', '理由だけ', '理由だけ'],
+  ])('textBeforeLedger: %s', (_label, text, expected) => {
+    expect(textBeforeLedger(text)).toBe(expected);
   });
 
   it('台帳が無ければundefined', () => {

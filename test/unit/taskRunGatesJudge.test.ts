@@ -122,6 +122,16 @@ describe('reviewGateDetail', () => {
     expect(detail).not.toContain('根拠');
   });
 
+  it('差し戻しの上限に達した後は、レビューの説明と場面の根拠を載せない（Issue #2885）', () => {
+    const review = {
+      ...reviewResult(false, []),
+      summary: '実機が無い',
+      ledger: ledgerOf(1, 0, [{ ...scene, evidence: '実機が無い' }]),
+    };
+    expect(reviewGateDetail(review)).toContain('実機が無い');
+    expect(reviewGateDetail(review, true)).not.toContain('実機が無い');
+  });
+
   it('場面と根拠が上限まで長くても、Reflexの審査で受け付ける2000文字に収まる', () => {
     const long = Array.from({ length: 5 }, (_, i) => ({
       id: `S${String(i)}`.padEnd(20, 'x'),
@@ -208,6 +218,7 @@ describe('buildGateQuestion', () => {
     it('推奨を付けず、選び方の基準と、ユーザーに上げる3つの場合を示す', () => {
       const { q, scope } = ask({});
       expect(q.recommended).toBeUndefined();
+      expect(q.reason).not.toContain('直していない指摘か未実測の場面が残った');
       expect(q.options).toEqual([GATE_OPTION_SEND_BACK, GATE_OPTION_PROCEED, GATE_OPTION_ASK_USER]);
       for (const text of [q.reason, scope]) {
         expect(text).toContain('確認を工程の環境で実行できるなら差し戻す');
@@ -333,6 +344,35 @@ describe('buildStagePrompt の差し戻し', () => {
     expect(prompt).toContain('前回のレビューで未実測のまま残った場面:');
     expect(prompt).toContain('- S2 再読み込みの後に再開する\n- ほか1件');
     expect(prompt).not.toContain('前回のレビューで残った指摘:');
+  });
+
+  it.each([
+    ['台帳より前の文だけを渡す', '速度が基準に届かない\n対象: 基準9\nS1 x', '速度が基準に届かない'],
+    ['理由が無ければ、書かれていないと渡す', '対象: 基準9\nS1 x', '（書かれていない）'],
+  ])('不具合の無い不合格の差し戻しは、理由として%s（Issue #2885）', (_label, summary, expected) => {
+    const digest = {
+      genuineSceneCount: 1,
+      unsettledSceneCount: 0,
+      unsettledScenes: [],
+      openFindingCount: 0,
+      filled: true,
+    };
+    const review: StageReviewResult = {
+      ...reviewResult(false, []),
+      summary,
+      ledger: { kind: 'parsed', digest },
+    };
+    const ref = {
+      executionId: 'run-1',
+      taskId: 'T1',
+      stage: 'implement',
+      attemptId: 'a1',
+    } as const;
+    const task = reviewedTask('T1', review);
+    const prompt = buildStagePrompt({ task, ref, instruction: undefined, cwd: '/w' }, 'nonce');
+    const block = prompt.split('前回のレビューが通過しなかった理由')[1] ?? '';
+    expect(block).toContain(expected);
+    expect(prompt).not.toContain('基準9');
   });
 });
 

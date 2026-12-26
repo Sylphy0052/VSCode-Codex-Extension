@@ -10,6 +10,8 @@ import {
   GATE_OPTION_RETRY,
   GATE_OPTION_SEND_BACK,
   findStageGate,
+  resolveStageGate,
+  reviewGateDetail,
   type GateJudgeQuestion,
 } from '../../src/orchestrator/taskRunGates';
 import { TaskRunMergeKeys } from '../../src/orchestrator/taskRunMergeKey';
@@ -60,6 +62,7 @@ interface Judges {
   judgeQuestion?: QuestionJudge;
   judgeAnswerer?: AnswererJudge;
   runNotes?: { recordRemaining: ReturnType<typeof vi.fn> };
+  onWarning?: ReturnType<typeof vi.fn>;
 }
 
 /** privateメソッドを呼ぶための型。 */
@@ -92,6 +95,13 @@ function setup(initial: TaskRun, judges: Judges) {
   const runner = new TaskStageRunner(deps);
   return {
     internals: runner as unknown as RunnerInternals,
+    update: (fn: (run: TaskRun) => TaskRun) =>
+      store.update('run-1', (r) => {
+        if (r === undefined) {
+          throw new Error('runが無い');
+        }
+        return fn(r);
+      }),
     run: () => {
       if (current === undefined) {
         throw new Error('runが無い');
@@ -176,32 +186,37 @@ describe('TaskStageRunner.judgeGate', () => {
   });
 
   describe('不具合の指摘が無い不合格の残件（Issue #2885）', () => {
-    const review = (findings: string[]): StageReviewResult => ({
+    const review = (findings: string[], evidence = '実機が要る', count = 1): StageReviewResult => ({
       ...reviewResult(false, findings),
-      summary: '実機が無い\n対象: 基準1',
+      summary: '実機が無い\n対象: 基準1\n  S1 再接続',
       ledger: {
         kind: 'parsed',
         digest: {
-          genuineSceneCount: 2,
-          unsettledSceneCount: 2,
-          unsettledScenes: [{ id: 'S1', text: '再接続', evidence: '実機が要る' }],
+          genuineSceneCount: count,
+          unsettledSceneCount: count,
+          unsettledScenes: [{ id: 'S1', text: '再接続', evidence }],
           openFindingCount: 0,
           filled: false,
         },
       },
     });
-    const judged = async (label: string, findings: string[] = []) => {
-      const run = withOpenGate(
-        makeRun([reviewedTask('T1', review(findings))]),
+    const openRun = (result: StageReviewResult) =>
+      withOpenGate(
+        makeRun([reviewedTask('T1', result)]),
         'T1',
         'g1',
         'reviewFindings',
+        reviewGateDetail(result),
       );
+    const judged = async (label: string, result = review([])) => {
       const runNotes = { recordRemaining: vi.fn(async () => ({ ok: true as const })) };
-      const t = setup(run, { judgeGate: vi.fn<GateJudge>(async () => answer(label)), runNotes });
+      const judgeGate = vi.fn<GateJudge>(async () => answer(label));
+      const t = setup(openRun(result), { judgeGate, runNotes });
       await t.internals.judgeGate('run-1', 'T1', 'g1', undefined);
       return { t, runNotes };
     };
+    const textsOf = (runNotes: { recordRemaining: ReturnType<typeof vi.fn> }) =>
+      (runNotes.recordRemaining.mock.calls[0]?.[1] as { text: string }[]).map((r) => r.text);
 
     it('「進める」で決着したら、確認できていない場面と理由を残件へ積む', async () => {
       const { t, runNotes } = await judged(GATE_OPTION_PROCEED);
@@ -212,20 +227,69 @@ describe('TaskStageRunner.judgeGate', () => {
         { text: string }[],
       ];
       expect(call[1].map((r) => r.text)).toEqual([
-        '未確認のまま進んだ場面: S1 再接続（理由: 実機が要る）',
-        '未確認のまま進んだ場面: ほか1件',
+        '未確認のまま進んだ場面: S1 再接続（根拠: 実機が要る）',
         '不合格のまま進んだレビューの理由: 実機が無い',
       ]);
       expect(call[1][0]).toMatchObject({ runId: 'run-1', source: 'reviewFinding', taskId: 'T1' });
     });
 
-    it.each([
-      ['差し戻したとき', GATE_OPTION_SEND_BACK, []],
-      ['不具合の指摘が残るとき', GATE_OPTION_PROCEED, ['指摘']],
-    ])('%sは積まない', async (_label, label, findings) => {
-      const { t, runNotes } = await judged(label, findings);
+    it('差し戻したときは積まない', async () => {
+      const { t, runNotes } = await judged(GATE_OPTION_SEND_BACK);
       expect(findStageGate(t.run(), 'T1', 'g1')?.status).toBe('resolved');
       expect(runNotes.recordRemaining).not.toHaveBeenCalled();
+    });
+
+    it('不具合の指摘が残る不合格で進んだときも場面を積み、内容の無い場面は件数で残す', async () => {
+      const { runNotes } = await judged(GATE_OPTION_PROCEED, review(['指摘'], '実機が要る', 3));
+      expect(textsOf(runNotes)).toEqual([
+        '未確認のまま進んだ場面: S1 再接続（根拠: 実機が要る）',
+        '未確認のまま進んだ場面: ほか2件',
+        '不合格のまま進んだレビューの理由: 実機が無い',
+      ]);
+    });
+
+    it.each([
+      ['取り返しのつかない操作の語を含む', review([], 'テーブルを削除する移行を試せない')],
+      ['内容が渡っていない場面がある', review([], '実機が要る', 2)],
+    ])('未確認の点に%sなら、「進める」の判定でも決着させず人へ回す', async (_label, result) => {
+      const { t, runNotes } = await judged(GATE_OPTION_PROCEED, result);
+      const gate = findStageGate(t.run(), 'T1', 'g1');
+      expect(gate?.status).toBe('awaitingUser');
+      expect(gate?.reflexSummary).toContain('自動では進めない');
+      expect(runNotes.recordRemaining).not.toHaveBeenCalled();
+    });
+
+    it('自動では進めない未確認があっても、差し戻しの判定は決着させる', async () => {
+      const { t } = await judged(GATE_OPTION_SEND_BACK, review([], 'テーブルを削除する'));
+      expect(findStageGate(t.run(), 'T1', 'g1')?.resolution?.choice).toBe('sendBack');
+    });
+
+    it('判定の間に人が先に「進める」で決着させたら、判定の側では積まない', async () => {
+      const runNotes = { recordRemaining: vi.fn(async () => ({ ok: true as const })) };
+      const t = setup(openRun(review([])), {
+        judgeGate: vi.fn<GateJudge>(async () => {
+          await t.update((r) =>
+            resolveStageGate(r, 'T1', 'g1', { choice: 'proceed', by: 'user' }, FIXTURE_NOW),
+          );
+          return answer(GATE_OPTION_PROCEED);
+        }),
+        runNotes,
+      });
+      await t.internals.judgeGate('run-1', 'T1', 'g1', undefined);
+      expect(findStageGate(t.run(), 'T1', 'g1')?.resolution?.by).toBe('user');
+      expect(runNotes.recordRemaining).not.toHaveBeenCalled();
+    });
+
+    it('残件の記録が失敗しても、決着はそのままで警告だけを出す', async () => {
+      const onWarning = vi.fn();
+      const t = setup(openRun(review([])), {
+        judgeGate: vi.fn<GateJudge>(async () => answer(GATE_OPTION_PROCEED)),
+        runNotes: { recordRemaining: vi.fn().mockRejectedValue(new Error('lock')) },
+        onWarning,
+      });
+      await t.internals.judgeGate('run-1', 'T1', 'g1', undefined);
+      await vi.waitFor(() => expect(onWarning).toHaveBeenCalledTimes(1));
+      expect(findStageGate(t.run(), 'T1', 'g1')?.status).toBe('resolved');
     });
   });
 
