@@ -19,6 +19,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import * as readline from 'node:readline';
 
+import { CODEX_INJECTED_USER_TEXT } from '../codex/sessionMeta';
 import {
   HANDOFF_PROMPT_HEAD,
   handoffPointerFileName,
@@ -36,7 +37,6 @@ import { isCrossWindowText } from '../orchestrator/messaging';
 import { readHandoffIn, readTailText } from './sessionLinks';
 import {
   CLAUDE_INJECTED_USER_TEXT,
-  CODEX_INJECTED_USER_TEXT,
   detach,
   isObject,
   type JsonObject,

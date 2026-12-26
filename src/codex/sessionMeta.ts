@@ -72,6 +72,10 @@ export function sessionIdFromRolloutName(fileName: string): string | undefined {
   return m?.[1];
 }
 
+/** Codexが会話へ差し込む、ユーザーの発言ではない行の先頭（`handoff.ts` の抽出コマンドと同じ）。 */
+export const CODEX_INJECTED_USER_TEXT =
+  /^(<environment_context>|<user_instructions>|# AGENTS.md instructions|<INSTRUCTIONS>)/u;
+
 /**
  * 先頭数十行から最初のユーザー発言を取り出す。
  *
@@ -109,6 +113,7 @@ export function firstUserMessage(headLines: string[]): string | undefined {
 
     // チャット画面経由のセッションには user_message が無く、これだけが残る。
     // turn_context より前のものは AGENTS.md などの前置きなので採らない。
+    // Codex 0.179.0は前置きをturn_contextの後へ書くため、本文でも見分ける（Issue #2878）。
     if (
       afterTurnContext &&
       fallback === undefined &&
@@ -130,7 +135,12 @@ function firstInputText(content: unknown): string | undefined {
   for (const part of content) {
     const p = asObject(part);
     const text = p?.['text'];
-    if (p?.['type'] === 'input_text' && typeof text === 'string' && text.trim() !== '') {
+    if (
+      p?.['type'] === 'input_text' &&
+      typeof text === 'string' &&
+      text.trim() !== '' &&
+      !CODEX_INJECTED_USER_TEXT.test(text)
+    ) {
       return text;
     }
   }
