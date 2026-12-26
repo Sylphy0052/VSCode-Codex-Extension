@@ -111,6 +111,8 @@ function usualReply(provider: Provider) {
 interface Setup {
   replies?: Partial<Record<Provider, (prompt: string, turn: number) => Reply>>;
   openFails?: (input: TaskSessionInput) => boolean;
+  /** 会話を開く処理を差し替える。`open`を呼ぶと開く。 */
+  openLate?: (input: TaskSessionInput, open: () => TaskSession) => Promise<TaskSession> | undefined;
   usable?: Provider[];
   deps?: Partial<DebateServiceDeps>;
   ui?: Partial<DebateUi>;
@@ -123,9 +125,12 @@ function setup(options: Setup = {}) {
       if (options.openFails?.(input) === true) {
         return Promise.reject(new Error('モデルを使えません'));
       }
-      const session = new FakeSession(input, options.replies?.[provider] ?? usualReply(provider));
-      sessions.push({ provider, session });
-      return Promise.resolve(session.asTaskSession());
+      const open = (): TaskSession => {
+        const session = new FakeSession(input, options.replies?.[provider] ?? usualReply(provider));
+        sessions.push({ provider, session });
+        return session.asTaskSession();
+      };
+      return options.openLate?.(input, open) ?? Promise.resolve(open());
     },
   });
   const cancel = new AbortController();
@@ -418,6 +423,86 @@ describe('使えないプロバイダーの置き換え', () => {
     });
     // 2件ともCodexの設定でClaude Codeへ置き換えるときは、既定の組の値を使う
     expect(substituteMember(codex, [codex, codex], [claude], usable)?.model).toBe('fable');
+  });
+});
+
+describe('会話を開く処理の期限と取消（Issue #2881）', () => {
+  /** 開かないままの会話。後から開かせるか、失敗させる。 */
+  function stalled(hangs: (input: TaskSessionInput) => boolean) {
+    const pending: { open: () => void; fail: () => void }[] = [];
+    const openLate: Setup['openLate'] = (input, open) => {
+      if (!hangs(input)) return undefined;
+      return new Promise<TaskSession>((resolve, reject) => {
+        pending.push({
+          open: () => resolve(open()),
+          fail: () => reject(new Error('遅れて届いた失敗')),
+        });
+      });
+    };
+    return { pending, openLate };
+  }
+
+  /** 既定の`turnTimeoutSeconds`。 */
+  const DEADLINE_MS = 600_000;
+  const isFirst = (input: TaskSessionInput): boolean => input.config.model === 'fable';
+
+  it('期限を過ぎても開かなければ置き換えて続け、後から開いた会話には何も送らない', async () => {
+    const { pending, openLate } = stalled(isFirst);
+    const { service, sessions } = setup({ openLate });
+    const { origin, sent } = makeOrigin();
+    await service.startFromTool(origin, { topic: '議題' });
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS - 1);
+    expect(sessions).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(sessions.map((s) => s.provider)).toEqual(['codex', 'codex']);
+    expect(sent).toHaveLength(1);
+    expect(part(sent[0] ?? '', '合意した結論')).toContain('論点甲');
+    expect(sent[0]).toContain('600秒以内に開かなかった');
+
+    pending[0]?.open();
+    await settle();
+    expect(sessions[2]?.provider).toBe('claude');
+    expect(sessions[2]?.session.prompts).toEqual([]);
+    expect((await service.startFromTool(origin, { topic: '次' })).accepted).toBe(true);
+  });
+
+  it('置き換え先も開かなければ失敗で終わり、次の議論を始められる', async () => {
+    const { pending, openLate } = stalled(() => true);
+    const { service, sessions } = setup({ openLate });
+    const { origin, sent } = makeOrigin();
+    await service.startFromTool(origin, { topic: '議題' });
+    // 1人目の元の組と置き換え先、続いて2人目（両CLIが失敗済みなので置き換えない）の3回
+    await vi.advanceTimersByTimeAsync(3 * DEADLINE_MS + 1000);
+
+    expect(pending).toHaveLength(3);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('600秒以内に開かなかった');
+    expect(part(sent[0] ?? '', '合意した結論')).not.toContain('論点甲');
+    // 遅れて届く失敗は、未処理の例外にしない（未処理ならvitestが失敗にする）
+    for (const wait of pending) wait.fail();
+    await settle();
+    expect(sessions).toHaveLength(0);
+    expect((await service.startFromTool(origin, { topic: '次' })).accepted).toBe(true);
+  });
+
+  it('開くのを待つ間の取消で議論が終わり、次の議論を始められる', async () => {
+    const { pending, openLate } = stalled(isFirst);
+    const { service, sessions, cancel } = setup({ openLate });
+    const { origin, sent } = makeOrigin();
+    await service.startFromTool(origin, { topic: '議題' });
+    await settle();
+    expect(pending).toHaveLength(1);
+    cancel.abort();
+    await settle();
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('取り消');
+    expect(pending).toHaveLength(1);
+    pending[0]?.open();
+    await settle();
+    expect(sessions.flatMap((s) => s.session.prompts)).toEqual([]);
+    expect((await service.startFromTool(origin, { topic: '次' })).accepted).toBe(true);
   });
 });
 

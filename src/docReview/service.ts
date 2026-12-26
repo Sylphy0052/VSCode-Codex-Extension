@@ -9,7 +9,12 @@ import { AntigravityUnavailableError, NO_COMMAND_NOTE } from '../antigravity/rea
 import type { Logger } from '../log';
 import type { TaskSessionHost } from '../orchestrator/taskSession';
 import type { Provider } from '../orchestrator/workflow';
-import { openReadOnlySession, type ReadOnlySession } from '../readOnlySession/readOnlySession';
+import {
+  openReadOnlySession,
+  openWithin,
+  type OpenResult,
+  type ReadOnlySession,
+} from '../readOnlySession/readOnlySession';
 import { whenIdle, type IdlePort, type IdleWait } from '../view/whenIdle';
 
 import {
@@ -116,37 +121,6 @@ interface ReviewPlan {
   replacements: readonly DocReviewReplacement[];
   maxParallel: number;
   timeoutMs: number;
-}
-
-type OpenResult =
-  { kind: 'opened'; session: ReadOnlySession } | { kind: 'timeout' } | { kind: 'cancelled' };
-
-/**
- * 会話が開くのを、期限と取消つきで待つ。CLIの起動が固まっても、レビュー全体を止めないため。
- * 待つのをやめた後に開いた会話には、何も送らない。
- */
-async function openWithin(
-  opening: Promise<ReadOnlySession>,
-  timeoutMs: number,
-  signal: AbortSignal,
-): Promise<OpenResult> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  const given = new Promise<OpenResult>((resolve) => {
-    timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
-    onAbort = () => resolve({ kind: 'cancelled' });
-    if (signal.aborted) onAbort();
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([
-      opening.then((session): OpenResult => ({ kind: 'opened', session })),
-      given,
-    ]);
-  } finally {
-    clearTimeout(timer);
-    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
-  }
 }
 
 export class DocReviewService {

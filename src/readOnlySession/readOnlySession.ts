@@ -70,6 +70,38 @@ const IDLE_POLL_MS = 500;
  */
 const STUCK_QUEUE_MS = 10_000;
 
+export type OpenResult =
+  { kind: 'opened'; session: ReadOnlySession } | { kind: 'timeout' } | { kind: 'cancelled' };
+
+/**
+ * 会話が開くのを、期限と取消つきで待つ。CLIの起動が固まっても、文書レビューや議論
+ * （Issue #2881）全体を止めないため。
+ * 待つのをやめた後に開いた会話には、何も送らない。
+ */
+export async function openWithin(
+  opening: Promise<ReadOnlySession>,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<OpenResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const given = new Promise<OpenResult>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
+    onAbort = () => resolve({ kind: 'cancelled' });
+    if (signal.aborted) onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([
+      opening.then((session): OpenResult => ({ kind: 'opened', session })),
+      given,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 /** 読み取り専用の会話を開く。開けなければ例外を投げる。 */
 export async function openReadOnlySession(
   host: TaskSessionHost,
