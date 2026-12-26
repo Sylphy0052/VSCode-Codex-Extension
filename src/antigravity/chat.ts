@@ -3260,6 +3260,8 @@ class Chat implements ActiveComposerTarget {
     if (review) await this.prepareReview(state, acp, review.modelId);
     if (receiving) await this.prepareTakeover(state, acp);
     if (this.abort.signal.aborted) return;
+    // 選択欄を出している間に切れ、CLIへの要求が無いまま進むことがある。切れたタブを使える状態に戻さない
+    if (!acp.running) throw new Error('会話を開く途中で、Antigravity CLIとの接続が切れました。');
     this.live = true;
     // 残した値の無い会話を読み込んだときの既定は、利用者が選んだ値ではないので残さない
     if (!isPlainLoad) this.saveSettings(state);
