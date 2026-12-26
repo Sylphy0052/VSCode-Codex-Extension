@@ -241,7 +241,16 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(d.document.querySelectorAll('.session-row')).toHaveLength(1);
     const badges = [...d.document.querySelectorAll<HTMLElement>('.session-row .badge.attention')];
     expect(badges.map((b) => b.textContent)).toEqual(['質問 1件', '承認待ち 1件']);
-    badges[0]?.click();
+    // 会話の行が絞り込みで隠れても、INBOXの項目からタブを開ける
+    const search = d.document.querySelector<HTMLInputElement>(
+      'input[aria-label="タイトル・要約・repo名で検索"]',
+    );
+    if (search === null) throw new Error('検索欄が無い');
+    search.value = '色は';
+    search.dispatchEvent(new d.dom.window.Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(d.document.querySelectorAll('.session-row')).toHaveLength(0);
+    d.row('色は?').click();
     await tick();
     const pane = d.document.querySelector('[data-pane="detail"]');
     expect(pane?.textContent).toContain('色は?');

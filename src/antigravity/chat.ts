@@ -1326,11 +1326,14 @@ class Chat implements ActiveComposerTarget {
     if (!this.turns || this.stopping) return [];
     return [
       ...this.questions.list().map((item) => ({ ...item, kind: 'codexPrompt' as const })),
-      ...Array.from(this.permissions, ([id, item]) => ({
-        id,
-        kind: 'toolApproval' as const,
-        ...item,
-      })),
+      ...Array.from(this.permissions)
+        .filter(([, { generation }]) => generation === this.generation)
+        .map(([id, { summary, createdAt }]) => ({
+          id,
+          kind: 'toolApproval' as const,
+          summary,
+          createdAt,
+        })),
     ];
   }
 
@@ -2177,7 +2180,10 @@ class Chat implements ActiveComposerTarget {
     this.manager.onSessionsChanged?.();
   });
   /** 確認画面を開いている承認。閉じるまで残る。 */
-  private readonly permissions = new Map<string, Omit<McAntigravityWaiting, 'id' | 'kind'>>();
+  private readonly permissions = new Map<
+    string,
+    { generation: number; summary: string; createdAt: number }
+  >();
   private get pendingPermissions(): number {
     return this.permissions.size;
   }
@@ -2975,6 +2981,7 @@ class Chat implements ActiveComposerTarget {
         }
         const permissionId = randomUUID();
         this.permissions.set(permissionId, {
+          generation: gen,
           summary: str(record(p.toolCall).title) || '操作の承認を待っています',
           createdAt: Date.now(),
         });

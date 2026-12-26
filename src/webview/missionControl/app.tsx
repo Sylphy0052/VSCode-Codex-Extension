@@ -592,7 +592,9 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     [pending, resumable, antigravityTabs, groups],
   );
   const selectedItem = pending.find((item) => pendingRowId(item) === selected);
-  const selectedItemTab = selectedItem && antigravityTabOf(selectedItem, antigravity);
+  // 一覧の絞り込みで会話の行が隠れていても、INBOXの項目からはタブを開けるようにする
+  const selectedItemTab =
+    selectedItem && antigravityTabOf(selectedItem, snapshot?.antigravitySessions ?? []);
   const channel = bridge.conversations;
   const questionId =
     selectedItem?.conversationKey && selectedItem.kind === 'codexPrompt'

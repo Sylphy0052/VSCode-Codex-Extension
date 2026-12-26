@@ -75,8 +75,9 @@ export class ChatQuestions {
     )
       throw new Error('回答の内容と長さを確認してください。空の回答は送れません。');
     this.pending.delete(id);
-    this.post({ type: 'questionClosed', id });
+    // 画面や一覧への通知が失敗しても回答を失わないよう、先にCLIへ返す
     request.answer(buildPromptResponse(request.prompt, submission));
+    this.post({ type: 'questionClosed', id });
   }
 
   endTurn() {
@@ -89,9 +90,9 @@ export class ChatQuestions {
     for (const [id, request] of this.pending) {
       if (toolId && request.toolId !== toolId) continue;
       this.pending.delete(id);
-      this.post({ type: 'questionClosed', id });
       // CLI側で完了したツールには重ねて応答しない。
       request.answer(toolId ? undefined : { action: 'cancel' });
+      this.post({ type: 'questionClosed', id });
     }
   }
 }
