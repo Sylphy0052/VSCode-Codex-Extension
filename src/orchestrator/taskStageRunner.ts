@@ -44,6 +44,7 @@ import type { OptimizeLoopHost } from './optimizeLoopHost';
 import type { StartPolicy } from './resourceMonitor';
 import type { RunNotesStore } from './runNotes';
 import { RELOAD_RESUME_PROMPT } from './reloadResumePrompt';
+import { proceededRemainingTexts } from './reviewWithoutDefect';
 import { recordMaxReached, recordReviewRejected } from './runMetrics';
 import { SELF_IMPROVE_RUN_TITLE_PREFIX } from './runRetrospective';
 import { RELOAD_HALT_REASON, restartStageAfterReload } from './taskRunReload';
@@ -105,7 +106,9 @@ import {
   openStageGate,
   orchestratorGateScope,
   resolveStageGate,
+  proceedBlockedReason,
   reviewGateDetail,
+  isReviewRoundsExhausted,
 } from './taskRunGates';
 import { readTaskRunGoal } from './taskRunGoal';
 import type { MergeKeyLease, TaskRunMergeKeys } from './taskRunMergeKey';
@@ -628,13 +631,17 @@ export class TaskStageRunner {
   private openReviewGate(run: TaskRun, taskId: string, gateId: string): TaskRun {
     const task = getTask(run, taskId);
     const review = task?.stages.review.status === 'done' ? task.review : undefined;
-    if (review === undefined || !needsReviewGate(review)) {
+    if (task === undefined || review === undefined || !needsReviewGate(review)) {
       return run;
     }
     return openStageGate(
       run,
       taskId,
-      { gateId, kind: 'reviewFindings', detail: reviewGateDetail(review) },
+      {
+        gateId,
+        kind: 'reviewFindings',
+        detail: reviewGateDetail(review, isReviewRoundsExhausted(task)),
+      },
       this.now(),
     );
   }
@@ -721,12 +728,18 @@ export class TaskStageRunner {
         verdict = { kind: 'human', summary: `Reflexの判定に失敗: ${errorMessage(e)}` };
       }
     }
-    const choice =
+    const judged =
       verdict.kind === 'answer' ? gateChoiceFromAnswer(gate.kind, verdict.answer) : undefined;
+    // 自動では進めない未確認があれば、下の回答者判定（Orchestrator・ユーザー）へ回す（Issue #2885）
+    const blocked = judged === 'proceed' ? proceedBlockedReason(task, gate) : undefined;
+    const choice = blocked === undefined ? judged : undefined;
     let summary =
       verdict.summary === undefined
         ? gate.reflexSummary
         : joinSummaries(gate.reflexSummary, verdict.summary);
+    if (blocked !== undefined) {
+      summary = joinSummaries(summary, blocked);
+    }
     if (choice !== undefined) {
       const resolved = await this.mutate(runId, (r) =>
         resolveStageGate(
@@ -742,6 +755,12 @@ export class TaskStageRunner {
         ),
       );
       if (resolved === undefined || findStageGate(resolved, taskId, gateId)?.status !== 'judging') {
+        // ここで決着したら残件へ積む。判定の間に人が先に決着させた関門は、決着させたController側が積む
+        const resolution =
+          resolved === undefined ? undefined : findStageGate(resolved, taskId, gateId)?.resolution;
+        if (resolved !== undefined && resolution?.by === 'reflex' && choice === 'proceed') {
+          this.recordProceededReview(resolved, taskId);
+        }
         return;
       }
       summary = `Reflexの判定（${GATE_CHOICE_LABELS[choice]}）を反映できなかった`;
@@ -2127,6 +2146,16 @@ export class TaskStageRunner {
       });
   }
 
+  /**
+   * レビューが不合格のまま「進む」と決まったら、確認できていない場面と理由を残件へ積む
+   * （Issue #2885）。関門を決着させた側（Reflexの判定・Controller）が、反映できた後に1回だけ呼ぶ。
+   * 記録の成否は関門の決着に影響させない。
+   */
+  recordProceededReview(run: TaskRun, taskId: string): void {
+    const texts = proceededRemainingTexts(getTask(run, taskId)?.review);
+    this.recordRemainingTexts(run.runId, run.workspaceRoot, taskId, texts);
+  }
+
   /** review工程が直さずに残した指摘を残件へ積む。記録の成否は工程の完了に影響させない。 */
   private recordReviewFindings(
     runId: string,
@@ -2134,19 +2163,37 @@ export class TaskStageRunner {
     taskId: string,
     output: StageOutput,
   ): void {
-    if (this.deps.runNotes === undefined || output.stage !== 'review') return;
-    const findings = output.review.remainingFindings;
-    if (findings.length === 0) return;
-    void this.deps.runNotes.recordRemaining(
-      workspaceRoot,
-      findings.map((text) => ({
-        runId,
-        runKind: 'taskRun' as const,
-        source: 'reviewFinding' as const,
-        text,
-        taskId,
-      })),
-    );
+    if (output.stage !== 'review') return;
+    this.recordRemainingTexts(runId, workspaceRoot, taskId, output.review.remainingFindings);
+  }
+
+  /** レビューの残りを残件へ積む。待たずに進み、失敗は警告だけにする。 */
+  private recordRemainingTexts(
+    runId: string,
+    workspaceRoot: string,
+    taskId: string,
+    texts: readonly string[],
+  ): void {
+    if (this.deps.runNotes === undefined || texts.length === 0) return;
+    this.deps.runNotes
+      .recordRemaining(
+        workspaceRoot,
+        texts.map((text) => ({
+          runId,
+          runKind: 'taskRun' as const,
+          source: 'reviewFinding' as const,
+          text,
+          taskId,
+        })),
+      )
+      .then((result) => {
+        if (!result.ok) {
+          this.warn(runId, taskId, `残件の記録に失敗しました: ${result.message}`);
+        }
+      })
+      .catch((e: unknown) => {
+        this.warn(runId, taskId, `残件の記録に失敗しました: ${errorMessage(e)}`);
+      });
   }
 
   /** 報告を受け付けた。続きの指示を止め、ターンが終わったところで閉じる（`onStateChanged`）。 */

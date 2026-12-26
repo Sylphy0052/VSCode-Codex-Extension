@@ -32,10 +32,12 @@ function runQuestions(task: OrchestratedTask): RunQuestion[] {
       section: '残った指摘',
       value: reportInline(finding, Infinity),
     })),
-    ...formatUnsettledSceneLines(review, '', Infinity, reportInline).map((value): RunQuestion => ({
-      section: '未実測の場面',
-      value,
-    })),
+    ...formatUnsettledSceneLines(review, '', Infinity, { inline: reportInline }).map(
+      (value): RunQuestion => ({
+        section: '未実測の場面',
+        value,
+      }),
+    ),
   ];
 }
 

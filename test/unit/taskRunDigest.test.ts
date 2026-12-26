@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { recordNotes } from '../../src/htmlReportRender';
 import { buildTaskRunReport } from '../../src/orchestrator/taskRunReport';
-import { digestLedger, MAX_DIGEST_SCENES } from '../../src/secondOpinion/ledger';
+import { digestLedger, MAX_DIGEST_SCENES, splitAtLedger } from '../../src/secondOpinion/ledger';
 import { mergeReviewBody } from '../../src/orchestrator/taskRunOrchestrator';
 import { formatTaskRunState } from '../../src/orchestrator/taskRunOrchestratorTools';
 import { MAX_DETAIL_FINDINGS, tallyTaskRun } from '../../src/orchestrator/taskRunDigest';
@@ -163,10 +163,66 @@ describe('digestLedger', () => {
     expect(digest).toEqual({
       genuineSceneCount: 2,
       unsettledSceneCount: 1,
-      unsettledScenes: [{ id: 'S2', text: '基準2の本来の場面' }],
+      unsettledScenes: [{ id: 'S2', text: '基準2の本来の場面', evidence: '読んだ' }],
       openFindingCount: 1,
       filled: false,
     });
+  });
+
+  it('未実測の場面の根拠は上限で切って残し、根拠が無ければ項目を持たない（Issue #2885）', () => {
+    const line = (id: string, evidence: string) =>
+      `${id} 場面 | 種別: 本来の場面 | 状態: 未確認${evidence}`;
+    const digest = digestLedger(
+      ['場面:', line('S1', ` | 根拠: ${'あ'.repeat(200)}`), line('S2', '')].join('\n'),
+    );
+    expect(digest?.unsettledScenes).toEqual([
+      { id: 'S1', text: '場面', evidence: `${'あ'.repeat(150)}…` },
+      { id: 'S2', text: '場面' },
+    ]);
+  });
+
+  it('引き継いだ台帳の「（なし）」は根拠として残さず、認証情報は切る前に伏せる（Issue #2885）', () => {
+    const ghToken = `ghp_${'a1B2'.repeat(9)}`;
+    const line = (id: string, evidence: string) =>
+      `${id} 場面 | 種別: 本来の場面 | 状態: 未確認 | 根拠: ${evidence}`;
+    const digest = digestLedger(
+      [
+        line('S1', '（なし）'),
+        line('S2', `${'あ'.repeat(130)} ${ghToken}`),
+        `S3 ${'い'.repeat(180)} ${ghToken} | 種別: 本来の場面 | 状態: 未確認`,
+      ].join('\n'),
+    );
+    expect(digest?.unsettledScenes[2]?.text).not.toContain('ghp_a1B2');
+    expect(digest?.unsettledScenes[0]).toEqual({ id: 'S1', text: '場面' });
+    expect(digest?.unsettledScenes[1]?.evidence).not.toContain('ghp_a1B2');
+  });
+
+  it.each([
+    ['対象の行から始まる', '理由\n対象: 基準1\n場面:\n  S1 x', '理由'],
+    ['箇条書きの記号が付く', '理由\n- 対象: 基準1\n- S1 x', '理由'],
+    ['対象の行が無い', '理由\nS1: x', '理由'],
+    ['囲いの中にある', '理由\n\n```\n対象: 基準1\nS1 x\n```', '理由'],
+    [
+      '理由の中に囲いと「対象:」がある',
+      '```\nlog\n```\n対象: a\n届かない\nS1 x',
+      '```\nlog\n```\n対象: a\n届かない',
+    ],
+    [
+      '理由の中に「S1」で始まる行がある',
+      'S1 は試せない\n対象: 基準1\nS1 x | 種別: 本来の場面',
+      'S1 は試せない',
+    ],
+    [
+      '理由の「S1」で始まる行に縦線がある',
+      'S1 は `a | b` を試せない\n対象: 1\nS1 x | 状態: 未確認',
+      'S1 は `a | b` を試せない',
+    ],
+    ['書式の項目が無い場面の行が先にある', '理由\n対象: 1\nS1 x\nS2 y | 状態: 未確認', '理由'],
+    ['改行がCRLF', '理由\r\n対象: 基準1\r\nS1 x', '理由'],
+    ['台帳だけ', '対象: 基準1\nS1 x', ''],
+    ['台帳が無い', '理由だけ', '理由だけ'],
+  ])('splitAtLedger: %s', (_label, text, expected) => {
+    expect(splitAtLedger(text).before).toBe(expected);
   });
 
   it('台帳が無ければundefined', () => {

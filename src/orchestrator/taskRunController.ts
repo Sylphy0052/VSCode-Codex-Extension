@@ -222,7 +222,7 @@ export interface TaskRunControllerDeps {
     | 'answerQuestion'
     | 'cleanupRestoredTask'
   > &
-    Partial<Pick<TaskStageRunner, 'cleanupOptimizeTask'>>;
+    Partial<Pick<TaskStageRunner, 'cleanupOptimizeTask' | 'recordProceededReview'>>;
   /** エンジンのモデル一覧と、カタログからeffortを取れないときの退避先。 */
   modelCatalog(engine: TaskRunEngine): {
     models: readonly ModelInfo[];
@@ -3260,6 +3260,9 @@ export class TaskRunController {
     }
     if (choice === 'close') {
       this.cleanupOptimizeLater(runId, taskId);
+    }
+    if (choice === 'proceed' && findStageGate(next, taskId, gateId)?.kind === 'reviewFindings') {
+      this.deps.runner.recordProceededReview?.(next, taskId);
     }
     this.pumpLater(runId);
     return { ok: true, message: `${taskId}の関門を「${GATE_CHOICE_LABELS[choice]}」で決着させた` };

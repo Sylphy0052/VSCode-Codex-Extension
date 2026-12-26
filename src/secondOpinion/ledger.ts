@@ -9,6 +9,8 @@
  * advisorへの依頼文）。起動と保存は `view/secondOpinionCommand.ts` が担う。
  */
 
+import { redactCredentials } from './redact';
+
 export const SCENE_KINDS = ['本来の場面', '自明に通る場面'] as const;
 export type SceneKind = (typeof SCENE_KINDS)[number];
 
@@ -59,7 +61,12 @@ const MAX_FIELD_CHARS = 600;
 
 function clip(text: string): string {
   const t = text.trim();
-  return t.length > MAX_FIELD_CHARS ? `${t.slice(0, MAX_FIELD_CHARS)}…` : t;
+  if (t.length <= MAX_FIELD_CHARS) {
+    return t;
+  }
+  // 切った後では途中で切れた認証情報を見分けられないので、先に伏せる
+  const redacted = redactCredentials(t).text;
+  return redacted.length > MAX_FIELD_CHARS ? `${redacted.slice(0, MAX_FIELD_CHARS)}…` : redacted;
 }
 
 function oneOf<T extends string>(values: readonly T[], raw: string): T | undefined {
@@ -150,12 +157,72 @@ export function parseLedger(text: string): Ledger | undefined {
   return { target, scenes, findings };
 }
 
+/** 場面・指摘の行。`parseLedger`が受け付ける形に合わせる。 */
+const ITEM_LINE = /^\s*(?:[-*]\s+)?([SF]\d+)[\s:：.、]/;
+/** 台帳の書式の項目を持つ場面の行。「S1 は…」で始まる普通の文と見分ける。 */
+const FORMATTED_SCENE_LINE = /^\s*(?:[-*]\s+)?S\d+[\s:：.、].* \| (?:種別|状態|根拠)[:：]/;
+/** 台帳の見出しの行。 */
+const HEADING_LINE = /^\s*(?:[-*]\s+)?(?:対象|場面|指摘)[:：]/;
+/** 台帳の前後に挟まる、空行と囲いの行。 */
+const FILLER_LINE = /^\s*(?:```.*)?$/;
+
+/**
+ * 文を、台帳より前と台帳に分ける（Issue #2885）。最初の場面の行（書式の項目を持つ行を優先する）から、
+ * 見出し・空行・囲いと、見出しより下の場面・指摘の行を遡った所を台帳の始まりとする。場面の行が
+ * 無ければ、全文を台帳より前とする。
+ */
+export function splitAtLedger(text: string): { before: string; ledger: string } {
+  const lines = text.split(/\r?\n/);
+  const isScene = (line: string): boolean => ITEM_LINE.exec(line)?.[1]?.startsWith('S') === true;
+  const formatted = lines.findIndex((line) => FORMATTED_SCENE_LINE.test(line));
+  let start = formatted === -1 ? lines.findIndex(isScene) : formatted;
+  if (start === -1) {
+    return { before: text, ledger: '' };
+  }
+  let headingSeen = false;
+  for (; start > 0; start -= 1) {
+    const line = lines[start - 1] ?? '';
+    if (HEADING_LINE.test(line)) {
+      headingSeen = true;
+    } else if (!FILLER_LINE.test(line) && (headingSeen || !ITEM_LINE.test(line))) {
+      break;
+    }
+  }
+  return { before: lines.slice(0, start).join('\n'), ledger: lines.slice(start).join('\n') };
+}
+
+/**
+ * 未実測の場面について書かれた全文（折り返した続きの行を含む）。`parseLedger`は場面の文と根拠を
+ * 長さで切り、続きの行を読まないので、書かれた語を漏れなく調べるときに使う（Issue #2885）。
+ */
+export function unsettledSceneText(text: string): string {
+  const parsed = parseLedger(text);
+  const ids = new Set((parsed === undefined ? [] : unsettledScenes(parsed)).map((s) => s.id));
+  const kept: string[] = [];
+  let inside = false;
+  for (const line of splitAtLedger(text).ledger.split('\n')) {
+    const id = ITEM_LINE.exec(line)?.[1];
+    if (id !== undefined) {
+      inside = ids.has(id);
+    } else if (HEADING_LINE.test(line)) {
+      inside = false;
+    }
+    if (inside) {
+      kept.push(line);
+    }
+  }
+  return kept.join('\n');
+}
+
+/** `formatLedger`が根拠の無い場面に書く印。引き継いだ台帳から読み戻したときは、根拠が無いものとして扱う。 */
+const NO_EVIDENCE = '（なし）';
+
 /** 台帳を書式どおりの文字列にする（次の再考と作業中のAIへ渡す形）。 */
 export function formatLedger(ledger: Ledger): string {
   const lines = [`対象: ${ledger.target}`, '場面:'];
   for (const s of ledger.scenes) {
     lines.push(
-      `  ${s.id} ${s.text} | 種別: ${s.kind} | 状態: ${s.state} | 根拠: ${s.evidence === '' ? '（なし）' : s.evidence}`,
+      `  ${s.id} ${s.text} | 種別: ${s.kind} | 状態: ${s.state} | 根拠: ${s.evidence === '' ? NO_EVIDENCE : s.evidence}`,
     );
   }
   lines.push('指摘:');
@@ -206,6 +273,15 @@ export function isLedgerFilled(ledger: Ledger): boolean {
 export const MAX_DIGEST_SCENES = 5;
 /** `digestLedger`が残す場面の文の長さの上限。 */
 export const MAX_DIGEST_SCENE_TEXT = 200;
+/**
+ * `digestLedger`が残す場面の根拠の長さの上限（Issue #2885）。5件載せても、関門の詳細が
+ * Reflexの審査で受け付ける長さ（2000文字）に収まるようにする。
+ */
+export const MAX_DIGEST_SCENE_EVIDENCE = 150;
+
+function clipDigest(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
 
 /**
  * 台帳の集計（Issue #2192）。TaskRunがreview工程の報告から計算して保存し、Orchestratorへ渡す。
@@ -216,8 +292,11 @@ export interface LedgerDigest {
   genuineSceneCount: number;
   /** 本来の場面のうち未実測（`unsettledScenes`）の数。 */
   unsettledSceneCount: number;
-  /** 未実測の場面の先頭`MAX_DIGEST_SCENES`件。文は`MAX_DIGEST_SCENE_TEXT`で切る。 */
-  unsettledScenes: readonly { id: string; text: string }[];
+  /**
+   * 未実測の場面の先頭`MAX_DIGEST_SCENES`件。文は`MAX_DIGEST_SCENE_TEXT`、根拠（実測できない理由）は
+   * `MAX_DIGEST_SCENE_EVIDENCE`で切る。根拠が無い場面と、根拠を残す前に保存した記録には`evidence`が無い。
+   */
+  unsettledScenes: readonly { id: string; text: string; evidence?: string }[];
   /** 状態が「未対応」の指摘の数。 */
   openFindingCount: number;
   /** `isLedgerFilled`の結果。 */
@@ -236,10 +315,11 @@ export function digestLedger(text: string): LedgerDigest | undefined {
     unsettledSceneCount: unsettled.length,
     unsettledScenes: unsettled.slice(0, MAX_DIGEST_SCENES).map((s) => ({
       id: s.id,
-      text:
-        s.text.length > MAX_DIGEST_SCENE_TEXT
-          ? `${s.text.slice(0, MAX_DIGEST_SCENE_TEXT)}…`
-          : s.text,
+      // 切った後では途中で切れた認証情報を見分けられないので、先に伏せる
+      text: clipDigest(redactCredentials(s.text).text, MAX_DIGEST_SCENE_TEXT),
+      ...(s.evidence === '' || s.evidence === NO_EVIDENCE
+        ? {}
+        : { evidence: clipDigest(redactCredentials(s.evidence).text, MAX_DIGEST_SCENE_EVIDENCE) }),
     })),
     openFindingCount: ledger.findings.filter((f) => f.state === '未対応').length,
     filled: isLedgerFilled(ledger),

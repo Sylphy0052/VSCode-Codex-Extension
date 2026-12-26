@@ -2469,6 +2469,40 @@ describe('関門', () => {
     expect(result.message).toContain('差し戻せるのはユーザーだけ');
   });
 
+  it.each([
+    ['ユーザーが進めると積む', 'proceed', 'user', 1],
+    ['Orchestratorが進めると積む', 'proceed', 'orchestrator', 1],
+    ['差し戻すと積まない', 'sendBack', 'user', 0],
+  ] as const)(
+    '不合格のレビューの関門を%s（残件への記録。Issue #2885）',
+    async (_label, choice, by, times) => {
+      const task = makeTask('T1', 'mergeCleanup', 'notStarted', {
+        review: reviewResult(false, []),
+      } as Partial<OrchestratedTask>);
+      const run = withOpenGate(makeRun([task]), 'T1', 'g1', 'reviewFindings');
+      const opened = getTask(run, 'T1') as OrchestratedTask;
+      const gates = (opened.gates ?? []).map((g) => ({
+        ...g,
+        status: 'awaitingOrchestrator' as const,
+      }));
+      const h = await setup([{ ...run, tasks: { ...run.tasks, T1: { ...opened, gates } } }]);
+      const record = vi.fn<TaskStageRunner['recordProceededReview']>();
+      h.runner.recordProceededReview = record;
+
+      const result = await h.controller.resolveGate(RUN_ID, 'T1', 'g1', choice, by);
+
+      expect(result.ok).toBe(true);
+      expect(record).toHaveBeenCalledTimes(times);
+      if (times > 0) {
+        expect(record.mock.calls[0]?.[1]).toBe('T1');
+        expect(getTask(record.mock.calls[0]?.[0] as TaskRun, 'T1')?.gates?.[0]).toMatchObject({
+          status: 'resolved',
+          resolution: { choice: 'proceed', by },
+        });
+      }
+    },
+  );
+
   it('resolveGateByReview: Reflexが無効・対象外なら人に確かめる', async () => {
     const h = await setup([stageFailedRun('awaitingUser')]);
 
