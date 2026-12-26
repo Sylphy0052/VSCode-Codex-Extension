@@ -185,10 +185,7 @@ export async function runCodexTurn(request: CodexTurnRequest): Promise<CodexTurn
     // MCPサーバを1本も接続させない（Issue #944）。本番のAdvisorは `disableMcpServers: true` で
     // 開くため、ここで載せるとツール定義の分だけ条件が変わる。一覧を読めなければ本体と同じく
     // 中止する（Issue #1112。無効化しきれないまま測ると条件が変わる）
-    const config = await connection.request(
-      'config/read',
-      request.researchOnly === true ? { cwd: request.cwd } : {},
-    );
+    const config = await connection.request('config/read', { cwd: request.cwd });
     record('response', { method: 'config/read', error: config.error });
     const overlay = buildDisabledMcpServersOverlay(config.result);
     if (!overlay.ok) {
@@ -207,9 +204,9 @@ export async function runCodexTurn(request: CodexTurnRequest): Promise<CodexTurn
       config: {
         mcp_servers: mcpServers,
         ...SKILLS_DISABLED_CONFIG_OVERLAY,
-        ...(request.researchOnly === true
-          ? { web_search: 'cached', ...PLUGINS_DISABLED_CONFIG_OVERLAY }
-          : {}),
+        // 本番と同じく、プラグインが持ち込むMCPサーバも止める（Issue #2880）
+        ...PLUGINS_DISABLED_CONFIG_OVERLAY,
+        ...(request.researchOnly === true ? { web_search: 'cached' } : {}),
       },
       // 百回を超える計測の会話を、利用者のセッション一覧へ残さない
       ...(request.researchOnly === true ? { ephemeral: true } : {}),
