@@ -92,6 +92,70 @@ async function sidebarUsage(cwd: string, signal: AbortSignal) {
   return limits;
 }
 
+/** 表示中の選択欄。次は、これが閉じてから出す。 */
+let picking: Promise<unknown> = Promise.resolve();
+
+/**
+ * 選択欄を1つずつ出す。後から出した選択欄は前のものを取り消しとして閉じるので、ウィンドウの
+ * 再読み込みで複数のタブが同時に復元されたときに、選ぶ前のタブが閉じてしまう（Issue #2882）。
+ */
+function pickInTurn<T extends vscode.QuickPickItem>(
+  items: T[],
+  options: vscode.QuickPickOptions,
+  signal: AbortSignal,
+): Promise<T | undefined> {
+  const run = picking.then(async () => {
+    // 会話のタブを閉じたら、選択欄も閉じる。先に閉じていれば出さない
+    if (signal.aborted) return undefined;
+    const source = new vscode.CancellationTokenSource();
+    const settled = new AbortController();
+    const closed = new Promise<undefined>((resolve) => {
+      const cancel = () => {
+        source.cancel();
+        resolve(undefined);
+      };
+      signal.addEventListener('abort', cancel, { once: true, signal: settled.signal });
+    });
+    try {
+      return await Promise.race([
+        vscode.window.showQuickPick(items, options, source.token),
+        closed,
+      ]);
+    } finally {
+      settled.abort();
+      source.dispose();
+    }
+  });
+  picking = run.catch(() => undefined);
+  return run;
+}
+
+function choiceItems(choices: State['modes']) {
+  return choices.map(({ id, name, description }) => ({ label: name || id, description, id }));
+}
+
+/**
+ * 実行モードを使えなかった会話で、使うモードを選ばせる（Issue #2882）。取り消しは`undefined`。
+ * 復元の直後はフォーカスが移りやすいので、外れても閉じない。
+ */
+export async function pickMode(
+  conversation: string,
+  mode: string,
+  choices: State['modes'],
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  const picked = await pickInTurn(
+    choiceItems(choices),
+    {
+      title: `${conversation}: 実行モード「${mode}」を使えません`,
+      placeHolder: 'この会話で使う実行モードを選んでください。取り消すと会話を閉じます',
+      ignoreFocusOut: true,
+    },
+    signal,
+  );
+  return signal.aborted ? undefined : picked?.id;
+}
+
 // agy modelsにはCLI専用のモデルも含まれる。会話用の候補は開始時のACP応答で確定する。
 export async function resolveSidebarSettings(
   state: State,
@@ -103,11 +167,7 @@ export async function resolveSidebarSettings(
     const choices = key === 'model' ? state.models : state.modes;
     if (!requested[key] || choices.some((choice) => choice.id === target[key])) continue;
     const label = key === 'model' ? 'モデル' : '実行モード';
-    const items = choices.map(({ id, name, description }) => ({
-      label: name || id,
-      description,
-      id,
-    }));
+    const items = choiceItems(choices);
     if (!items.length && key === 'mode') {
       items.push({
         label: 'CLIの既定で続行',
@@ -116,24 +176,14 @@ export async function resolveSidebarSettings(
       });
     }
     if (!items.length) throw new Error('会話で利用できるモデルがありません。' + loginHint);
-    // 会話のタブを閉じたら、選択欄も閉じる。先に閉じていれば出さない
-    if (signal.aborted) return;
-    const source = new vscode.CancellationTokenSource();
-    const cancel = () => source.cancel();
-    signal.addEventListener('abort', cancel, { once: true });
-    const picked = await Promise.resolve(
-      vscode.window.showQuickPick(
-        items,
-        {
-          title: '指定した' + label + 'はこの会話では使えません',
-          placeHolder: 'この会話で使う' + label + 'を選んでください',
-        },
-        source.token,
-      ),
-    ).finally(() => {
-      signal.removeEventListener('abort', cancel);
-      source.dispose();
-    });
+    const picked = await pickInTurn(
+      items,
+      {
+        title: '指定した' + label + 'はこの会話では使えません',
+        placeHolder: 'この会話で使う' + label + 'を選んでください',
+      },
+      signal,
+    );
     if (signal.aborted || !picked) return;
     target[key] = picked.id;
   }

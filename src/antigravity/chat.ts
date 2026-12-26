@@ -96,7 +96,20 @@ import { lowStorageWarning } from './storageSpace';
 import { AntigravityTurnLog, type AntigravityTurnSource } from './turnLog';
 import { WorkspaceCheckpoints } from '../chat/workspaceCheckpoints';
 import type { RestoreSource } from '../restore/restorer';
-import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from './sidebar';
+import {
+  loginAgy,
+  pickMode,
+  resolveSidebarSettings,
+  sidebarModels,
+  sidebarAccount,
+} from './sidebar';
+import {
+  describeSaveFailure,
+  restoreSavedSettings,
+  UNREADABLE_SETTINGS_NOTE,
+  type AgySessionSettings,
+  type AgySessionSettingStore,
+} from './sessionSettingStore';
 import { changeSidebarMcp, McpActivity, sidebarMcp } from './sidebarMcp';
 import { LAUNCH_TIMEOUT_MS, LaunchDeadline, type AntigravityLaunch } from './launch';
 import { SendLog, type ListControlOutcome } from './listControl';
@@ -383,6 +396,8 @@ export class AntigravityChats {
   local?: AntigravityLocalSessions;
   /** 会話に足したリポジトリの記録（Issue #2776）。渡すまでは足せない。 */
   sessionRoots?: AgySessionRootStore;
+  /** 会話で最後に使ったモデルと実行モード（Issue #2882）。渡すまでは残さない。 */
+  sessionSettings?: AgySessionSettingStore;
   private readonly tabs = new Set<Chat>();
 
   setLocalInferenceSessions(store: LocalInferenceSessionStore): void {
@@ -504,6 +519,12 @@ export class AntigravityChats {
               (threadId, firstPrompt) =>
                 this.onHistoryNote?.({ threadId, cwd, firstPrompt, updatedAt: Date.now() }),
               guard,
+              this.sessionSettings,
+              // 共通画面は失敗の理由を表示しない
+              (text) => {
+                this.log.warn(text);
+                void vscode.window.showWarningMessage(text);
+              },
             );
             this.conversations.add(connection);
           }
@@ -2568,6 +2589,8 @@ class Chat implements ActiveComposerTarget {
   /** 担当が移った。送信と承認を受け付ける。 */
   activateTakeover(): void {
     this.takeoverPhase = undefined;
+    // 受領中は残していないので、担当が移った時点の値を残す（Issue #2882）
+    if (this.live && this.state) this.saveSettings(this.state);
     this.post({ type: 'status', text: '担当がこの会話へ移りました。続きの指示を送れます。' });
     this.activity();
   }
@@ -2905,9 +2928,13 @@ class Chat implements ActiveComposerTarget {
                   value: str(u.currentModeId),
                 }),
               );
+            // 接続の途中に届く値は、残した設定を適用する前の既定なので残さない（Issue #2882）
+            if (this.live && this.modeInFlight !== str(u.currentModeId))
+              this.saveSettings({ mode: str(u.currentModeId) });
           }
           this.state.mode = str(u.currentModeId);
-          this.post({ type: 'state', state: this.state });
+          // 画面は`state`が届くと操作できるようになるので、使える状態になるまで送らない（Issue #2882）
+          if (this.live) this.post({ type: 'state', state: this.state });
           this.manager.onSessionsChanged?.();
         }
         // 履歴の失敗はログに残し、現在の操作のエラーとしては通知しない。
@@ -3195,6 +3222,17 @@ class Chat implements ActiveComposerTarget {
       check(cwd);
       await this.applyRequested(acp, state, 'sidebar', source.sidebar, target);
     }
+    // 担当の交代で開き直した会話は、担当が移るまで何も残していない
+    const isPlainLoad = source.kind === 'load' && !source.settings;
+    let notes: string[] | undefined = [];
+    if (isPlainLoad && !this.takeoverPhase) {
+      notes = await this.restoreSaved(state, acp);
+      if (this.abort.signal.aborted) return;
+      if (!notes) {
+        this.panel.dispose();
+        return;
+      }
+    }
     if (source.settings) {
       // 同じ値で始められなければ例外にする（Planの会話から、編集できる会話を黙って始めない）。
       // ローカルのモデルは照合した1つに固定し、経路は上で記録した
@@ -3223,11 +3261,14 @@ class Chat implements ActiveComposerTarget {
     if (receiving) await this.prepareTakeover(state, acp);
     if (this.abort.signal.aborted) return;
     this.live = true;
+    // 残した値の無い会話を読み込んだときの既定は、利用者が選んだ値ではないので残さない
+    if (!isPlainLoad) this.saveSettings(state);
     // 履歴にあった編集は記録しない。ここで記録器に今の項目を見せておく
     this.observeCheckpoints();
     this.manager.onSessionsChanged?.();
     this.post({ type: 'state', state });
     this.post({ type: 'end' });
+    for (const text of notes) this.post({ type: 'chunk', role: 'tool', title: '前回の設定', text });
     this.launched?.(id);
     if (launch?.prompt.trim()) {
       const { model, mode } = state;
@@ -3573,7 +3614,7 @@ class Chat implements ActiveComposerTarget {
     this.state.markdown = readChatRenderMarkdownConfig();
     this.state.prosCons = readChatProsConsConfig().enabled;
     this.state.turnSummary = readChatTurnSummaryConfig().enabled;
-    this.post({ type: 'state', state: this.state });
+    if (this.live) this.post({ type: 'state', state: this.state });
   }
 
   private async pickFiles() {
@@ -3653,6 +3694,65 @@ class Chat implements ActiveComposerTarget {
     }
   }
 
+  /**
+   * 残した設定を、読み込んだ会話へ適用する（Issue #2882）。会話に示す注記を返す。実行モードの
+   * 選び直しが取り消されたら`undefined`。
+   */
+  private async restoreSaved(state: State, acp: Acp): Promise<string[] | undefined> {
+    const store = this.manager.sessionSettings;
+    const saved = store?.get(state.sessionId);
+    if (!saved) return store?.isUnreadableFor(state.sessionId) ? [UNREADABLE_SETTINGS_NOTE] : [];
+    // ローカルの会話のモデルは、照合した1つに固定する
+    const wanted = this.localPlan ? { ...saved, model: '' } : saved;
+    const restored = await restoreSavedSettings(acp, state, wanted);
+    let trail = this.settingTrail;
+    for (const key of ['model', 'mode'] as const)
+      if (restored[key])
+        trail = recordSetting(trail, key, {
+          origin: 'saved',
+          value: wanted[key],
+          ...(restored[key] === 'applied' ? {} : { ignored: 'この会話では使えない' }),
+        });
+    this.noteSettings(state, trail);
+    if (restored.mode !== 'unavailable') return restored.notes;
+    this.post({
+      type: 'status',
+      text: '前回の実行モードを使えません。選び直すまで送信できません。',
+    });
+    // 選んだモードもCLIが断ったら、もう一度選ばせる
+    let failed = wanted.mode;
+    for (;;) {
+      const mode = await pickMode(this.panel.title, failed, state.modes, this.abort.signal);
+      if (!mode) return undefined;
+      check(this.cwd);
+      const picked = await restoreSavedSettings(acp, state, { model: '', mode });
+      if (picked.mode === 'applied') {
+        this.noteSettings(
+          state,
+          recordSetting(this.settingTrail, 'mode', { origin: 'repick', value: mode }),
+        );
+        this.saveSettings({ mode });
+        return restored.notes;
+      }
+      failed = mode;
+    }
+  }
+
+  /**
+   * 使っているモデルと実行モードを、開き直すときのために残す（Issue #2882）。文書レビューと、担当の
+   * 交代を受領するまでの値は一時的に固定したものなので残さない。
+   */
+  private saveSettings({ model, mode }: Partial<AgySessionSettings>): void {
+    if (!this.sessionId || this.reviewSource || this.takeoverPhase) return;
+    this.manager.sessionSettings
+      ?.save(this.sessionId, { model: this.localPlan ? '' : (model ?? ''), mode: mode ?? '' })
+      .catch((e: unknown) => {
+        const text = describeSaveFailure(e);
+        this.manager.log.warn(text);
+        this.post({ type: 'error', text });
+      });
+  }
+
   /** 設定の経路を差し替え、画面へ送る状態の採用経路を作り直す。送るのは呼び出し側。 */
   private noteSettings(state: State, trail: AgySettingTrail): void {
     this.settingTrail = trail;
@@ -3689,6 +3789,7 @@ class Chat implements ActiveComposerTarget {
       }
       state[type] = value;
       this.noteSettings(state, recordSetting(this.settingTrail, type, { origin, value }));
+      this.saveSettings({ [type]: value });
     } catch (e) {
       // 自動選択の切り替えをCLIが断ったときは、接続が続いていれば元のモデルのままと分かる。
       // 今のモデルを空にせず、送信の照合が空の値で外れないようにする（Issue #2426）
