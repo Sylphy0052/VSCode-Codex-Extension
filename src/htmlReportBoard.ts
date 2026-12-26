@@ -495,7 +495,7 @@ export const BOARD_STYLE = `
 .bcol-todo { border-top-color: var(--accent); }
 .bcol-unverified { border-top-color: var(--warn); }
 .bcol-done { border-top-color: var(--ok); grid-column: 1 / -1; }
-.bsessions, .bcol-done > ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 26em), 1fr)); gap: 0 var(--sp-24); align-items: start; }
+.bsessions, .bcol-done > ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26em), 1fr)); gap: 0 var(--sp-24); align-items: start; }
 .bcol h2, .bsub { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--sp-4) var(--sp-8); font-size: var(--fs-16); line-height: 1.4; margin: 0 0 var(--sp-8); }
 .bcount { font-size: var(--fs-14); font-weight: 400; color: var(--text-muted); }
 .bcol .bsub { font-size: var(--fs-14); border-top: 1px solid var(--border); padding-top: var(--sp-12); margin: var(--sp-12) 0 var(--sp-4); }
