@@ -7,7 +7,11 @@
 
 import type { AskReply, DiscussionAskPort } from '../discussion/engine';
 import type { Provider } from '../orchestrator/workflow';
-import type { ReadOnlySession, ReadOnlyTurnResult } from '../readOnlySession/readOnlySession';
+import {
+  openWithin,
+  type ReadOnlySession,
+  type ReadOnlyTurnResult,
+} from '../readOnlySession/readOnlySession';
 
 import type { DebateMember } from './members';
 
@@ -62,7 +66,19 @@ export function createDebateAskPort(deps: DebateAskPortDeps): DebateAskPort {
   ): Promise<ReadOnlyTurnResult> => {
     try {
       if (seat.session === undefined) {
-        seat.session = await deps.open(ref, seat.member);
+        const result = await openWithin(deps.open(ref, seat.member), deps.timeoutMs, signal);
+        if (result.kind === 'cancelled') {
+          return { ok: false, kind: 'cancelled', reason: '会話を開くのを待つ間に取り消された' };
+        }
+        if (result.kind === 'timeout') {
+          // 回答の`timeout`と違って`failed`で返し、置き換えの対象にする（Issue #2881）
+          return {
+            ok: false,
+            kind: 'failed',
+            reason: `会話が${deps.timeoutMs / 1000}秒以内に開かなかった`,
+          };
+        }
+        seat.session = result.session;
         opened.push(seat.session);
       }
     } catch (error) {
@@ -87,8 +103,9 @@ export function createDebateAskPort(deps: DebateAskPortDeps): DebateAskPort {
       const seat = seats.get(ref);
       if (seat === undefined) return { ok: false, error: '参加者が見つからない' };
       const first = await turn(ref, seat, text, signal);
-      // 期限切れは相手が動いているので置き換えない。答えたことのある参加者は、置き換えると
-      // それまでの議論を知らない会話になるので、離脱として扱う
+      // 回答の期限切れは相手が動いているので置き換えない。会話を開く処理の期限切れは、CLIの起動が
+      // 固まっていて相手が動いていないので、`failed`として置き換える（Issue #2881）。
+      // 答えたことのある参加者は、置き換えるとそれまでの議論を知らない会話になるので、離脱として扱う
       if (first.ok || first.kind !== 'failed' || seat.answered || signal.aborted) {
         return toReply(first);
       }

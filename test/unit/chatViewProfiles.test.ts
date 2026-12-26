@@ -397,6 +397,8 @@ describe('ChatViewManager: 会話ごとのプロファイル (Issue #2427)', () 
       'p1',
       undefined,
       undefined,
+      // 引き継ぐ承認設定が無いので、承認の固定も無い（Issue #2883）
+      undefined,
     );
 
     // 脇道の質問のforkは、その会話の接続へ送る（既定の接続には送らない）

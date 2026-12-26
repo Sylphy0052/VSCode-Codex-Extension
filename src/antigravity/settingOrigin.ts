@@ -41,6 +41,7 @@ const LABELS: Record<AgySettingOrigin, string> = {
   branch: '分岐元の会話の設定',
   handoff: '引き継ぎ元の会話の設定',
   reopened: '開き直す前の設定',
+  saved: '前回の設定',
   local: 'ローカルの推論先の引き継ぎ',
   repick: '開始時に選び直し',
   restored: '読み込んだ会話の値',

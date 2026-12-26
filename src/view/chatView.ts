@@ -489,6 +489,12 @@ interface ProfileConnection {
 type ProfileLaunchResult =
   { ok: true; profile: ProfileConnection | undefined } | { ok: false; message: string };
 
+/** 続きの会話へ渡す承認の設定と固定の印（Issue #2883）。印だけを渡せないように組で持つ。 */
+interface InheritedSettings {
+  config: CodexConfig;
+  approvalFixed: boolean;
+}
+
 interface ChatPanel extends BaseChatPanel {
   advisor?: Advisor | undefined;
   advisorBudget?: { used: number };
@@ -521,7 +527,7 @@ interface ChatPanel extends BaseChatPanel {
   taskConfig: CodexConfig | undefined;
   /**
    * `taskManaged`ではないが承認の設定を固定する会話（Issue #2797）。承認が固定の会話から開いた
-   * 一時質問と、承認が固定の会話からの引き継ぎ先で立てる。
+   * 一時質問と、承認が固定の会話からの引き継ぎ先、一時質問の続きの会話（Issue #2883）で立てる。
    */
   approvalFixed?: boolean;
   /** このセッションだけに適用するモデルとeffort（issue #844）。 */
@@ -1167,8 +1173,19 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     cwd: string | undefined,
     launch: LocalLaunch,
     config?: CodexConfig,
+    approvalFixed?: boolean,
   ): Promise<string | undefined> {
-    return this.openNew(cwd, config, undefined, false, undefined, undefined, undefined, launch);
+    return this.openNew(
+      cwd,
+      config,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      launch,
+      approvalFixed,
+    );
   }
 
   /** Mission Controlの会話画面だけで開いているか（タブの有無は`hasOpenSession`）。 */
@@ -2191,18 +2208,23 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * 分岐・復元・クリアなど、この会話の続きとして開く会話へ渡す設定（Issue #2797）。渡さないと、
    * 会話で厳しくした承認が、断りなくCodex全体の設定へ戻る。自動で動かす会話の設定は渡さない。
    * 引き継ぐのは権限の項目だけで、モデルなどは新しい会話と同じくCodex全体の設定から始める。
+   * 承認が固定の会話（一時質問とその続き）は、値と固定の印を組で渡す（Issue #2883）。
+   * 値が手元に無ければ印も渡さない。
    */
-  private inheritedConfigOf(entry: ChatPanel): CodexConfig | undefined {
+  private inheritedSettingsOf(entry: ChatPanel): InheritedSettings | undefined {
     const own = entry.taskConfig;
-    if (own === undefined || this.approvalScopeOf(entry) !== 'session') return undefined;
+    if (own === undefined || entry.taskManaged) return undefined;
     return {
-      ...readConfig().codex,
-      approvalMode: own.approvalMode,
-      approvalsReviewer: own.approvalsReviewer,
-      sandbox: own.sandbox,
-      sandboxWritableRoots: own.sandboxWritableRoots,
-      sandboxNetworkAccess: own.sandboxNetworkAccess,
-      bypassApprovalsAndSandbox: own.bypassApprovalsAndSandbox,
+      config: {
+        ...readConfig().codex,
+        approvalMode: own.approvalMode,
+        approvalsReviewer: own.approvalsReviewer,
+        sandbox: own.sandbox,
+        sandboxWritableRoots: own.sandboxWritableRoots,
+        sandboxNetworkAccess: own.sandboxNetworkAccess,
+        bypassApprovalsAndSandbox: own.bypassApprovalsAndSandbox,
+      },
+      approvalFixed: entry.approvalFixed === true,
     };
   }
 
@@ -4560,7 +4582,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           : input.disableMcpServers === true
             ? await this.disabledMcpServersConfig(
                 launch?.profile?.connection ?? this.connection,
-                input.researchOnly === true ? input.cwd : undefined,
+                input.cwd,
               )
             : undefined;
     } catch (e) {
@@ -4582,6 +4604,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry.autoHandoffDisabled = input.disableAutoHandoff === true;
     this.applyTaskSessionSwitches(entry, input);
     const pendingKey = this.pendingStarts.begin(entry);
+    // プラグインのMCPサーバは名指しで切れないため、MCPを使わないセッション（Issue #2880）と
+    // 調べるだけの会話ではプラグインごと止める。メッセージングの`mcp`があれば止めない
+    const disablePlugins =
+      input.researchOnly === true || (input.mcp === undefined && input.disableMcpServers === true);
     // skillを提示させないセッション（セカンドオピニオン。Issue #1061）は、`thread/start` の
     // configへ重ねる。MCPの指定とは独立なので、両方指定されたら両方載る
     const threadConfig =
@@ -4591,11 +4617,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             ...(mcpServersConfig === undefined ? {} : { mcp_servers: mcpServersConfig }),
             ...(input.disableSkills === true ? SKILLS_DISABLED_CONFIG_OVERLAY : {}),
             // 調べるだけの会話（Issue #2622）では、組み込みのWeb検索を使わせる。`live`はページを
-            // 直接取りに行き、読んだファイルの中身をURLに載せて送れるため、`cached`にする。
+            // 直接取りに行き、読んだファイルの中身をURLに載せて送れるため、`cached`にする
+            ...(input.researchOnly === true ? { web_search: 'cached' } : {}),
             // プラグインのMCPサーバはsandboxの外で動き、承認も求めないので、まとめて止める
-            ...(input.researchOnly === true
-              ? { web_search: 'cached', ...PLUGINS_DISABLED_CONFIG_OVERLAY }
-              : {}),
+            ...(disablePlugins ? PLUGINS_DISABLED_CONFIG_OVERLAY : {}),
           };
     try {
       const threadId = await this.startOrResumeTaskThread(entry, input, taskConfig, threadConfig);
@@ -4664,13 +4689,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    */
   private async disabledMcpServersConfig(
     connection: AppServerConnectionPort,
-    /** 渡すと、その作業フォルダーの`.codex/config.toml`のサーバも挙げる。 */
-    cwd?: string,
+    /** この作業フォルダーの`.codex/config.toml`のサーバも挙げる。 */
+    cwd: string,
   ): Promise<Record<string, unknown>> {
     let result: DisabledMcpServersOverlayResult;
     try {
       await connection.ensureStarted();
-      const response = await connection.request('config/read', cwd === undefined ? {} : { cwd });
+      const response = await connection.request('config/read', { cwd });
       result = buildDisabledMcpServersOverlay(response.result);
     } catch (e) {
       result = { ok: false, reason: e instanceof Error ? e.message : String(e) };
@@ -4709,8 +4734,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
      * （分岐した直後など、履歴がまだ書かれていないもの）。省略時は履歴の持ち主から決める。
      */
     profileId?: string | null,
-    /** 元の会話から引き継ぐ設定（Issue #2797）。省略はCodex全体の設定。 */
-    config?: CodexConfig,
+    /**
+     * 元の会話から引き継ぐ設定（Issue #2797）。省略はCodex全体の設定。既に開いているタブには
+     * 値も承認の固定も適用しない。
+     */
+    inherited?: InheritedSettings,
   ): Promise<void> {
     if (this.conversations.owner(threadId)) {
       throw new Error('共通画面で購読中の会話です。購読を解除してから開いてください');
@@ -4745,12 +4773,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       cwd,
       `Codex: ${title}`,
       false,
-      config,
+      inherited?.config,
       undefined,
-      this.initialModelSettings(config, threadId),
+      this.initialModelSettings(inherited?.config, threadId),
       undefined,
       launch?.profile,
     );
+    // 最初の描画から欄を変えられないように、表示の前に立てる
+    entry.approvalFixed = inherited?.approvalFixed === true;
     this.showPanel(entry, false);
     this.panels.set(threadId, entry);
     try {
@@ -6795,18 +6825,28 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         return false;
       }
       if (inference.launch !== undefined) {
-        const opened = await this.openLocal(cwd, inference.launch, this.inheritedConfigOf(entry));
+        const inherited = this.inheritedSettingsOf(entry);
+        const opened = await this.openLocal(
+          cwd,
+          inference.launch,
+          inherited?.config,
+          inherited?.approvalFixed,
+        );
         return (await this.sendFirstPrompt(opened, text, beforeSend)) !== undefined;
       }
       // 手で選んだ直後なら、選んだmodelとeffortで開き、判定せずその値で送る（Issue #2844）
       const isPicked = this.taskProfileApplies(entry) && entry.isProfilePickedByHand === true;
+      const inherited = this.inheritedSettingsOf(entry);
       const opened = await this.openNew(
         cwd,
-        this.inheritedConfigOf(entry),
+        inherited?.config,
         isPicked ? { ...entry.modelSettings } : undefined,
         false,
         undefined,
         entry.profileId,
+        undefined,
+        undefined,
+        inherited?.approvalFixed,
       );
       if (isPicked) this.notePickedAtLaunch(opened);
       return (await this.sendFirstPrompt(opened, text, beforeSend)) !== undefined;
@@ -6875,7 +6915,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       title,
       undefined,
       entry.profileId ?? null,
-      this.inheritedConfigOf(entry),
+      this.inheritedSettingsOf(entry),
     );
     return newThreadId;
   }
@@ -6948,15 +6988,17 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             open: async () => {
               const inference = await this.successorInference(entry);
               if (!inference.ok) throw new Error('新しい会話を開けませんでした。');
+              const inherited = this.inheritedSettingsOf(entry);
               const opened = await this.openNew(
                 entry.cwd,
-                this.inheritedConfigOf(entry),
+                inherited?.config,
                 { ...entry.modelSettings },
                 false,
                 undefined,
                 entry.profileId,
                 undefined,
                 inference.launch,
+                inherited?.approvalFixed,
               );
               if (opened === undefined) throw new Error('新しい会話を開けませんでした。');
               this.insertComposerDraft(opened, point.text);
@@ -6977,7 +7019,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
               '復元',
               undefined,
               entry.profileId ?? null,
-              this.inheritedConfigOf(entry),
+              this.inheritedSettingsOf(entry),
             );
             const forked = this.panels.get(forkedId);
             if (forked === undefined) throw new Error('分岐した会話を開けませんでした。');
@@ -7040,7 +7082,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           'レビュー',
           entry.cwd,
           entry.profileId ?? null,
-          this.inheritedConfigOf(entry),
+          this.inheritedSettingsOf(entry),
         );
       }
     } catch (e) {
@@ -7166,17 +7208,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (!inference.ok || entry.disposed) {
       return;
     }
-    const config = this.inheritedConfigOf(entry);
+    const inherited = this.inheritedSettingsOf(entry);
     this.teardown(entry);
     await this.openNew(
       cwd,
-      config,
+      inherited?.config,
       undefined,
       false,
       undefined,
       profileId,
       undefined,
       inference.launch,
+      inherited?.approvalFixed,
     );
   }
 

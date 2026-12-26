@@ -2759,5 +2759,204 @@ describe('chatView.ts の補完カバレッジ', () => {
       chat.connection.rejectFirst('turn/start', 'テストの終わり');
       await asking;
     });
+
+    describe('固定の会話から開いた一時質問の続き（Issue #2883）', () => {
+      const SIDE = 'th-side-1';
+      const fixedPermissions = {
+        approvalPolicy: 'on-request',
+        approvalsReviewer: 'auto_review',
+        sandboxPolicy: { type: 'workspaceWrite' },
+      };
+      // 全体の設定は、固定の値より緩い側と厳しい側の両方を試す
+      const globals = [
+        ['緩い', { sandbox: 'danger-full-access', approvalMode: 'never' }],
+        ['厳しい', { sandbox: 'read-only', approvalMode: 'untrusted' }],
+      ] as const;
+
+      async function openSide(
+        global: Record<string, unknown>,
+        taskConfig: CodexConfig | null = presetConfig,
+      ): Promise<OpenedChat> {
+        __mock.setConfig('codex', global);
+        const chat = await openChat(taskConfig === null ? {} : { taskConfig });
+        Object.assign(panelOf(chat), { taskManaged: true });
+        const asking = (
+          chat.manager as unknown as {
+            startSideQuestion: (entry: unknown, question: string) => Promise<void>;
+          }
+        ).startSideQuestion(panelOf(chat), '質問');
+        await answer(chat, 'thread/fork', { thread: { id: SIDE, name: null, turns: [] } });
+        await tick(20);
+        chat.connection.rejectFirst('turn/start', 'テストの終わり');
+        await asking;
+        return chat;
+      }
+
+      const postSide = (chat: OpenedChat, message: unknown): Promise<void> =>
+        chat.manager.simulateWebviewMessage(SIDE, message);
+
+      /** 最初の描画の時点の固定の印を控える。 */
+      function watchShown(chat: OpenedChat): Array<boolean | undefined> {
+        const shown: Array<boolean | undefined> = [];
+        const manager = chat.manager as unknown as {
+          showPanel: (entry: PanelView, ...rest: unknown[]) => void;
+        };
+        const original = manager.showPanel.bind(chat.manager);
+        vi.spyOn(manager, 'showPanel').mockImplementation((entry, ...rest) => {
+          shown.push(entry.approvalFixed);
+          original(entry, ...rest);
+        });
+        return shown;
+      }
+
+      async function expectFixed(chat: OpenedChat, threadId: string): Promise<void> {
+        await chat.manager.simulateWebviewMessage(threadId, {
+          type: 'approvalLevel',
+          level: 'full',
+        });
+        await chat.manager.simulateWebviewMessage(threadId, {
+          type: 'config',
+          key: 'sandbox',
+          value: 'danger-full-access',
+        });
+        const before = requestsOf(chat, 'turn/start').length;
+        const sending = chat.manager.simulateWebviewMessage(threadId, {
+          type: 'send',
+          text: '続けて',
+        });
+        await tick(20);
+        const turns = requestsOf(chat, 'turn/start');
+        expect(turns.length).toBeGreaterThan(before);
+        expect(turns.at(-1)?.params).toMatchObject({ threadId, ...fixedPermissions });
+        chat.connection.resolveFirst('turn/start', {});
+        await sending;
+        expect(panelOf(chat, threadId)).toMatchObject({ approvalFixed: true });
+      }
+
+      async function resume(chat: OpenedChat, method: string, threadId: string): Promise<void> {
+        await answer(chat, method, { thread: { id: threadId, turns: [] } });
+      }
+
+      it.each(globals)('分岐しても固定のまま（全体が%s）', async (_name, global) => {
+        const chat = await openSide(global);
+        const shown = watchShown(chat);
+        const forking = postSide(chat, { type: 'fork', turnId: 'turn-1' });
+        await answer(chat, 'thread/fork', { thread: { id: 'thread-B' } });
+        await resume(chat, 'thread/resume', 'thread-B');
+        await forking;
+        expect(shown).toEqual([true]);
+        await expectFixed(chat, 'thread-B');
+      });
+
+      it.each(globals)('最初の発言を書き直しても固定のまま（全体が%s）', async (_name, global) => {
+        const chat = await openSide(global);
+        const resending = postSide(chat, { type: 'editResend', text: '書き直した指示' });
+        await resume(chat, 'thread/start', 'thread-B');
+        await answer(chat, 'turn/start', {});
+        await resending;
+        expect(requestsOf(chat, 'turn/start').at(-1)?.params).toMatchObject({
+          threadId: 'thread-B',
+          ...fixedPermissions,
+        });
+        await chat.manager.simulateWebviewMessage('thread-B', {
+          type: 'approvalLevel',
+          level: 'full',
+        });
+        expect(panelOf(chat, 'thread-B')).toMatchObject({
+          approvalFixed: true,
+          taskConfig: { approvalMode: 'on-request', sandbox: 'workspace-write' },
+        });
+      });
+
+      it.each(globals)('クリアしても固定のまま（全体が%s）', async (_name, global) => {
+        const chat = await openSide(global);
+        const clearing = postSide(chat, { type: 'send', text: '/clear' });
+        await resume(chat, 'thread/start', 'thread-B');
+        await clearing;
+        await expectFixed(chat, 'thread-B');
+      });
+
+      it.each(globals)('別タブのレビューも固定のまま（全体が%s）', async (_name, global) => {
+        const chat = await openSide(global);
+        answerReviewPicks('uncommittedChanges', 'detached');
+        const reviewing = postSide(chat, { type: 'review' });
+        await answer(chat, 'thread/settings/update', {});
+        await answer(chat, 'review/start', { reviewThreadId: 'thread-R' });
+        await resume(chat, 'thread/resume', 'thread-R');
+        await reviewing;
+        await expectFixed(chat, 'thread-R');
+      });
+
+      it.each([
+        ['先頭の発言', 'u1'],
+        ['途中の発言', 'u2'],
+      ])('%sの直前へ戻しても固定のまま', async (_name, messageId) => {
+        const chat = await openSide(globals[0][1]);
+        const session = (
+          panelOf(chat, SIDE) as unknown as {
+            session: { getState: () => ChatState; update: (next: unknown) => void };
+          }
+        ).session;
+        session.update({
+          ...session.getState(),
+          items: [
+            { id: 'u1', kind: 'userMessage', text: '最初', turnId: 'turn-1' },
+            { id: 'a1', kind: 'agentMessage', text: '応答', turnId: 'turn-1' },
+            { id: 'u2', kind: 'userMessage', text: '次', turnId: 'turn-2' },
+          ],
+        });
+        const branching = (
+          chat.manager as unknown as {
+            restoreBranching: (entry: unknown) => {
+              branch: (id: string) => Promise<{ open: () => Promise<void> }>;
+            };
+          }
+        ).restoreBranching(panelOf(chat, SIDE));
+        const preparing = branching.branch(messageId);
+        if (messageId === 'u2') {
+          await answer(chat, 'thread/fork', { thread: { id: 'thread-B' } });
+        }
+        const opening = (await preparing).open();
+        await resume(chat, messageId === 'u2' ? 'thread/resume' : 'thread/start', 'thread-B');
+        await opening;
+        await expectFixed(chat, 'thread-B');
+      });
+
+      it('端末のモデルの会話の書き直しへも、値と固定を組で渡す', async () => {
+        const chat = await openSide(globals[0][1]);
+        const launch = { model: 'local-model' };
+        const manager = chat.manager as unknown as {
+          successorInference: () => Promise<unknown>;
+          openNew: (...args: unknown[]) => Promise<string | undefined>;
+        };
+        vi.spyOn(manager, 'successorInference').mockResolvedValue({ ok: true, launch });
+        const openNew = vi.spyOn(manager, 'openNew').mockResolvedValue(undefined);
+        await postSide(chat, { type: 'editResend', text: '書き直した指示' });
+        const args = openNew.mock.calls[0]!;
+        expect(args[1]).toMatchObject({ approvalMode: 'on-request', sandbox: 'workspace-write' });
+        expect(args[7]).toBe(launch);
+        expect(args[8]).toBe(true);
+      });
+
+      it('起動時の値が手元に無ければ、続きへ値も固定も渡さない', async () => {
+        const chat = await openSide(globals[0][1], null);
+        const forking = postSide(chat, { type: 'fork', turnId: 'turn-1' });
+        await answer(chat, 'thread/fork', { thread: { id: 'thread-B' } });
+        await resume(chat, 'thread/resume', 'thread-B');
+        await forking;
+        expect(panelOf(chat, 'thread-B').taskConfig).toBeUndefined();
+        expect(panelOf(chat, 'thread-B').approvalFixed).toBeFalsy();
+      });
+
+      it('既に開いているタブを使い回すときは、値も固定も変えない', async () => {
+        const chat = await openChat();
+        await chat.manager.openThread('thread-A', 't', '/workspace/root', null, {
+          config: presetConfig,
+          approvalFixed: true,
+        });
+        expect(panelOf(chat).taskConfig).toBeUndefined();
+        expect(panelOf(chat).approvalFixed).toBeFalsy();
+      });
+    });
   });
 });
