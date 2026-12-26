@@ -48,6 +48,21 @@ it('選択肢を照合し、別のタブの回答と二重回答を受け付け�
   await expect(b.result).resolves.toEqual({ action: 'decline' });
 });
 
+it('一覧に出す要約に、定型文だけでなく質問文も入れる（Issue #2877）', () => {
+  const questions = new ChatQuestions(() => undefined);
+  void questions.ask({
+    ...form,
+    message: 'The agent has a question.',
+    requestedSchema: {
+      type: 'object',
+      properties: { q1: { type: 'string', title: '色は?', enum: ['赤', '青'] } },
+    },
+  });
+  expect(questions.list().map(({ summary }) => summary)).toEqual([
+    'The agent has a question. 色は?',
+  ]);
+});
+
 it('他のツールの終了では質問を残し、対象の終了後は応答を重ねない', async () => {
   const { questions, id, result, events } = setup();
   questions.cancel('other');

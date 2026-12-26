@@ -46,7 +46,8 @@ export class ChatQuestions {
   list(): { id: string; summary: string; createdAt: number }[] {
     return Array.from(this.pending, ([id, { prompt, createdAt }]) => ({
       id,
-      summary: describePromptSummary(prompt),
+      // 本文がCLIの定型文だけのことがあるので、最初の質問文も添える
+      summary: [describePromptSummary(prompt), prompt.fields[0]?.label].filter(Boolean).join(' '),
       createdAt,
     }));
   }
