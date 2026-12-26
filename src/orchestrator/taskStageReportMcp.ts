@@ -91,7 +91,8 @@ export const REPORT_STAGE_RESULT_DEFINITION: McpToolDefinition = {
       remainingFindings: {
         type: 'array',
         items: { type: 'string' },
-        description: 'review: 直さずに残した指摘（1件1要素）',
+        description:
+          'review: 差分の不具合で直さずに残した指摘（1件1要素）。確認の未実施は台帳の場面、効果の未達はreviewSummaryの先頭に書く',
       },
       reviewPassed: {
         type: 'boolean',

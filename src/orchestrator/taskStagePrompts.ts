@@ -363,9 +363,12 @@ function stageBody(input: StagePromptInput, nonce: string): string[] {
         ...reviewLedgerSteps(),
         'mergeはしない。PRは閉じない。',
         '報告ではreviewSummaryにレビューの要約と場面の台帳（下記の書式。要約より後ろに置く）、' +
-          'remainingFindingsに直さずに残した指摘（1件1行）、' +
+          'remainingFindingsに差分の不具合で直さずに残した指摘（1件1行）、' +
           'reviewPassedにhigh・mediumの指摘が残っていないかを入れる。' +
           '台帳に「本来の場面」で「推論のみ」か「未確認」が残るときは、reviewPassedをtrueにしない。',
+        // 指摘の欄に確認の未実施や効果未達が混ざると、不具合が残っているかを件数で見分けられない（Issue #2885）
+        '不具合でないものはremainingFindingsに書かない。確認できていないことは台帳の場面にし、確認できない理由を根拠に書く。' +
+          '測った効果が基準に届かないことは、その理由をreviewSummaryの先頭に書く。',
       ];
       const previous = task.review?.summary.trim() ?? '';
       if (previous !== '') {

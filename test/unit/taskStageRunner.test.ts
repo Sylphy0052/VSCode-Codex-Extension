@@ -28,6 +28,7 @@ import type {
   TaskSessionInput,
 } from '../../src/orchestrator/taskSession';
 import { REPORT_STAGE_RESULT_TOOL } from '../../src/orchestrator/taskStagePrompts';
+import { REPORT_STAGE_RESULT_DEFINITION } from '../../src/orchestrator/taskStageReportMcp';
 import {
   ISSUE_COMMENT_READ_TIMEOUT_MS,
   TaskStageRunner,
@@ -974,6 +975,12 @@ describe('TaskStageRunner 工程の報告', () => {
       summary: 's',
     });
     expect(outcome.text).toContain('unknownRun');
+  });
+
+  it('報告ツールの説明は、指摘の欄に不具合だけを書かせ、確認の未実施と効果の未達の書き先を示す（Issue #2885）', () => {
+    const schema = JSON.stringify(REPORT_STAGE_RESULT_DEFINITION.inputSchema);
+    expect(schema).toContain('差分の不具合で直さずに残した指摘');
+    expect(schema).toContain('確認の未実施は台帳の場面、効果の未達はreviewSummaryの先頭に書く');
   });
 
   it('reviewの報告は残った指摘を残件へ積み、レビュー後の関門を開く', async () => {
