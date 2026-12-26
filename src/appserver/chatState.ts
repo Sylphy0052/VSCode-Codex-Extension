@@ -104,6 +104,21 @@ export const NO_SEARCH_RESULTS: WebSearchResult[] = [];
 /** Claude Codeのツールが失敗したときの項目のstatus。Codexは`failed`・`declined`を使う。 */
 export const CLAUDE_FAILED_STATUS = 'エラー';
 
+const UNAPPLIED_EDIT_STATUSES: ReadonlySet<string> = new Set([
+  CLAUDE_FAILED_STATUS,
+  'failed',
+  'declined',
+]);
+
+/** 失敗したか拒否されて、ファイルを変えていない編集か（Issue #2785・#2876）。 */
+export function isUnappliedEdit(item: Pick<ChatItem, 'kind' | 'status'>): boolean {
+  return (
+    item.kind === 'fileChange' &&
+    item.status !== undefined &&
+    UNAPPLIED_EDIT_STATUSES.has(item.status)
+  );
+}
+
 /** ターン中の編集1回分（Issue #2785）。 */
 export interface TurnEdit {
   /** 編集を頼んだtool_useのid。 */
