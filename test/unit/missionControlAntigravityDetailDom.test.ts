@@ -198,6 +198,65 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(d.row('タブの会話').querySelector('.row-facts')?.textContent).toContain('待ち行列2件');
   });
 
+  it('質問を待つタブは1行だけ出し、件数から選ぶとタブを開ける（Issue #2877）', async () => {
+    const d = await openList();
+    const item = {
+      windowId: 'w1',
+      threadId: 'a1',
+      provider: 'antigravity',
+      isCurrentWindow: true,
+      repoKey: '/w/app',
+      title: 'タブの会話',
+      createdAt: 1,
+    };
+    await d.deliver({
+      type: 'snapshot',
+      snapshot: {
+        now: 1_000,
+        windowId: 'w1',
+        repos: [{ key: '/w/app', label: 'app' }],
+        sessions: [],
+        antigravitySessions: [tabRow({ activity: 'approvalPending' })],
+        stallMs: 300_000,
+        pending: [
+          {
+            ...item,
+            id: 'q',
+            requestId: 'q',
+            kind: 'codexPrompt',
+            summary: '色は?',
+            answer: 'text',
+          },
+          {
+            ...item,
+            id: 'p',
+            requestId: 'p',
+            kind: 'toolApproval',
+            summary: 'npm test',
+            answer: 'decision',
+          },
+        ],
+      },
+    });
+    expect(d.document.querySelectorAll('.session-row')).toHaveLength(1);
+    const badges = [...d.document.querySelectorAll<HTMLElement>('.session-row .badge.attention')];
+    expect(badges.map((b) => b.textContent)).toEqual(['質問 1件', '承認待ち 1件']);
+    badges[0]?.click();
+    await tick();
+    const pane = d.document.querySelector('[data-pane="detail"]');
+    expect(pane?.textContent).toContain('色は?');
+    const open = [...(pane?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent === 'タブを表示',
+    );
+    open?.click();
+    await tick();
+    expect(d.sent()).toEqual([
+      expect.objectContaining({ threadId: 'a1', cwd: '/w/app', action: 'reveal' }),
+    ]);
+    await d.reply({ ok: false, error: 'タブが閉じています' });
+    expect(pane?.querySelector('[role="alert"]')?.textContent).toBe('タブが閉じています');
+  });
+
   it('タブの行を選ぶと、見ていた設定と操作IDを付けて送り、成功したら下書きを消す', async () => {
     const d = await openList();
     await d.select('タブの会話');

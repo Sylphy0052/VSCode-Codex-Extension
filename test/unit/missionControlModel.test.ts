@@ -178,6 +178,56 @@ describe('buildMissionControlSnapshot（Issue #2136）', () => {
   });
 });
 
+describe('Antigravityのタブの待ち（Issue #2877）', () => {
+  const tab = { threadId: 'a1', cwd: '/w/app', title: 'タブの会話', running: true, model: 'm' };
+  const build = (input: Partial<Parameters<typeof buildMissionControlSnapshot>[0]>) =>
+    buildMissionControlSnapshot({
+      sessions: [],
+      windowPending: [],
+      currentWindowId: 'w-self',
+      resolveRepo: resolveByCwd,
+      activitySince: new ActivitySince(() => 1),
+      now: 100,
+      stallMs: 1,
+      ...input,
+    });
+
+  it('質問と承認を別の種類の待ち項目にし、会話を入力待ちにする', () => {
+    const snapshot = build({
+      antigravitySessions: [
+        {
+          ...tab,
+          waiting: [
+            { id: 'q', kind: 'codexPrompt', summary: '色は?\n選んで', createdAt: 20 },
+            { id: 'p', kind: 'toolApproval', summary: 'npm test', createdAt: 10 },
+          ],
+        },
+      ],
+    });
+    expect(snapshot.antigravitySessions?.[0]?.activity).toBe('approvalPending');
+    expect(snapshot.antigravitySessions?.[0]).not.toHaveProperty('conversationKey');
+    expect(snapshot.repos[0]).toMatchObject({ sessionCount: 1, pendingCount: 2 });
+    expect(snapshot.pending).toEqual([
+      expect.objectContaining({
+        id: 'p',
+        kind: 'toolApproval',
+        provider: 'antigravity',
+        threadId: 'a1',
+        title: 'タブの会話',
+        summary: 'npm test',
+        answer: 'decision',
+      }),
+      expect.objectContaining({ id: 'q', kind: 'codexPrompt', summary: '色は? 選んで' }),
+    ]);
+  });
+
+  it('待ちが無ければ、応答中の会話は実行中のまま', () => {
+    const snapshot = build({ antigravitySessions: [{ ...tab, waiting: [] }] });
+    expect(snapshot.antigravitySessions?.[0]?.activity).toBe('running');
+    expect(snapshot.pending).toEqual([]);
+  });
+});
+
 describe('ActivitySince', () => {
   it('状態が変わるまで最初に見た時刻を返し、消えたセッションは忘れる', () => {
     let now = 10;

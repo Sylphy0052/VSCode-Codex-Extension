@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ExtensionContext } from 'vscode';
+import { window, type ExtensionContext } from 'vscode';
 
 import { AntigravityChats } from '../../src/antigravity/chat';
 import { CHOICE_TIMEOUT_MS, LAUNCH_TIMEOUT_MS } from '../../src/antigravity/launch';
@@ -32,6 +32,7 @@ const bridge = vi.hoisted(() => ({
         update(p: unknown): void;
         closed(text: string): void;
         permission(p: object, id: number): Promise<string | undefined>;
+        question(p: object): Promise<unknown>;
       }
     | undefined,
   cliModels: vi.fn(async () => new Map()),
@@ -141,6 +142,7 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
         update(p: unknown): void;
         closed(text: string): void;
         permission(p: object, id: number): Promise<string | undefined>;
+        question(p: object): Promise<unknown>;
       },
     ) {
       bridge.events = events;
@@ -550,6 +552,83 @@ describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => 
     await finish();
     expect(row()?.running).toBe(false);
     expect(changed).toHaveBeenCalled();
+  });
+
+  describe('質問と承認の待ち（Issue #2877）', () => {
+    const allow = { kind: 'allow_once', optionId: 'yes' };
+    const askQuestion = () =>
+      bridge.events?.question({
+        sessionId: 's',
+        mode: 'form',
+        toolCallId: 'q',
+        message: '色は?',
+        requestedSchema: {
+          type: 'object',
+          properties: { color: { type: 'string', enum: ['red', 'blue'] } },
+          required: ['color'],
+        },
+      });
+    /** 確認画面を開いたままにする。返す関数で利用者の答えを渡す。 */
+    const askPermission = () => {
+      let answer: (choice: string | undefined) => void = () => undefined;
+      vi.mocked(window.showWarningMessage).mockReturnValueOnce(
+        new Promise<string | undefined>((resolve) => (answer = resolve)) as never,
+      );
+      const result = bridge.events?.permission(
+        { sessionId: 's', toolCall: { toolCallId: 't', title: 'npm test' }, options: [allow] },
+        1,
+      );
+      return { answer: (choice: string | undefined) => answer(choice), result };
+    };
+    const kinds = () => row()?.waiting?.map(({ kind }) => kind);
+
+    it('同時に待っている質問と承認を分けて載せ、質問だけ答えると承認が残る', async () => {
+      await send();
+      expect(kinds()).toEqual([]);
+      const asked = askQuestion();
+      const { answer, result } = askPermission();
+      expect(row()?.waiting).toEqual([
+        expect.objectContaining({
+          kind: 'codexPrompt',
+          summary: expect.stringContaining('色は?') as string,
+        }),
+        expect.objectContaining({ kind: 'toolApproval', summary: 'npm test' }),
+      ]);
+      changed.mockClear();
+      bridge.receive?.({
+        type: 'answer',
+        id: row()?.waiting?.[0]?.id,
+        submission: { action: 'submit', values: { color: ['blue'] } },
+      });
+      await expect(asked).resolves.toEqual({ action: 'accept', content: { color: 'blue' } });
+      expect(kinds()).toEqual(['toolApproval']);
+      expect(changed).toHaveBeenCalled();
+      changed.mockClear();
+      answer('今回だけ許可');
+      await expect(result).resolves.toBe('yes');
+      expect(kinds()).toEqual([]);
+      expect(row()?.running).toBe(true);
+      expect(changed).toHaveBeenCalled();
+    });
+
+    it('待ち始めたことを一覧へ知らせる', async () => {
+      await send();
+      changed.mockClear();
+      void askQuestion();
+      expect(changed).toHaveBeenCalledTimes(1);
+      askPermission();
+      expect(changed).toHaveBeenCalledTimes(2);
+    });
+
+    it('中断したら、確認画面が残っていても待ちから外して知らせる', async () => {
+      await send();
+      askPermission();
+      expect(kinds()).toEqual(['toolApproval']);
+      changed.mockClear();
+      await interrupt();
+      expect(kinds()).toEqual([]);
+      expect(changed).toHaveBeenCalled();
+    });
   });
 
   it('応答中の送信は待ち行列へ入れ、応答が終わってから送る', async () => {

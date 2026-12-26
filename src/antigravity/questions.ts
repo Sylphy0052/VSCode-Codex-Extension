@@ -4,6 +4,7 @@ import { MAX_ANSWER_KEYS, MAX_ANSWER_VALUE_CHARS } from '../provider/prompt';
 import { SERVER_REQUEST_METHODS } from '../appserver/approvals';
 import { buildPromptResponse, describePrompt, type PendingPrompt } from '../appserver/prompts';
 import {
+  describePromptSummary,
   parsePromptSubmission,
   promptAnswerBlockedReason,
   promptDetail,
@@ -32,13 +33,22 @@ export class ChatQuestions {
   private readonly finished = new Set<string>();
   private readonly pending = new Map<
     string,
-    { toolId: string; prompt: PendingPrompt; answer(result: unknown): void }
+    { toolId: string; prompt: PendingPrompt; createdAt: number; answer(result: unknown): void }
   >();
 
   constructor(private readonly post: (event: Event) => void) {}
 
   get size() {
     return this.pending.size;
+  }
+
+  /** 一覧に出す、回答待ちの質問の要約（Issue #2877）。 */
+  list(): { id: string; summary: string; createdAt: number }[] {
+    return Array.from(this.pending, ([id, { prompt, createdAt }]) => ({
+      id,
+      summary: describePromptSummary(prompt),
+      createdAt,
+    }));
   }
 
   async ask(p: Fields) {
@@ -49,7 +59,7 @@ export class ChatQuestions {
     const prompt = p.mode === 'form' && formPrompt(id, p);
     if (!prompt) return { action: 'decline' };
     return new Promise<unknown>((answer) => {
-      this.pending.set(id, { toolId, prompt, answer });
+      this.pending.set(id, { toolId, prompt, createdAt: Date.now(), answer });
       this.post({ type: 'question', detail: promptDetail(prompt) });
     });
   }
