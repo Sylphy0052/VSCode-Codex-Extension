@@ -2805,7 +2805,7 @@
             "maximum": 1800,
             "default": 600,
             "scope": "application",
-            "description": "新しい会話2つによる議論で、1回の発言を待つ時間（秒）。超えるとその参加者は離脱として扱う。"
+            "description": "新しい会話2つによる議論で、会話を開く処理と1回の発言を、それぞれ待つ時間（秒）。発言が超えるとその参加者は離脱として扱い、開く処理が超えるともう片方のCLIへ置き換える。"
           },
           "agent.docReview.assignments": {
             "type": "object",
