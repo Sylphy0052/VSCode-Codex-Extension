@@ -692,6 +692,24 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       expect(bridge.showQuickPick).not.toHaveBeenCalled();
     });
 
+    it('選択欄を出している間に接続が切れたら、選んでも使える状態に戻さない', async () => {
+      await settings.save('s1', { model: 'm', mode: 'gone' });
+      let pick: (item: unknown) => void = () => undefined;
+      bridge.showQuickPick.mockReturnValue(new Promise((resolve) => (pick = resolve)));
+      chats.open('test', { kind: 'load', sessionId: 's1' });
+      panels()[0]!.receive({ type: 'ready' });
+      await vi.waitFor(() => expect(bridge.showQuickPick).toHaveBeenCalledTimes(1));
+      (chats as unknown as { tabs: Set<{ acp: { running: boolean } }> }).tabs.forEach(
+        (tab) => (tab.acp.running = false),
+      );
+      (bridge.acps.at(-1) as { events: { closed(text: string): void } }).events.closed('切断');
+      // CLIの既定と同じ値なので、CLIへの要求は送られない
+      pick({ id: 'default' });
+      await vi.waitFor(() => expect(posted(0, 'fatal')).toHaveLength(2));
+      expect(states(0)).toEqual([]);
+      expect(settings.get('s1')).toEqual({ model: 'm', mode: 'gone' });
+    });
+
     it('複数のタブを同時に復元しても、選択欄を1つずつ出し、閉じたタブの分は飛ばす', async () => {
       const picks: ((item: unknown) => void)[] = [];
       bridge.showQuickPick.mockImplementation(() => new Promise((resolve) => picks.push(resolve)));
@@ -699,8 +717,9 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
         await settings.save(id, { model: 'm', mode: 'gone' });
         chats.open('test', { kind: 'load', sessionId: id });
         panels()[index]!.receive({ type: 'ready' });
+        // 選択欄に並ぶ順を、開いた順にそろえる
+        await vi.waitFor(() => expect(calls('session/set_model')).toHaveLength(index + 1));
       }
-      await vi.waitFor(() => expect(calls('session/set_model')).toHaveLength(3));
       await vi.waitFor(() => expect(picks).toHaveLength(1));
       panels()[1]!.dispose();
       picks[0]!({ id: 'plan' });
@@ -762,6 +781,9 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       chats.open('test', { kind: 'load', sessionId: 's2' });
       expect(await ready(1)).toMatchObject(CHOSEN);
       expect(posted(1, 'chunk')).toEqual([]);
+      // 別の会話の保存でファイルが書き直された後も、読めなかったことを忘れない
+      await chats.sessionSettings.save('s2', { mode: 'default' });
+      expect(new AgySessionSettingStore(file).isUnreadableFor('s1')).toBe(true);
       panels()[0]!.receive({ type: 'mode', id: 'plan' });
       await vi.waitFor(() =>
         expect(new AgySessionSettingStore(file).get('s1')).toEqual({ model: '', mode: 'plan' }),

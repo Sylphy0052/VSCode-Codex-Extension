@@ -19,8 +19,9 @@ type StoredSettings = AgySessionSettings & { isBroken?: true };
 
 /** 読めない記録は「無い」にせず、印を付けて残す。黙って既定で開かないため。 */
 function readSettings(value: unknown): StoredSettings {
-  const { model, mode } = (value ?? {}) as Record<string, unknown>;
-  return typeof model === 'string' && typeof mode === 'string'
+  const { model, mode, isBroken } = (value ?? {}) as Record<string, unknown>;
+  // 印は、ほかの会話の保存でファイルへ書き戻される
+  return isBroken !== true && typeof model === 'string' && typeof mode === 'string'
     ? { model, mode }
     : { model: '', mode: '', isBroken: true };
 }
