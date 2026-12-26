@@ -1,5 +1,4 @@
 import { lstat, readdir, realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
 import { antigravitySkillRoots } from '../configSync/reader';
 import {
@@ -164,15 +163,23 @@ export async function readSkillNames(
 /** 会話の作業フォルダーと、タブが控えた材料から一覧を作る。 */
 export async function readAntigravityCapabilities(input: {
   cwd: string;
+  /**
+   * 会話のCLIが使うHOME。端末のモデルの会話では会話ごとの隔離HOMEで、まだ無ければ`null`
+   * （ユーザーの設定を候補に出さない。Issue #2875）。
+   */
+  home: string | null;
   injectedMcp: readonly string[];
   availableCommands: readonly string[] | undefined;
   now?: () => number;
 }): Promise<CapabilitiesView> {
-  const home = homedir();
+  const { home } = input;
   const [mcp, skillNames] = await Promise.all([
-    sidebarMcp(input.cwd, []),
+    sidebarMcp(input.cwd, [], home),
     readSkillNames([
-      ...antigravitySkillRoots(home).map((root) => ({ scope: 'user' as const, root })),
+      ...(home === null ? [] : antigravitySkillRoots(home)).map((root) => ({
+        scope: 'user' as const,
+        root,
+      })),
       {
         scope: 'workspace',
         root: join(input.cwd, '.agents', 'skills'),

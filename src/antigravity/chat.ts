@@ -1692,11 +1692,22 @@ class Chat implements ActiveComposerTarget {
     return (await isOwn()) ? read : { ok: false, code: 'denied' };
   }
 
+  /**
+   * 一覧に出すユーザーの設定を読むHOME（Issue #2875）。端末のモデルの会話は隔離HOMEで動き、利用者の
+   * HOMEのスキル・MCPを読まない。隔離HOMEが決まる前は`null`。
+   */
+  private capabilitiesHome(): string | null {
+    if (!this.isLocal) return homedir();
+    const home = this.localPlan?.homeDir ?? this.agyHome;
+    return home === homedir() ? null : home;
+  }
+
   /** 会話で使えるスキル・MCPの一覧（Issue #2404）。CLIへは問い合わせず、控えた材料と設定から作る。 */
   capabilities(): Promise<CapabilitiesView> {
     check(this.cwd);
     return readAntigravityCapabilities({
       cwd: this.cwd,
+      home: this.capabilitiesHome(),
       injectedMcp: this.injectedMcp,
       availableCommands: this.availableCommands,
     });
