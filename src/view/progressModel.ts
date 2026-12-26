@@ -1,9 +1,9 @@
 import {
-  CLAUDE_FAILED_STATUS,
   type ChatItem,
   type ChatState,
   type TodoItem,
   type TodoSnapshot,
+  isUnappliedEdit,
 } from '../appserver/chatState';
 
 /**
@@ -260,8 +260,7 @@ function absorb(turn: ProgressTurn, item: ChatItem): void {
     }
     return;
   }
-  // Claude Codeの失敗した編集は、ファイルを変えていない（Issue #2785）
-  if (item.kind === 'fileChange' && item.status === CLAUDE_FAILED_STATUS) {
+  if (isUnappliedEdit(item)) {
     return;
   }
   for (const diff of item.diffs) {
