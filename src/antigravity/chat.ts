@@ -70,7 +70,7 @@ import {
   type ConversationState,
 } from '../provider/conversation';
 import type { MissionControlViewManager } from '../view/missionControlView';
-import type { McAntigravitySource } from '../view/missionControlModel';
+import type { McAntigravitySource, McAntigravityWaiting } from '../view/missionControlModel';
 import type { McAntigravityAction, McAntigravityControl } from '../webview/missionControl/protocol';
 import { AntigravityConversation } from './conversation';
 import {
@@ -1318,12 +1318,32 @@ class Chat implements ActiveComposerTarget {
     };
   }
 
+  /**
+   * 利用者の回答か承認を待っている項目（Issue #2877）。応答を止めた後も確認画面だけは
+   * 残ることがあるが、答えても使われないので出さない。
+   */
+  private waitingItems(): McAntigravityWaiting[] {
+    if (!this.turns || this.stopping) return [];
+    return [
+      ...this.questions.list().map((item) => ({ ...item, kind: 'codexPrompt' as const })),
+      ...Array.from(this.permissions)
+        .filter(([, { generation }]) => generation === this.generation)
+        .map(([id, { summary, createdAt }]) => ({
+          id,
+          kind: 'toolApproval' as const,
+          summary,
+          createdAt,
+        })),
+    ];
+  }
+
   /** 一覧の行に出す、タブだけが持つ状態（Issue #2654）。 */
-  listState(): Pick<McAntigravitySource, 'running' | 'model' | 'mode' | 'tab'> {
+  listState(): Pick<McAntigravitySource, 'running' | 'waiting' | 'model' | 'mode' | 'tab'> {
     const { state } = this;
     const toOption = ({ id, name }: { id: string; name: string }) => ({ id, label: name || id });
     return {
       running: this.turns > 0,
+      waiting: this.waitingItems(),
       model: state?.model ?? '',
       mode: state?.mode ?? '',
       tab: {
@@ -1692,11 +1712,22 @@ class Chat implements ActiveComposerTarget {
     return (await isOwn()) ? read : { ok: false, code: 'denied' };
   }
 
+  /**
+   * 一覧に出すユーザーの設定を読むHOME（Issue #2875）。端末のモデルの会話は隔離HOMEで動き、利用者の
+   * HOMEのスキル・MCPを読まない。隔離HOMEが決まる前は`null`。
+   */
+  private capabilitiesHome(): string | null {
+    if (!this.isLocal) return homedir();
+    const home = this.localPlan?.homeDir ?? this.agyHome;
+    return home === homedir() ? null : home;
+  }
+
   /** 会話で使えるスキル・MCPの一覧（Issue #2404）。CLIへは問い合わせず、控えた材料と設定から作る。 */
   capabilities(): Promise<CapabilitiesView> {
     check(this.cwd);
     return readAntigravityCapabilities({
       cwd: this.cwd,
+      home: this.capabilitiesHome(),
       injectedMcp: this.injectedMcp,
       availableCommands: this.availableCommands,
     });
@@ -2143,8 +2174,19 @@ class Chat implements ActiveComposerTarget {
   private availableCommands: string[] | undefined;
   /** 拡張機能がこの接続の`session/new`・`session/load`で渡したMCPサーバーの名前（Issue #2404）。 */
   private injectedMcp: string[] = [];
-  private readonly questions = new ChatQuestions((event) => this.post(event));
-  private pendingPermissions = 0;
+  private readonly questions = new ChatQuestions((event) => {
+    this.post(event);
+    // 質問が増えたか減ったかを、一覧の「入力待ち」へ伝える（Issue #2877）
+    this.manager.onSessionsChanged?.();
+  });
+  /** 確認画面を開いている承認。閉じるまで残る。 */
+  private readonly permissions = new Map<
+    string,
+    { generation: number; summary: string; createdAt: number }
+  >();
+  private get pendingPermissions(): number {
+    return this.permissions.size;
+  }
   private readonly runSpans = new AcpRunSpans((p) => p.sessionId === this.sessionId);
   private stopping = false;
   private live = false;
@@ -2937,7 +2979,13 @@ class Chat implements ActiveComposerTarget {
           this.automation.interrupt();
           return str(rows(p.options).find((o) => o.kind === 'reject_once')?.optionId) || undefined;
         }
-        this.pendingPermissions++;
+        const permissionId = randomUUID();
+        this.permissions.set(permissionId, {
+          generation: gen,
+          summary: str(record(p.toolCall).title) || '操作の承認を待っています',
+          createdAt: Date.now(),
+        });
+        this.manager.onSessionsChanged?.();
         let choice;
         try {
           choice = await this.turnLog.wait(record(p.toolCall), () => permission(p));
@@ -2945,7 +2993,8 @@ class Chat implements ActiveComposerTarget {
           if (gen === this.generation) this.automation.interrupt();
           throw e;
         } finally {
-          this.pendingPermissions--;
+          this.permissions.delete(permissionId);
+          this.manager.onSessionsChanged?.();
         }
         if (!this.live || !this.turns || this.stopping || gen !== this.generation) return undefined;
         if (

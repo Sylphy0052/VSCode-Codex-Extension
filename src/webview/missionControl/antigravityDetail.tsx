@@ -37,6 +37,44 @@ export function isAntigravityTab(session: McAntigravitySession): session is Anti
 const labelOf = (choices: readonly McAntigravityModel[] | undefined, id: string): string =>
   choices?.find((choice) => choice.id === id)?.label ?? id;
 
+/** タブの質問か承認を選んだときの案内（Issue #2877）。答えるのはVS Codeの側だけ。 */
+export function AntigravityPendingActions(props: {
+  session: AntigravityTabSession;
+  bridge: Bridge;
+  isQuestion: boolean;
+}): JSX.Element {
+  const { session, bridge, isQuestion } = props;
+  const [error, setError] = useState('');
+  const reveal = async (): Promise<void> => {
+    setError('');
+    try {
+      const result = await bridge.antigravityControl(session, { action: 'reveal' });
+      if (!result.ok) setError(result.error ?? 'タブを表示できませんでした');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <>
+      <p class="notice">
+        {isQuestion
+          ? 'この質問には、Antigravityのタブで答えてください。'
+          : 'この操作は、VS Codeに出ている確認画面で許可するか拒否してください。'}
+      </p>
+      <div class="actions">
+        <button type="button" class="btn" onClick={() => void reveal()}>
+          タブを表示
+        </button>
+      </div>
+      {error && (
+        <p class="error" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
 /** 一覧の行に出す、種別・モデル・実行モード・待ち行列。 */
 export function antigravityFacts(session: McAntigravitySession): string {
   const { tab, model, mode } = session;

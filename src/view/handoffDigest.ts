@@ -25,6 +25,7 @@
  */
 import { createReadStream } from 'node:fs';
 import * as readline from 'node:readline';
+import { CODEX_INJECTED_USER_TEXT } from '../codex/sessionMeta';
 import type { HandoffProvider } from './handoff';
 
 /** 失敗したツール呼び出し1件。 */
@@ -419,10 +420,6 @@ export function createClaudeDigestBuilder(): HandoffDigestBuilder {
     },
   };
 }
-
-/** Codexが会話へ差し込む、ユーザーの発言ではない行の先頭（`handoff.ts` の抽出コマンドと同じ）。 */
-export const CODEX_INJECTED_USER_TEXT =
-  /^(<environment_context>|<user_instructions>|# AGENTS.md instructions|<INSTRUCTIONS>)/u;
 
 /** unified execが走り続けているプロセスを返すときの出力（`"session_id":44982`）。 */
 const CODEX_RUNNING_SESSION = /"session_id":\s*(\d+)/gu;

@@ -5,10 +5,12 @@ import {
 } from './antigravityLaunch';
 import {
   AntigravityDetail,
+  AntigravityPendingActions,
   antigravityFacts,
   isAntigravityTab,
   newAntigravityDrafts,
   type AntigravityDrafts,
+  type AntigravityTabSession,
 } from './antigravityDetail';
 import { RequirementShortcuts, type RequirementSource } from './requirements';
 import type { JSX } from 'preact';
@@ -236,6 +238,17 @@ function targetKey(target: McTarget | McPendingItem): string {
   return `${target.windowId}|${target.provider}|${target.threadId}`;
 }
 
+/** 待ち項目が属する、Antigravityのタブの会話（Issue #2877）。「会話の接続」の項目には無い。 */
+function antigravityTabOf(
+  item: McPendingItem,
+  sessions: readonly McAntigravitySession[],
+): AntigravityTabSession | undefined {
+  if (item.conversationKey || item.provider !== 'antigravity') return undefined;
+  return sessions
+    .filter(isAntigravityTab)
+    .find((s) => s.windowId === item.windowId && s.threadId === item.threadId);
+}
+
 function pendingOnlySessions(
   pending: readonly McPendingItem[],
   connected: readonly McAntigravitySession[] = [],
@@ -244,6 +257,7 @@ function pendingOnlySessions(
   for (const item of pending) {
     if (item.conversationKey && connected.some((s) => s.conversationKey === item.conversationKey))
       continue;
+    if (antigravityTabOf(item, connected)) continue;
     if (!canControl(item) && !rows.has(targetKey(item))) {
       rows.set(targetKey(item), item);
     }
@@ -578,6 +592,9 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     [pending, resumable, antigravityTabs, groups],
   );
   const selectedItem = pending.find((item) => pendingRowId(item) === selected);
+  // 一覧の絞り込みで会話の行が隠れていても、INBOXの項目からはタブを開けるようにする
+  const selectedItemTab =
+    selectedItem && antigravityTabOf(selectedItem, snapshot?.antigravitySessions ?? []);
   const channel = bridge.conversations;
   const questionId =
     selectedItem?.conversationKey && selectedItem.kind === 'codexPrompt'
@@ -2356,7 +2373,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                     </span>
                     <SessionGitCounts session={session} />
                     {shortcuts(session)}
-                    {session.conversationKey && (
+                    {session.activity === 'approvalPending' && (
                       <PendingBadges
                         session={session}
                         pending={snapshot.pending}
@@ -2458,6 +2475,13 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                   <button type="button" class="btn" onClick={() => selectPending(selectedItem)}>
                     {questionId ? '質問を開く' : '会話の接続へ移動'}
                   </button>
+                ) : selectedItemTab ? (
+                  <AntigravityPendingActions
+                    key={pendingRowId(selectedItem)}
+                    session={selectedItemTab}
+                    bridge={bridge}
+                    isQuestion={selectedItem.kind === 'codexPrompt'}
+                  />
                 ) : (
                   <p class="notice">この一覧からは回答できません。接続元で確認してください。</p>
                 )}

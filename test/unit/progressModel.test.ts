@@ -58,12 +58,16 @@ describe('buildProgress', () => {
     },
   );
 
-  it('Claude Codeの失敗した編集は変更したファイルに数えない（Issue #2785）', () => {
+  it.each([
+    ['Claude Codeの失敗', 'エラー'],
+    ['Codexの失敗', 'failed'],
+    ['Codexの拒否', 'declined'],
+  ])('%sした編集は変更したファイルに数えない（Issue #2785・#2876）', (_, status) => {
     const view = buildProgress(
       stateWith([
         item('userMessage', { text: '直して' }),
-        { ...fileChange('denied.ts'), status: 'エラー' },
-        { ...fileChange('ok.ts'), status: 'エラー' },
+        { ...fileChange('denied.ts'), status },
+        { ...fileChange('ok.ts'), status },
         { ...fileChange('ok.ts'), status: 'completed' },
       ]),
     );

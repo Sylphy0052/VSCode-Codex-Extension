@@ -16,7 +16,7 @@ import type {
 } from '../webview/missionControl/protocol';
 import type { RunningTurnEntry } from './missionControlResume';
 import { UNKNOWN_REPO_KEY } from './missionControlTemplates';
-import type { PendingItem } from './pendingItem';
+import { MAX_SUMMARY_CHARS, oneLine, type PendingItem } from './pendingItem';
 import type { SharedSession } from './sessionHub';
 
 /**
@@ -255,12 +255,23 @@ export class LastOutputTracker {
   }
 }
 
+/** Antigravityのタブで、利用者の回答か承認を待っている1件（Issue #2877）。 */
+export interface McAntigravityWaiting {
+  id: string;
+  kind: 'codexPrompt' | 'toolApproval';
+  /** 質問文かツールの名前。外部由来のテキスト。 */
+  summary: string;
+  createdAt: number;
+}
+
 /** このウィンドウのAntigravityの会話1件（`AntigravityChats`が作る）。 */
 export interface McAntigravitySource extends Pick<McAntigravitySession, 'model' | 'mode' | 'tab'> {
   threadId: string;
   cwd: string;
   title: string;
   running: boolean;
+  /** 「会話の接続」の会話の待ちは`conversationPending`で受け取るので、ここには入らない。 */
+  waiting?: readonly McAntigravityWaiting[] | undefined;
 }
 
 export interface McSnapshotInput {
@@ -368,7 +379,7 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
   }
   const antigravitySessions = new Map<string, McAntigravitySession>();
   for (const source of input.antigravitySessions ?? []) {
-    const { threadId, cwd, title, running, model, mode, tab } = source;
+    const { threadId, cwd, title, running, waiting = [], model, mode, tab } = source;
     const windowId = input.currentWindowId;
     const provider = 'antigravity';
     const key = JSON.stringify([windowId, provider, threadId, cwd]);
@@ -382,6 +393,18 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
         item.session.threadId === threadId &&
         item.cwd === cwd,
     );
+    for (const { id, kind, summary, createdAt } of waiting) {
+      addPending({
+        id,
+        kind,
+        session: { provider, windowId, threadId },
+        cwd,
+        title,
+        createdAt,
+        payload: { summary: oneLine(summary, MAX_SUMMARY_CHARS), requestId: id },
+        answer: kind === 'codexPrompt' ? 'text' : 'decision',
+      });
+    }
     antigravitySessions.set(key, {
       key,
       windowId,
@@ -392,7 +415,7 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
       repoKey: repo.key,
       cwdFull: cwd,
       cwdLabel: path.basename(cwd),
-      activity: approval ? 'approvalPending' : running ? 'running' : 'idle',
+      activity: approval || waiting.length > 0 ? 'approvalPending' : running ? 'running' : 'idle',
       ...(approval && { conversationKey: approval.conversationKey }),
       model,
       ...(mode !== undefined && { mode }),

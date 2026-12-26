@@ -182,6 +182,24 @@ describe('firstUserMessage', () => {
     expect(firstUserMessage(lines)).toBe('test4.txtを作って');
   });
 
+  it('turn_context の後に前置きがあっても、最初の依頼を拾う（Issue #2878）', () => {
+    const instructions = '# AGENTS.md instructions\n\n<INSTRUCTIONS>\n規約\n</INSTRUCTIONS>';
+    const environment = '<environment_context>\n  <cwd>/w</cwd>\n</environment_context>';
+    const request = userItem('READMEを直して');
+    const next = userItem('次の依頼');
+    // 前置きが別々の発言の形、1つの発言の形、依頼と同じ発言に入る形
+    for (const lines of [
+      [turnContext(), userItem(instructions), userItem(environment), request, next],
+      [turnContext(), userItem(instructions, environment), request, next],
+      [turnContext(), userItem(instructions, environment, 'READMEを直して'), next],
+    ]) {
+      expect(firstUserMessage(lines)).toBe('READMEを直して');
+    }
+    expect(
+      firstUserMessage([turnContext(), userItem(instructions), userItem(environment)]),
+    ).toBeUndefined();
+  });
+
   it('turn_context より前の user は前置きなので無視する', () => {
     expect(firstUserMessage([userItem('# AGENTS.md instructions')])).toBeUndefined();
   });

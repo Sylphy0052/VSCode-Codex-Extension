@@ -91,7 +91,7 @@ const ANSWER_MODES: readonly PendingAnswerMode[] = ['decision', 'choices', 'text
 /** 共有ファイルへ載せる上限。他ウィンドウの書いた値を読むときも同じ上限で切る。 */
 export const MAX_PENDING_ITEMS = 50;
 const MAX_TITLE_CHARS = 200;
-const MAX_SUMMARY_CHARS = 500;
+export const MAX_SUMMARY_CHARS = 500;
 const MAX_ID_CHARS = 400;
 const MAX_OPTIONS = 20;
 const MAX_OPTION_CHARS = 200;
@@ -100,7 +100,7 @@ const MAX_OPTION_CHARS = 200;
 export const ALREADY_ANSWERED_MESSAGE = 'この項目は既に回答済みです';
 
 /** 改行・連続空白を畳み、上限で切る。共有ファイルは他プロセスが読むため1行に寄せる。 */
-function oneLine(value: string, max: number): string {
+export function oneLine(value: string, max: number): string {
   const collapsed = value.replace(/\s+/gu, ' ').trim();
   return collapsed.length <= max ? collapsed : `${collapsed.slice(0, max)}…`;
 }
