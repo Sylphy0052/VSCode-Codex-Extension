@@ -1,11 +1,12 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import type { ExtensionContext } from 'vscode';
 
 import { AntigravityChats } from '../../src/antigravity/chat';
+import type { CapabilitiesView } from '../../src/provider/capabilities';
 
 interface Panel {
   receive: (message: unknown) => void;
@@ -222,6 +223,62 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
   }
   const tabId = (): string =>
     [...(chats as unknown as { tabs: Set<{ messagingId: string }> }).tabs][0]!.messagingId;
+
+  describe('使えるスキル・ツールの一覧で読むHOME（Issue #2875）', () => {
+    let dir: string;
+    beforeEach(async () => {
+      dir = await mkdtemp(join(await realpath(tmpdir()), 'agy-capabilities-'));
+      for (const [root, name] of [
+        ['user', 'user-skill'],
+        ['isolated', 'isolated-skill'],
+      ] as const) {
+        const config = join(dir, root, '.gemini', 'config');
+        await mkdir(join(config, 'skills', name), { recursive: true });
+        await writeFile(join(config, 'skills', name, 'SKILL.md'), '---\nname: x\n---\n');
+        await writeFile(
+          join(config, 'mcp_config.json'),
+          JSON.stringify({ mcpServers: { [`${root}-mcp`]: { command: 'x' } } }),
+        );
+      }
+      vi.stubEnv('HOME', join(dir, 'user'));
+    });
+    afterEach(async () => {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    });
+    const userItems = async (): Promise<string[]> => {
+      const [tab] = (
+        chats as unknown as { tabs: Set<{ capabilities(): Promise<CapabilitiesView> }> }
+      ).tabs;
+      const { launch } = await tab!.capabilities();
+      if (!launch.ok) throw new Error(launch.reason);
+      return launch.items
+        .map((item) => item.name)
+        .filter((name) => /^(user|isolated)-/.test(name))
+        .sort();
+    };
+
+    it('端末のモデルの会話は、会話の隔離HOMEの設定を出す', async () => {
+      chats.local = fakeLocal(() => true, join(dir, 'isolated')) as unknown as NonNullable<
+        AntigravityChats['local']
+      >;
+      chats.open('test', { kind: 'new', local: { launch: LAUNCH } } as never);
+      panels()[0]?.receive({ type: 'ready' });
+      await vi.waitFor(() => expect(chats.hasOpenSession('s1')).toBe(true));
+      expect(await userItems()).toEqual(['isolated-mcp', 'isolated-skill']);
+    });
+
+    it('隔離HOMEがまだ無い端末のモデルの会話は、利用者の設定を候補に出さない', async () => {
+      chats.local = fakeLocal(() => true) as unknown as NonNullable<AntigravityChats['local']>;
+      chats.open('test', { kind: 'new', local: { launch: LAUNCH } } as never);
+      expect(await userItems()).toEqual([]);
+    });
+
+    it('クラウドの会話は、利用者のHOMEの設定を出す', async () => {
+      await open(false);
+      expect(await userItems()).toEqual(['user-mcp', 'user-skill']);
+    });
+  });
 
   it('子の記録は、利用者のHOMEではなく会話の隔離HOMEから読む（Issue #2713）', async () => {
     const [parent, child, launch] = [1, 2, 3].map(

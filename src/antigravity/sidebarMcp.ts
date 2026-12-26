@@ -19,8 +19,8 @@ const changed =
 const invalid = 'MCP設定を読み込めません。ファイルの形式と重複したキーを確認してください。';
 
 // シンボリックリンクを経由して別の設定を読み書きしない。新規作成時は既存の親も確認する。
-async function configPath(cwd: string, scope: Scope) {
-  const root = await realpath(scope === 'user' ? homedir() : cwd);
+async function configPath(cwd: string, scope: Scope, home = homedir()) {
+  const root = await realpath(scope === 'user' ? home : cwd);
   const parts = scope === 'user' ? ['.gemini', 'config'] : ['.agents'];
   let parent = root;
   for (const part of parts) {
@@ -40,8 +40,8 @@ function checkObject(node: Node) {
   if (new Set(names).size !== names.length) throw new Error(invalid);
 }
 
-async function snapshot(cwd: string, scope: Scope) {
-  const path = await configPath(cwd, scope);
+async function snapshot(cwd: string, scope: Scope, home?: string) {
+  const path = await configPath(cwd, scope, home);
   let text = '{}';
   let exists = false;
   try {
@@ -89,9 +89,9 @@ async function snapshot(cwd: string, scope: Scope) {
 }
 
 // 設定本文には環境変数や認証ヘッダーを含むためホスト内に留める。
-async function readScope(cwd: string, scope: Scope) {
+async function readScope(cwd: string, scope: Scope, home?: string) {
   try {
-    const { items, fingerprints } = await snapshot(cwd, scope);
+    const { items, fingerprints } = await snapshot(cwd, scope, home);
     return { items, fingerprints };
   } catch {
     const label = scope === 'user' ? 'ユーザー' : 'ワークスペース';
@@ -142,9 +142,11 @@ export class McpActivity {
 }
 
 // 両方の設定を読めて、名前から設定を一意に特定できるサーバーだけ照合する。
-async function readSettings(cwd: string) {
+async function readSettings(cwd: string, home: string | null = homedir()) {
   const [user, workspace] = await Promise.all([
-    readScope(cwd, 'user'),
+    home === null
+      ? { items: [], fingerprints: new Map<string, string>() }
+      : readScope(cwd, 'user', home),
     readScope(cwd, 'workspace'),
   ]);
   const items = [...user.items, ...workspace.items];
@@ -158,8 +160,9 @@ async function readSettings(cwd: string) {
   return { items, configs };
 }
 
-export async function sidebarMcp(cwd: string, activities: McpActivity[]) {
-  const { items, configs } = await readSettings(cwd);
+/** `home`はユーザー用の設定を読むHOME。`null`ならユーザー用の設定を読まない（Issue #2875）。 */
+export async function sidebarMcp(cwd: string, activities: McpActivity[], home?: string | null) {
+  const { items, configs } = await readSettings(cwd, home);
   return items.map((item) => {
     if ('error' in item) return item;
     const fingerprint = configs.get(item.name);
