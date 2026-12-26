@@ -188,7 +188,7 @@ describe('TaskStageRunner.judgeGate', () => {
   describe('不具合の指摘が無い不合格の残件（Issue #2885）', () => {
     const review = (findings: string[], evidence = '実機が要る', count = 1): StageReviewResult => ({
       ...reviewResult(false, findings),
-      summary: '実機が無い\n対象: 基準1\n  S1 再接続',
+      summary: `実機が無い\n対象: 基準1\n  S1 再接続 | 種別: 本来の場面 | 状態: 未確認 | 根拠: ${evidence}`,
       ledger: {
         kind: 'parsed',
         digest: {
@@ -248,15 +248,44 @@ describe('TaskStageRunner.judgeGate', () => {
       ]);
     });
 
+    const withSummary = (summary: string): StageReviewResult => ({ ...review([]), summary });
+    const long = 'あ'.repeat(900);
     it.each([
-      ['取り返しのつかない操作の語を含む', review([], 'テーブルを削除する移行を試せない')],
+      ['根拠に取り返しのつかない操作の語がある', review([], 'テーブルを削除する移行を試せない')],
+      ['理由に語がある', withSummary('テーブルを削除する\n対象: 1\nS1 x')],
+      ['場面の文の、詳細では切れる所に語がある', withSummary(`対象: 1\nS1 ${long}テーブルを削除`)],
       ['内容が渡っていない場面がある', review([], '実機が要る', 2)],
-    ])('未確認の点に%sなら、「進める」の判定でも決着させず人へ回す', async (_label, result) => {
+    ])('%sなら、「進める」の判定でも決着させず人へ回す', async (_label, result) => {
       const { t, runNotes } = await judged(GATE_OPTION_PROCEED, result);
       const gate = findStageGate(t.run(), 'T1', 'g1');
       expect(gate?.status).toBe('awaitingUser');
       expect(gate?.reflexSummary).toContain('自動では進めない');
       expect(runNotes.recordRemaining).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        '決着済みの場面',
+        '理由\n対象: 1\nS1 x\nS2 テーブルを削除 | 種別: 本来の場面 | 状態: 実測済み',
+      ],
+      ['要約の、判定に渡さない所', `${long}テーブルを削除\n対象: 1\nS1 x`],
+    ])('%sにだけ取り返しのつかない操作の語があるなら、自動で進む', async (_label, summary) => {
+      const { t } = await judged(GATE_OPTION_PROCEED, withSummary(summary));
+      expect(findStageGate(t.run(), 'T1', 'g1')?.resolution?.by).toBe('reflex');
+    });
+
+    it('自動では進めない未確認は、回答者判定がOrchestratorに任せれば、Orchestratorの判断待ちにする', async () => {
+      const judgeAnswerer = vi.fn<AnswererJudge>(async () => ({
+        kind: 'orchestrator',
+        summary: '決めてよい',
+      }));
+      const t = setup(openRun(review([], '実機が要る', 2)), {
+        judgeGate: vi.fn<GateJudge>(async () => answer(GATE_OPTION_PROCEED)),
+        judgeAnswerer,
+      });
+      await t.internals.judgeGate('run-1', 'T1', 'g1', undefined);
+      expect(findStageGate(t.run(), 'T1', 'g1')?.status).toBe('awaitingOrchestrator');
+      expect(judgeAnswerer.mock.calls[0]?.[2].evidence).toContain('自動では進めない');
     });
 
     it('自動では進めない未確認があっても、差し戻しの判定は決着させる', async () => {
@@ -280,11 +309,14 @@ describe('TaskStageRunner.judgeGate', () => {
       expect(runNotes.recordRemaining).not.toHaveBeenCalled();
     });
 
-    it('残件の記録が失敗しても、決着はそのままで警告だけを出す', async () => {
+    it.each([
+      ['例外になっても', () => Promise.reject(new Error('lock'))],
+      ['書き込めなくても', () => Promise.resolve({ ok: false, message: '書けない' })],
+    ])('残件の記録が%s、決着はそのままで警告だけを出す', async (_label, record) => {
       const onWarning = vi.fn();
       const t = setup(openRun(review([])), {
         judgeGate: vi.fn<GateJudge>(async () => answer(GATE_OPTION_PROCEED)),
-        runNotes: { recordRemaining: vi.fn().mockRejectedValue(new Error('lock')) },
+        runNotes: { recordRemaining: vi.fn(record) },
         onWarning,
       });
       await t.internals.judgeGate('run-1', 'T1', 'g1', undefined);

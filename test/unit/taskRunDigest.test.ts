@@ -186,8 +186,13 @@ describe('digestLedger', () => {
     const line = (id: string, evidence: string) =>
       `${id} 場面 | 種別: 本来の場面 | 状態: 未確認 | 根拠: ${evidence}`;
     const digest = digestLedger(
-      [line('S1', '（なし）'), line('S2', `${'あ'.repeat(130)} ${ghToken}`)].join('\n'),
+      [
+        line('S1', '（なし）'),
+        line('S2', `${'あ'.repeat(130)} ${ghToken}`),
+        `S3 ${'い'.repeat(180)} ${ghToken} | 種別: 本来の場面 | 状態: 未確認`,
+      ].join('\n'),
     );
+    expect(digest?.unsettledScenes[2]?.text).not.toContain('ghp_a1B2');
     expect(digest?.unsettledScenes[0]).toEqual({ id: 'S1', text: '場面' });
     expect(digest?.unsettledScenes[1]?.evidence).not.toContain('ghp_a1B2');
   });
@@ -202,6 +207,12 @@ describe('digestLedger', () => {
       '```\nlog\n```\n対象: a\n届かない\nS1 x',
       '```\nlog\n```\n対象: a\n届かない',
     ],
+    [
+      '理由の中に「S1」で始まる行がある',
+      'S1 は試せない\n対象: 基準1\nS1 x | 種別: 本来の場面',
+      'S1 は試せない',
+    ],
+    ['改行がCRLF', '理由\r\n対象: 基準1\r\nS1 x', '理由'],
     ['台帳だけ', '対象: 基準1\nS1 x', ''],
     ['台帳が無い', '理由だけ', '理由だけ'],
   ])('textBeforeLedger: %s', (_label, text, expected) => {

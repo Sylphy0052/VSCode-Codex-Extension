@@ -155,6 +155,8 @@ export function formatUnsettledSceneLines(
   options: { inline?: typeof sanitizeInlineText; evidence?: boolean } = {},
 ): string[] {
   const { inline = sanitizeInlineText, evidence = false } = options;
+  // 根拠は集計で切ってあり、切った印の「…」が1文字付く。二重に切らないよう、その分を足す
+  const maxEvidence = MAX_DIGEST_SCENE_EVIDENCE + 1;
   if (review.ledger?.kind !== 'parsed') {
     return [];
   }
@@ -162,9 +164,7 @@ export function formatUnsettledSceneLines(
   const lines = digest.unsettledScenes.map(
     (s) =>
       `${indent}${inline(s.id, 20)} ${inline(s.text, maxLength)}` +
-      (evidence && s.evidence !== undefined
-        ? ` / 根拠: ${inline(s.evidence, MAX_DIGEST_SCENE_EVIDENCE + 1)}`
-        : ''),
+      (evidence && s.evidence !== undefined ? ` / 根拠: ${inline(s.evidence, maxEvidence)}` : ''),
   );
   const rest = digest.unsettledSceneCount - digest.unsettledScenes.length;
   if (rest > 0) {

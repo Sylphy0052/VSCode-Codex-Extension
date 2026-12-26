@@ -158,10 +158,15 @@ const LEDGER_LEAD_LINE = /^\s*(?:[-*]\s+)?(?:```.*|(?:対象|場面|指摘)[:：
 /**
  * 台帳より前に書かれた文（Issue #2885）。最初の場面の行から、台帳の一部とみなす行を遡った所までを返す。
  * `parseLedger`が受け付ける書式の揺れ（箇条書きの記号、「対象:」の省略）に合わせる。場面の行が無ければ全文。
+ * 台帳より前の文にも「S1 は…」で始まる行がありうるので、項目の区切り（` | `）を持つ場面の行を優先する。
  */
 export function textBeforeLedger(text: string): string {
   const lines = text.split(/\r?\n/);
-  let start = lines.findIndex((line) => /^\s*(?:[-*]\s+)?S\d+[\s:：.、]/.test(line));
+  const isScene = (line: string): boolean => /^\s*(?:[-*]\s+)?S\d+[\s:：.、]/.test(line);
+  let start = lines.findIndex((line) => isScene(line) && line.includes(' | '));
+  if (start === -1) {
+    start = lines.findIndex(isScene);
+  }
   if (start === -1) {
     return text;
   }
@@ -272,8 +277,8 @@ export function digestLedger(text: string): LedgerDigest | undefined {
     unsettledSceneCount: unsettled.length,
     unsettledScenes: unsettled.slice(0, MAX_DIGEST_SCENES).map((s) => ({
       id: s.id,
-      text: clipDigest(s.text, MAX_DIGEST_SCENE_TEXT),
       // 切った後では途中で切れた認証情報を見分けられないので、先に伏せる
+      text: clipDigest(redactCredentials(s.text).text, MAX_DIGEST_SCENE_TEXT),
       ...(s.evidence === '' || s.evidence === NO_EVIDENCE
         ? {}
         : { evidence: clipDigest(redactCredentials(s.evidence).text, MAX_DIGEST_SCENE_EVIDENCE) }),

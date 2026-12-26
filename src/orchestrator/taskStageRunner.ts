@@ -44,7 +44,7 @@ import type { OptimizeLoopHost } from './optimizeLoopHost';
 import type { StartPolicy } from './resourceMonitor';
 import type { RunNotesStore } from './runNotes';
 import { RELOAD_RESUME_PROMPT } from './reloadResumePrompt';
-import { unconfirmedRemainingTexts } from './reviewWithoutDefect';
+import { proceededRemainingTexts } from './reviewWithoutDefect';
 import { recordMaxReached, recordReviewRejected } from './runMetrics';
 import { SELF_IMPROVE_RUN_TITLE_PREFIX } from './runRetrospective';
 import { RELOAD_HALT_REASON, restartStageAfterReload } from './taskRunReload';
@@ -2152,7 +2152,7 @@ export class TaskStageRunner {
    * 記録の成否は関門の決着に影響させない。
    */
   recordProceededReview(run: TaskRun, taskId: string): void {
-    const texts = unconfirmedRemainingTexts(getTask(run, taskId)?.review);
+    const texts = proceededRemainingTexts(getTask(run, taskId)?.review);
     this.recordRemainingTexts(run.runId, run.workspaceRoot, taskId, texts);
   }
 
@@ -2186,6 +2186,11 @@ export class TaskStageRunner {
           taskId,
         })),
       )
+      .then((result) => {
+        if (!result.ok) {
+          this.warn(runId, taskId, `残件の記録に失敗しました: ${result.message}`);
+        }
+      })
       .catch((e: unknown) => {
         this.warn(runId, taskId, `残件の記録に失敗しました: ${errorMessage(e)}`);
       });

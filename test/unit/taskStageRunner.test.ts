@@ -27,6 +27,7 @@ import type {
   TaskSession,
   TaskSessionInput,
 } from '../../src/orchestrator/taskSession';
+import { MAX_REVIEW_ROUNDS } from '../../src/orchestrator/taskRunGates';
 import { REPORT_STAGE_RESULT_TOOL } from '../../src/orchestrator/taskStagePrompts';
 import { REPORT_STAGE_RESULT_DEFINITION } from '../../src/orchestrator/taskStageReportMcp';
 import {
@@ -980,6 +981,7 @@ describe('TaskStageRunner 工程の報告', () => {
   it('報告ツールの説明は、指摘の欄に不具合だけを書かせ、確認の未実施と効果の未達の書き先を示す（Issue #2885）', () => {
     const schema = JSON.stringify(REPORT_STAGE_RESULT_DEFINITION.inputSchema);
     expect(schema).toContain('差分の不具合で直さずに残した指摘');
+    expect(schema).toContain('効果の未達のどれも残っていなければtrue');
     expect(schema).toContain('確認の未実施は台帳の場面、効果の未達はreviewSummaryの先頭に書く');
   });
 
@@ -1005,6 +1007,27 @@ describe('TaskStageRunner 工程の報告', () => {
     expect(t.task().stageSummaries?.review).toBe('レビューした');
     expect(t.task().review?.ledger).toEqual({ kind: 'none' });
     expect(t.task().gates?.[0]).toMatchObject({ kind: 'reviewFindings', status: 'awaitingUser' });
+  });
+
+  it.each([
+    ['上限前は、通過しなかった理由を関門の詳細に載せる', 0, true],
+    ['上限に達した後は、載せない', MAX_REVIEW_ROUNDS, false],
+  ])('不具合の無い不合格の報告で、差し戻しの%s（Issue #2885）', async (_label, rounds, shown) => {
+    const task = { ...WORKTREE_TASK, reviewRounds: rounds };
+    const t = build([makeRun([queuedTask('T1', 'review', task)])]);
+    await t.runner.pump('run-1');
+    await callTool(t, REPORT_STAGE_RESULT_TOOL, {
+      ...refArgs(t),
+      outcome: 'done',
+      summary: 'レビューした',
+      reviewSummary: '実機が無い\n対象: 基準1\nS1 再接続 | 種別: 本来の場面 | 状態: 未確認',
+      reviewPassed: false,
+      remainingFindings: [],
+    });
+    await flush();
+    const detail = t.task().gates?.[0]?.detail ?? '';
+    expect(detail).toContain('S1 再接続');
+    expect(detail.includes('実機が無い')).toBe(shown);
   });
 
   it('reviewが指摘を残さなければ残件へ積まない', async () => {

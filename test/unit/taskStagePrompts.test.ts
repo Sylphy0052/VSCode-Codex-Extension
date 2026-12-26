@@ -11,7 +11,7 @@ import { hashStagePrompts, stagePromptHashInput } from '../../src/orchestrator/r
  * 入力が通っていない（#2221の初回implementの文がこれで鍵に効かなかった）。
  */
 const EXPECTED_STAGE_PROMPT_HASH =
-  '51f7b0bd533715c85f6e42cc4d313fc30da8391b1a6d9e36a9bb5fcdc0fe8de4';
+  '4f90a9ae24137344f43ee927638187295bc26f281984a216cf520021a71968cb';
 
 describe('hashStagePrompts', () => {
   it('雛形のハッシュが期待値と一致する', () => {
@@ -34,7 +34,10 @@ describe('hashStagePrompts', () => {
       'reviewの確認の未実施の書き先',
       '確認できていないことは台帳の場面にし、確認できない理由を根拠に書く。',
     ],
-    ['reviewの効果の未達の書き先', '基準に届かないことは、その理由をreviewSummaryの先頭に書く。'],
+    [
+      'reviewの効果の未達の書き先',
+      '基準に届かないときもreviewPassedをtrueにせず、その理由をreviewSummaryの先頭に書く。',
+    ],
     [
       '不具合の無い不合格の理由（implement）',
       '前回のレビューが通過しなかった理由（直していない不具合の指摘は無い）:',

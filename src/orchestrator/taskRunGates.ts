@@ -1,5 +1,5 @@
 import { applyOptimizeGateResolution } from './optimizeLoop';
-import { isFailedWithoutDefect, reviewFailureReason } from './reviewWithoutDefect';
+import { isFailedWithoutDefect, reviewFailureReason, unconfirmedText } from './reviewWithoutDefect';
 import { findQuestionDangers, type RoadmapAskArgs } from './roadmapQuestionMcp';
 import { tallyPrunedGates } from './runMetrics';
 import { formatUnsettledSceneLines } from './taskRunDigest';
@@ -308,19 +308,21 @@ const NO_DEFECT_CRITERIA =
  * 取り返しのつかない操作に関わる未確認を見落とさないよう、判定の外で確かめる。進めてよければ`undefined`。
  */
 export function proceedBlockedReason(task: OrchestratedTask, gate: StageGate): string | undefined {
-  if (gate.kind !== 'reviewFindings' || !isNoDefectGate(task)) {
+  const review = task.review;
+  if (gate.kind !== 'reviewFindings' || review === undefined || !isNoDefectGate(task)) {
     return undefined;
   }
   const { userOnly } = findQuestionDangers({
     question: '',
     reason: '',
     options: [],
-    evidence: gate.detail,
+    // 関門の詳細は場面の文を切ってあるので、切る前の行を調べる
+    evidence: unconfirmedText(review),
   });
   if (userOnly.length > 0) {
     return `未確認の点が取り返しのつかない操作に関わる語を含むため、自動では進めない: ${userOnly.join('、')}`;
   }
-  const digest = task.review?.ledger?.kind === 'parsed' ? task.review.ledger.digest : undefined;
+  const digest = review.ledger?.kind === 'parsed' ? review.ledger.digest : undefined;
   const hidden = (digest?.unsettledSceneCount ?? 0) - (digest?.unsettledScenes.length ?? 0);
   return hidden > 0
     ? `未実測の場面のうち${String(hidden)}件の内容が判定に渡っていないため、自動では進めない`

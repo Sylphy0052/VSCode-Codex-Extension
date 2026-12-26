@@ -96,7 +96,8 @@ export const REPORT_STAGE_RESULT_DEFINITION: McpToolDefinition = {
       },
       reviewPassed: {
         type: 'boolean',
-        description: 'review: high・mediumの指摘が残っていなければtrue',
+        description:
+          'review: high・mediumの指摘、未実測の本来の場面、効果の未達のどれも残っていなければtrue',
       },
       handoffNote: {
         type: 'string',
