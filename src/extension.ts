@@ -229,6 +229,7 @@ import { SessionWatcher } from './session/sessionWatcher';
 import { UsageReader } from './session/usageReader';
 import { PinnedSessionStore, pinKeyFor } from './util/pinnedSessions';
 import { ManuallyNamedSessionStore } from './view/sessionAutoName';
+import { LOW_RESOURCE_SETTINGS, LowResourceSessionStore } from './view/lowResource';
 import {
   buildSelectionPayload,
   computeSelectionLineRange,
@@ -1229,6 +1230,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   claudeChat.setLineageOriginReader(lineageOriginOf('claude'));
   const reloadLineageOrigin = (provider: 'codex' | 'claude', sessionId: string): void =>
     (provider === 'codex' ? chat : claudeChat).reloadLineageOrigin(sessionId);
+  const lowResourceSessions = new LowResourceSessionStore(context.globalState);
+  chat.setLowResourceSessions(lowResourceSessions);
+  claudeChat.setLowResourceSessions(lowResourceSessions);
   chat.setAutoModel(autoModel);
   claudeChat.setAutoModel(autoModel);
   antigravity.autoModelStore = autoModel.store;
@@ -4717,6 +4721,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       if (e.affectsConfiguration('agent.chat.taskProfile.enabled')) {
         chat.refreshTaskProfile();
         claudeChat.refreshTaskProfile();
+      }
+      // 省リソースの会話の状態行は、止めている補助処理を設定の実効値で出す（Issue #2337）
+      if (LOW_RESOURCE_SETTINGS.some((key) => e.affectsConfiguration(key))) {
+        chat.refreshLowResource();
+        claudeChat.refreshLowResource();
       }
       if (e.affectsConfiguration('agent.chat.skillSelect.confirmBeforeSend')) {
         chat.refreshSkillConfirmation();

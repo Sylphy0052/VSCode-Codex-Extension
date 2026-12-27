@@ -1996,6 +1996,8 @@ export class ClaudeChatViewManager
     onReceiving?: (sessionId: string) => void,
     /** ローカルの会話として開くときの、照合を終えた推論先（Issue #2422）。 */
     local?: LocalLaunch,
+    /** 省リソースの会話の続きとして開く（Issue #2337）。 */
+    isLowResource = false,
   ): Promise<string | undefined> {
     const folder = currentWorkspaceFolder();
     const targetCwd = cwd ?? folder?.uri.fsPath;
@@ -2030,10 +2032,12 @@ export class ClaudeChatViewManager
       false,
       permissionMode,
     );
+    if (isLowResource) entry.isLowResource = true;
     entry.takeoverReceiving = onReceiving !== undefined;
     onReceiving?.(sessionId);
     this.showPanel(entry, preserveFocus, targetViewColumn);
     this.panels.set(sessionId, entry);
+    this.saveLowResource(entry);
     // 起動引数を組む`configFor`より前に割り当てる（Issue #1305）
     if (advisorEnabled()) await this.registerAdvisor(entry, sessionId);
     if (entry.disposed) return;
@@ -2870,6 +2874,7 @@ export class ClaudeChatViewManager
           entry.session.getProfile(),
           undefined,
           local,
+          this.isLowResourceChat(entry),
         );
         if (newSessionId === undefined) {
           this.log.warn('引き継ぎ先セッションを開けませんでした');
@@ -3317,6 +3322,7 @@ export class ClaudeChatViewManager
       sessionId === undefined ||
       (entry.pinnedName !== undefined && entry.pinnedName.trim() !== '') ||
       !readSessionAutoNameEnabled() ||
+      this.isLowResourceChat(entry) ||
       this.autoName.marks.has(pinKeyFor({ provider: 'claude', id: sessionId })) ||
       !shouldAutoName(state.items)
     ) {
@@ -3345,6 +3351,7 @@ export class ClaudeChatViewManager
     if (
       entry.disposed ||
       sessionId === undefined ||
+      this.isLowResourceChat(entry) ||
       this.autoName?.marks.has(pinKeyFor({ provider: 'claude', id: sessionId }))
     ) {
       return;
@@ -3366,6 +3373,7 @@ export class ClaudeChatViewManager
       suggestion === undefined ||
       entry.disposed ||
       entry.session.threadId !== sessionId ||
+      this.isLowResourceChat(entry) ||
       this.autoName?.marks.has(pinKeyFor({ provider: 'claude', id: sessionId }))
     ) {
       return;
@@ -4498,6 +4506,7 @@ export class ClaudeChatViewManager
     // 元のタブが開いていればその設定、無ければ元idの保存値を引き継ぐ
     const source = this.panels.get(sourceId);
     const forkId = randomSessionId();
+    this.inheritLowResource(sourceId, forkId);
     // ローカルの会話の分岐は、分岐先の推論先を照合できてからタブを作る（Issue #2422）
     const isLocalSource = this.local.selectionOf(sourceId) !== undefined;
     let prepared = isLocalSource
@@ -4832,6 +4841,7 @@ export class ClaudeChatViewManager
       source.session.getProfile(),
       undefined,
       inference.launch,
+      this.isLowResourceChat(source),
     );
     const opened = sessionId === undefined ? undefined : this.panels.get(sessionId);
     if (sessionId === undefined || opened === undefined) {
@@ -5949,6 +5959,8 @@ export class ClaudeChatViewManager
     if (!inference.ok) {
       return;
     }
+    // 照合を待つ間の切り替えも反映する
+    const isLowResource = this.isLowResourceChat(entry);
     this.teardown(entry);
     await this.openNew(
       cwd,
@@ -5960,6 +5972,7 @@ export class ClaudeChatViewManager
       undefined,
       undefined,
       inference.launch,
+      isLowResource,
     );
   }
 
@@ -6442,6 +6455,7 @@ export class ClaudeChatViewManager
       // ループを止めうる`loop.observe`より前に記録する（最後のターンも残すため。issue #1379）
       this.recordLoopCommands(entry, state);
       this.notifyTurnComplete(entry, state);
+      this.saveLowResource(entry);
       this.maybeAutoName(entry, state);
       // 会話しているのと別のCLIを指定されることがあるため、実行ファイルは要約先に合わせて読む
       this.maybeEndSummary(
@@ -6612,6 +6626,7 @@ export class ClaudeChatViewManager
           entry.session.getProfile(),
           undefined,
           inference.launch,
+          this.isLowResourceChat(entry),
         );
         const next = sessionId === undefined ? undefined : this.panels.get(sessionId);
         if (next !== undefined && outcome.text !== '') {
@@ -7406,7 +7421,7 @@ export class ClaudeChatViewManager
           this.conversationInferenceOf(entry),
           this.claudePath(),
           (message) => this.log.warn(message),
-          signal,
+          this.skillJudgingSignal(entry, signal),
         ),
         signal,
         (message) => entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, message),
@@ -7540,7 +7555,9 @@ export class ClaudeChatViewManager
           readChatProsConsConfig(),
           readChatTurnSummaryConfig(),
         );
-        const skillSelect = readSkillSelectConfig(this.reflexEnabledFor(entry));
+        const skillSelect = readSkillSelectConfig(
+          this.reflexEnabledFor(entry) && !this.isLowResourceChat(entry),
+        );
         const select =
           skillSelect.enabled &&
           shouldSelectSkill(text, entry.attachments.list.length > 0, skillSelect.confirmBeforeSend)

@@ -2473,6 +2473,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     local?: LocalLaunch,
     /** 承認を変えさせない会話として開く（Issue #2797）。開始を待つ間も変えられないよう、表示の前に立てる。 */
     approvalFixed = false,
+    /** 省リソースの会話の続きとして開く（Issue #2337）。skillの一覧の扱いを決める前に立てる。 */
+    isLowResource = false,
   ): Promise<string | undefined> {
     if (local !== undefined && profileId !== undefined) {
       this.reportProfileFailure('プロファイルとローカルの推論先は、同時に使えません');
@@ -2514,7 +2516,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const messaging = onReceiving === undefined ? this.registerSessionMessaging(entry) : undefined;
     // skill選択（issue #1451）を有効にしているなら、skillの一覧をモデルへ渡さない。
     // 選んだskillは発言のたびに`turn/start`の`input`で渡す
+    if (isLowResource) entry.isLowResource = true;
     const hideSkills = this.skillSelectFor(entry).enabled;
+    entry.isSkillListHidden = hideSkills;
     // 画像生成のMCPサーバ（Issue #1901）はタスクのセッションへは渡さない。画像の指示は
     // ChatGPTへ届くため、ローカルの会話へも渡さない（Issue #2422）
     const imageUrl =
@@ -2566,6 +2570,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       if (local !== undefined) {
         this.noteLocalLaunch(entry, local);
       }
+      this.saveLowResource(entry);
+      if (hideSkills) this.skillHiddenThreads.add(threadId);
       await this.persistModelSettings(entry, threadId);
       return threadId;
     } catch (e) {
@@ -3239,6 +3245,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           local,
           // 承認が固定の会話の設定を渡すので、引き継ぎ先でも変えさせない（Issue #2797）
           this.approvalScopeOf(entry) === 'task',
+          this.isLowResourceChat(entry),
         );
         const opened = newThreadId === undefined ? undefined : this.panels.get(newThreadId);
         if (opened !== undefined && newThreadId !== undefined) {
@@ -3753,6 +3760,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       !entry.persistModelSettings ||
       (entry.pinnedName !== undefined && entry.pinnedName.trim() !== '') ||
       !readSessionAutoNameEnabled() ||
+      this.isLowResourceChat(entry) ||
       this.autoName.marks.has(pinKeyFor({ provider: 'codex', id: threadId })) ||
       !shouldAutoName(state.items)
     ) {
@@ -3781,6 +3789,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (
       entry.disposed ||
       threadId === undefined ||
+      this.isLowResourceChat(entry) ||
       this.autoName?.marks.has(pinKeyFor({ provider: 'codex', id: threadId }))
     ) {
       return;
@@ -3801,6 +3810,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       suggestion === undefined ||
       entry.disposed ||
       entry.session.threadId !== threadId ||
+      this.isLowResourceChat(entry) ||
       this.autoName?.marks.has(pinKeyFor({ provider: 'codex', id: threadId }))
     ) {
       return;
@@ -5349,6 +5359,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       // ループを止めうる`loop.observe`より前に記録する（最後のターンも残すため。issue #1379）
       this.recordLoopCommands(entry, state);
       this.notifyTurnComplete(entry, state);
+      this.saveLowResource(entry);
       this.maybeAutoName(entry, state);
       // 会話しているのと別のCLIを指定されることがあるため、実行ファイルは要約先に合わせて読む
       this.maybeEndSummary(
@@ -6501,6 +6512,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.profileOf(entry),
     );
     sideEntry.approvalFixed = this.approvalScopeOf(entry) === 'task';
+    sideEntry.isLowResource = this.isLowResourceChat(entry);
+    // 分岐元で外した一覧は、脇道でも外れたままとみなす
+    sideEntry.isSkillListHidden = this.isSkillListHidden(entry);
     // 本流の残量が少なくても、一時的な質問から永続的な引き継ぎ先を作らない。
     sideEntry.session.setAutoHandoff(false);
     let sideThreadId: string;
@@ -6851,6 +6865,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         undefined,
         undefined,
         inherited?.approvalFixed,
+        this.isLowResourceChat(entry),
       );
       if (isPicked) this.notePickedAtLaunch(opened);
       return (await this.sendFirstPrompt(opened, text, beforeSend)) !== undefined;
@@ -6951,6 +6966,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     this.log.info(`分岐しました: ${threadId} → ${newThreadId}`);
     await this.persistModelSettings(entry, newThreadId);
+    this.inheritLowResource(threadId, newThreadId);
+    if (this.isSkillListHidden(entry)) this.skillHiddenThreads.add(newThreadId);
     return newThreadId;
   }
 
@@ -7003,6 +7020,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
                 undefined,
                 inference.launch,
                 inherited?.approvalFixed,
+                this.isLowResourceChat(entry),
               );
               if (opened === undefined) throw new Error('新しい会話を開けませんでした。');
               this.insertComposerDraft(opened, point.text);
@@ -7214,6 +7232,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
     const inherited = this.inheritedSettingsOf(entry);
+    const isLowResource = this.isLowResourceChat(entry);
     this.teardown(entry);
     await this.openNew(
       cwd,
@@ -7225,6 +7244,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       undefined,
       inference.launch,
       inherited?.approvalFixed,
+      isLowResource,
     );
   }
 
@@ -7528,10 +7548,26 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     });
   }
 
+  /**
+   * skillの一覧を外したスレッド（Issue #2337）。分岐先と、閉じて開き直した同じスレッドで一覧が
+   * 戻るかは確かめられていないため、外れたままとみなしてskill選択を続ける。
+   */
+  private readonly skillHiddenThreads = new Set<string>();
+
+  protected override isSkillListHidden(entry: ChatPanel): boolean {
+    const threadId = entry.session.threadId;
+    return (
+      entry.isSkillListHidden === true ||
+      (threadId !== undefined && this.skillHiddenThreads.has(threadId))
+    );
+  }
+
   /** skill選択の設定。判定は外部のモデルを使うため、ローカルの会話では使わない（Issue #2422）。 */
   private skillSelectFor(entry: ChatPanel): SkillSelectSettings {
     return readSkillSelectConfig(
-      this.conversationInferenceOf(entry) === 'cloud' && this.reflexEnabledFor(entry),
+      this.conversationInferenceOf(entry) === 'cloud' &&
+        this.reflexEnabledFor(entry) &&
+        (!this.isLowResourceChat(entry) || this.isSkillListHidden(entry)),
     );
   }
 
@@ -7561,7 +7597,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           this.conversationInferenceOf(entry),
           readConfig().executablePath,
           (message) => this.log.warn(message),
-          signal,
+          this.skillJudgingSignal(entry, signal),
         ),
         signal,
         (message) => entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, message),

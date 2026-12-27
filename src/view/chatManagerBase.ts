@@ -32,6 +32,7 @@ import {
   readTaskProfileEnabled,
   setSkillConfirmBeforeSend,
   setTaskProfileEnabled,
+  readSessionAutoNameEnabled,
   readSessionPurposeConfig,
 } from '../config';
 import {
@@ -79,6 +80,12 @@ import { PendingHandoffChoice } from './handoffPending';
 import { SkillSelectGate } from './skillSelectGate';
 import type { AutoModelStore } from '../autoModelStore';
 import { AutoModelRunner, type AutoModelHost, type AutoModelPreparation } from './autoModelRunner';
+import {
+  describeLowResource,
+  type AuxiliaryStatus,
+  type LowResourceSessionStore,
+  type OptionalAuxiliary,
+} from './lowResource';
 import { isCliCommand, profileFromCommand } from './taskProfile';
 import { TaskProfileRunner, type TaskProfileHost } from './taskProfileRunner';
 import { parseTokenPrices } from './tokenHistory';
@@ -317,10 +324,24 @@ export interface BaseChatPanel {
    * 未設定ならグローバル設定（`readReflexEnabled`）に従う。
    */
   reflexOverride: boolean | undefined;
+  /**
+   * この会話の省リソース設定（Issue #2337）。未設定なら保存済みの印に従う。会話のIDが決まる前や
+   * `/clear`でIDが替わった後も効くよう、画面側にも持つ。
+   */
+  isLowResource?: boolean;
+  /**
+   * skillの一覧をモデルへ渡さずに始めた会話か（Codexだけ）。skill選択を止めるとskillを使えなく
+   * なるため、省リソースでも続ける（Issue #2337）。
+   */
+  isSkillListHidden?: boolean;
+  /** 省リソースの値を保存した会話のキー。同じ会話へは、利用者が切り替えたときだけ書く。 */
+  lowResourceSavedKey?: string | undefined;
   /** `TaskSession.onLockedAction` のリスナー。 */
   lockedActionListeners: Array<(action: LockedTabAction) => void>;
   /** skill選択（issue #1451）で人の発言を順に送る関門。初めて使うときに作る。 */
   skillSelectGate?: SkillSelectGate;
+  /** skill選択の判定だけを止める口。送信の取り消し（`skillSelectGate`）とは分ける（Issue #2337）。 */
+  skillJudging?: AbortController;
   /** モデルの自動選択（Issue #2426）。初めて使うときに作る。 */
   autoModel?: AutoModelRunner;
   /** 自動で選んだモデルで使えず外したeffort。使えるモデルへ戻ったら入れ直す（Issue #2426）。 */
@@ -1318,6 +1339,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     return entry === undefined || entry.disposed ? undefined : entry.session.getState();
   }
 
+  private lowResourceSessions: LowResourceSessionStore | undefined;
+
+  /** 会話ごとの省リソース設定の保存先（Issue #2337）。渡さなければ画面を閉じるまで覚える。 */
+  setLowResourceSessions(store: LowResourceSessionStore): void {
+    this.lowResourceSessions = store;
+  }
+
   private takeoverOwners: TakeoverOwners | undefined;
   private localInferenceSessions: LocalInferenceSessionStore | undefined;
 
@@ -1462,7 +1490,9 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       entry.taskProfile = new TaskProfileRunner({
         ...this.taskProfilePort(entry),
         provider: this.favoriteProvider,
-        applies: () => this.taskProfileApplies(entry),
+        // 引き継ぎの条件も`taskProfileApplies`を読む。省リソースをそちらへ混ぜると、逆に
+        // 引き継ぎの判定が増えるため、ここだけで止める（Issue #2337）
+        applies: () => !this.isLowResourceChat(entry) && this.taskProfileApplies(entry),
         isPickedByHand: () => entry.isProfilePickedByHand === true,
         state: () => entry.session.getState(),
         preset: () => readAutoHandoffCostPreset(this.favoriteProvider),
@@ -2023,6 +2053,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         }
       }
       this.postTaskProfile(entry);
+      this.postLowResource(entry);
       this.flushPendingComposerText(entry);
     }
     if (!entry.inputLock) {
@@ -2038,6 +2069,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
               `skillの送信前確認を変更できませんでした: ${String(error)}`,
             ),
           );
+        return;
+      }
+      if (type === 'setLowResource' && typeof data['enabled'] === 'boolean') {
+        this.setLowResource(entry, data['enabled']);
         return;
       }
       if (type === 'setTaskProfile' && typeof data['enabled'] === 'boolean') {
@@ -2212,6 +2247,137 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       type: 'taskProfile',
       enabled: readTaskProfileEnabled(),
     });
+  }
+
+  /** この会話が省リソースか（Issue #2337）。任意の補助処理を起動する前に見る。 */
+  protected isLowResourceChat(entry: TPanel): boolean {
+    if (entry.isLowResource !== undefined) {
+      return entry.isLowResource;
+    }
+    const key = this.lowResourceKey(entry);
+    if (key === undefined || this.lowResourceSessions?.has(key) !== true) {
+      return false;
+    }
+    // 復元した会話でも、`/clear`でIDが替わった後まで効かせる
+    entry.isLowResource = true;
+    entry.lowResourceSavedKey = key;
+    return true;
+  }
+
+  /** skillの一覧をモデルへ渡していない会話か。一覧を外せるCodexだけが上書きする。 */
+  protected isSkillListHidden(_entry: TPanel): boolean {
+    return false;
+  }
+
+  /**
+   * skill選択の判定へ渡す中止の合図。送信の取り消しに加え、省リソースへの切り替えでも止まる。
+   * 切り替えで止めたときは送信を取り消さず、skillを推薦せずに進む。
+   */
+  protected skillJudgingSignal(entry: TPanel, sending: AbortSignal): AbortSignal {
+    const judging = new AbortController();
+    entry.skillJudging = judging;
+    // 前の送信を待つ間に切り替わっていたら、判定を始めない
+    if (this.isLowResourceChat(entry) && !this.isSkillListHidden(entry)) judging.abort();
+    return AbortSignal.any([sending, judging.signal]);
+  }
+
+  private lowResourceKey(entry: TPanel): string | undefined {
+    // 復元や分岐の直後はCLIからIDが届いておらず、一覧のキーだけが分かる
+    const id =
+      entry.session.threadId ?? [...this.panels].find(([, candidate]) => candidate === entry)?.[0];
+    return id === undefined ? undefined : pinKeyFor({ provider: this.favoriteProvider, id });
+  }
+
+  /** 省リソースを切り替え、ONなら動いている任意の補助処理も止める。 */
+  protected setLowResource(entry: TPanel, enabled: boolean): void {
+    entry.isLowResource = enabled;
+    entry.lowResourceSavedKey = undefined;
+    if (enabled) {
+      entry.endSummary?.cancel('省リソースを有効にしたため');
+      entry.sessionPurpose?.cancel();
+      entry.autoNameTarget?.cancel();
+      if (!this.isSkillListHidden(entry)) entry.skillJudging?.abort();
+      this.clearOrdinaryCloseHint(entry);
+    }
+    this.saveLowResource(entry);
+    this.postLowResource(entry);
+  }
+
+  /**
+   * 画面で選んだ値を、今の会話のIDで保存する。IDが未定なら、決まった後のターン完了時に保存する。
+   * 保存済みの会話へは書かない。別のウィンドウで切り替えた値を、ターンのたびに戻さないため。
+   */
+  protected saveLowResource(entry: TPanel): void {
+    const key = this.lowResourceKey(entry);
+    if (
+      key === undefined ||
+      entry.isLowResource === undefined ||
+      entry.lowResourceSavedKey === key
+    ) {
+      return;
+    }
+    entry.lowResourceSavedKey = key;
+    const enabled = entry.isLowResource;
+    this.storeLowResource(key, enabled, () => {
+      // 次のターンの完了時に書き直す。その間に選び直した値や別の会話の印は消さない
+      if (entry.lowResourceSavedKey === key && entry.isLowResource === enabled) {
+        entry.lowResourceSavedKey = undefined;
+      }
+    });
+  }
+
+  /** 元の会話の省リソースを、続きとして開く別のID（分岐先）へ持ち越す。タブを開く前に呼ぶ。 */
+  protected inheritLowResource(sourceId: string, successorId: string): void {
+    const source = this.panels.get(sourceId);
+    const isLowResource =
+      source === undefined
+        ? this.lowResourceSessions?.has(
+            pinKeyFor({ provider: this.favoriteProvider, id: sourceId }),
+          ) === true
+        : this.isLowResourceChat(source);
+    if (isLowResource) {
+      this.storeLowResource(pinKeyFor({ provider: this.favoriteProvider, id: successorId }), true);
+    }
+  }
+
+  private storeLowResource(key: string, enabled: boolean, onFailed?: () => void): void {
+    this.lowResourceSessions?.set(key, enabled).catch((error: unknown) => {
+      onFailed?.();
+      void vscode.window.showErrorMessage(
+        `省リソースの設定を保存できませんでした: ${String(error)}`,
+      );
+    });
+  }
+
+  /** 省リソースの会話での、補助処理ごとの実際の扱い。状態行の表示に使う。 */
+  private auxiliaryStatuses(entry: TPanel): Record<OptionalAuxiliary, AuxiliaryStatus> {
+    const statusOf = (isConfigured: boolean): AuxiliaryStatus => (isConfigured ? 'stopped' : 'off');
+    const isCloud = this.conversationInferenceOf(entry) !== 'local';
+    const canRun = isCloud && !entry.taskManaged;
+    const canUseReflex = isCloud && this.reflexEnabledFor(entry);
+    const selectsSkill = readSkillSelectConfig(canUseReflex).enabled;
+    return {
+      autoName: statusOf(canRun && readSessionAutoNameEnabled()),
+      endSummary: statusOf(canRun && readChatEndSummaryConfig().enabled),
+      sessionPurpose: statusOf(canRun && readSessionPurposeConfig().enabled),
+      skillSelect: selectsSkill && this.isSkillListHidden(entry) ? 'kept' : statusOf(selectsSkill),
+      taskProfile: statusOf(this.taskProfileApplies(entry)),
+      closeHint: statusOf(!entry.taskManaged && readAnswererJudgeConfig(canUseReflex).enabled),
+    };
+  }
+
+  protected postLowResource(entry: TPanel): void {
+    const enabled = this.isLowResourceChat(entry);
+    void entry.panel?.webview.postMessage({
+      type: 'lowResource',
+      enabled,
+      text: enabled ? describeLowResource(this.auxiliaryStatuses(entry)) : '',
+    });
+  }
+
+  /** 補助処理の設定が変わったときに、省リソースの会話の状態行を描き直す。 */
+  refreshLowResource(): void {
+    for (const entry of this.allPanels()) this.postLowResource(entry);
   }
 
   refreshTaskProfile(): void {
@@ -2766,6 +2932,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       !entry.taskManaged &&
       !entry.displayOnly &&
       !entry.inputLock &&
+      !this.isLowResourceChat(entry) &&
       !isTaskManagedThread(threadId);
     if (!isOrdinaryChat()) {
       this.clearOrdinaryCloseHint(entry);
@@ -4445,7 +4612,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     note: (id: string, display: EndSummaryDisplay) => void,
   ): void {
     const settings = readChatEndSummaryConfig();
-    if (!settings.enabled || entry.taskManaged || entry.loop.running || state.autoReply) {
+    if (
+      !settings.enabled ||
+      this.isLowResourceChat(entry) ||
+      entry.taskManaged ||
+      entry.loop.running ||
+      state.autoReply
+    ) {
       return;
     }
     const material = buildEndSummaryMaterial(
@@ -4471,7 +4644,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   private canSummarizePurpose(entry: TPanel, state: ChatState): boolean {
-    return !entry.taskManaged && !entry.loop.running && !state.autoReply;
+    return (
+      !this.isLowResourceChat(entry) &&
+      !entry.taskManaged &&
+      !entry.loop.running &&
+      !state.autoReply
+    );
   }
 
   /** ターン終了時に材料だけ更新し、前の材料の結果を一覧から外す。 */

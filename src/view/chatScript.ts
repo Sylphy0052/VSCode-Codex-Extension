@@ -4177,6 +4177,14 @@ export function chatScript(
     }),
   );
 
+  // この会話だけ任意の補助処理を止める（Issue #2337）
+  el('lowResourceToggle').addEventListener('click', () =>
+    vscode.postMessage({
+      type: 'setLowResource',
+      enabled: el('lowResourceToggle').getAttribute('aria-checked') !== 'true',
+    }),
+  );
+
   el('skillConfirmToggle').addEventListener('click', () =>
     vscode.postMessage({
       type: 'setSkillConfirmBeforeSend',
@@ -4748,6 +4756,12 @@ export function chatScript(
     if (data.type === 'taskProfile' && typeof data.enabled === 'boolean') {
       el('taskProfileToggle').setAttribute('aria-checked', String(data.enabled));
       el('taskProfileStatus').textContent = data.enabled ? 'オン' : 'オフ';
+    }
+    if (data.type === 'lowResource' && typeof data.enabled === 'boolean') {
+      el('lowResourceToggle').setAttribute('aria-checked', String(data.enabled));
+      el('lowResourceToggleStatus').textContent = data.enabled ? 'オン' : 'オフ';
+      el('lowResourceStatus').textContent = typeof data.text === 'string' ? data.text : '';
+      el('lowResourceStatus').hidden = !data.enabled;
     }
     if (data.type === 'skillConfirmBeforeSend' && typeof data.enabled === 'boolean') {
       el('skillConfirmToggle').setAttribute('aria-checked', String(data.enabled));
