@@ -7421,7 +7421,7 @@ export class ClaudeChatViewManager
           this.conversationInferenceOf(entry),
           this.claudePath(),
           (message) => this.log.warn(message),
-          signal,
+          this.skillJudgingSignal(entry, signal),
         ),
         signal,
         (message) => entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, message),

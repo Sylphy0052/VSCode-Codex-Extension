@@ -340,6 +340,8 @@ export interface BaseChatPanel {
   lockedActionListeners: Array<(action: LockedTabAction) => void>;
   /** skill選択（issue #1451）で人の発言を順に送る関門。初めて使うときに作る。 */
   skillSelectGate?: SkillSelectGate;
+  /** skill選択の判定だけを止める口。送信の取り消し（`skillSelectGate`）とは分ける（Issue #2337）。 */
+  skillJudging?: AbortController;
   /** モデルの自動選択（Issue #2426）。初めて使うときに作る。 */
   autoModel?: AutoModelRunner;
   /** 自動で選んだモデルで使えず外したeffort。使えるモデルへ戻ったら入れ直す（Issue #2426）。 */
@@ -2267,6 +2269,18 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     return false;
   }
 
+  /**
+   * skill選択の判定へ渡す中止の合図。送信の取り消しに加え、省リソースへの切り替えでも止まる。
+   * 切り替えで止めたときは送信を取り消さず、skillを推薦せずに進む。
+   */
+  protected skillJudgingSignal(entry: TPanel, sending: AbortSignal): AbortSignal {
+    const judging = new AbortController();
+    entry.skillJudging = judging;
+    // 前の送信を待つ間に切り替わっていたら、判定を始めない
+    if (this.isLowResourceChat(entry) && !this.isSkillListHidden(entry)) judging.abort();
+    return AbortSignal.any([sending, judging.signal]);
+  }
+
   private lowResourceKey(entry: TPanel): string | undefined {
     // 復元や分岐の直後はCLIからIDが届いておらず、一覧のキーだけが分かる
     const id =
@@ -2282,6 +2296,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       entry.endSummary?.cancel('省リソースを有効にしたため');
       entry.sessionPurpose?.cancel();
       entry.autoNameTarget?.cancel();
+      if (!this.isSkillListHidden(entry)) entry.skillJudging?.abort();
       this.clearOrdinaryCloseHint(entry);
     }
     this.saveLowResource(entry);

@@ -21,12 +21,22 @@ import { ManuallyNamedSessionStore } from '../../src/view/sessionAutoName';
 import { __mock, window, type FakeWebviewPanel } from '../mocks/vscode';
 
 const headlessCalls: Array<{ deps: HeadlessCliDeps; prompt: string }> = [];
+let isHoldingJudge = false;
 
 vi.mock('../../src/loop/headlessCli', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/loop/headlessCli')>()),
   runHeadlessPromptDetailed: (deps: HeadlessCliDeps, prompt: string): Promise<HeadlessOutcome> => {
     headlessCalls.push({ deps, prompt });
-    return Promise.resolve({ ok: true, text: '応答' });
+    const { signal } = deps;
+    if (!isHoldingJudge || signal === undefined) {
+      return Promise.resolve({ ok: true, text: '応答' });
+    }
+    // 中止されるまで終わらない判定
+    return new Promise((resolve) => {
+      const stop = (): void => resolve({ ok: false, reason: 'aborted' } as never);
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+    });
   },
 }));
 
@@ -194,6 +204,7 @@ describe('会話ごとの省リソース（Issue #2337）', () => {
     vi.restoreAllMocks();
     vi.useFakeTimers({ shouldAdvanceTime: true });
     headlessCalls.length = 0;
+    isHoldingJudge = false;
     sessions.length = 0;
     vi.spyOn(ClaudeStreamSession.prototype, 'start').mockImplementation(function (
       this: ClaudeStreamSession,
@@ -261,6 +272,32 @@ describe('会話ごとの省リソース（Issue #2337）', () => {
       kindsOf(label).filter((kind) => kind.includes('引き継ぎ'));
     expect(handoffKinds('標準')).not.toEqual([]);
     expect(handoffKinds('省力')).toEqual(handoffKinds('標準'));
+  });
+
+  it('skill選択の途中で省リソースにすると、判定だけを止めて発言は送る', async () => {
+    __mock.setConfig('agent', { 'chat.reflex.enabled': true, 'autoHandoff.enabled': false });
+    // モックに無い状態バーを補う。無いと判定を待つ前に例外になる
+    Object.assign(window, { setStatusBarMessage: vi.fn() });
+    const chat = await openChat(createManager());
+    const send = vi.mocked(chat.session.sendOrQueue);
+    isHoldingJudge = true;
+    chat.panel.webview.simulateMessage({ type: 'send', text: '1件目の依頼' });
+    chat.panel.webview.simulateMessage({ type: 'send', text: '2件目の依頼' });
+    await flush();
+    const judging = headlessCalls.filter((call) => call.deps.kind?.includes('skill選択'));
+    expect(judging).toHaveLength(1);
+    expect(judging[0]!.deps.signal?.aborted).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+
+    chat.panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
+    await flush();
+    expect(judging[0]!.deps.signal?.aborted).toBe(true);
+    expect(send.mock.calls.map(([text]) => text)).toEqual([
+      expect.stringContaining('1件目の依頼'),
+      expect.stringContaining('2件目の依頼'),
+    ]);
+    // 待っていた2件目も、動いたままの判定を残さない
+    expect(headlessCalls.every((call) => call.deps.signal?.aborted !== false)).toBe(true);
   });
 
   it('途中で戻すと、次のターンから補助処理が動く', async () => {

@@ -7597,7 +7597,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           this.conversationInferenceOf(entry),
           readConfig().executablePath,
           (message) => this.log.warn(message),
-          signal,
+          this.skillJudgingSignal(entry, signal),
         ),
         signal,
         (message) => entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, message),
