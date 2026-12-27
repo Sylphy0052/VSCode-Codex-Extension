@@ -13,11 +13,12 @@ import type { SettingsProvider } from '../../src/view/settingsProvider';
 import { ClaudeChatViewManager } from '../../src/view/claudeChatView';
 import {
   describeLowResource,
+  LOW_RESOURCE_SESSIONS_KEY,
   LowResourceSessionStore,
   MAX_LOW_RESOURCE_SESSIONS,
 } from '../../src/view/lowResource';
 import { ManuallyNamedSessionStore } from '../../src/view/sessionAutoName';
-import { __mock, type FakeWebviewPanel } from '../mocks/vscode';
+import { __mock, window, type FakeWebviewPanel } from '../mocks/vscode';
 
 const headlessCalls: Array<{ deps: HeadlessCliDeps; prompt: string }> = [];
 
@@ -304,6 +305,75 @@ describe('会話ごとの省リソース（Issue #2337）', () => {
     panel.webview.simulateMessage({ type: 'ready' });
     expect(lastLowResource({ ...chat, panel })).toMatchObject({ enabled: true });
   });
+});
+
+describe('省リソースの保存（Issue #2337）', () => {
+  beforeEach(() => {
+    __mock.reset();
+    __mock.setWorkspaceFolder('/workspace/root');
+    vi.restoreAllMocks();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    sessions.length = 0;
+    vi.spyOn(ClaudeStreamSession.prototype, 'start').mockImplementation(function (
+      this: ClaudeStreamSession,
+    ) {
+      sessions.push(this);
+    });
+    vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockResolvedValue('sent');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('クリアで開いた会話の値は、最初のターンを待たずに保存する', async () => {
+    const store = new LowResourceSessionStore(memento());
+    const set = vi.spyOn(store, 'set');
+    const manager = createManager(store);
+    const chat = await openChat(manager);
+    chat.panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
+    set.mockClear();
+
+    await manager.controlSessionAsync(chat.id, { kind: 'clear' });
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(set).toHaveBeenCalledWith(expect.not.stringContaining(chat.id), true);
+  });
+
+  it('別のウィンドウで戻した値を、ターンの完了で上書きしない', async () => {
+    const saved = memento();
+    const chat = await openChat(createManager(new LowResourceSessionStore(saved)));
+    chat.panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
+
+    const otherWindow = new LowResourceSessionStore(saved);
+    await otherWindow.set(`claude:${chat.id}`, false);
+    await runTurn(chat, '標準');
+    expect(otherWindow.has(`claude:${chat.id}`)).toBe(false);
+  });
+
+  it('保存に失敗したら知らせ、その画面では選んだ値を使う', async () => {
+    const store = new LowResourceSessionStore({
+      get: <T>(_key: string, fallback: T): T => fallback,
+      update: () => Promise.reject(new Error('書けない')),
+    });
+    const showError = vi.spyOn(window, 'showErrorMessage');
+    const chat = await openChat(createManager(store));
+    chat.panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
+    await flush();
+    expect(showError).toHaveBeenCalledWith(expect.stringContaining('省リソースの設定を保存'));
+    expect(lastLowResource(chat)).toMatchObject({ enabled: true });
+  });
+
+  it.each([null, 'claude:a', { 0: 'claude:a' }, [1, null]])(
+    '壊れた保存値（%j）は印なしとして扱う',
+    async (broken) => {
+      const values = memento();
+      await values.update(LOW_RESOURCE_SESSIONS_KEY, broken);
+      const store = new LowResourceSessionStore(values);
+      expect(store.has('claude:a')).toBe(false);
+      await store.set('claude:a', true);
+      expect(store.has('claude:a')).toBe(true);
+    },
+  );
 });
 
 describe('describeLowResource', () => {

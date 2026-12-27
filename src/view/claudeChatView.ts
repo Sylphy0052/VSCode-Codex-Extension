@@ -2032,11 +2032,12 @@ export class ClaudeChatViewManager
       false,
       permissionMode,
     );
-    if (isLowResource) entry.lowResource = true;
+    if (isLowResource) entry.isLowResource = true;
     entry.takeoverReceiving = onReceiving !== undefined;
     onReceiving?.(sessionId);
     this.showPanel(entry, preserveFocus, targetViewColumn);
     this.panels.set(sessionId, entry);
+    this.saveLowResource(entry);
     // 起動引数を組む`configFor`より前に割り当てる（Issue #1305）
     if (advisorEnabled()) await this.registerAdvisor(entry, sessionId);
     if (entry.disposed) return;
@@ -2873,7 +2874,7 @@ export class ClaudeChatViewManager
           entry.session.getProfile(),
           undefined,
           local,
-          this.lowResourceFor(entry),
+          this.isLowResourceChat(entry),
         );
         if (newSessionId === undefined) {
           this.log.warn('引き継ぎ先セッションを開けませんでした');
@@ -3321,7 +3322,7 @@ export class ClaudeChatViewManager
       sessionId === undefined ||
       (entry.pinnedName !== undefined && entry.pinnedName.trim() !== '') ||
       !readSessionAutoNameEnabled() ||
-      this.lowResourceFor(entry) ||
+      this.isLowResourceChat(entry) ||
       this.autoName.marks.has(pinKeyFor({ provider: 'claude', id: sessionId })) ||
       !shouldAutoName(state.items)
     ) {
@@ -3350,7 +3351,7 @@ export class ClaudeChatViewManager
     if (
       entry.disposed ||
       sessionId === undefined ||
-      this.lowResourceFor(entry) ||
+      this.isLowResourceChat(entry) ||
       this.autoName?.marks.has(pinKeyFor({ provider: 'claude', id: sessionId }))
     ) {
       return;
@@ -3372,6 +3373,7 @@ export class ClaudeChatViewManager
       suggestion === undefined ||
       entry.disposed ||
       entry.session.threadId !== sessionId ||
+      this.isLowResourceChat(entry) ||
       this.autoName?.marks.has(pinKeyFor({ provider: 'claude', id: sessionId }))
     ) {
       return;
@@ -4839,7 +4841,7 @@ export class ClaudeChatViewManager
       source.session.getProfile(),
       undefined,
       inference.launch,
-      this.lowResourceFor(source),
+      this.isLowResourceChat(source),
     );
     const opened = sessionId === undefined ? undefined : this.panels.get(sessionId);
     if (sessionId === undefined || opened === undefined) {
@@ -5952,12 +5954,13 @@ export class ClaudeChatViewManager
     const cwd = entry.cwd;
     // 会話を消しても、このタブで選んだ承認方法は持ち越す（Issue #1888）
     const permissionMode = entry.permissionMode;
-    const isLowResource = this.lowResourceFor(entry);
     // ローカルの会話は、消した後も同じ推論先で始める。照合できなければ消さない（Issue #2422）
     const inference = await this.successorInference(entry);
     if (!inference.ok) {
       return;
     }
+    // 照合を待つ間の切り替えも反映する
+    const isLowResource = this.isLowResourceChat(entry);
     this.teardown(entry);
     await this.openNew(
       cwd,
@@ -6623,7 +6626,7 @@ export class ClaudeChatViewManager
           entry.session.getProfile(),
           undefined,
           inference.launch,
-          this.lowResourceFor(entry),
+          this.isLowResourceChat(entry),
         );
         const next = sessionId === undefined ? undefined : this.panels.get(sessionId);
         if (next !== undefined && outcome.text !== '') {
@@ -7553,7 +7556,7 @@ export class ClaudeChatViewManager
           readChatTurnSummaryConfig(),
         );
         const skillSelect = readSkillSelectConfig(
-          this.reflexEnabledFor(entry) && !this.lowResourceFor(entry),
+          this.reflexEnabledFor(entry) && !this.isLowResourceChat(entry),
         );
         const select =
           skillSelect.enabled &&

@@ -89,6 +89,7 @@ export class LowResourceSessionStore {
   }
 
   private read(): string[] {
-    return this.memento.get<string[]>(LOW_RESOURCE_SESSIONS_KEY, []);
+    const saved = this.memento.get<unknown>(LOW_RESOURCE_SESSIONS_KEY, []);
+    return Array.isArray(saved) ? saved.filter((key) => typeof key === 'string') : [];
   }
 }

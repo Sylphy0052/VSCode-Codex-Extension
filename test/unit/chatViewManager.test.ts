@@ -4712,7 +4712,7 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
             .filter((m) => (m as { type?: string }).type === 'lowResource')
             .at(-1) as { text: string }
         ).text;
-      return { params, isSelecting, panel, statusText };
+      return { manager, connection, params, isSelecting, panel, statusText };
     };
 
     it('一覧を隠して始めた会話は、途中で省リソースにしてもskill選択を続ける', async () => {
@@ -4722,6 +4722,28 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
       panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
       expect(isSelecting()).toBe(true);
       expect(statusText()).toContain('この会話では続けるもの: skill選択。');
+    });
+
+    it('一覧を隠した会話から分岐した先でも、skill選択を続ける', async () => {
+      const { manager, connection, panel } = await openReflexChat(false);
+      panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
+      const internals = manager as unknown as {
+        panels: Map<string, object>;
+        forkThread: (entry: object, turnId: undefined, title: string) => Promise<unknown>;
+        skillSelectFor: (entry: object) => { enabled: boolean };
+      };
+      const source = internals.panels.get('thread-low')!;
+      const forking = internals.forkThread(source, undefined, '分岐');
+      await tick();
+      connection.resolveFirst('thread/fork', threadStartResult('thread-fork'));
+      expect(await forking).toBe('thread-fork');
+
+      const opening = manager.openThread('thread-fork', '分岐', undefined);
+      await tick();
+      connection.resolveFirst('thread/resume', threadStartResult('thread-fork'));
+      await opening;
+      const forked = internals.panels.get('thread-fork')!;
+      expect(internals.skillSelectFor(forked).enabled).toBe(true);
     });
 
     it('省リソースで始めた会話は、一覧を隠さずにskill選択を止める', async () => {
