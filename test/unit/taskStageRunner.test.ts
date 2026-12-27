@@ -1716,7 +1716,7 @@ describe('TaskStageRunner 一時停止と再開', () => {
       expect(t.warnings.some((w) => w.includes('セッションを再開できませんでした'))).toBe(true);
       expect(t.task()).toMatchObject({ attention: 'stopped', haltCause: 'reload' });
       expect(t.task().failure).toBe(
-        `${RELOAD_HALT_REASON}（Issue計画のセッションを再開できませんでした: 会話が無い）`,
+        `Issue計画のセッションを再開できませんでした: 会話が無い（${RELOAD_HALT_REASON}）`,
       );
       expect(t.task().gates).toBeUndefined();
     });
@@ -1762,7 +1762,7 @@ describe('TaskStageRunner 一時停止と再開', () => {
       await flush();
       expect(t.task()).toMatchObject({ attention: 'stopped', haltCause: 'reload' });
       expect(t.task().failure).toBe(
-        `${RELOAD_HALT_REASON}（Issue計画のセッションを再開できませんでした: 別のタブで開かれています）`,
+        `Issue計画のセッションを再開できませんでした: 別のタブで開かれています（${RELOAD_HALT_REASON}）`,
       );
     });
 
@@ -1773,7 +1773,7 @@ describe('TaskStageRunner 一時停止と再開', () => {
       await flush();
       expect(t.task()).toMatchObject({ attention: 'stopped', haltCause: 'reload' });
       expect(t.task().failure).toBe(
-        `${RELOAD_HALT_REASON}（Issue計画のセッションを再開できませんでした: 記録が無い）`,
+        `Issue計画のセッションを再開できませんでした: 記録が無い（${RELOAD_HALT_REASON}）`,
       );
     });
 

@@ -617,7 +617,8 @@ export class TaskStageRunner {
         clearStagePause(r, taskId, this.now()),
         taskId,
         'stopped',
-        `${RELOAD_HALT_REASON}（${message}）`,
+        // カードでは文末が切れるので、読めない場所などの理由を先に置く
+        `${message}（${RELOAD_HALT_REASON}）`,
         this.now(),
         { cause: 'reload' },
       );
