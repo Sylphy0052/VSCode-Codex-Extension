@@ -196,6 +196,7 @@ function sandboxed(fixture, command, args) {
   const result = spawnSync(
     'bwrap',
     [
+      '--die-with-parent',
       '--unshare-all',
       '--clearenv',
       ...binds,
