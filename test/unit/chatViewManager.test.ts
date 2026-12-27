@@ -4677,6 +4677,63 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
     });
   });
 
+  describe('省リソースの会話のskill選択（Issue #2337）', () => {
+    const openReflexChat = async (isLowResource: boolean) => {
+      __mock.setConfig('agent', { 'chat.reflex.enabled': true });
+      const { manager, connection } = createManager();
+      const opening = manager.openNew(
+        '/workspace/a',
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        isLowResource,
+      );
+      await tick();
+      const params = connection.requests.find((r) => r.method === 'thread/start')?.params as {
+        config?: { skills?: unknown };
+      };
+      connection.resolveFirst('thread/start', threadStartResult('thread-low'));
+      await opening;
+      const internals = manager as unknown as {
+        panels: Map<string, object>;
+        skillSelectFor: (entry: object) => { enabled: boolean };
+      };
+      const isSelecting = (): boolean =>
+        internals.skillSelectFor(internals.panels.get('thread-low')!).enabled;
+      const panel = __mock.createdPanels.at(-1)!;
+      const statusText = (): string =>
+        (
+          panel.webview.sent
+            .filter((m) => (m as { type?: string }).type === 'lowResource')
+            .at(-1) as { text: string }
+        ).text;
+      return { params, isSelecting, panel, statusText };
+    };
+
+    it('一覧を隠して始めた会話は、途中で省リソースにしてもskill選択を続ける', async () => {
+      const { params, isSelecting, panel, statusText } = await openReflexChat(false);
+      expect(params.config?.skills).toEqual({ include_instructions: false });
+
+      panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
+      expect(isSelecting()).toBe(true);
+      expect(statusText()).toContain('この会話では続けるもの: skill選択。');
+    });
+
+    it('省リソースで始めた会話は、一覧を隠さずにskill選択を止める', async () => {
+      const { params, isSelecting, panel, statusText } = await openReflexChat(true);
+      expect(params.config?.skills).toBeUndefined();
+      expect(isSelecting()).toBe(false);
+
+      panel.webview.simulateMessage({ type: 'ready' });
+      expect(statusText()).toMatch(/止めている補助処理: [^。]*skill選択/u);
+    });
+  });
+
   describe('Mission Controlのcapabilities応答の無害化（Issue #2404）', () => {
     const open = async () => {
       const env = createManager();

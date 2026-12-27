@@ -1996,6 +1996,8 @@ export class ClaudeChatViewManager
     onReceiving?: (sessionId: string) => void,
     /** ローカルの会話として開くときの、照合を終えた推論先（Issue #2422）。 */
     local?: LocalLaunch,
+    /** 省リソースの会話の続きとして開く（Issue #2337）。 */
+    isLowResource = false,
   ): Promise<string | undefined> {
     const folder = currentWorkspaceFolder();
     const targetCwd = cwd ?? folder?.uri.fsPath;
@@ -2030,6 +2032,7 @@ export class ClaudeChatViewManager
       false,
       permissionMode,
     );
+    if (isLowResource) entry.lowResource = true;
     entry.takeoverReceiving = onReceiving !== undefined;
     onReceiving?.(sessionId);
     this.showPanel(entry, preserveFocus, targetViewColumn);
@@ -2870,6 +2873,7 @@ export class ClaudeChatViewManager
           entry.session.getProfile(),
           undefined,
           local,
+          this.lowResourceFor(entry),
         );
         if (newSessionId === undefined) {
           this.log.warn('引き継ぎ先セッションを開けませんでした');
@@ -3317,6 +3321,7 @@ export class ClaudeChatViewManager
       sessionId === undefined ||
       (entry.pinnedName !== undefined && entry.pinnedName.trim() !== '') ||
       !readSessionAutoNameEnabled() ||
+      this.lowResourceFor(entry) ||
       this.autoName.marks.has(pinKeyFor({ provider: 'claude', id: sessionId })) ||
       !shouldAutoName(state.items)
     ) {
@@ -3345,6 +3350,7 @@ export class ClaudeChatViewManager
     if (
       entry.disposed ||
       sessionId === undefined ||
+      this.lowResourceFor(entry) ||
       this.autoName?.marks.has(pinKeyFor({ provider: 'claude', id: sessionId }))
     ) {
       return;
@@ -4498,6 +4504,7 @@ export class ClaudeChatViewManager
     // 元のタブが開いていればその設定、無ければ元idの保存値を引き継ぐ
     const source = this.panels.get(sourceId);
     const forkId = randomSessionId();
+    this.inheritLowResource(sourceId, forkId);
     // ローカルの会話の分岐は、分岐先の推論先を照合できてからタブを作る（Issue #2422）
     const isLocalSource = this.local.selectionOf(sourceId) !== undefined;
     let prepared = isLocalSource
@@ -4832,6 +4839,7 @@ export class ClaudeChatViewManager
       source.session.getProfile(),
       undefined,
       inference.launch,
+      this.lowResourceFor(source),
     );
     const opened = sessionId === undefined ? undefined : this.panels.get(sessionId);
     if (sessionId === undefined || opened === undefined) {
@@ -5944,6 +5952,7 @@ export class ClaudeChatViewManager
     const cwd = entry.cwd;
     // 会話を消しても、このタブで選んだ承認方法は持ち越す（Issue #1888）
     const permissionMode = entry.permissionMode;
+    const isLowResource = this.lowResourceFor(entry);
     // ローカルの会話は、消した後も同じ推論先で始める。照合できなければ消さない（Issue #2422）
     const inference = await this.successorInference(entry);
     if (!inference.ok) {
@@ -5960,6 +5969,7 @@ export class ClaudeChatViewManager
       undefined,
       undefined,
       inference.launch,
+      isLowResource,
     );
   }
 
@@ -6442,6 +6452,7 @@ export class ClaudeChatViewManager
       // ループを止めうる`loop.observe`より前に記録する（最後のターンも残すため。issue #1379）
       this.recordLoopCommands(entry, state);
       this.notifyTurnComplete(entry, state);
+      this.saveLowResource(entry);
       this.maybeAutoName(entry, state);
       // 会話しているのと別のCLIを指定されることがあるため、実行ファイルは要約先に合わせて読む
       this.maybeEndSummary(
@@ -6612,6 +6623,7 @@ export class ClaudeChatViewManager
           entry.session.getProfile(),
           undefined,
           inference.launch,
+          this.lowResourceFor(entry),
         );
         const next = sessionId === undefined ? undefined : this.panels.get(sessionId);
         if (next !== undefined && outcome.text !== '') {
@@ -7540,7 +7552,9 @@ export class ClaudeChatViewManager
           readChatProsConsConfig(),
           readChatTurnSummaryConfig(),
         );
-        const skillSelect = readSkillSelectConfig(this.reflexEnabledFor(entry));
+        const skillSelect = readSkillSelectConfig(
+          this.reflexEnabledFor(entry) && !this.lowResourceFor(entry),
+        );
         const select =
           skillSelect.enabled &&
           shouldSelectSkill(text, entry.attachments.list.length > 0, skillSelect.confirmBeforeSend)

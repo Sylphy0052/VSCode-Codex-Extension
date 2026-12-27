@@ -730,6 +730,7 @@ ${completionEvidenceStyles()}
   #queue li.held { color: var(--vscode-descriptionForeground); }
   #queue li.held small { white-space: nowrap; }
   #limitAutoResumeStatus,
+  #lowResourceStatus,
   #autoReplyActivity,
   #autoHandoffWait,
   #processSuspension {
