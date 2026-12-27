@@ -430,10 +430,19 @@ export class ClaudeSessionStore {
   async resolveTranscriptPathOrThrow(sessionId: string): Promise<string | undefined> {
     const found = await this.resolveTranscriptPath(sessionId);
     if (found !== undefined) return found;
+    const unreadable = new Error('会話記録を探せません。読めないフォルダーがあります');
     for (const root of await this.projectRoots()) {
-      if ((await this.fs.unreadableDirectory?.(root)) !== undefined) {
-        throw new Error('会話記録を探せません。読めないフォルダーがあります');
-      }
+      if ((await this.fs.unreadableDirectory?.(root)) !== undefined) throw unreadable;
+    }
+    // `profiles`自体を開けないと、`projectRoots`にプロファイルが1つも載らない（Issue #2889）。
+    // 開けるときは、記録と関係の無いフォルダーを見ないよう中は調べない
+    const profilesDir = this.profilesDir();
+    if (
+      this.fs.listDirectory !== undefined &&
+      (await this.fs.listDirectory(profilesDir)) === undefined &&
+      (await this.fs.unreadableDirectory?.(profilesDir)) !== undefined
+    ) {
+      throw unreadable;
     }
     return undefined;
   }
@@ -521,11 +530,16 @@ export class ClaudeSessionStore {
     if (listSubdirectories === undefined) {
       return roots;
     }
-    const profilesDir = `${this.paths.home}/profiles`;
+    const profilesDir = this.profilesDir();
     for (const name of await listSubdirectories(profilesDir).catch(() => [])) {
       roots.push(`${profilesDir}/${name}/projects`);
     }
     return roots;
+  }
+
+  /** プロファイルごとのホームを置く場所（Issue #2427）。 */
+  private profilesDir(): string {
+    return `${this.paths.home}/profiles`;
   }
 
   private async listAllJsonl(): Promise<string[]> {

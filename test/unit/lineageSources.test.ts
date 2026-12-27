@@ -74,6 +74,20 @@ describe('年表の記録の取得元（Issue #2742）', () => {
     }
   });
 
+  it('プロファイルの置き場所を開けないときも、会話記録が無いとはしない（Issue #2889）', async () => {
+    const id = '019fcc9d-e6dd-7390-88cc-7c37b91b27bf';
+    const home = join(storage, 'claude');
+    const store = new ClaudeSessionStore(nodeFileSystem, claudePaths(home));
+    await mkdir(join(home, 'profiles', 'work', 'projects'), { recursive: true });
+    // 記録と関係の無い場所を開けなくても、記録が無いことは言い切れる
+    await writeFile(join(home, 'profiles', 'memo'), '');
+    expect(await store.resolveTranscriptPathOrThrow(id)).toBeUndefined();
+
+    await rm(join(home, 'profiles'), { recursive: true });
+    await writeFile(join(home, 'profiles'), '');
+    await expect(store.resolveTranscriptPathOrThrow(id)).rejects.toThrow('読めないフォルダー');
+  });
+
   it('台帳が読めなかった申し送りの会話IDを渡す', async () => {
     const dir = join(storage, 'handoff');
     await mkdir(join(dir, 'b-2026-11-25T00-00-00-000.md'), { recursive: true });

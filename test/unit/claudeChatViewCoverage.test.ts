@@ -919,6 +919,24 @@ describe('openTaskSessionの再開とsandbox', () => {
     ).rejects.toBeInstanceOf(SessionRecordMissingError);
   });
 
+  it('読めないフォルダーがあって記録が見つからないときは、記録が無い扱いにしない（Issue #2889）', async () => {
+    stubStartCapturing();
+    const manager = createManager({
+      store: fakeStore({
+        resolveTranscriptPathOrThrow: async () => {
+          throw new Error('会話記録を探せません。読めないフォルダーがあります');
+        },
+      }),
+    });
+
+    const error: unknown = await manager
+      .openTaskSession({ ...TASK_INPUT, resume: { sessionId: 'hidden' } })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(SessionRecordMissingError);
+    expect((error as Error).message).toContain('読めないフォルダーがあります');
+  });
+
   it('別のタブで開かれている会話は再開できず例外になる', async () => {
     stubStartCapturing();
     const manager = createManager({
