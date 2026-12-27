@@ -411,6 +411,11 @@ describe.each(providers)('$providerの保存済みの名前', (target) => {
     await settle();
     expect(launchedIssues()).toEqual([1, 2]);
     expect(panel.tabName()).toBe('#2 作業');
+    expect(usage.filter((u) => u.purpose !== 'blocker')).toMatchObject([
+      { outcome: 'preempted', launches: 1 },
+      { outcome: 'coalesced', launches: 0 },
+      { outcome: 'ok', launches: 1 },
+    ]);
   });
 
   it('起動した後に別の作業へ移っても、実行中のCLIは止めない', async () => {
