@@ -384,6 +384,7 @@ import {
   type LaunchCatalog,
   type EffectiveLaunchSettings,
 } from './view/missionControlLaunchOptions';
+import { flushChatRetrospective } from './view/chatRetrospectiveSetup';
 import { setupTaskRun, type SupersededSessionHolder } from './view/taskRunSetup';
 import { createRestoredTaskPanelHold } from './orchestrator/restoredTaskPanelHold';
 import type { TaskRunPendingPort } from './view/taskRunPending';
@@ -7435,7 +7436,7 @@ export async function deactivate(): Promise<void> {
   // 止めて`shutdown`を書く。VS Codeは`deactivate`をsubscriptionsの破棄より先に呼ぶ
   stopWorkHistoryOnDeactivate?.();
   stopWorkHistoryOnDeactivate = undefined;
-  await flushHtmlReports();
+  await Promise.all([flushHtmlReports(), flushChatRetrospective()]);
 }
 
 /** `deactivate`で作業履歴の記録係を止める口（Issue #2175）。`activate`が設定する。 */
