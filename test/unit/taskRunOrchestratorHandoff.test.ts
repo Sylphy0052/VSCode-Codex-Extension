@@ -324,7 +324,13 @@ async function replayRunState(): Promise<void> {
     expect(first).toContain(`理由: ${failure}`);
     expect(answerSource).toContain('PR: #7141 https://example.test/pull/7141');
     expect(range.match(/^- T\d+ /gm)).toEqual(['- T141 ']);
-    expect(full.match(/^- T\d+ /gm)).toHaveLength(150);
+    // Codexのrunでは1回に収まらないので、続きの案内が消えるまで引数なしで取る（Issue #2895）
+    const received = [full];
+    while (received.at(-1)?.includes('続きのタスク:') === true && received.length < 20) {
+      received.push(await responseText({}));
+    }
+    const receivedIds = received.join('\n').match(/^- T\d+ /gm) ?? [];
+    expect(new Set(receivedIds).size).toBe(150);
 
     const stage = await server.register('stage', async () => ({ text: '', isError: false }));
     const denied = await call(stage.url, rangeArgs);

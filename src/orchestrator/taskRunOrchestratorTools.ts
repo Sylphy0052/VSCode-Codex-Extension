@@ -8,6 +8,14 @@ import { parseOptimizeRequest, type OptimizeRequest } from './optimizeRequest';
 import { MAX_USER_ANSWER_LENGTH, parseUserAnswer } from './roadmapQuestionMcp';
 import { RECORD_LESSON_TOOL, parseLessonArgs, type LessonInput } from './runNotes';
 import {
+  clampRunStateContext,
+  clampRunStateHeader,
+  reserveForOverflow,
+  runStateBodyBytes,
+  runStateLineBytes,
+  shrinkTaskBlock,
+} from './runStateBudget';
+import {
   MAX_PLAN_CRITERIA,
   MAX_PLAN_CRITERION_LENGTH,
   MAX_PLAN_SUMMARY_LENGTH,
@@ -103,6 +111,7 @@ const STATE_TITLE_MAX_LENGTH = 200;
 /** `get_run_state`に載せるロードマップの記録の件数（新しい順の末尾から）。 */
 const STATE_ROADMAP_NOTICES_SHOWN = 5;
 const STATE_TEXT_MAX_LENGTH = 1000;
+const CANDIDATES_OMITTED = '  残りの候補はロードマップIssueをget_issueで読む';
 
 /**
  * `propose_plan`のタスクの`optimization`（Issue #2106）。最適化の仕様を持つ計画は、人がKanbanで承認した
@@ -294,14 +303,15 @@ export const TASK_RUN_ORCHESTRATOR_TOOLS: readonly McpToolDefinition[] = [
     name: 'get_run_state',
     description:
       'この実行の現在の状態（計画の承認状況・並列上限・各タスクの工程・判断待ちの工程と推奨値・ユーザー判断待ちの質問・reviewの結果と台帳の集計・run全体の集計）を返す。状態の正本はこれで、通知の内容より優先する。' +
-      '既定は差分で、この世代で前回返したときから行が変わったタスクと、答えを待つ質問・開いている関門があるタスクを対象にする。変わらなかったタスクは「変化なし: N件」にまとめる。長い応答では判断待ち・失敗のあるタスクを優先し、収まらないタスクは「続きのタスク」の行に件数と先頭10件までのidを出す。続きはtaskIdsで範囲を指定するか、引数なしでもう一度取得する。見出しとロードマップ節は毎回返す。世代で最初の呼出しと会話の圧縮後の最初の呼出しは全タスクを対象にする。' +
+      '既定は差分で、この世代で前回返したときから行が変わったタスクと、答えを待つ質問・開いている関門があるタスクを対象にする。変わらなかったタスクは「変化なし: N件」にまとめる。長い応答では判断待ち・失敗のあるタスクを優先し、収まらないタスクは「続きのタスク」の行に件数と先頭10件までのidを出す。続きはtaskIdsで範囲を指定するか、引数なしでもう一度取得する。full: trueやtaskIdsでも1回に収まらなければ同じ行を出すので、全件を確かめるときは「続きのタスク」の行が無くなるまで引数なしで取得する。見出しとロードマップ節は毎回返す。世代で最初の呼出しと会話の圧縮後の最初の呼出しは全タスクを対象にする。' +
       '全工程が終わったタスクは1行に畳む。前回の結果を覚えていないとき（圧縮の後など）はfull: trueで全タスクを取り直し、畳まれたタスクや変化なしのタスクの全項目はtaskIdsで取る。',
     inputSchema: {
       type: 'object',
       properties: {
         full: {
           type: 'boolean',
-          description: 'trueなら差分にせず全タスクを返す（全工程が終わったタスクは1行のまま）',
+          description:
+            'trueなら差分にせず全タスクを対象にする（全工程が終わったタスクは1行のまま）。続きがあれば、次は引数なしで取る（もう一度trueにすると先頭から返す）',
         },
         taskIds: {
           type: 'array',
@@ -1142,24 +1152,35 @@ export function formatTaskRunState(
 ): RunStateView {
   const tasks = listTasksForDisplay(run);
   const awaiting = listStagesAwaitingDecision(run);
-  const header = [
+  // Codex CLIは長いツール出力を黙って切り詰めるため、先にこちらで収める（Issue #2895）
+  const isCodex = run.engine === 'codex';
+  const awaitingLabels = awaiting.map((r) => `${r.taskId}:${r.stage}`);
+  const fullHeader = [
     `run: ${run.runId}`,
     `エンジン: ${run.engine} / 計画: ${run.planStatus} / 並列上限: ${String(run.maxParallel)} / 動いている工程: ${String(countActiveStageSessions(run))}`,
     `run全体の停止: ${run.haltedByUser ? 'あり' : 'なし'} / 終了: ${run.finishedAt === undefined ? 'いいえ' : 'はい'} / 全体: ${formatAssessment(run)}`,
-    `判断待ちの工程: ${awaiting.length === 0 ? 'なし' : `${awaiting.map((r) => `${r.taskId}:${r.stage}`).join(', ')}（うち並列上限の空き枠内で通知の対象: 先頭${String(listStagesToAnnounce(run).length)}件）`}`,
+    `判断待ちの工程: ${awaiting.length === 0 ? 'なし' : `${isCodex ? formatFooterIds(awaitingLabels) : awaitingLabels.join(', ')}（うち並列上限の空き枠内で通知の対象: 先頭${String(listStagesToAnnounce(run).length)}件）`}`,
     formatTaskRunTally(tallyTaskRun(run)),
     formatStagnationStatus(assessStagnation(run)),
     ...resourceLines,
   ];
-  const lines: string[] = [...formatGoalStateLines(run)];
+  const header = isCodex ? clampRunStateHeader(fullHeader) : fullHeader;
+  const bodyLimit = isCodex ? runStateBodyBytes(header) : MAX_RUN_STATE_LENGTH;
+  const sizeOf = isCodex ? runStateLineBytes : (text: string): number => text.length + 1;
+  const goalStateLines = formatGoalStateLines(run);
+  const goalRevisions = formatGoalRevisionLines(run);
+  const goalLines = [...goalStateLines, ...goalRevisions];
+  const contextHead: string[] = [];
+  const candidateLines: string[] = [];
+  const contextTail: string[] = [];
   if (run.roadmap !== undefined) {
     const { snapshot } = run.roadmap;
-    lines.push(
+    contextHead.push(
       `ロードマップ: Issue #${String(run.roadmap.issueNumber)} ${inline(run.roadmap.title, STATE_TITLE_MAX_LENGTH)}` +
         `（子Issue ${String(snapshot.children.length)}件、うち完了${String(snapshot.children.filter((c) => c.completed).length)}件。${snapshot.readAt}に読んだ）`,
     );
     if (run.roadmap.scope !== undefined) {
-      lines.push(
+      contextHead.push(
         `  範囲: ${run.roadmap.scope.map((n) => `#${String(n)}`).join(', ')}` +
           '（外の既存のIssueのタスクは始めず、propose_planで足せない。完了の判定でも数えない）',
       );
@@ -1168,14 +1189,14 @@ export function formatTaskRunState(
     if (selection !== undefined && run.roadmap.scope === undefined) {
       const allowed = selection.limit;
       if (allowed !== undefined) {
-        lines.push(`  起動時の上限: ${allowed.map((n) => `#${n}`).join(', ')}`);
+        contextHead.push(`  起動時の上限: ${allowed.map((n) => `#${n}`).join(', ')}`);
       }
       if (selection.problem !== undefined) {
-        lines.push(`  対象範囲を確定できない理由: ${inline(selection.problem)}`);
+        contextHead.push(`  対象範囲を確定できない理由: ${inline(selection.problem)}`);
       }
       if (selection.proposal !== undefined) {
         const { goal, deferredReason, tasks } = selection.proposal;
-        lines.push(
+        contextHead.push(
           '  Kanban承認待ちの提案:',
           ...formatGoalTextLines(goal),
           `  対象: ${tasks.map((task) => `#${task.existingIssueNumber!}`).join(', ')}`,
@@ -1185,7 +1206,7 @@ export function formatTaskRunState(
       const dependencies = new Map(
         snapshot.plan?.map((node) => [node.issueNumber, node.dependsOn]),
       );
-      lines.push('  候補（優先度・着手条件・検証結果の詳細はget_issueで読む）:');
+      candidateLines.push('  候補（優先度・着手条件・検証結果の詳細はget_issueで読む）:');
       for (const child of snapshot.children) {
         const n = child.issueNumber;
         const status = child.completed
@@ -1197,9 +1218,9 @@ export function formatTaskRunState(
         const line =
           `  #${n} [${status}] ${inline(child.title, STATE_TITLE_MAX_LENGTH)}` +
           (deps.length === 0 ? '' : ` 依存: ${deps.map((d) => `#${d}`).join(', ')}`);
-        lines.push(line);
-        if (lines.length >= 200) {
-          lines.push('  残りの候補はロードマップIssueをget_issueで読む');
+        candidateLines.push(line);
+        if (goalLines.length + contextHead.length + candidateLines.length >= 200) {
+          candidateLines.push(CANDIDATES_OMITTED);
           break;
         }
       }
@@ -1217,7 +1238,7 @@ export function formatTaskRunState(
       .map(taskIssueNumber)
       .filter((n): n is number => n !== undefined && completedChildren.has(n) && !merged.has(n));
     if (awaitingReplan.length > 0) {
-      lines.push(
+      contextTail.push(
         `  計画の出し直し待ち: ${awaitingReplan.map((n) => `#${String(n)}`).join(', ')}はロードマップで完了したが、` +
           (run.roadmap.selection === undefined
             ? 'タスクは計画に残っている（外すならpropose_planでそのタスクを除いた計画を出す）'
@@ -1225,40 +1246,92 @@ export function formatTaskRunState(
       );
     }
     for (const notice of (run.roadmap.notices ?? []).slice(-STATE_ROADMAP_NOTICES_SHOWN)) {
-      lines.push(`  ${notice.at} ${notice.kind}: ${inline(notice.body)}`);
+      contextTail.push(`  ${notice.at} ${notice.kind}: ${inline(notice.body)}`);
     }
   }
+  const context = isCodex
+    ? clampRunStateContext(
+        {
+          essential: [...goalStateLines, ...contextHead, ...contextTail],
+          goalRevisions,
+          candidates: candidateLines,
+        },
+        bodyLimit,
+        tasks.length === 0 ? 'noTasks' : request.taskIds === undefined ? 'taskList' : 'taskDetail',
+        CANDIDATES_OMITTED,
+      )
+    : {
+        lines: [...goalLines, ...contextHead, ...candidateLines, ...contextTail],
+        isPartial: false,
+      };
+  const { lines } = context;
   const requested = request.taskIds === undefined ? undefined : new Set(request.taskIds);
   const shown = new Map(previous ?? []);
   const unchanged: string[] = [];
-  // タスク数に上限が無いため、本文が`MAX_RUN_STATE_LENGTH`を超えうる。`formatUntrusted`の切り詰めに
+  // タスク数に上限が無いため、本文が`bodyLimit`を超えうる。`formatUntrusted`の切り詰めに
   // 任せると、切られたタスクまで`shown`に載り、次の呼出しで「変化なし」に入って見えないままになる。
-  // 収まらないタスクはここで本文から外し、`shown`も更新しない（次の呼出しで改めて返す）
+  // 収まらないタスクはここで本文から外し、見せたことにしない（次の呼出しで改めて返す）
   const omitted: string[] = [];
-  let used = lines.reduce((n, line) => n + line.length + 1, 0);
-  const fits = (block: readonly string[], limit = MAX_RUN_STATE_LENGTH): boolean => {
-    const size = block.reduce((n, line) => n + line.length + 1, 0);
+  const omittedSeenDecisions: string[] = [];
+  const partialTaskIds: string[] = [];
+  let used = lines.reduce((n, line) => n + sizeOf(line), 0);
+  const contextSize = used;
+  const fits = (block: readonly string[], limit = bodyLimit): boolean => {
+    const size = block.reduce((n, line) => n + sizeOf(line), 0);
     if (used + size > limit) {
       return false;
     }
     used += size;
     return true;
   };
+  /**
+   * 載せる表示を返す。収まらなければ`undefined`。Codexのrunで1件だけで空きを超えるタスクは、省くと
+   * 何度呼んでも届かないため、応答の先頭に来たとき（`canShrink`なら先頭でなくても）長い行を縮めて載せる。
+   */
+  const place = (
+    { taskId }: OrchestratedTask,
+    block: string,
+    limit = bodyLimit,
+    canShrink = used === contextSize,
+  ): string | undefined => {
+    if (fits([block], limit)) {
+      return block;
+    }
+    if (!isCodex || !canShrink) {
+      return undefined;
+    }
+    const partial = shrinkTaskBlock(block, limit - used);
+    partialTaskIds.push(taskId);
+    used = limit;
+    return partial;
+  };
   if (requested !== undefined) {
     for (const task of tasks) {
       if (!requested.has(task.taskId)) {
         continue;
       }
-      const taskLines = formatTaskLines(run, task, recommendations, awaiting, true);
-      if (fits(taskLines)) {
-        lines.push(...taskLines);
+      const placed = place(
+        task,
+        formatTaskLines(run, task, recommendations, awaiting, true).join('\n'),
+      );
+      if (placed !== undefined) {
+        lines.push(placed);
         shown.set(task.taskId, formatDefaultTaskBlock(run, task, recommendations, awaiting));
       } else {
         omitted.push(task.taskId);
       }
     }
   } else {
-    const priorities = ['decision', 'failure', 'ordinary'] as const;
+    // changedDecision・backlog・awaiting・seenDecisionは、1回の応答が短いCodexのrunだけで使う
+    const priorities = [
+      'decision',
+      'changedDecision',
+      'backlog',
+      'awaiting',
+      'failure',
+      'ordinary',
+      'seenDecision',
+    ] as const;
     const candidates: {
       task: OrchestratedTask;
       block: string;
@@ -1275,39 +1348,75 @@ export function formatTaskRunState(
         continue;
       }
       let priority: (typeof priorities)[number] = 'ordinary';
-      if (openDecision || awaitingTaskIds.has(task.taskId)) {
-        priority = 'decision';
+      if (isCodex && !request.full && openDecision && previous?.get(task.taskId) === block) {
+        // 応答が短いCodexでは、見せた判断待ちを毎回先頭に置くと、まだ見せていないタスクが届かなくなる
+        priority = 'seenDecision';
       } else if (
-        !request.full &&
-        (task.attention === 'failed' ||
-          task.attention === 'needsAction' ||
-          task.failure !== undefined ||
-          task.review?.passed === false)
+        isCodex
+          ? openDecision && (request.full || previous?.has(task.taskId) !== true)
+          : openDecision || awaitingTaskIds.has(task.taskId)
       ) {
+        priority = 'decision';
+      } else if (isCodex && openDecision) {
+        // 見せた後に行が変わったか、前回溢れた判断待ち
+        priority = 'changedDecision';
+      } else if (isCodex && !request.full && previous !== undefined && !previous.get(task.taskId)) {
+        // 前回までに溢れたタスク。行が変わり続けるタスクに毎回押し出されないよう先に返す
+        priority = 'backlog';
+      } else if (awaitingTaskIds.has(task.taskId)) {
+        priority = 'awaiting';
+      } else if (!request.full && isFailing(task)) {
         priority = 'failure';
       }
       candidates.push({ task, block, priority });
     }
     // 判断待ちと失敗の後は、PRを確認できるタスクから収めて再取得を減らす。
     const included = new Map<string, string>();
+    // 最後に見せたのが古い順（まだ見せていないタスクが先頭）。溢れ続けるタスクも必ず順番が来る
+    const order = new Map([...(previous?.keys() ?? [])].map((id, i) => [id, i]));
+    const oldestFirst = (group: readonly (typeof candidates)[number][]): typeof candidates =>
+      [...group].sort(
+        (a, b) =>
+          (order.get(a.task.taskId) ?? -1) - (order.get(b.task.taskId) ?? -1) ||
+          Number(isFailing(b.task)) - Number(isFailing(a.task)),
+      );
+    const backlog = oldestFirst(candidates.filter(({ priority }) => priority === 'backlog'));
+    // まだ見せていない判断待ちは数に限りがあるため、残っている間は溢れたタスクの分を空けない
+    const hasNewDecision = candidates.some(({ priority }) => priority === 'decision');
     for (const priority of priorities) {
       const previouslyUsed = used;
-      const group = candidates.filter((candidate) => candidate.priority === priority);
+      const members = candidates.filter((candidate) => candidate.priority === priority);
+      const group =
+        priority === 'backlog'
+          ? backlog
+          : priority === 'changedDecision'
+            ? oldestFirst(members)
+            : members;
       const limit =
-        priority === 'ordinary' && !request.full
+        priority === 'ordinary' && !request.full && !isCodex
           ? Math.min(
-              MAX_RUN_STATE_LENGTH,
+              bodyLimit,
               Math.max(RUN_STATE_DEFAULT_LENGTH, used + RUN_STATE_ORDINARY_ALLOWANCE),
             )
-          : MAX_RUN_STATE_LENGTH;
+          : priority === 'changedDecision'
+            ? bodyLimit -
+              (hasNewDecision
+                ? 0
+                : reserveForOverflow(
+                    backlog.map(({ block }) => block),
+                    bodyLimit - used,
+                  ))
+            : bodyLimit;
       if (priority === 'ordinary' && !request.full) {
         const hasActivePullRequest = ({ task }: (typeof group)[number]): boolean =>
           task.pullRequest !== undefined && !isTaskDone(task);
         group.sort((a, b) => Number(hasActivePullRequest(b)) - Number(hasActivePullRequest(a)));
       }
       for (const { task, block } of group) {
-        if (fits([block], limit)) {
-          included.set(task.taskId, block);
+        const isReserved = block === backlog[0]?.block && !hasNewDecision;
+        const placed = place(task, block, limit, used === contextSize || isReserved);
+        if (placed !== undefined) {
+          included.set(task.taskId, placed);
         }
       }
       // 依存先が多いタスクなどが目安を超えても、差分を繰り返せば取得できるようにする。
@@ -1323,14 +1432,26 @@ export function formatTaskRunState(
     if (compact) {
       lines.push(...included.values());
     }
-    for (const { task, block } of candidates) {
-      if (included.has(task.taskId)) {
+    for (const { task, block, priority } of candidates) {
+      const placed = included.get(task.taskId);
+      if (placed !== undefined) {
         if (!compact) {
-          lines.push(block);
+          lines.push(placed);
+        }
+        if (isCodex) {
+          // 並びを見せた順に保つ（溢れたタスクを古い順に返すため）
+          shown.delete(task.taskId);
         }
         shown.set(task.taskId, block);
+      } else if (priority === 'seenDecision') {
+        omittedSeenDecisions.push(task.taskId);
       } else {
         omitted.push(task.taskId);
+        // 以前の行を残すと、取り直しで溢れたタスクが次の差分で「変化なし」に埋もれる。計画から外れたことは
+        // 知らせるため、キーは残してどの行とも一致しない値にする
+        if (isCodex && shown.has(task.taskId)) {
+          shown.set(task.taskId, '');
+        }
       }
     }
   }
@@ -1340,24 +1461,42 @@ export function formatTaskRunState(
   }
   if (omitted.length > 0) {
     const label =
-      !request.full && requested === undefined
+      isCodex || (!request.full && requested === undefined)
         ? '続きのタスク'
         : `本文の上限（${String(MAX_RUN_STATE_LENGTH)}文字）で省いたタスク`;
+    const howToContinue =
+      isCodex && requested !== undefined
+        ? '収まらなかったidをtaskIdsで指定し直して取る'
+        : 'taskIdsで分けて取るか、次のget_run_stateで返す';
     footer.push(
-      `${label}: ${String(omitted.length)}件（${formatFooterIds(omitted)}）。` +
-        'taskIdsで分けて取るか、次のget_run_stateで返す',
+      `${label}: ${String(omitted.length)}件（${formatFooterIds(omitted)}）。${howToContinue}`,
+    );
+  }
+  // 囲いの中の「途中まで」の印は外部由来の文でも書けるため、縮めたことは囲いの外でも知らせる
+  if (partialTaskIds.length > 0) {
+    footer.push(`行を縮めたか省いたタスク: ${formatFooterIds(partialTaskIds)}`);
+  }
+  if (context.isPartial) {
+    footer.push('goal・ロードマップの節: 1回に収まらないため、長い行を縮めたか一部を省いた');
+  }
+  if (omittedSeenDecisions.length > 0) {
+    footer.push(
+      `前回から変わらない判断待ち: ${String(omittedSeenDecisions.length)}件（${formatFooterIds(omittedSeenDecisions)}）。` +
+        'まだ決着していない。内容はtaskIdsで取る',
     );
   }
   const currentIds = new Set(tasks.map((t) => t.taskId));
   if (requested !== undefined) {
     const missing = [...requested].filter((id) => !currentIds.has(id));
     if (missing.length > 0) {
-      footer.push(`見つからないtaskId: ${missing.join(', ')}`);
+      footer.push(`見つからないtaskId: ${isCodex ? formatFooterIds(missing) : missing.join(', ')}`);
     }
   } else {
     const removed = [...shown.keys()].filter((id) => !currentIds.has(id));
     if (removed.length > 0) {
-      footer.push(`計画から外れたタスク: ${removed.join(', ')}`);
+      footer.push(
+        `計画から外れたタスク: ${isCodex ? formatFooterIds(removed) : removed.join(', ')}`,
+      );
     }
     for (const id of removed) {
       shown.delete(id);
@@ -1373,7 +1512,11 @@ export function formatTaskRunState(
   const showContinuation = !request.full && requested === undefined && omitted.length > 0;
   const text = [
     ...header,
-    `表示: ${runStateModeLabel(request, previous !== undefined, showContinuation)}`,
+    `表示: ${runStateModeLabel(
+      request,
+      previous !== undefined,
+      isCodex ? omitted.length > 0 : showContinuation,
+    )}`,
     ...(showContinuation ? footer : []),
     ...(showContinuation ? ['工程一覧の「工程名=状態」では、等号の右側がその工程の状態。'] : []),
     'タスク:',
@@ -1409,6 +1552,12 @@ function formatGoalStateLines(run: TaskRun): string[] {
       lines.push('  完了条件: なし（観測できる完了条件が分かればset_goalで置く）');
     }
   }
+  return lines;
+}
+
+/** goalを直した記録の行（新しい順）。 */
+function formatGoalRevisionLines(run: TaskRun): string[] {
+  const lines: string[] = [];
   const revisions = readTaskRunGoalRevisions(run);
   for (const revision of revisions.slice(-STATE_GOAL_REVISIONS_SHOWN).reverse()) {
     lines.push(
@@ -1451,18 +1600,32 @@ function hasOpenDecision(task: OrchestratedTask): boolean {
   );
 }
 
+/** 失敗・要対応・不合格のreviewがある（長い応答で先に返す）。 */
+function isFailing(task: OrchestratedTask): boolean {
+  return (
+    task.attention === 'failed' ||
+    task.attention === 'needsAction' ||
+    task.failure !== undefined ||
+    task.review?.passed === false
+  );
+}
+
 function runStateModeLabel(
   request: RunStateRequest,
   hasPrevious: boolean,
-  showContinuation: boolean,
+  hasContinuation: boolean,
 ): string {
   if (request.taskIds !== undefined) {
-    return '指定したタスクだけを全項目で返した';
+    return hasContinuation
+      ? '指定したタスクの一部を全項目で返した（続きあり）'
+      : '指定したタスクだけを全項目で返した';
   }
   if (request.full) {
-    return '全タスク（full: true。全工程が終わったタスクは1行に畳んだ）';
+    return hasContinuation
+      ? '全タスクの一部（full: true。続きは引数なしで取る。全工程が終わったタスクは1行に畳んだ）'
+      : '全タスク（full: true。全工程が終わったタスクは1行に畳んだ）';
   }
-  if (showContinuation) {
+  if (hasContinuation) {
     return hasPrevious ? '差分の一部' : 'この世代で初めての呼出し（続きあり）';
   }
   return hasPrevious

@@ -69,8 +69,11 @@ export interface UntrustedTextOptions {
  * あり、実行時に生成される乱数は予測できない）。だが乱数を含まない静的な部分
  * （5個以上連続するハイフン。区切りの罫線）だけを真似た見た目のなりすましは値の側で
  * 作れてしまうため、罫線を全角ダーシへ変換し、区切りとしての見た目そのものを崩す。
+ *
+ * 1バイトの文字が3バイトになる。`formatUntrusted`へ渡す前にUTF-8の長さを数える処理
+ * （`runStateBudget.ts`）も、増えた後の長さを数えるために使う。
  */
-function escapeDelimiterLookalikes(value: string): string {
+export function escapeDelimiterLookalikes(value: string): string {
   return value.replace(/-{5,}/g, (m) => '－'.repeat(m.length));
 }
 

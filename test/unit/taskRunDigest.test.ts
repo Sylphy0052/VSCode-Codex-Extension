@@ -443,7 +443,7 @@ describe('get_run_stateへの表示（Issue #2192）', () => {
 
   it('taskIdsの残った指摘は上限の件数で切り、本文の上限でタスクごと省かれない', () => {
     const big = 'あ'.repeat(MAX_STORED_STAGE_SUMMARY_LENGTH);
-    const run = implementAndReview(makeRun(), 'T1', {
+    const run = implementAndReview({ ...makeRun(), engine: 'claude' }, 'T1', {
       summary: `${big}\n${LEDGER}`,
       remainingFindings: Array.from({ length: 50 }, (_, i) => `${String(i)}${'う'.repeat(999)}`),
       passed: false,
