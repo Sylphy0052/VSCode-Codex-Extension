@@ -122,6 +122,9 @@ export async function judge(
     {
       ...deps,
       timeoutMs: deps.timeoutMs ?? REFLEX_TIMEOUT_MS,
+      // 答えが1つでも欠けた応答は再利用しない。次の呼び出しで揃う余地を残す（Issue #2331）
+      cacheable: (text) =>
+        parseReflexAnswers(text, request.questions)?.every((a) => a !== undefined) === true,
       ...(request.priority === undefined ? {} : { priority: request.priority }),
     },
     buildReflexPrompt(request),
