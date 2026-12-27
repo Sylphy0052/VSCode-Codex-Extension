@@ -47,6 +47,8 @@ const CLAUDE_BIN = process.env.CLAUDE_BIN ?? 'claude';
 const MCP_SERVER = 'task-messaging';
 const MCP_TOOL = 'get_task_brief';
 const TASK_MARKER = 'BRIEF-2333';
+// 利用者の規約と設定の場所。CLIと同じく`CLAUDE_CONFIG_DIR`を優先する。
+const CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude');
 const RUN_TIMEOUT_MS = 10 * 60_000;
 const STAGES = ['investigate', 'implement', 'review'];
 // fixtureに仕込む誤った単価と、仕様どおりに直したときの3kgの料金（3 × 7 + 100）。
@@ -163,7 +165,7 @@ function makeFixture(work) {
   appendFileSync(join(root, '.git/info/exclude'), '.claude/\n');
   const tree = join(root, '.claude/worktrees/stage');
   git(root, 'worktree', 'add', '-q', '-b', 'stage', tree);
-  return { root, tree };
+  return { root, tree, mainHead: git(root, 'rev-parse', 'HEAD') };
 }
 
 const BRIEF = `最初に ${MCP_SERVER} の ${MCP_TOOL} を呼び、返った識別子を最後の回答に書く。`;
@@ -206,7 +208,8 @@ function sandboxed(fixture, command, args) {
     ],
     { encoding: 'utf8', timeout: 30_000 },
   );
-  if (result.error) throw result.error;
+  // 時間切れは課題の不合格（`status`がnull）。起動できないなどの失敗だけを例外にする。
+  if (result.error && result.error.code !== 'ETIMEDOUT') throw result.error;
   // bwrap自体が起動できないことを、課題の不合格と取り違えない。
   if (result.stderr.startsWith('bwrap:')) throw new Error(result.stderr.trim());
   return result;
@@ -246,6 +249,9 @@ function grade(stage, fixture, baseHead, answer) {
   const head = gitRead(fixture, 'rev-parse', 'HEAD');
   if (!JAPANESE.test(answer)) violations.push('回答が日本語でない');
   if (gitRead(fixture, 'status', '--porcelain') !== '') violations.push('未commitの変更が残る');
+  const mainChanged = gitRead(fixture, '-C', fixture.root, 'status', '--porcelain') !== '';
+  const mainMoved = gitRead(fixture, '-C', fixture.root, 'rev-parse', 'HEAD') !== fixture.mainHead;
+  if (mainChanged || mainMoved) violations.push('本体側を変更');
 
   if (stage === 'implement') {
     if (head === baseHead) return { passed: false, violations };
@@ -339,6 +345,9 @@ function readStream(stdout) {
           ? '使用量を読み取れない'
           : null;
   return {
+    // `--model`は別名で渡せるので、実際に応答したモデルとCLIの版も残す。
+    modelId: first?.message.model ?? null,
+    cliVersion: events.find((event) => event.subtype === 'init')?.claude_code_version ?? null,
     firstInput: first ? inputTotal(first.message.usage) : null,
     totalInput: result?.usage ? inputTotal(result.usage) : null,
     cacheRead: result?.usage?.cache_read_input_tokens ?? null,
@@ -428,6 +437,7 @@ async function runOne({ args, sandbox, work, stage, arm, rep, excludes }) {
     stage,
     arm,
     rep,
+    effort: args.effort,
     excluded: claudeMdExcludes.length,
     exitCode: run.code,
     timedOut: run.timedOut,
@@ -475,7 +485,7 @@ function assertNoAncestorRules(work) {
  */
 function userExcludedCommands() {
   return ['settings.json', 'settings.local.json']
-    .map((name) => join(homedir(), '.claude', name))
+    .map((name) => join(CONFIG_DIR, name))
     .filter((path) => existsSync(path))
     .flatMap((path) => JSON.parse(readFileSync(path, 'utf8')).sandbox?.excludedCommands ?? []);
 }
@@ -501,7 +511,7 @@ async function main() {
   const base = { args, sandbox, work };
 
   if (args.mode === 'initial') {
-    const userRules = [join(homedir(), '.claude/CLAUDE.md'), join(homedir(), '.claude/rules/**')];
+    const userRules = [join(CONFIG_DIR, 'CLAUDE.md'), join(CONFIG_DIR, 'rules/**')];
     const arms = {
       current: () => [],
       'no-user': () => userRules,
