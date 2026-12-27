@@ -175,7 +175,8 @@ export function formatUnsettledSceneLines(
 
 /**
  * taskIdsで返す残った指摘の件数の上限。報告は1件1000文字・50件まで受け付けるため、全件を載せると
- * 1タスクだけで`get_run_state`の本文の上限を超え、そのタスクがtaskIdsで指定しても毎回省かれる。
+ * 1タスクだけで`get_run_state`の本文の上限を超え、そのタスクがtaskIdsで指定しても毎回省かれる
+ * （上限の小さいCodexのrunでは、省かずに長い行を縮めて返す。`runStateBudget.ts`）。
  */
 export const MAX_DETAIL_FINDINGS = 20;
 

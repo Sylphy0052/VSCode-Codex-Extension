@@ -11,8 +11,8 @@ import {
   clampRunStateContext,
   clampRunStateHeader,
   runStateBodyBytes,
-  truncateTaskBlock,
-  utf8LineBytes,
+  runStateLineBytes,
+  shrinkTaskBlock,
 } from './runStateBudget';
 import {
   MAX_PLAN_CRITERIA,
@@ -1165,8 +1165,11 @@ export function formatTaskRunState(
   ];
   const header = isCodex ? clampRunStateHeader(fullHeader) : fullHeader;
   const bodyLimit = isCodex ? runStateBodyBytes(header) : MAX_RUN_STATE_LENGTH;
-  const sizeOf = isCodex ? utf8LineBytes : (text: string): number => text.length + 1;
-  const contextHead: string[] = [...formatGoalStateLines(run)];
+  const sizeOf = isCodex ? runStateLineBytes : (text: string): number => text.length + 1;
+  const goalStateLines = formatGoalStateLines(run);
+  const goalRevisions = formatGoalRevisionLines(run);
+  const goalLines = [...goalStateLines, ...goalRevisions];
+  const contextHead: string[] = [];
   const candidateLines: string[] = [];
   const contextTail: string[] = [];
   if (run.roadmap !== undefined) {
@@ -1202,7 +1205,7 @@ export function formatTaskRunState(
       const dependencies = new Map(
         snapshot.plan?.map((node) => [node.issueNumber, node.dependsOn]),
       );
-      contextHead.push('  候補（優先度・着手条件・検証結果の詳細はget_issueで読む）:');
+      candidateLines.push('  候補（優先度・着手条件・検証結果の詳細はget_issueで読む）:');
       for (const child of snapshot.children) {
         const n = child.issueNumber;
         const status = child.completed
@@ -1215,7 +1218,7 @@ export function formatTaskRunState(
           `  #${n} [${status}] ${inline(child.title, STATE_TITLE_MAX_LENGTH)}` +
           (deps.length === 0 ? '' : ` 依存: ${deps.map((d) => `#${d}`).join(', ')}`);
         candidateLines.push(line);
-        if (contextHead.length + candidateLines.length >= 200) {
+        if (goalLines.length + contextHead.length + candidateLines.length >= 200) {
           candidateLines.push(CANDIDATES_OMITTED);
           break;
         }
@@ -1245,18 +1248,31 @@ export function formatTaskRunState(
       contextTail.push(`  ${notice.at} ${notice.kind}: ${inline(notice.body)}`);
     }
   }
-  const context = { head: contextHead, candidates: candidateLines, tail: contextTail };
-  const lines = isCodex
-    ? clampRunStateContext(context, bodyLimit, tasks.length > 0, CANDIDATES_OMITTED)
-    : [...contextHead, ...candidateLines, ...contextTail];
+  const context = isCodex
+    ? clampRunStateContext(
+        {
+          essential: [...goalStateLines, ...contextHead, ...contextTail],
+          goalRevisions,
+          candidates: candidateLines,
+        },
+        bodyLimit,
+        tasks.length === 0 ? 'noTasks' : request.taskIds === undefined ? 'taskList' : 'taskDetail',
+        CANDIDATES_OMITTED,
+      )
+    : {
+        lines: [...goalLines, ...contextHead, ...candidateLines, ...contextTail],
+        isPartial: false,
+      };
+  const { lines } = context;
   const requested = request.taskIds === undefined ? undefined : new Set(request.taskIds);
   const shown = new Map(previous ?? []);
   const unchanged: string[] = [];
   // タスク数に上限が無いため、本文が`bodyLimit`を超えうる。`formatUntrusted`の切り詰めに
   // 任せると、切られたタスクまで`shown`に載り、次の呼出しで「変化なし」に入って見えないままになる。
-  // 収まらないタスクはここで本文から外し、`shown`も更新しない（次の呼出しで改めて返す）
+  // 収まらないタスクはここで本文から外し、見せたことにしない（次の呼出しで改めて返す）
   const omitted: string[] = [];
   const omittedSeenDecisions: string[] = [];
+  const partialTaskIds: string[] = [];
   let used = lines.reduce((n, line) => n + sizeOf(line), 0);
   const contextSize = used;
   const fits = (block: readonly string[], limit = bodyLimit): boolean => {
@@ -1269,16 +1285,21 @@ export function formatTaskRunState(
   };
   /**
    * 載せる表示を返す。収まらなければ`undefined`。Codexのrunで1件だけで空きを超えるタスクは、省くと
-   * 何度呼んでも届かないため、応答の先頭に来たときに途中まで載せる。
+   * 何度呼んでも届かないため、応答の先頭に来たときに長い行を縮めて載せる。
    */
-  const place = (block: string, limit = bodyLimit): string | undefined => {
+  const place = (
+    { taskId }: OrchestratedTask,
+    block: string,
+    limit = bodyLimit,
+  ): string | undefined => {
     if (fits([block], limit)) {
       return block;
     }
     if (!isCodex || used > contextSize) {
       return undefined;
     }
-    const partial = truncateTaskBlock(block, bodyLimit - used);
+    const partial = shrinkTaskBlock(block, bodyLimit - used);
+    partialTaskIds.push(taskId);
     used = bodyLimit;
     return partial;
   };
@@ -1287,7 +1308,10 @@ export function formatTaskRunState(
       if (!requested.has(task.taskId)) {
         continue;
       }
-      const placed = place(formatTaskLines(run, task, recommendations, awaiting, true).join('\n'));
+      const placed = place(
+        task,
+        formatTaskLines(run, task, recommendations, awaiting, true).join('\n'),
+      );
       if (placed !== undefined) {
         lines.push(placed);
         shown.set(task.taskId, formatDefaultTaskBlock(run, task, recommendations, awaiting));
@@ -1296,7 +1320,15 @@ export function formatTaskRunState(
       }
     }
   } else {
-    const priorities = ['decision', 'failure', 'ordinary', 'seenDecision'] as const;
+    // backlog・awaiting・seenDecisionは、1回の応答が短いCodexのrunだけで使う
+    const priorities = [
+      'decision',
+      'backlog',
+      'awaiting',
+      'failure',
+      'ordinary',
+      'seenDecision',
+    ] as const;
     const candidates: {
       task: OrchestratedTask;
       block: string;
@@ -1316,15 +1348,14 @@ export function formatTaskRunState(
       if (isCodex && !request.full && openDecision && previous?.get(task.taskId) === block) {
         // 応答が短いCodexでは、見せた判断待ちを毎回先頭に置くと、まだ見せていないタスクが届かなくなる
         priority = 'seenDecision';
-      } else if (openDecision || awaitingTaskIds.has(task.taskId)) {
+      } else if (openDecision || (!isCodex && awaitingTaskIds.has(task.taskId))) {
         priority = 'decision';
-      } else if (
-        !request.full &&
-        (task.attention === 'failed' ||
-          task.attention === 'needsAction' ||
-          task.failure !== undefined ||
-          task.review?.passed === false)
-      ) {
+      } else if (isCodex && !request.full && previous !== undefined && !previous.get(task.taskId)) {
+        // 前回までに溢れたタスク。行が変わり続けるタスクに毎回押し出されないよう先に返す
+        priority = 'backlog';
+      } else if (awaitingTaskIds.has(task.taskId)) {
+        priority = 'awaiting';
+      } else if (!request.full && isFailing(task)) {
         priority = 'failure';
       }
       candidates.push({ task, block, priority });
@@ -1341,13 +1372,23 @@ export function formatTaskRunState(
               Math.max(RUN_STATE_DEFAULT_LENGTH, used + RUN_STATE_ORDINARY_ALLOWANCE),
             )
           : bodyLimit;
+      if (priority === 'backlog') {
+        // 最後に見せたのが古い順（まだ見せていないタスクが先頭）。溢れ続けるタスクも必ず順番が来る
+        const order = new Map([...(previous?.keys() ?? [])].map((id, i) => [id, i]));
+        const lastShown = ({ task }: (typeof group)[number]): number =>
+          order.get(task.taskId) ?? -1;
+        group.sort(
+          (a, b) =>
+            lastShown(a) - lastShown(b) || Number(isFailing(b.task)) - Number(isFailing(a.task)),
+        );
+      }
       if (priority === 'ordinary' && !request.full) {
         const hasActivePullRequest = ({ task }: (typeof group)[number]): boolean =>
           task.pullRequest !== undefined && !isTaskDone(task);
         group.sort((a, b) => Number(hasActivePullRequest(b)) - Number(hasActivePullRequest(a)));
       }
       for (const { task, block } of group) {
-        const placed = place(block, limit);
+        const placed = place(task, block, limit);
         if (placed !== undefined) {
           included.set(task.taskId, placed);
         }
@@ -1371,13 +1412,18 @@ export function formatTaskRunState(
         if (!compact) {
           lines.push(placed);
         }
+        // 並びを見せた順に保つ（溢れたタスクを古い順に返すため）
+        shown.delete(task.taskId);
         shown.set(task.taskId, block);
       } else if (priority === 'seenDecision') {
         omittedSeenDecisions.push(task.taskId);
       } else {
         omitted.push(task.taskId);
-        // 以前に見せた記録を残すと、取り直しで溢れたタスクが次の差分で「変化なし」に埋もれる
-        shown.delete(task.taskId);
+        // 以前の行を残すと、取り直しで溢れたタスクが次の差分で「変化なし」に埋もれる。計画から外れたことは
+        // 知らせるため、キーは残してどの行とも一致しない値にする
+        if (isCodex && shown.has(task.taskId)) {
+          shown.set(task.taskId, '');
+        }
       }
     }
   }
@@ -1386,12 +1432,24 @@ export function formatTaskRunState(
     footer.push(`変化なし: ${String(unchanged.length)}件（${formatFooterIds(unchanged)}）`);
   }
   if (omitted.length > 0) {
+    const label =
+      isCodex || (!request.full && requested === undefined)
+        ? '続きのタスク'
+        : `本文の上限（${String(MAX_RUN_STATE_LENGTH)}文字）で省いたタスク`;
+    const howToContinue =
+      isCodex && requested !== undefined
+        ? '収まらなかったidをtaskIdsで指定し直して取る'
+        : 'taskIdsで分けて取るか、次のget_run_stateで返す';
     footer.push(
-      `続きのタスク: ${String(omitted.length)}件（${formatFooterIds(omitted)}）。` +
-        (requested === undefined
-          ? 'taskIdsで分けて取るか、次の引数なしのget_run_stateで返す'
-          : '収まらなかったidをtaskIdsで指定し直して取る'),
+      `${label}: ${String(omitted.length)}件（${formatFooterIds(omitted)}）。${howToContinue}`,
     );
+  }
+  // 囲いの中の「途中まで」の印は外部由来の文でも書けるため、縮めたことは囲いの外でも知らせる
+  if (partialTaskIds.length > 0) {
+    footer.push(`長い行を途中までにしたタスク: ${formatFooterIds(partialTaskIds)}`);
+  }
+  if (context.isPartial) {
+    footer.push('goal・ロードマップの節: 1回に収まらないため、長い行を縮めたか一部を省いた');
   }
   if (omittedSeenDecisions.length > 0) {
     footer.push(
@@ -1426,7 +1484,11 @@ export function formatTaskRunState(
   const showContinuation = !request.full && requested === undefined && omitted.length > 0;
   const text = [
     ...header,
-    `表示: ${runStateModeLabel(request, previous !== undefined, omitted.length > 0)}`,
+    `表示: ${runStateModeLabel(
+      request,
+      previous !== undefined,
+      isCodex ? omitted.length > 0 : showContinuation,
+    )}`,
     ...(showContinuation ? footer : []),
     ...(showContinuation ? ['工程一覧の「工程名=状態」では、等号の右側がその工程の状態。'] : []),
     'タスク:',
@@ -1462,6 +1524,12 @@ function formatGoalStateLines(run: TaskRun): string[] {
       lines.push('  完了条件: なし（観測できる完了条件が分かればset_goalで置く）');
     }
   }
+  return lines;
+}
+
+/** goalを直した記録の行（新しい順）。 */
+function formatGoalRevisionLines(run: TaskRun): string[] {
+  const lines: string[] = [];
   const revisions = readTaskRunGoalRevisions(run);
   for (const revision of revisions.slice(-STATE_GOAL_REVISIONS_SHOWN).reverse()) {
     lines.push(
@@ -1501,6 +1569,16 @@ function hasOpenDecision(task: OrchestratedTask): boolean {
     listQuestionsAwaitingOrchestrator(task).length > 0 ||
     listQuestionsAwaitingUser(task).length > 0 ||
     findOpenGate(task) !== undefined
+  );
+}
+
+/** 失敗・要対応・不合格のreviewがある（長い応答で先に返す）。 */
+function isFailing(task: OrchestratedTask): boolean {
+  return (
+    task.attention === 'failed' ||
+    task.attention === 'needsAction' ||
+    task.failure !== undefined ||
+    task.review?.passed === false
   );
 }
 

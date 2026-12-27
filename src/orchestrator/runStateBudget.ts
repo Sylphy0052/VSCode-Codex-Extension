@@ -1,3 +1,5 @@
+import { escapeDelimiterLookalikes } from './untrustedText';
+
 /**
  * Codexのrunで`get_run_state`の応答を収めるための、UTF-8のバイト数での予算（Issue #2895）。
  *
@@ -8,68 +10,99 @@
  */
 export const CODEX_RUN_STATE_MAX_BYTES = 10_000;
 /** 囲いの罫線・「表示:」の行・続きの案内の分。残りを見出しと本文で使う。 */
-const FRAME_BYTES = 1_500;
+const FRAME_BYTES = 1_700;
 /** 見出し（runの状態・集計・資源の行）の上限。 */
 const HEADER_MAX_BYTES = 2_500;
-/** 行の途中まで載せる意味がある最小の空き。これより狭ければ行ごと省く。 */
-const MIN_PARTIAL_LINE_BYTES = 200;
+/**
+ * 長い行を縮めるときに残す最小のバイト数。質問と関門の行は、答えるのに要るid（`questionId`・`gateId`）が
+ * 説明の後に来るため、そこまで残る長さにする。
+ */
+const MIN_LINE_BYTES = 240;
 
 const HEADER_OMITTED = '（見出しの残りは1回の応答に収まらないため省いた）';
-const CONTEXT_OMITTED = '  （goal・ロードマップの節の残りは1回の応答に収まらないため省いた）';
 const PARTIAL_MARK = '…（途中まで）';
-const PARTIAL_BLOCK_MARK = '…\n  （このタスクの表示は途中まで。1件だけで1回の応答に収まらない）';
 
-/** `text`を1行以上のまとまりとして並べるときのバイト数（末尾の改行を含む）。 */
-export function utf8LineBytes(text: string): number {
-  return Buffer.byteLength(text, 'utf8') + 1;
+/** 収めた行と、縮めるか省くかしたか。 */
+export interface FittedLines {
+  lines: string[];
+  isPartial: boolean;
+}
+
+/** 改行を含めて並べるときのバイト数。`formatUntrusted`の無害化で増える分も数える。 */
+export function runStateLineBytes(text: string): number {
+  return Buffer.byteLength(escapeDelimiterLookalikes(text), 'utf8') + 1;
 }
 
 function linesBytes(lines: readonly string[]): number {
-  return lines.reduce((n, line) => n + utf8LineBytes(line), 0);
+  return lines.reduce((n, line) => n + runStateLineBytes(line), 0);
 }
 
-/** 末尾の改行と`mark`を含めて`maxBytes`に収まるように、文字の途中で切らずに縮める。 */
-function truncateToBytes(text: string, maxBytes: number, mark: string): string {
-  if (utf8LineBytes(text) <= maxBytes) {
-    return text;
+/** 末尾の改行と印を含めて`maxBytes`に収まるように、文字の途中で切らずに縮める。 */
+function truncateLine(line: string, maxBytes: number): string {
+  // 無害化した後の文を切る。切った後に増えると、数えた長さを超える
+  const safe = escapeDelimiterLookalikes(line);
+  if (runStateLineBytes(safe) <= maxBytes) {
+    return safe;
   }
-  const room = maxBytes - utf8LineBytes(mark);
+  const room = maxBytes - runStateLineBytes(PARTIAL_MARK);
   let used = 0;
   let end = 0;
-  for (const char of text) {
+  for (const char of safe) {
     used += Buffer.byteLength(char, 'utf8');
     if (used > room) {
       break;
     }
     end += char.length;
   }
-  return `${text.slice(0, end)}${mark}`;
+  return `${safe.slice(0, end)}${PARTIAL_MARK}`;
 }
 
-/** 先頭から収まる行だけを残し、省いたときは`notice`を添える。`notice`も入らなければ空にする。 */
+/** 先頭から収まる行だけを残し、省いたときは`notice`を添える。 */
 function clampLines(lines: readonly string[], maxBytes: number, notice: string): string[] {
   if (linesBytes(lines) <= maxBytes) {
     return [...lines];
   }
-  const available = maxBytes - utf8LineBytes(notice);
-  if (available < 0) {
-    return [];
-  }
+  const available = maxBytes - runStateLineBytes(notice);
   const kept: string[] = [];
   let used = 0;
   for (const line of lines) {
-    const size = utf8LineBytes(line);
-    if (used + size > available) {
-      const room = available - used;
-      if (room >= MIN_PARTIAL_LINE_BYTES) {
-        kept.push(truncateToBytes(line, room, PARTIAL_MARK));
-      }
+    used += runStateLineBytes(line);
+    if (used > available) {
       break;
     }
     kept.push(line);
-    used += size;
   }
   return [...kept, notice];
+}
+
+/**
+ * 長い行から縮めて、行の数を保ったまま収める。末尾から切ると、後ろにある関門のidや制約の行が丸ごと
+ * 消えるため。最小まで縮めても収まらなければ、idを持たない行を後ろから省く。
+ */
+function shrinkLines(lines: readonly string[], maxBytes: number): FittedLines {
+  if (linesBytes(lines) <= maxBytes) {
+    return { lines: [...lines], isPartial: false };
+  }
+  const sizes = lines.map(runStateLineBytes);
+  const totalAt = (cap: number): number => sizes.reduce((n, size) => n + Math.min(size, cap), 0);
+  let low = MIN_LINE_BYTES;
+  let high = maxBytes;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (totalAt(middle) <= maxBytes) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  let kept = lines.map((line) => truncateLine(line, low));
+  while (linesBytes(kept) > maxBytes && kept.length > 1) {
+    const droppable = kept.map((line, i) => i > 0 && !/(question|gate)Id=/.test(line));
+    const last = droppable.lastIndexOf(true);
+    const target = last === -1 ? kept.length - 1 : last;
+    kept = kept.filter((_, i) => i !== target);
+  }
+  return { lines: kept, isPartial: true };
 }
 
 /** 見出しを上限に収める。 */
@@ -82,31 +115,47 @@ export function runStateBodyBytes(header: readonly string[]): number {
   return CODEX_RUN_STATE_MAX_BYTES - FRAME_BYTES - linesBytes(header);
 }
 
-/** goal・ロードマップの節。候補の一覧は長くなりうるため、ほかの行を先に収めて残りへ入れる。 */
+/** goal・ロードマップの節。 */
 export interface RunStateContext {
-  head: readonly string[];
+  /** goal・範囲・提案・直近の記録など、判断の前提になる行。 */
+  essential: readonly string[];
+  /** goalの修正の記録。節の全体が収まるときだけ載せる。 */
+  goalRevisions: readonly string[];
+  /** 候補の一覧。残りの空きに入るだけ載せる。 */
   candidates: readonly string[];
-  tail: readonly string[];
 }
 
-/**
- * goal・ロードマップの節を収める。タスクがあるときは本文の半分までにし、この節だけで応答が埋まって
- * タスクが1件も届かなくなるのを防ぐ。
- */
+export type RunStateContextShare = 'noTasks' | 'taskList' | 'taskDetail';
+
+/** goal・ロードマップの節に使う割合。この節だけで応答が埋まり、タスクが1件も届かなくなるのを防ぐ。 */
+const CONTEXT_SHARES: Readonly<Record<RunStateContextShare, number>> = {
+  noTasks: 1,
+  taskList: 0.5,
+  taskDetail: 0.25,
+};
+
 export function clampRunStateContext(
   context: RunStateContext,
   bodyBytes: number,
-  hasTasks: boolean,
+  share: RunStateContextShare,
   candidatesOmitted: string,
-): string[] {
-  const limit = hasTasks ? Math.floor(bodyBytes / 2) : bodyBytes;
-  const head = clampLines(context.head, limit, CONTEXT_OMITTED);
-  const tail = clampLines(context.tail, limit - linesBytes(head), CONTEXT_OMITTED);
-  const rest = limit - linesBytes(head) - linesBytes(tail);
-  return [...head, ...clampLines(context.candidates, rest, candidatesOmitted), ...tail];
+): FittedLines {
+  const limit = Math.floor(bodyBytes * CONTEXT_SHARES[share]);
+  const all = [...context.essential, ...context.goalRevisions, ...context.candidates];
+  if (linesBytes(all) <= limit) {
+    return { lines: all, isPartial: false };
+  }
+  // 候補は長くなりうるため、前提の行を先に収める。候補にも3分の1は残す
+  const hasCandidates = context.candidates.length > 0;
+  const essentialLimit = hasCandidates ? Math.floor((limit * 2) / 3) : limit;
+  const essential = shrinkLines(context.essential, essentialLimit).lines;
+  const candidates = hasCandidates
+    ? clampLines(context.candidates, limit - linesBytes(essential), candidatesOmitted)
+    : [];
+  return { lines: [...essential, ...candidates], isPartial: true };
 }
 
-/** 1件だけで空きを超えるタスクを、途中までの表示だと分かる形で収める。 */
-export function truncateTaskBlock(block: string, maxBytes: number): string {
-  return truncateToBytes(block, maxBytes, PARTIAL_BLOCK_MARK);
+/** 1件だけで空きを超えるタスクの行を、idを残して縮める。 */
+export function shrinkTaskBlock(block: string, maxBytes: number): string {
+  return shrinkLines(block.split('\n'), maxBytes).lines.join('\n');
 }
