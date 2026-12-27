@@ -614,6 +614,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       // 非表示の間は止め、表に戻ったら再開する
       panel.onDidChangeViewState(() => {
         if (!panel.visible) this.gitCounts.stop();
+        if (panel.visible !== wasVisible) this.postVisibility(panel);
         if (this.panel?.visible === true && (this.dirty || !wasVisible)) {
           this.schedulePost();
         }
@@ -626,6 +627,10 @@ export class MissionControlViewManager implements vscode.Disposable {
       }),
       panel.webview.onDidReceiveMessage((message: unknown) => this.receive(message)),
     );
+  }
+
+  private postVisibility(panel: vscode.WebviewPanel): void {
+    void panel.webview.postMessage({ type: 'visibility', visible: panel.visible });
   }
 
   private schedulePost(): void {
@@ -733,6 +738,8 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.watched = undefined;
         this.conversations.reset();
         this.conversations.publish();
+        // 背面で作り直された画面は、見えている前提で始まる
+        if (this.panel?.visible === false) this.postVisibility(this.panel);
         this.post();
         this.webviewReady = true;
         this.sendLineage();

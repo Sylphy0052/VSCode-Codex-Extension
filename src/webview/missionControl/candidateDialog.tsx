@@ -22,6 +22,7 @@ import { DiffView } from './diffView';
 import { LaunchSettingsFields, normalizeLaunchSettings } from './lifecycle';
 import { formatCost, formatElapsed, formatTokens } from './logic';
 import type { McLaunchChoices, McLaunchRepo } from './protocol';
+import { visibleTimeout } from './visibility';
 
 const POLL_MS = 2_000;
 const PROVIDERS: readonly CandidateProvider[] = ['claude', 'codex', 'antigravity'];
@@ -129,20 +130,18 @@ export function CandidateDialog(props: {
 
   useEffect(() => {
     alive.current = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stop: (() => void) | undefined;
     const read = async (): Promise<void> => {
+      const result = await send({ kind: 'list' });
+      if (!alive.current) return;
+      if (typeof result === 'string') setStatus({ text: result, isError: true });
       // 隠れている画面のために聞き続けない
-      if (!document.hidden) {
-        const result = await send({ kind: 'list' });
-        if (!alive.current) return;
-        if (typeof result === 'string') setStatus({ text: result, isError: true });
-      }
-      timer = setTimeout(() => void read(), POLL_MS);
+      stop = visibleTimeout(() => void read(), POLL_MS);
     };
     void read();
     return () => {
       alive.current = false;
-      clearTimeout(timer);
+      stop?.();
     };
   }, [send]);
 

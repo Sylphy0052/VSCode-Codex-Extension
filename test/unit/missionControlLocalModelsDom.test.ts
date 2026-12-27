@@ -79,8 +79,10 @@ async function show(
     button: () => window.document.querySelector<HTMLButtonElement>('[data-local-server] button'),
     next: () => vi.advanceTimersByTimeAsync(5_100),
     unmount: () => mount({ localEndpoints }, null),
-    setHidden: (hidden: boolean) =>
-      Object.defineProperty(window.document, 'hidden', { value: hidden, configurable: true }),
+    setHidden: (hidden: boolean) => {
+      Object.defineProperty(window.document, 'hidden', { value: hidden, configurable: true });
+      window.document.dispatchEvent(new window.Event('visibilitychange'));
+    },
   };
 }
 
@@ -107,8 +109,9 @@ describe('会話で使っているモデルの状態（Issue #2436）', () => {
     view.setHidden(true);
     await view.next();
     expect(view.localEndpoints).toHaveBeenCalledTimes(1);
+    // 戻った時点で、次の間隔を待たずに聞き直す（Issue #2336）
     view.setHidden(false);
-    await view.next();
+    await vi.advanceTimersByTimeAsync(0);
     expect(view.localEndpoints).toHaveBeenCalledTimes(2);
 
     view.unmount();

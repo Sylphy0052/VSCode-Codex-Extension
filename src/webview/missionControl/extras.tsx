@@ -14,6 +14,7 @@ import type {
   McSession,
   McSideQuestion,
 } from './protocol';
+import { visibleInterval } from './visibility';
 
 /**
  * Issue #2138の部品（引き継ぎ確認・脇道の質問・レビュー待ち・再開待ち）。app.tsxを太らせない
@@ -193,7 +194,7 @@ export function SideQuestionForm(props: { session: McSession; bridge: Bridge }):
     }
     let stopped = false;
     let inFlight = false;
-    const timer = setInterval(() => {
+    const stop = visibleInterval(() => {
       if (inFlight) {
         return;
       }
@@ -222,7 +223,7 @@ export function SideQuestionForm(props: { session: McSession; bridge: Bridge }):
     }, SIDE_QUESTION_POLL_MS);
     return () => {
       stopped = true;
-      clearInterval(timer);
+      stop();
     };
   }, [bridge, session.key, questionId, running]);
 

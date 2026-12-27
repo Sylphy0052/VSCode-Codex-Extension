@@ -83,6 +83,7 @@ import type {
   McUnitCost,
   McWorkUnit,
 } from './protocol';
+import { setHostVisible } from './visibility';
 
 /** webviewの`acquireVsCodeApi()`が返すもの（使う分だけ）。 */
 export interface VsCodeApi {
@@ -607,6 +608,10 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     }
     if (message.type === 'artifactUpdate') {
       artifactStates.set(message.update);
+      return;
+    }
+    if (message.type === 'visibility') {
+      setHostVisible(message.visible);
       return;
     }
     if (message.type === 'snapshot') {

@@ -21,6 +21,7 @@ import type { McAttachment, McQueuedMessage, McSession, McSlashCommand } from '.
 import { useTemplateInsertion } from './templateInsert';
 import { TemplatesDialog } from './templates';
 import { ReferencesDialog } from './references';
+import { visibleInterval } from './visibility';
 
 /**
  * 指示欄（Composer。Issue #2137の4・#2158）。
@@ -363,10 +364,7 @@ export function Composer(props: {
     if (!queueOpen) {
       return undefined;
     }
-    const timer = setInterval(loadQueue, QUEUE_POLL_MS);
-    return () => {
-      clearInterval(timer);
-    };
+    return visibleInterval(loadQueue, QUEUE_POLL_MS);
   }, [queueOpen]);
 
   const cancelQueued = (index: number, item: McQueuedMessage): void => {

@@ -12,6 +12,7 @@ import {
   type TurnLog,
   type TurnPage,
 } from './turnLog';
+import { visibleInterval, visibleTimeout } from './visibility';
 
 /** 応答中に、末尾のやり取りを取り直す間隔。 */
 export const REFRESH_MS = 2_000;
@@ -112,11 +113,9 @@ export function AntigravityConversation(props: {
   useEffect(() => {
     if (isIdle) {
       // 子を止めた記録は、応答が終わった後に書かれることがある（Issue #2713）
-      const last = setTimeout(refresh, REFRESH_MS);
-      return () => clearTimeout(last);
+      return visibleTimeout(refresh, REFRESH_MS);
     }
-    const timer = setInterval(refresh, REFRESH_MS);
-    return () => clearInterval(timer);
+    return visibleInterval(refresh, REFRESH_MS);
   }, [isIdle, refresh]);
 
   /** 古いやり取りを読み足す。`all`なら会話の先頭まで続けて取る（検索のとき）。 */

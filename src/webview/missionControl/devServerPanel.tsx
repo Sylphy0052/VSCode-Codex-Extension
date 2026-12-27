@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
 import type { DevServerItem, DevServerRequest, DevServerView } from './devServerProtocol';
+import { visibleTimeout } from './visibility';
 
 const POLL_MS = 2000;
 const DEFAULT_PORT = '3000';
@@ -67,8 +68,7 @@ export function DevServerPanel({
   const active = view?.servers.some((s) => s.state !== 'ended') === true;
   useEffect(() => {
     if (!active || busy) return;
-    const timer = setTimeout(() => void send({ op: 'list' }, true), POLL_MS);
-    return () => clearTimeout(timer);
+    return visibleTimeout(() => void send({ op: 'list' }, true), POLL_MS);
   }, [active, busy, polled]);
 
   const chosen = view?.scripts.find((s) => s.name === script) ?? view?.scripts[0];

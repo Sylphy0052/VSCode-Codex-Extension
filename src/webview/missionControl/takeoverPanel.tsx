@@ -8,6 +8,7 @@ import type {
   TakeoverTarget,
   TakeoverView,
 } from './takeoverProtocol';
+import { visibleTimeout } from './visibility';
 
 const POLL_MS = 2000;
 
@@ -79,8 +80,7 @@ export function TakeoverPanel({ bridge, session }: { bridge: Bridge; session: Ta
   const running = view?.state === 'running';
   useEffect(() => {
     if (!running || busy) return;
-    const timer = setTimeout(() => void send({ op: 'status' }, true), POLL_MS);
-    return () => clearTimeout(timer);
+    return visibleTimeout(() => void send({ op: 'status' }, true), POLL_MS);
   }, [running, busy, polled]);
 
   const chosen =

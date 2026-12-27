@@ -1547,6 +1547,8 @@ export type McHostMessage =
   | { type: 'roundtableUpdate'; discussionId: string; record?: RoundtableRecord; error?: string }
   /** 会話画面の帯から、系列の年表を開く（Issue #2742）。 */
   | ({ type: 'openLineage' } & McLineageTarget)
+  /** 画面が見えているかの通知（Issue #2336）。見えない間は画面の定期の取り直しを止める。 */
+  | { type: 'visibility'; visible: boolean }
   | McConversationView
   | { type: 'snapshot'; snapshot: McSnapshot }
   /** 表示中の成果物のファイルが変わった（Issue #2421）。 */
