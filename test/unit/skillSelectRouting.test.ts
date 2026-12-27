@@ -83,6 +83,10 @@ describe('Reflexのskill選択を省く境界', () => {
     expect(shouldSelectSkill('はい', false, true)).toBe(true);
   });
 
+  it('定型の礼は、送信前の確認があっても判定しない', () => {
+    expect(shouldSelectSkill('ありがとう', false, true)).toBe(false);
+  });
+
   const review: SkillView = {
     name: 'review',
     description: 'コードレビュー',
