@@ -277,6 +277,43 @@ describe('補助処理の固定イベント再生 (#2287)', () => {
   });
 });
 
+it('Codexの起動準備中に取り下げた要求は起動せず、起動後の取り下げは結果を返す', async () => {
+  vi.useFakeTimers();
+  const lines = collectUsage();
+  mkdtempMock.mockImplementationOnce(async (prefix) => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    return `${prefix}fixture-not-created`;
+  });
+  const cancel = new AbortController();
+  const codex = { ...deps, provider: 'codex' as const, cancelBeforeLaunch: cancel.signal };
+  const preparing = runHeadlessPromptDetailed(codex, 'fixture-preparing');
+  await vi.advanceTimersByTimeAsync(20);
+  cancel.abort();
+  await vi.advanceTimersByTimeAsync(5);
+  await expect(preparing).resolves.toMatchObject({ ok: false, superseded: true });
+  await expect(runHeadlessPromptDetailed(codex, 'fixture-late')).resolves.toMatchObject({
+    ok: false,
+    superseded: true,
+  });
+  expect(spawnMock).not.toHaveBeenCalled();
+
+  const running = new AbortController();
+  delayedProcess(10, claudeResult(3));
+  const launched = runHeadlessPromptDetailed(
+    { ...deps, cancelBeforeLaunch: running.signal },
+    'fixture-running',
+  );
+  await vi.advanceTimersByTimeAsync(5);
+  running.abort();
+  await vi.advanceTimersByTimeAsync(5);
+  await expect(launched).resolves.toEqual({ ok: true, text: 'fixture-response' });
+  expect(lines.map((line) => JSON.parse(line) as unknown)).toMatchObject([
+    { outcome: 'coalesced', launches: 0, skipped: 1 },
+    { outcome: 'coalesced', launches: 0, skipped: 1 },
+    { outcome: 'ok', launches: 1, skipped: 0 },
+  ]);
+});
+
 it.each([
   { cancel: true, outcome: 'aborted', waitMs: 20, runMs: 0, launches: 0 },
   { cancel: false, outcome: 'ok', waitMs: 25, runMs: 10, launches: 1 },
