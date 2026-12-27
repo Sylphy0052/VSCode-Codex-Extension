@@ -592,7 +592,7 @@ export class TaskStageRunner {
    * 再読み込みで終わった工程を開き直せなかった（Issue #1670）。会話の記録が無いことが原因で
    * 自動再開が有効なら、未着手へ戻して新しい会話で始め直す（Issue #2225）。ほかは再読み込みで
    * 止めた工程と同じく人が「やり直す」まで止める。どちらも関門は開かない。開き直せなかった理由は
-   * ログへ残す。
+   * ログへ残し、止めたときは停止の理由にも添える（Issue #2889）。
    */
   private async haltAfterReload(
     runId: string,
@@ -617,7 +617,7 @@ export class TaskStageRunner {
         clearStagePause(r, taskId, this.now()),
         taskId,
         'stopped',
-        RELOAD_HALT_REASON,
+        `${RELOAD_HALT_REASON}（${message}）`,
         this.now(),
         { cause: 'reload' },
       );

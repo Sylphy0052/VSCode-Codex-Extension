@@ -1714,7 +1714,10 @@ describe('TaskStageRunner 一時停止と再開', () => {
       await second.pump('run-1');
       await flush();
       expect(t.warnings.some((w) => w.includes('セッションを再開できませんでした'))).toBe(true);
-      expect(t.task()).toMatchObject({ attention: 'stopped', failure: RELOAD_HALT_REASON });
+      expect(t.task()).toMatchObject({ attention: 'stopped', haltCause: 'reload' });
+      expect(t.task().failure).toBe(
+        `${RELOAD_HALT_REASON}（Issue計画のセッションを再開できませんでした: 会話が無い）`,
+      );
       expect(t.task().gates).toBeUndefined();
     });
 
@@ -1757,7 +1760,10 @@ describe('TaskStageRunner 一時停止と再開', () => {
       t.ctl.openError = new Error('別のタブで開かれています');
       await second.pump('run-1');
       await flush();
-      expect(t.task()).toMatchObject({ attention: 'stopped', failure: RELOAD_HALT_REASON });
+      expect(t.task()).toMatchObject({ attention: 'stopped', haltCause: 'reload' });
+      expect(t.task().failure).toBe(
+        `${RELOAD_HALT_REASON}（Issue計画のセッションを再開できませんでした: 別のタブで開かれています）`,
+      );
     });
 
     it('自動再開が無効なら会話の記録が無くても止める（Issue #2225）', async () => {
@@ -1765,7 +1771,10 @@ describe('TaskStageRunner 一時停止と再開', () => {
       t.ctl.openError = new SessionRecordMissingError('記録が無い');
       await second.pump('run-1');
       await flush();
-      expect(t.task()).toMatchObject({ attention: 'stopped', failure: RELOAD_HALT_REASON });
+      expect(t.task()).toMatchObject({ attention: 'stopped', haltCause: 'reload' });
+      expect(t.task().failure).toBe(
+        `${RELOAD_HALT_REASON}（Issue計画のセッションを再開できませんでした: 記録が無い）`,
+      );
     });
 
     it('専有権を取れなければpumpはfalseを返して開き直さない（Issue #2225）', async () => {

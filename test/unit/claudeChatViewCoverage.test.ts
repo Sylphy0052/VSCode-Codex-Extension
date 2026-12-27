@@ -4,7 +4,8 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatState } from '../../src/appserver/chatState';
-import type { ClaudeSessionStore } from '../../src/claude/sessionStore';
+import { claudePaths } from '../../src/claude/cliLocator';
+import { ClaudeSessionStore } from '../../src/claude/sessionStore';
 import {
   ClaudeStreamSession,
   type ClaudeStreamOptions,
@@ -22,6 +23,7 @@ import { MESSAGING_MCP_SERVER_NAME } from '../../src/orchestrator/messaging';
 import { buildWebGptMcpConfig, WEB_GPT_MCP_SERVER } from '../../src/webGpt/discussion';
 import { terminateDescendants } from '../../src/orchestrator/resourceSampler';
 import { SessionRecordMissingError } from '../../src/orchestrator/taskSession';
+import { nodeFileSystem } from '../../src/session/nodeFileSystem';
 import { claudePermissionModeForLevel } from '../../src/provider/approvalLevel';
 import { selectSkill } from '../../src/reflex/skillSelect';
 import { planGoalDraft } from '../../src/view/goalDraftFactory';
@@ -921,17 +923,17 @@ describe('openTaskSessionの再開とsandbox', () => {
 
   it('読めないフォルダーがあって記録が見つからないときは、記録が無い扱いにしない（Issue #2889）', async () => {
     stubStartCapturing();
-    const manager = createManager({
-      store: fakeStore({
-        resolveTranscriptPathOrThrow: async () => {
-          throw new Error('会話記録を探せません。読めないフォルダーがあります');
-        },
-      }),
-    });
+    const paths = claudePaths(makeTempDir('resume-unreadable-'));
+    const manager = createManager({ store: new ClaudeSessionStore(nodeFileSystem, paths) });
+    const resume = (): Promise<unknown> =>
+      manager
+        .openTaskSession({ ...TASK_INPUT, resume: { sessionId: 'hidden' } })
+        .catch((e: unknown) => e);
+    expect(await resume()).toBeInstanceOf(SessionRecordMissingError);
 
-    const error: unknown = await manager
-      .openTaskSession({ ...TASK_INPUT, resume: { sessionId: 'hidden' } })
-      .catch((e: unknown) => e);
+    // ファイルをフォルダーとして開くと、権限の有無によらず失敗する
+    writeFileSync(paths.projects, '');
+    const error = await resume();
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(SessionRecordMissingError);
     expect((error as Error).message).toContain('読めないフォルダーがあります');

@@ -74,18 +74,51 @@ describe('年表の記録の取得元（Issue #2742）', () => {
     }
   });
 
-  it('プロファイルの置き場所を開けないときも、会話記録が無いとはしない（Issue #2889）', async () => {
+  it('プロファイル側の置き場所を開けないときも、会話記録が無いとはしない（Issue #2889）', async () => {
     const id = '019fcc9d-e6dd-7390-88cc-7c37b91b27bf';
     const home = join(storage, 'claude');
-    const store = new ClaudeSessionStore(nodeFileSystem, claudePaths(home));
-    await mkdir(join(home, 'profiles', 'work', 'projects'), { recursive: true });
-    // 記録と関係の無い場所を開けなくても、記録が無いことは言い切れる
-    await writeFile(join(home, 'profiles', 'memo'), '');
+    const checked: string[] = [];
+    const store = new ClaudeSessionStore(
+      {
+        ...nodeFileSystem,
+        unreadableDirectory: async (dir) => {
+          checked.push(dir);
+          return nodeFileSystem.unreadableDirectory?.(dir);
+        },
+      },
+      claudePaths(home),
+    );
+    const profiles = join(home, 'profiles');
+    await mkdir(join(profiles, 'work'), { recursive: true });
+    // プロファイルの中の、記録と関係の無いフォルダーは調べない
     expect(await store.resolveTranscriptPathOrThrow(id)).toBeUndefined();
+    expect(checked).not.toContain(profiles);
 
-    await rm(join(home, 'profiles'), { recursive: true });
-    await writeFile(join(home, 'profiles'), '');
-    await expect(store.resolveTranscriptPathOrThrow(id)).rejects.toThrow('読めないフォルダー');
+    // ファイルをフォルダーとして開くと、権限の有無によらず失敗する
+    for (const blocked of [join(profiles, 'work', 'projects'), profiles]) {
+      await rm(blocked, { recursive: true, force: true });
+      await writeFile(blocked, '');
+      await expect(store.resolveTranscriptPathOrThrow(id)).rejects.toThrow(
+        `読めないフォルダーがあります: ${blocked}`,
+      );
+    }
+  });
+
+  it('会話記録の最初の探索だけが失敗したときは、探し直して見つける（Issue #2889）', async () => {
+    const id = '019fcc9d-e6dd-7390-88cc-7c37b91b27bf';
+    const paths = claudePaths(join(storage, 'claude'));
+    const file = join(paths.projects, 'slug', `${id}.jsonl`);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, '');
+    let failures = 1;
+    const store = new ClaudeSessionStore(
+      {
+        ...nodeFileSystem,
+        listJsonl: async (dir) => (failures-- > 0 ? [] : nodeFileSystem.listJsonl(dir)),
+      },
+      paths,
+    );
+    expect(await store.resolveTranscriptPathOrThrow(id)).toBe(file);
   });
 
   it('台帳が読めなかった申し送りの会話IDを渡す', async () => {

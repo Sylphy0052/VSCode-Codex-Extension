@@ -425,26 +425,37 @@ export class ClaudeSessionStore {
 
   /**
    * `resolveTranscriptPath`と同じ場所を返す。読めないフォルダーがあって見つからないときは、
-   * 「無い」と言い切れないので例外にする（系列の年表、Issue #2742）。
+   * 「無い」と言い切れないので例外にする（系列の年表、Issue #2742）。記録がどのフォルダーに
+   * あるかは分からないので、別の作業フォルダーの記録の置き場所を読めないときも例外にする。
    */
   async resolveTranscriptPathOrThrow(sessionId: string): Promise<string | undefined> {
     const found = await this.resolveTranscriptPath(sessionId);
     if (found !== undefined) return found;
-    const unreadable = new Error('会話記録を探せません。読めないフォルダーがあります');
+    const unreadable = await this.unreadableRecordDirectory();
+    if (unreadable !== undefined) {
+      throw new Error(`会話記録を探せません。読めないフォルダーがあります: ${unreadable}`);
+    }
+    // 上の探索だけが一時的に失敗していると、ここまで来ても「無い」とは言い切れない。
+    // 読めると確かめた後にもう1度探す（Issue #2889）
+    return this.resolveTranscriptPath(sessionId);
+  }
+
+  /** 会話記録の置き場所のうち、あるのに開けない最初のフォルダー。 */
+  private async unreadableRecordDirectory(): Promise<string | undefined> {
     for (const root of await this.projectRoots()) {
-      if ((await this.fs.unreadableDirectory?.(root)) !== undefined) throw unreadable;
+      const unreadable = await this.fs.unreadableDirectory?.(root);
+      if (unreadable !== undefined) return unreadable;
     }
     // `profiles`自体を開けないと、`projectRoots`にプロファイルが1つも載らない（Issue #2889）。
     // 開けるときは、記録と関係の無いフォルダーを見ないよう中は調べない
     const profilesDir = this.profilesDir();
     if (
-      this.fs.listDirectory !== undefined &&
-      (await this.fs.listDirectory(profilesDir)) === undefined &&
-      (await this.fs.unreadableDirectory?.(profilesDir)) !== undefined
+      this.fs.listDirectory === undefined ||
+      (await this.fs.listDirectory(profilesDir)) !== undefined
     ) {
-      throw unreadable;
+      return undefined;
     }
-    return undefined;
+    return this.fs.unreadableDirectory?.(profilesDir);
   }
 
   /**
