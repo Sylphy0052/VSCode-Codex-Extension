@@ -1,3 +1,4 @@
+import { MAX_DIGEST_SCENE_EVIDENCE } from '../secondOpinion/ledger';
 import {
   isTaskDone,
   isTaskOutOfScope,
@@ -144,20 +145,26 @@ export function formatReviewTally(review: StageReviewResult): string {
 
 /**
  * 未実測の場面の一覧（1件1行）。場面の文は外部由来なので`sanitizeInlineText`で1行に均す
- * （改行で偽のエントリを作らせない）。呼び出し側は一覧ごと`formatUntrusted`の囲いへ入れる。
+ * （改行で偽のエントリを作らせない）。`evidence`を真にすると、実測できない理由（台帳の根拠）を添える。
+ * 呼び出し側は一覧ごと`formatUntrusted`の囲いへ入れる。
  */
 export function formatUnsettledSceneLines(
   review: StageReviewResult,
   indent: string,
   maxLength: number,
-  inline = sanitizeInlineText,
+  options: { inline?: typeof sanitizeInlineText; evidence?: boolean } = {},
 ): string[] {
+  const { inline = sanitizeInlineText, evidence = false } = options;
+  // 根拠は集計で切ってあり、切った印の「…」が1文字付く。二重に切らないよう、その分を足す
+  const maxEvidence = MAX_DIGEST_SCENE_EVIDENCE + 1;
   if (review.ledger?.kind !== 'parsed') {
     return [];
   }
   const { digest } = review.ledger;
   const lines = digest.unsettledScenes.map(
-    (s) => `${indent}${inline(s.id, 20)} ${inline(s.text, maxLength)}`,
+    (s) =>
+      `${indent}${inline(s.id, 20)} ${inline(s.text, maxLength)}` +
+      (evidence && s.evidence !== undefined ? ` / 根拠: ${inline(s.evidence, maxEvidence)}` : ''),
   );
   const rest = digest.unsettledSceneCount - digest.unsettledScenes.length;
   if (rest > 0) {
@@ -205,7 +212,7 @@ export function formatTaskResultDetailLines(
       lines.push(`      - ほか${String(rest)}件`);
     }
   }
-  const scenes = formatUnsettledSceneLines(review, '      - ', maxLength, inline);
+  const scenes = formatUnsettledSceneLines(review, '      - ', maxLength, { inline });
   if (scenes.length > 0) {
     lines.push('    未実測の場面:', ...scenes);
   }

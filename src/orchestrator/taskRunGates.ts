@@ -1,5 +1,6 @@
 import { applyOptimizeGateResolution } from './optimizeLoop';
-import type { RoadmapAskArgs } from './roadmapQuestionMcp';
+import { isFailedWithoutDefect, reviewFailureReason, unconfirmedText } from './reviewWithoutDefect';
+import { findQuestionDangers, type RoadmapAskArgs } from './roadmapQuestionMcp';
 import { tallyPrunedGates } from './runMetrics';
 import { formatUnsettledSceneLines } from './taskRunDigest';
 import { normalizeFailureCause, previousStageFailures, STAGE_LABELS } from './taskStagePrompts';
@@ -102,8 +103,8 @@ export function isGateChoiceAllowed(
 
 /**
  * レビューが通過しなかった（medium以上の指摘か、未実測の場面が残った）タスクか。この状態で
- * 進めるかは、Reflexには選ばせない（選択肢として示さず、判定が`proceed`でも決着させない）。
- * 回答者判定でオーケストレーターが決めてよいとされたら、オーケストレーターも選べる（Issue #1771）。
+ * 進めることは、Reflex・オーケストレーター・ユーザーの誰でも選べる（Issue #1771）。Reflexへの推奨は、
+ * 直していない不具合の有無で分ける（`buildGateQuestion`。Issue #2885）。
  */
 export function isReviewFailed(task: OrchestratedTask): boolean {
   return task.review?.passed === false;
@@ -115,6 +116,11 @@ export function isReviewFailed(task: OrchestratedTask): boolean {
  */
 export function isReviewRoundsExhausted(task: OrchestratedTask): boolean {
   return (task.reviewRounds ?? 0) >= MAX_REVIEW_ROUNDS;
+}
+
+/** 直していない不具合が無い不合格で、差し戻しの上限前か。上限後は推奨・材料を変えない（Issue #2885）。 */
+function isNoDefectGate(task: OrchestratedTask): boolean {
+  return !isReviewRoundsExhausted(task) && isFailedWithoutDefect(task.review);
 }
 
 /** 実装への差し戻しが上限に達した関門の要約（Issue #1771）。 */
@@ -229,18 +235,25 @@ function reviewGateHeadline(review: StageReviewResult): string {
 
 /**
  * 残った指摘と未実測の場面を関門の詳細にする。表示する側は長い詳細を後ろから切るので、
- * 数と長さに上限がある場面を、指摘より前に置く。
+ * 数と長さに上限がある場面を、指摘より前に置く。直していない不具合が無い不合格では、通過しなかった
+ * 理由と場面の根拠を添える（Issue #2885）。差し戻しの上限に達した後（`exhausted`）は添えない。
  */
-export function reviewGateDetail(review: StageReviewResult): string {
+export function reviewGateDetail(review: StageReviewResult, exhausted = false): string {
+  const noDefect = !exhausted && isFailedWithoutDefect(review);
+  // 理由は場面より前に置く。Orchestratorへの通知は詳細を後ろから切る
+  const reason = noDefect ? reviewFailureReason(review) : '';
   const findings = review.remainingFindings
     .slice(0, MAX_DETAIL_ITEMS)
     .map((f) => `- ${sanitizeInlineText(f, MAX_DETAIL_ITEM_LENGTH)}`);
   const omitted = review.remainingFindings.length - findings.length;
   return [
     reviewGateHeadline(review),
+    ...(reason === '' ? [] : [`- レビューの説明: ${reason}`]),
     ...(review.passed
       ? []
-      : formatUnsettledSceneLines(review, '- 未実測の場面: ', MAX_DETAIL_SCENE_LENGTH)),
+      : formatUnsettledSceneLines(review, '- 未実測の場面: ', MAX_DETAIL_SCENE_LENGTH, {
+          evidence: noDefect,
+        })),
     ...findings,
     ...(omitted > 0 ? [`（ほか${String(omitted)}件）`] : []),
   ].join('\n');
@@ -284,6 +297,38 @@ export function isRepeatedFailure(task: OrchestratedTask, gate: StageGate): bool
 export const REPEATED_FAILURE_SUMMARY =
   '前回と同じ原因で失敗した。自動のやり直しにせず、方式を変える指示か計画の出し直しを判断する';
 
+/** 直していない不具合が無い不合格で、差し戻すか進むかを選ぶ基準（Issue #2885）。 */
+const NO_DEFECT_CRITERIA =
+  '選び方: 確認を工程の環境で実行できるなら差し戻す。実行できない理由がある、または後の工程や別のタスクで確認すると' +
+  '決まっているなら、残った点を承知で進める。確認できていない点がセキュリティ・データの消失・取り消せない操作に関わるとき、' +
+  'どちらか分からないときは、ユーザーに判断を上げる。';
+
+/**
+ * 直していない不具合が無い不合格を、Reflexの判定だけでは進めない理由（Issue #2885）。推奨を外した分、
+ * 取り返しのつかない操作に関わる未確認を見落とさないよう、判定の外で確かめる。進めてよければ`undefined`。
+ */
+export function proceedBlockedReason(task: OrchestratedTask, gate: StageGate): string | undefined {
+  const review = task.review;
+  if (gate.kind !== 'reviewFindings' || review === undefined || !isNoDefectGate(task)) {
+    return undefined;
+  }
+  const { userOnly } = findQuestionDangers({
+    question: '',
+    reason: '',
+    options: [],
+    // 関門の詳細は場面の文を切ってあるので、切る前の行を調べる
+    evidence: unconfirmedText(review),
+  });
+  if (userOnly.length > 0) {
+    return `未確認の点が取り返しのつかない操作に関わる語を含むため、自動では進めない: ${userOnly.join('、')}`;
+  }
+  const digest = review.ledger?.kind === 'parsed' ? review.ledger.digest : undefined;
+  const hidden = (digest?.unsettledSceneCount ?? 0) - (digest?.unsettledScenes.length ?? 0);
+  return hidden > 0
+    ? `未実測の場面のうち${String(hidden)}件の内容が判定に渡っていないため、自動では進めない`
+    : undefined;
+}
+
 /**
  * 回答者判定でオーケストレーターが決めてよいとされたとき、オーケストレーターが選べる範囲の補足
  * （Issue #1771）。判断の材料とオーケストレーターへの通知に使う。制約が無ければ`undefined`。
@@ -294,6 +339,9 @@ export function orchestratorGateScope(task: OrchestratedTask, gate: StageGate): 
   }
   if (isReviewRoundsExhausted(task)) {
     return `${REVIEW_ROUNDS_EXHAUSTED_SUMMARY}ため、実装へ差し戻せるのはユーザーだけ。オーケストレーターが選べるのは、残った点を承知で進めるかユーザーへ回すか`;
+  }
+  if (isFailedWithoutDefect(task.review)) {
+    return `レビューは通過していないが、直していない不具合の指摘は無い。${NO_DEFECT_CRITERIA}未確認のまま進むことは残件に記録され、受入基準を下げる判断には当たらない`;
   }
   return isReviewFailed(task)
     ? 'レビューが通過していない。オーケストレーターは実装への差し戻しのほか、残った点を承知で進めることも選べる'
@@ -1162,11 +1210,16 @@ export function buildGateQuestion(task: OrchestratedTask, gate: StageGate): Gate
     const rounds = task.reviewRounds ?? 0;
     const failed = isReviewFailed(task);
     const exhausted = isReviewRoundsExhausted(task);
+    // 不具合が無ければ差し戻しを推奨にしない。実行できない確認は、差し戻しても終わらない（Issue #2885）
+    const noDefect = isNoDefectGate(task);
     return {
       question: `${task.taskId}のレビューの後に残った点がある。次にどうするか。`,
       reason:
-        `レビューを終えたが、直していない指摘か未実測の場面が残った。実装への差し戻しはこれまで${String(rounds)}回` +
-        `（上限${String(MAX_REVIEW_ROUNDS)}回）。差し戻すと同じPRへ追加の修正をしてからレビューし直す。`,
+        `レビューを終えたが、${noDefect ? '通過しなかった' : '直していない指摘か未実測の場面が残った'}。実装への差し戻しはこれまで${String(rounds)}回` +
+        `（上限${String(MAX_REVIEW_ROUNDS)}回）。差し戻すと同じPRへ追加の修正をしてからレビューし直す。` +
+        (noDefect
+          ? `直していない不具合の指摘は無く、残ったのは確認できていない点か、効果を示せていない点だけ。${NO_DEFECT_CRITERIA}`
+          : ''),
       options: [
         ...(exhausted ? [] : [GATE_OPTION_SEND_BACK]),
         GATE_OPTION_PROCEED,
@@ -1176,9 +1229,11 @@ export function buildGateQuestion(task: OrchestratedTask, gate: StageGate): Gate
         ? failed
           ? GATE_OPTION_ASK_USER
           : GATE_OPTION_PROCEED
-        : failed
-          ? GATE_OPTION_SEND_BACK
-          : GATE_OPTION_PROCEED,
+        : noDefect
+          ? undefined
+          : failed
+            ? GATE_OPTION_SEND_BACK
+            : GATE_OPTION_PROCEED,
       evidence: `レビューの結果:\n${gate.detail}`,
     };
   }

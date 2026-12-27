@@ -164,10 +164,30 @@ function stagePromptVariants(): {
   };
   // PRはあるがブランチが無い入力。差し戻しのimplementの「ブランチ (不明)」はbareでもfullでも通らない
   const noBranch: OrchestratedTask = { ...dummyTask(), branch: undefined };
+  // 不具合の指摘が無い不合格で差し戻したimplement（Issue #2885）。fullは指摘があるので通らない
+  const failedWithoutDefect: OrchestratedTask = {
+    ...dummyTask(),
+    review: {
+      summary: 'reason',
+      remainingFindings: [],
+      passed: false,
+      ledger: {
+        kind: 'parsed',
+        digest: {
+          genuineSceneCount: 1,
+          unsettledSceneCount: 0,
+          unsettledScenes: [],
+          openFindingCount: 0,
+          filled: true,
+        },
+      },
+    },
+  };
   return [
     { task: bare, goal: undefined },
     { task: full, goal: { objective: 'objective', completionCriteria: 'criteria' } },
     { task: noBranch, goal: undefined },
+    { task: failedWithoutDefect, goal: undefined, stages: ['implement'] },
     { task: dummyTask(), goal: undefined, stages: ['mergeCleanup'], retainMergeArtifacts: true },
     {
       task: dummyTask(),
