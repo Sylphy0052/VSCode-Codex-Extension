@@ -388,7 +388,7 @@ export class SessionAutoNameTarget {
 
   /**
    * 新しいターンが完了したときに呼ぶ。別の作業へ移っていれば、進行中の要約を起動前に取り下げる。
-   * 同じ対象への追記では取り下げない（待ち順を失わせないため）。呼び出し側は、続けて必ず要約を
+   * 同じ対象への追記と、対象を特定できない依頼では取り下げない（待ち順を失わせないため）。呼び出し側は、続けて必ず要約を
    * 頼み直す。
    */
   supersede(sessionId: string, items: readonly ChatItem[]): void {
@@ -416,23 +416,24 @@ export class SessionAutoNameTarget {
     if (!pending.isResolved || latestItems === undefined) {
       return;
     }
-    const turns = splitTurns(latestItems);
-    const latest = turns.at(-1);
-    if (latest === undefined) {
-      return;
+    let target = pending.target;
+    for (const turn of splitTurns(latestItems).slice(pending.turnCount)) {
+      const text = `${turn.user}\n${turn.assistant}`;
+      // 番号にもURLにも触れないターンは、直前の作業の続きとみなす
+      if (hasWorkReference(text) || hasWorkUrl(text)) {
+        target = sessionWorkTarget(
+          turn.user,
+          turn.assistant,
+          pending.origin,
+          target,
+          hasWorkReference,
+        );
+      }
     }
-    // 直前のターンの対象だけを「このIssue」の指す先とみなす（`suggest`の判定と同じ）
-    const target = sessionWorkTarget(
-      latest.user,
-      latest.assistant,
-      pending.origin,
-      pending.turnCount === turns.length - 1 ? pending.target : undefined,
-      hasWorkReference,
-    );
+    // 対象を特定できないときは、同じ作業への追記かもしれないため取り下げない
     if (
-      target === undefined ||
-      pending.target === undefined ||
-      !sameSessionWorkTarget(pending.target, target)
+      target !== undefined &&
+      (pending.target === undefined || !sameSessionWorkTarget(pending.target, target))
     ) {
       pending.cancel.abort();
     }

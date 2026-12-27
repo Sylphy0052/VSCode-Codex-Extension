@@ -293,16 +293,34 @@ describe.each(cases)('$provider・$phaseのタブ名の要約', ({ hold, staleLa
     expect(panel.tabName()).toBe('#1 作業');
   });
 
-  it('同じ対象への追記では取り下げない', async () => {
+  it.each([
+    ['再言及', ['このIssueにテストを足す']],
+    ['続けての再言及', ['このIssueにテストを足す', 'このIssueの文書も直す']],
+    ['番号に触れない追記を挟む再言及', ['テストも直して', 'このIssueの文書も直す']],
+    ['対象を特定できない依頼', ['別のIssueに着手']],
+  ])('%sでは取り下げず、待ち順を保つ', async (_case, messages) => {
+    const panel = await start();
+    for (const message of messages) {
+      panel.completeTurn(message);
+      await settle();
+    }
+    expect(usage.filter((u) => u.outcome === 'coalesced')).toHaveLength(0);
+    await release();
+    expect(processes.at(-1)?.prompt).toContain(`${url(1)} を実装`);
+    expect(launchedIssues()).toEqual(launches(1));
+    finishLatest(1);
+    await settle();
+    expect(panel.tabName()).toBe('#1 作業');
+  });
+
+  it('続けての再言及の後に別の作業へ移ったら、最新の1件だけを起動する', async () => {
     const panel = await start();
     panel.completeTurn('このIssueにテストを足す');
     await settle();
-    expect(usage.filter((u) => u.outcome === 'coalesced')).toHaveLength(0);
-    await release();
-    finishLatest(1);
+    panel.completeTurn(`${url(2)} を実装`);
     await settle();
-    expect(launchedIssues()).toEqual(launches(1));
-    expect(panel.tabName()).toBe('#1 作業');
+    await release();
+    expect(launchedIssues()).toEqual(launches(2));
   });
 
   it('手で名前を変えたら起動せず、手の名前を残す', async () => {
