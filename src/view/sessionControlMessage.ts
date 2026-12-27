@@ -272,6 +272,9 @@ export function toReplyPayload(result: SessionControlResult): SessionHubReplyPay
   if (result.commands !== undefined) {
     return { commands: result.commands };
   }
+  if (result.capabilities !== undefined) {
+    return { capabilities: result.capabilities };
+  }
   if (result.childHistory !== undefined) {
     return { childHistory: result.childHistory };
   }
