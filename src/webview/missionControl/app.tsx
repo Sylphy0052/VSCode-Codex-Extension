@@ -168,6 +168,7 @@ import type {
   McTarget,
   McTodo,
 } from './protocol';
+import { visibleInterval } from './visibility';
 
 /** Reload後に戻す画面の状態（`vscode.setState`）。 */
 interface PersistedState {
@@ -528,10 +529,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     };
   }, [bridge, resolved]);
 
-  useEffect(() => {
-    const timer = setInterval(() => setTick((t) => t + 1), TICK_MS);
-    return () => clearInterval(timer);
-  }, []);
+  useEffect(() => visibleInterval(() => setTick((t) => t + 1), TICK_MS), []);
 
   useEffect(() => {
     bridge.setState({

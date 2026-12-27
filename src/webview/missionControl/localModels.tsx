@@ -10,6 +10,7 @@ import type {
   McLocalServer,
   McModelMemory,
 } from './protocol';
+import { visibleTimeout } from './visibility';
 
 /** 前の応答を受け取ってから、次に聞くまでの間隔。 */
 const POLL_MS = 5_000;
@@ -105,24 +106,22 @@ export function useLocalEndpointPolling(
       return undefined;
     }
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stop: (() => void) | undefined;
     const read = async (): Promise<void> => {
-      // 隠れている画面のために聞き続けない
-      if (!document.hidden) {
-        const result = await bridge.localEndpoints();
-        if (stopped) {
-          return;
-        }
-        if (result.ok && result.localEndpoints !== undefined) {
-          receive.current(result.localEndpoints);
-        }
+      const result = await bridge.localEndpoints();
+      if (stopped) {
+        return;
       }
-      timer = setTimeout(() => void read(), POLL_MS);
+      if (result.ok && result.localEndpoints !== undefined) {
+        receive.current(result.localEndpoints);
+      }
+      // 隠れている画面のために聞き続けない
+      stop = visibleTimeout(() => void read(), POLL_MS);
     };
     void read();
     return () => {
       stopped = true;
-      clearTimeout(timer);
+      stop?.();
     };
   }, [bridge, active]);
 }

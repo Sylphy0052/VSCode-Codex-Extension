@@ -193,6 +193,7 @@ export function SideQuestionForm(props: { session: McSession; bridge: Bridge }):
     }
     let stopped = false;
     let inFlight = false;
+    // 答えは終わってから5分で捨てられるため、画面が隠れていても取りに行く（Issue #2336）
     const timer = setInterval(() => {
       if (inFlight) {
         return;

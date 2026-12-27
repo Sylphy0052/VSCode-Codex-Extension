@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { Bridge, ReplyResult } from './bridge';
 import type { McSpanExport } from './protocol';
+import { visibleInterval } from './visibility';
 
 /** 送信の状態を取り直す間隔。開いている間だけ動く。 */
 const REFRESH_MS = 5_000;
@@ -47,10 +48,10 @@ export function SpanExportSection(props: { bridge: Bridge }): JSX.Element {
       });
     };
     load();
-    const timer = setInterval(load, REFRESH_MS);
+    const stop = visibleInterval(load, REFRESH_MS);
     return () => {
       alive = false;
-      clearInterval(timer);
+      stop();
     };
   }, [bridge]);
 
