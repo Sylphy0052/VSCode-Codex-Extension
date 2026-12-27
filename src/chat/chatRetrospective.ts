@@ -42,6 +42,11 @@ export interface ChatSegmentRecorderDeps {
    * 書く。無ければ自repoか確かめられないので何も書かない。
    */
   retrospective: Pick<RunRetrospective, 'onRunFinished' | 'resolveOwnRepo'> | undefined;
+  /**
+   * 拡張機能の終了に入ったか。入った後は指標と教訓だけを残し、振り返りを始めない（Issue #2892）。
+   * 振り返りはIssueの起票まで進むので、途中で打ち切られるとロックや起票済みのIssueが残る。
+   */
+  isStopping?(): boolean;
   log(message: string): void;
 }
 
@@ -99,7 +104,7 @@ export function createChatSegmentRecorder(
           }
         }
       }
-      if (written) {
+      if (written && deps.isStopping?.() !== true) {
         await retrospective.onRunFinished(summary);
       }
       return { kind: 'recorded', written, lessons };

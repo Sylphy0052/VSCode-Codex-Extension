@@ -39,6 +39,7 @@ export interface ChatRetrospectiveSetupDeps {
 export function setupChatRetrospective(deps: ChatRetrospectiveSetupDeps): vscode.Disposable {
   const settings = (): ReturnType<typeof normalizeChatRetrospectiveSettings> =>
     normalizeChatRetrospectiveSettings(readChatRetrospectiveSettingsRaw());
+  let stopping = false;
   const record = createChatSegmentRecorder({
     metricsDir: path.join(deps.globalStorageDir, RUN_METRICS_DIR_NAME),
     extensionVersion: deps.extensionVersion,
@@ -47,6 +48,7 @@ export function setupChatRetrospective(deps: ChatRetrospectiveSetupDeps): vscode
     settings,
     runNotes: deps.runNotes,
     retrospective: deps.retrospective,
+    isStopping: () => stopping,
     log: deps.log,
   });
   const pending = new Set<Promise<unknown>>();
@@ -66,6 +68,7 @@ export function setupChatRetrospective(deps: ChatRetrospectiveSetupDeps): vscode
     host.setConversationTracker(tracker);
   }
   const flush = async (): Promise<void> => {
+    stopping = true;
     tracker.dispose();
     await Promise.all(pending);
   };
@@ -81,7 +84,7 @@ export function setupChatRetrospective(deps: ChatRetrospectiveSetupDeps): vscode
 }
 
 /**
- * 終了時に、途中の会話を区切って記録が終わるのを待つ（Issue #2892）。VS Codeが終了を待つ時間には
+ * 終了時に、途中の会話を区切って指標と教訓の記録が終わるのを待つ（Issue #2892）。VS Codeが終了を待つ時間には
  * 限りがあるので、`limitMs`で諦める。間に合わなかった分は捨てる（Issue #2128）。
  */
 export async function flushChatRetrospective(limitMs = FLUSH_LIMIT_MS): Promise<void> {

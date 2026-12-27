@@ -442,6 +442,7 @@ describe('createChatSegmentRecorder', () => {
     input: LessonInput & { runId: string; runKind: NotesRunKind };
   }[];
   let retrospected: RunSummary[];
+  let stopping: boolean;
   let sources: RunKind[];
   let ownRepoRoots: string[];
   let ownRepo: Awaited<ReturnType<RunRetrospective['resolveOwnRepo']>>;
@@ -450,6 +451,7 @@ describe('createChatSegmentRecorder', () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-retro-'));
     lessons = [];
     retrospected = [];
+    stopping = false;
     sources = ['task', 'chat'];
     ownRepoRoots = [];
     ownRepo = { ok: true, repo: { nameWithOwner: 'owner/self', visibility: 'public' } };
@@ -481,6 +483,7 @@ describe('createChatSegmentRecorder', () => {
           return Promise.resolve(ownRepo);
         },
       },
+      isStopping: () => stopping,
       log: () => undefined,
     });
   }
@@ -548,6 +551,13 @@ describe('createChatSegmentRecorder', () => {
     expect((await none(segment(), 1)).kind).toBe('skipped');
     expect(await savedMetrics()).toHaveLength(0);
     expect(lessons).toHaveLength(0);
+  });
+
+  it('終了に入った後は、指標と教訓を残し、振り返りは始めない（Issue #2892）', async () => {
+    stopping = true;
+    expect(await recorder()(segment(), 1)).toMatchObject({ kind: 'recorded', written: true });
+    expect(await savedMetrics()).toHaveLength(1);
+    expect(retrospected).toHaveLength(0);
   });
 
   it('disposeで渡した途中の会話は、選別条件を満たすものだけ1件記録する', async () => {
