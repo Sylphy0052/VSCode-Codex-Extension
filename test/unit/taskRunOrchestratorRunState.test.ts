@@ -184,7 +184,7 @@ describe('get_run_stateの差分取得（Issue #1980）', () => {
     const created = createTaskRun({
       runId: 'run-wide-task',
       workspaceRoot: '/ws',
-      engine: 'codex',
+      engine: 'claude',
       maxParallel: 2,
       now: NOW,
     });
@@ -218,7 +218,7 @@ describe('get_run_stateの差分取得（Issue #1980）', () => {
     const created = createTaskRun({
       runId: 'run-long',
       workspaceRoot: '/ws',
-      engine: 'codex',
+      engine: 'claude',
       maxParallel: 2,
       now: NOW,
     });
@@ -274,6 +274,7 @@ describe('get_run_stateの差分取得（Issue #1980）', () => {
     tasks.push(review, failed);
     const large = {
       ...makeRun(),
+      engine: 'claude' as const,
       taskOrder: tasks.map(({ taskId }) => taskId),
       tasks: Object.fromEntries(tasks.map((task) => [task.taskId, task])),
     };
