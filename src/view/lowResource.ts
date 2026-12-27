@@ -70,22 +70,34 @@ export const MAX_LOW_RESOURCE_SESSIONS = 1000;
 
 /** 省リソースにした会話の印。キーは `pinKeyFor` と同じ `<provider>:<sessionId>`。 */
 export class LowResourceSessionStore {
+  /**
+   * 書き終えていない値。VS Codeの保存先は、書き込みに失敗しても読み出す値だけ新しくなる。
+   * 読み出した値と比べるだけでは、失敗した分を書き直せない。
+   */
+  private readonly unsaved = new Map<string, boolean>();
+
   constructor(private readonly memento: MementoLike) {}
 
   has(key: string): boolean {
-    return this.read().includes(key);
+    return this.unsaved.get(key) ?? this.read().includes(key);
   }
 
+  /** 値を保存する。前に失敗した分が残っていれば、別の会話の分も一緒に書く。 */
   async set(key: string, enabled: boolean): Promise<void> {
     const current = this.read();
-    if (current.includes(key) === enabled) {
+    if (this.unsaved.size === 0 && current.includes(key) === enabled) {
       return;
     }
-    const others = current.filter((k) => k !== key);
-    await this.memento.update(
-      LOW_RESOURCE_SESSIONS_KEY,
-      enabled ? [...others, key].slice(-MAX_LOW_RESOURCE_SESSIONS) : others,
-    );
+    this.unsaved.set(key, enabled);
+    const writing = [...this.unsaved];
+    const next = writing.reduce<string[]>((keys, [k, isOn]) => {
+      const others = keys.filter((other) => other !== k);
+      return isOn ? [...others, k] : others;
+    }, current);
+    await this.memento.update(LOW_RESOURCE_SESSIONS_KEY, next.slice(-MAX_LOW_RESOURCE_SESSIONS));
+    for (const [k, isOn] of writing) {
+      if (this.unsaved.get(k) === isOn) this.unsaved.delete(k);
+    }
   }
 
   private read(): string[] {

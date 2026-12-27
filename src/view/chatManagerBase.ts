@@ -2317,9 +2317,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       return;
     }
     entry.lowResourceSavedKey = key;
-    // 保存できなければ、次のターンの完了時に書き直す
-    this.storeLowResource(key, entry.isLowResource, () => {
-      entry.lowResourceSavedKey = undefined;
+    const enabled = entry.isLowResource;
+    this.storeLowResource(key, enabled, () => {
+      // 次のターンの完了時に書き直す。その間に選び直した値や別の会話の印は消さない
+      if (entry.lowResourceSavedKey === key && entry.isLowResource === enabled) {
+        entry.lowResourceSavedKey = undefined;
+      }
     });
   }
 

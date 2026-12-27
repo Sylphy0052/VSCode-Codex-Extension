@@ -80,6 +80,25 @@ function memento() {
   };
 }
 
+/** VS Codeの実物と同じく、書き込みに失敗しても読み出す値は新しくなる保存先。 */
+function failingMemento() {
+  const values = memento();
+  let isFailing = true;
+  let saved: unknown;
+  return {
+    get: values.get,
+    update: async (key: string, value: unknown): Promise<void> => {
+      await values.update(key, value);
+      if (isFailing) throw new Error('書けない');
+      saved = value;
+    },
+    recover: (): void => {
+      isFailing = false;
+    },
+    saved: (): unknown => saved,
+  };
+}
+
 const sessions: ClaudeStreamSession[] = [];
 
 function createManager(store = new LowResourceSessionStore(memento())): ClaudeChatViewManager {
@@ -420,21 +439,15 @@ describe('省リソースの保存（Issue #2337）', () => {
   });
 
   it('保存に失敗した値は、次のターンの完了時に書き直す', async () => {
-    const values = memento();
-    let isFailing = true;
-    const store = new LowResourceSessionStore({
-      get: values.get,
-      update: (key, value) =>
-        isFailing ? Promise.reject(new Error('書けない')) : values.update(key, value),
-    });
-    const chat = await openChat(createManager(store));
+    const disk = failingMemento();
+    const chat = await openChat(createManager(new LowResourceSessionStore(disk)));
     chat.panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
     await flush();
-    expect(store.has(`claude:${chat.id}`)).toBe(false);
+    expect(disk.saved()).toBeUndefined();
 
-    isFailing = false;
+    disk.recover();
     await runTurn(chat, '再保存');
-    expect(store.has(`claude:${chat.id}`)).toBe(true);
+    expect(disk.saved()).toEqual([`claude:${chat.id}`]);
   });
 
   it('保存に失敗したら知らせ、その画面では選んだ値を使う', async () => {
@@ -480,6 +493,20 @@ describe('describeLowResource', () => {
 });
 
 describe('LowResourceSessionStore', () => {
+  it('書けなかった値は、別の会話を保存するときにも一緒に書く', async () => {
+    const disk = failingMemento();
+    const store = new LowResourceSessionStore(disk);
+    await expect(store.set('claude:a', true)).rejects.toThrow('書けない');
+    await expect(store.set('claude:b', true)).rejects.toThrow('書けない');
+    await expect(store.set('claude:b', false)).rejects.toThrow('書けない');
+    expect(store.has('claude:a')).toBe(true);
+    expect(store.has('claude:b')).toBe(false);
+
+    disk.recover();
+    await store.set('claude:c', true);
+    expect(disk.saved()).toEqual(['claude:a', 'claude:c']);
+  });
+
   it('印を外せて、上限を超えたら古い印から捨てる', async () => {
     const store = new LowResourceSessionStore(memento());
     await store.set('claude:a', true);

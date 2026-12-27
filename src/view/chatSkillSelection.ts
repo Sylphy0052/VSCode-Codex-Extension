@@ -73,8 +73,15 @@ export async function chooseChatSkills(
     );
     if (!picked || signal.aborted) return null;
     const selected = picked.map((item) => item.skill);
+    // 送信を取り消さずに判定だけ止めるのは、省リソースへ切り替えたとき（Issue #2337）
+    const noRecommendation =
+      result.kind !== 'unavailable'
+        ? 'なし'
+        : deps.signal?.aborted === true
+          ? '省リソースのため判定なし'
+          : '判定失敗';
     note(
-      `Reflex推薦: ${description ?? (result.kind === 'unavailable' ? '判定失敗' : 'なし')} / 今回の指定: ${selected.map(skillLabel).join('、') || 'なし'}`,
+      `Reflex推薦: ${description ?? noRecommendation} / 今回の指定: ${selected.map(skillLabel).join('、') || 'なし'}`,
     );
     return selected;
   } finally {

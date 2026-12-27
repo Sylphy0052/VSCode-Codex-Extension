@@ -4727,10 +4727,22 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
     };
 
     it('一覧を隠して始めた会話は、途中で省リソースにしてもskill選択を続ける', async () => {
-      const { params, isSelecting, panel, statusText } = await openReflexChat(false);
+      const { manager, params, isSelecting, panel, statusText } = await openReflexChat(false);
       expect(params.config?.skills).toEqual({ include_instructions: false });
 
+      const internals = manager as unknown as {
+        panels: Map<string, object>;
+        skillJudgingSignal: (entry: object, sending: AbortSignal) => AbortSignal;
+      };
+      const judging = (): AbortSignal =>
+        internals.skillJudgingSignal(
+          internals.panels.get('thread-low')!,
+          new AbortController().signal,
+        );
+      const running = judging();
       panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
+      expect(running.aborted).toBe(false);
+      expect(judging().aborted).toBe(false);
       expect(isSelecting()).toBe(true);
       expect(statusText()).toContain('この会話では続けるもの: skill選択。');
     });
