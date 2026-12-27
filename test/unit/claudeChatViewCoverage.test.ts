@@ -2304,6 +2304,40 @@ describe('Reflexのskill選択を通る送信', () => {
     expect(selectSkill).not.toHaveBeenCalled();
   });
 
+  it('確認オンなら返事だけの発言でも判定し、確認一覧を出す', async () => {
+    stubStartCapturing();
+    enableSkillSelect();
+    __mock.setConfig('agent', {
+      chat: { reflex: { enabled: true }, skillSelect: { confirmBeforeSend: true } },
+    });
+    const sendOrQueue = stubSend();
+    vi.spyOn(ClaudeStreamSession.prototype, 'prepareSkillSelection').mockResolvedValue([
+      {
+        key: 'review',
+        name: 'review',
+        description: 'コードレビュー',
+        origin: 'user',
+        originDetail: undefined,
+        enabled: true,
+        toggleable: false,
+      },
+    ]);
+    vi.mocked(selectSkill).mockResolvedValue({ kind: 'none' });
+    const pick = vi.fn((_items: readonly unknown[]): unknown => []);
+    __mock.showQuickPickAnswer = pick;
+    const manager = createManager();
+    const id = await openSession(manager);
+
+    await manager.simulateWebviewMessage(id, { type: 'send', text: 'はい' });
+
+    await vi.waitFor(() => expect(sendOrQueue).toHaveBeenCalledTimes(1));
+    expect(selectSkill).toHaveBeenCalledTimes(1);
+    expect(pick.mock.calls.map(([items]) => items)).toEqual([
+      [expect.objectContaining({ label: 'review', picked: false })],
+    ]);
+    expect(sendOrQueue.mock.calls[0]?.[0]).toBe('はい');
+  });
+
   it('明示選択と定型応答は判定を省き、先行する依頼の後ろに添付付きで送る', async () => {
     stubStartCapturing();
     enableSkillSelect();
@@ -2330,15 +2364,17 @@ describe('Reflexのskill選択を通る送信', () => {
     });
     await send('/review この差分');
     await send('ありがとう');
+    await send('推奨で進めて');
     expect(sendOrQueue).not.toHaveBeenCalled();
 
     finishJudging({ kind: 'none' });
-    await vi.waitFor(() => expect(sendOrQueue).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(sendOrQueue).toHaveBeenCalledTimes(4));
     expect(selectSkill).toHaveBeenCalledTimes(1);
     expect(sendOrQueue.mock.calls).toEqual([
       [ambiguous, []],
       ['/review この差分', [expect.objectContaining({ name: 'skill.png', data })]],
       ['ありがとう', []],
+      ['推奨で進めて', []],
     ]);
   });
 

@@ -7542,7 +7542,8 @@ export class ClaudeChatViewManager
         );
         const skillSelect = readSkillSelectConfig(this.reflexEnabledFor(entry));
         const select =
-          skillSelect.enabled && shouldSelectSkill(text, entry.attachments.list.length > 0)
+          skillSelect.enabled &&
+          shouldSelectSkill(text, entry.attachments.list.length > 0, skillSelect.confirmBeforeSend)
             ? (signal: AbortSignal) => this.chooseClaudeSkill(entry, text, skillSelect, signal)
             : undefined;
         void this.runComposerSend(

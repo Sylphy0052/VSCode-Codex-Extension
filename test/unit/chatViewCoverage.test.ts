@@ -543,6 +543,31 @@ describe('chatView.ts の補完カバレッジ', () => {
       },
     );
 
+    it('確認オンなら返事だけの発言でも判定し、確認一覧を出す', async () => {
+      __mock.setConfig('agent', {
+        chat: { reflex: { enabled: true }, skillSelect: { confirmBeforeSend: true } },
+      });
+      Object.assign(vscode.window, { setStatusBarMessage: vi.fn() });
+      const chat = await openChat();
+      const classify = vi.spyOn(skillSelection, 'selectSkill').mockResolvedValue({ kind: 'none' });
+      const pick = vi.fn((_items: readonly unknown[]): unknown => []);
+      __mock.showQuickPickAnswer = pick;
+      const send = vi.spyOn(chat.session(), 'sendOrQueue').mockResolvedValue('sent');
+
+      const pending = chat.post({ type: 'send', text: 'はい' });
+      await tick();
+      chat.connection.resolveFirst('skills/list', {
+        data: [{ skills: [{ name: 'review', path: '/skills/review/SKILL.md' }] }],
+      });
+      await pending;
+
+      expect(classify).toHaveBeenCalledTimes(1);
+      expect(pick.mock.calls.map(([items]) => items)).toEqual([
+        [expect.objectContaining({ label: 'review', picked: false })],
+      ]);
+      expect(send.mock.calls.map(([text]) => text)).toEqual(['はい']);
+    });
+
     it('明示選択と定型応答は判定を省き、先行する依頼の後ろに添付付きで送る', async () => {
       __mock.setConfig('agent', { chat: { reflex: { enabled: true } } });
       Object.assign(vscode.window, { setStatusBarMessage: vi.fn() });
@@ -574,6 +599,7 @@ describe('chatView.ts の補完カバレッジ', () => {
       });
       const explicit = send('$review この差分');
       const thanks = send('ありがとう');
+      const reply = send('推奨で進めて');
       await tick();
       expect(sendOrQueue).not.toHaveBeenCalled();
 
@@ -582,7 +608,7 @@ describe('chatView.ts の補完カバレッジ', () => {
       chat.connection.resolveFirst('skills/list', {
         data: [{ skills: [{ name: 'review', path: '/skills/review/SKILL.md' }] }],
       });
-      await Promise.all([pending, explicit, thanks]);
+      await Promise.all([pending, explicit, thanks, reply]);
 
       expect(classify).toHaveBeenCalledTimes(1);
       expect(
@@ -598,6 +624,7 @@ describe('chatView.ts の補完カバレッジ', () => {
           },
         ],
         ['ありがとう', [], undefined],
+        ['推奨で進めて', [], undefined],
       ]);
     });
 
