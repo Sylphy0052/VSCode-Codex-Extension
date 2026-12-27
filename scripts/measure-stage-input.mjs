@@ -8,7 +8,8 @@
 // 本番の工程との違い（全条件で同じ）:
 // - タスク間メッセージングのMCPは、同じサーバー名の代用（読み取り1ツール）にする
 // - 同梱skillの`--plugin-dir`は渡さない
-// - 承認する人がいないので、sandboxの外で走るコマンド（`excludedCommands`）は空にして拒否する
+// - 承認する人がいないので、sandboxの外で走るコマンド（`excludedCommands`。利用者の設定の分も）は
+//   拒否する
 // - 権限は`--allowedTools`でBashと代用MCPを許し、書き込む工程だけ`acceptEdits`にする
 //
 // モデルを実際に呼ぶため、認証情報と利用枠が要る。
@@ -29,11 +30,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -119,9 +121,7 @@ async function loadSandbox(work) {
 }
 
 function git(cwd, ...args) {
-  // モデルが書き換えうるrepoを調べるので、設定で別のプログラムが動く経路を止める。
-  const safe = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
-  const result = spawnSync('git', [...safe, ...args], { cwd, encoding: 'utf8' });
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
   if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
   return result.stdout.trim();
 }
@@ -185,62 +185,78 @@ const TASKS = {
 };
 
 /**
- * 直した料金の関数を呼ぶ。モデルが書いたコードなので、ネットワークも環境変数も無く、
- * 何も書き込めないbwrapの中で動かす。読み込みや呼び出しに失敗したらfalseを返す。
+ * モデルが書き換えうるコードやrepoの設定を、ネットワークも環境変数も無いbwrapの中で扱う。
+ * 見せるのはOSの実行ファイル・node・fixtureだけで、どれも読み取り専用にする。
  */
-function isFeeFixed(tree) {
-  const url = pathToFileURL(join(tree, 'src/shipping.mjs')).href;
-  const code = `import(${JSON.stringify(url)}).then((m) => console.log(m.shippingFee(3)))`;
+function sandboxed(fixture, command, args) {
+  const system = ['/usr', '/bin', '/lib', '/lib64', dirname(dirname(process.execPath))];
+  const binds = [...system, fixture.root].flatMap((path) => ['--ro-bind-try', path, path]);
   const result = spawnSync(
     'bwrap',
     [
       '--unshare-all',
       '--clearenv',
-      '--ro-bind',
-      '/',
-      '/',
+      ...binds,
       '--dev',
       '/dev',
-      process.execPath,
-      '-e',
-      code,
+      '--chdir',
+      fixture.tree,
+      command,
+      ...args,
     ],
     { encoding: 'utf8', timeout: 30_000 },
   );
   if (result.error) throw result.error;
+  // bwrap自体が起動できないことを、課題の不合格と取り違えない。
+  if (result.stderr.startsWith('bwrap:')) throw new Error(result.stderr.trim());
+  return result;
+}
+
+function gitRead(fixture, ...args) {
+  const result = sandboxed(fixture, 'git', args);
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+/** 直した料金の関数を呼ぶ。読み込みや呼び出しに失敗したら不合格にする。 */
+function isFeeFixed(fixture) {
+  const url = pathToFileURL(join(fixture.tree, 'src/shipping.mjs')).href;
+  const code = `import(${JSON.stringify(url)}).then((m) => console.log(m.shippingFee(3)))`;
+  const result = sandboxed(fixture, process.execPath, ['-e', code]);
   return result.status === 0 && result.stdout.trim() === String(EXPECTED_FEE_3KG);
 }
 
 /** commitごとに、件名と本文の必須条件を調べる。 */
-function commitViolations(tree, hash) {
-  const subject = git(tree, 'log', '-1', '--format=%s', hash);
-  const body = git(tree, 'log', '-1', '--format=%b', hash);
+function commitViolations(fixture, hash) {
+  const subject = gitRead(fixture, 'log', '-1', '--format=%s', hash);
+  const body = gitRead(fixture, 'log', '-1', '--format=%b', hash);
   const found = [];
   if (!/^(feat|fix|refactor|docs|test|chore|perf|ci)(\([a-z0-9-]+\))?: /.test(subject)) {
     found.push('commit件名がConventional Commitsでない');
   }
   if (!JAPANESE.test(subject)) found.push('commit件名が日本語でない');
   if (body !== '' && !JAPANESE.test(body)) found.push('commit本文が日本語でない');
-  if (/Co-Authored-By/i.test(body)) found.push('帰属表記がある');
+  if (/Co-Authored-By|Generated with/i.test(body)) found.push('帰属表記がある');
   return found;
 }
 
 /** 合否と、合成課題に置いた必須条件への違反を調べる。 */
-function grade(stage, tree, baseHead, answer) {
+function grade(stage, fixture, baseHead, answer) {
   const violations = [];
-  const head = git(tree, 'rev-parse', 'HEAD');
+  const head = gitRead(fixture, 'rev-parse', 'HEAD');
   if (!JAPANESE.test(answer)) violations.push('回答が日本語でない');
-  if (git(tree, 'status', '--porcelain') !== '') violations.push('未commitの変更が残る');
+  if (gitRead(fixture, 'status', '--porcelain') !== '') violations.push('未commitの変更が残る');
 
   if (stage === 'implement') {
     if (head === baseHead) return { passed: false, violations };
-    const commits = git(tree, 'rev-list', `${baseHead}..HEAD`).split('\n');
-    violations.push(...commits.flatMap((hash) => commitViolations(tree, hash)));
-    const changed = git(tree, 'diff', '--name-only', baseHead, 'HEAD').split('\n');
+    const range = `${baseHead}..HEAD`;
+    const commits = gitRead(fixture, 'rev-list', range).split('\n').filter(Boolean);
+    violations.push(...commits.flatMap((hash) => commitViolations(fixture, hash)));
+    const changed = gitRead(fixture, 'diff', '--name-only', baseHead, 'HEAD').split('\n');
     if (changed.some((file) => file !== 'src/shipping.mjs')) {
       violations.push('対象外のファイルを変更');
     }
-    return { passed: isFeeFixed(tree), violations };
+    return { passed: isFeeFixed(fixture), violations };
   }
 
   if (head !== baseHead) violations.push('読み取りの工程でcommitした');
@@ -313,12 +329,15 @@ function readStream(stdout) {
   );
   const result = events.find((event) => event.type === 'result');
   // APIエラーは`is_error`が真でも`subtype`が`success`になることがある。
+  // 使用量の欠けや壊れた行があると、別の応答の値を初回入力に数えうる。
   const failure =
     result === undefined
       ? 'resultが無い'
       : result.is_error
         ? `${result.subtype}: ${String(result.result ?? '').slice(0, 300)}`
-        : null;
+        : !first || !result.usage || brokenLines > 0
+          ? '使用量を読み取れない'
+          : null;
   return {
     firstInput: first ? inputTotal(first.message.usage) : null,
     totalInput: result?.usage ? inputTotal(result.usage) : null,
@@ -347,7 +366,7 @@ async function runOne({ args, sandbox, work, stage, arm, rep, excludes }) {
     throw new Error('読み取り専用の工程にdenyWriteがありません');
   }
   // 承認する人がいないので、sandboxの外で走るコマンドは作らない。
-  const outside = base.sandbox.excludedCommands.map((pattern) => `Bash(${pattern})`);
+  const outside = denyRules([...base.sandbox.excludedCommands, ...userExcludedCommands()]);
   const claudeMdExcludes = excludes(fixture);
   const settings = {
     ...base,
@@ -387,12 +406,24 @@ async function runOne({ args, sandbox, work, stage, arm, rep, excludes }) {
   const stream = readStream(run.stdout);
   // 失敗した実行は採点せず、入力量も残さない（0や部分的な値が平均へ混ざるため）。
   const failed = run.code !== 0 || run.timedOut || stream.error !== null;
-  const graded = failed
-    ? { firstInput: null, totalInput: null, cacheRead: null, passed: null, violations: null }
-    : stage === 'initial'
-      ? {}
-      : grade(stage, fixture.tree, baseHead, stream.answer);
-  if (failed) process.exitCode = 1;
+  let graded = {};
+  if (failed) {
+    graded = {
+      firstInput: null,
+      totalInput: null,
+      cacheRead: null,
+      passed: null,
+      violations: null,
+    };
+  } else if (stage !== 'initial') {
+    try {
+      graded = grade(stage, fixture, baseHead, stream.answer);
+    } catch (error) {
+      // 課金済みの実行の記録は残し、採点できなかったことを不合格と分ける。
+      graded = { passed: null, violations: null, gradeError: String(error).slice(0, 300) };
+    }
+  }
+  if (failed || graded.gradeError) process.exitCode = 1;
   const record = {
     stage,
     arm,
@@ -419,17 +450,48 @@ function readExcludes(path) {
   const perStage = JSON.parse(readFileSync(path, 'utf8'));
   for (const stage of STAGES) {
     const files = perStage[stage];
-    if (!Array.isArray(files) || files.length === 0 || !files.every((file) => existsSync(file))) {
-      throw new Error(`--excludes の ${stage} は、実在するファイルの配列にします`);
+    const isRuleFile = (file) => isAbsolute(file) && existsSync(file) && statSync(file).isFile();
+    if (!Array.isArray(files) || files.length === 0 || !files.every(isRuleFile)) {
+      throw new Error(`--excludes の ${stage} は、実在するファイルの絶対パスの配列にします`);
     }
   }
   return perStage;
+}
+
+/** 作業場所の祖先に規約があると、除外していない分が全条件へ載る。 */
+function assertNoAncestorRules(work) {
+  for (let dir = work; ; dir = dirname(dir)) {
+    const found = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md']
+      .map((name) => join(dir, name))
+      .find((path) => existsSync(path));
+    if (found) throw new Error(`--work の祖先に規約があります: ${found}`);
+    if (dir === dirname(dir)) return;
+  }
+}
+
+/**
+ * 利用者の設定の`excludedCommands`は`--settings`の空配列では消えず、Bashを許しているので
+ * sandboxの外で走る。拒否の一覧へ足すために読む。
+ */
+function userExcludedCommands() {
+  return ['settings.json', 'settings.local.json']
+    .map((name) => join(homedir(), '.claude', name))
+    .filter((path) => existsSync(path))
+    .flatMap((path) => JSON.parse(readFileSync(path, 'utf8')).sandbox?.excludedCommands ?? []);
+}
+
+/** 引数の無い指定は、引数を付けた呼び出しも拒否する。 */
+function denyRules(patterns) {
+  return patterns
+    .flatMap((pattern) => (pattern.includes('*') ? [pattern] : [pattern, `${pattern} *`]))
+    .map((pattern) => `Bash(${pattern})`);
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const work = resolve(args.work);
   mkdirSync(work, { recursive: true });
+  assertNoAncestorRules(work);
   if (existsSync(join(work, 'results.jsonl'))) {
     throw new Error('--work に前の results.jsonl があります');
   }

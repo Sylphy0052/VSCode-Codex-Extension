@@ -40,7 +40,7 @@
 
 - タスク間メッセージングのMCPは、同じサーバー名の代用（読み取りツール1件）にした
 - 同梱skillを読み込ませる`--plugin-dir`は渡していない
-- 承認する人がいないので、sandboxの外で走るコマンド（`excludedCommands`）は空にして拒否した
+- 承認する人がいないので、sandboxの外で走るコマンド（`excludedCommands`）は空にして拒否した。表の値を測った後に、利用者の設定にある分も拒否するようスクリプトを直した
 - 権限は`--allowedTools`でBashと代用のMCPを許し、実装の工程だけ`acceptEdits`にした
 
 auto memoryは新しい作業場所なので空、利用者のhookの出力はどの条件にも同じように載る。
@@ -108,7 +108,7 @@ auto memoryは新しい作業場所なので空、利用者のhookの出力は�
 祖先に`CLAUDE.md`が無い空のディレクトリを作業場所にする（LinuxかWSL。合否の確認に`bwrap`を使う）。モデルを実際に呼ぶため、認証情報と利用枠が要る。
 
 ```bash
-node scripts/measure-stage-input.mjs --mode initial --work <作業場所>
+node scripts/measure-stage-input.mjs --mode initial --work <作業場所> --reps 5
 node scripts/measure-stage-input.mjs --mode stages --work <別の作業場所> --excludes <除外一覧のJSON>
 ```
 
