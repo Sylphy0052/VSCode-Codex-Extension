@@ -21,7 +21,66 @@ describe('Reflexのskill選択を省く境界', () => {
     [' /review この差分', true, false],
     [' ', true, false],
   ])('%s（添付 %s）の判定要否は%s', (text, hasAttachments, expected) => {
-    expect(shouldSelectSkill(text, hasAttachments)).toBe(expected);
+    expect(shouldSelectSkill(text, hasAttachments, false)).toBe(expected);
+  });
+
+  it.each([
+    'はい',
+    'はい。',
+    'OK',
+    'ＯＫ！',
+    'オーケーです',
+    'yes',
+    'go',
+    '続けて',
+    '続けてください。',
+    '進めて',
+    ' 進めて下さい ',
+    '承認',
+    '承認します',
+    '採用',
+    '推奨',
+    '推奨で',
+    '推奨で良い',
+    '推奨案で進めてください',
+    'A',
+    'ｂ',
+    'Aで',
+    '1',
+    '２でお願いします',
+  ])('承諾・継続・選択だけの返事では判定を省く: %s', (text) => {
+    expect(shouldSelectSkill(text, false, false)).toBe(false);
+  });
+
+  it.each([
+    'マージ',
+    'マージして',
+    '起票',
+    '着手',
+    'デプロイして',
+    'コミット',
+    '引き継ぎ',
+    '削除',
+    '次は？',
+    '次のタスクは？',
+    '#1814から',
+    '12',
+    'AB',
+    'sonnet',
+    'はい、待たずにマージ',
+    'OK。起票',
+    '進めてからレビュー',
+    '推奨+削除',
+    '採用面接の質問を作って',
+    '承認フローを直して',
+    'はい\nレビューもして',
+  ])('短くても作業を含み得る発言は判定する: %s', (text) => {
+    expect(shouldSelectSkill(text, false, false)).toBe(true);
+  });
+
+  it('返事だけでも、添付か送信前の確認があれば判定する', () => {
+    expect(shouldSelectSkill('はい', true, false)).toBe(true);
+    expect(shouldSelectSkill('はい', false, true)).toBe(true);
   });
 
   const review: SkillView = {
@@ -56,7 +115,7 @@ describe('Reflexのskill選択を省く境界', () => {
     '$review is not needed. Commit the changes.',
   ])('先頭のskill名への言及を明示選択と見なさない: %s', (text) => {
     expect(findExplicitCodexSkill(text, [review])).toBeUndefined();
-    expect(shouldSelectSkill(text, true)).toBe(true);
+    expect(shouldSelectSkill(text, true, false)).toBe(true);
   });
 
   it('同名、無効、未知、複数指定は従来判定へ戻す', () => {

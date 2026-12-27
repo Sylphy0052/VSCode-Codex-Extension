@@ -70,10 +70,26 @@ export type SkillSelectResult =
   | { readonly kind: 'unavailable' };
 
 /**
- * 本文全体で判定を省ける場合だけ除外する。定型の礼に添付があれば、依頼の可能性を残す。
- * `/`で始まる入力は従来どおりCLIのコマンドまたはskillとして送る。
+ * 承諾・継続・選択肢の記号だけの返事（Issue #2899）。NFKCで全角・半角をそろえた本文に当てる。
+ *
+ * 判定には会話の流れを渡さないため、この形だけからは必要なskillを選べない。短くても作業の名前を
+ * 含む発言（「マージして」「起票」など）はskillが選ばれるので、長さでは省かない。
  */
-export function shouldSelectSkill(text: string, hasAttachments: boolean): boolean {
+const REPLY_ONLY_PATTERN =
+  /^(?:はい|ok|オーケー|yes|go|続けて|進めて|承認|採用|推奨案?|[a-z]|[0-9])(?:で(?:進めて|良い|いい|お願い)?)?(?:ください|下さい|する|します|です)?[。.！!]*$/iu;
+
+/**
+ * 本文全体で判定を省ける場合だけ除外する。定型の礼や返事に添付があれば、依頼の可能性を残す。
+ * `/`で始まる入力は従来どおりCLIのコマンドまたはskillとして送る。
+ *
+ * @param confirmBeforeSend 送信前にskillを確認する設定。有効なら、返事だけの発言でも確認画面を
+ *   出すため省かない
+ */
+export function shouldSelectSkill(
+  text: string,
+  hasAttachments: boolean,
+  confirmBeforeSend: boolean,
+): boolean {
   const trimmed = text.trim();
   if (
     trimmed === '' ||
@@ -82,7 +98,13 @@ export function shouldSelectSkill(text: string, hasAttachments: boolean): boolea
   ) {
     return false;
   }
-  return hasAttachments || !/^ありがとう(?:ございます)?[。！!]?$/u.test(trimmed);
+  if (hasAttachments) {
+    return true;
+  }
+  if (/^ありがとう(?:ございます)?[。！!]?$/u.test(trimmed)) {
+    return false;
+  }
+  return confirmBeforeSend || !REPLY_ONLY_PATTERN.test(trimmed.normalize('NFKC'));
 }
 
 /**

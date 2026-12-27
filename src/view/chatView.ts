@@ -5530,7 +5530,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         );
         const skillSelect = this.skillSelectFor(entry);
         const select =
-          skillSelect.enabled && shouldSelectSkill(text, entry.attachments.list.length > 0)
+          skillSelect.enabled &&
+          shouldSelectSkill(text, entry.attachments.list.length > 0, skillSelect.confirmBeforeSend)
             ? (signal: AbortSignal) => this.chooseCodexSkill(entry, text, skillSelect, signal)
             : undefined;
         const delivered = await this.runComposerSend(

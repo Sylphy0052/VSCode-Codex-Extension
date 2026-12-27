@@ -2330,15 +2330,17 @@ describe('Reflexのskill選択を通る送信', () => {
     });
     await send('/review この差分');
     await send('ありがとう');
+    await send('推奨で進めて');
     expect(sendOrQueue).not.toHaveBeenCalled();
 
     finishJudging({ kind: 'none' });
-    await vi.waitFor(() => expect(sendOrQueue).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(sendOrQueue).toHaveBeenCalledTimes(4));
     expect(selectSkill).toHaveBeenCalledTimes(1);
     expect(sendOrQueue.mock.calls).toEqual([
       [ambiguous, []],
       ['/review この差分', [expect.objectContaining({ name: 'skill.png', data })]],
       ['ありがとう', []],
+      ['推奨で進めて', []],
     ]);
   });
 

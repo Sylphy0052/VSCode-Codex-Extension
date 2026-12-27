@@ -574,6 +574,7 @@ describe('chatView.ts の補完カバレッジ', () => {
       });
       const explicit = send('$review この差分');
       const thanks = send('ありがとう');
+      const reply = send('推奨で進めて');
       await tick();
       expect(sendOrQueue).not.toHaveBeenCalled();
 
@@ -582,7 +583,7 @@ describe('chatView.ts の補完カバレッジ', () => {
       chat.connection.resolveFirst('skills/list', {
         data: [{ skills: [{ name: 'review', path: '/skills/review/SKILL.md' }] }],
       });
-      await Promise.all([pending, explicit, thanks]);
+      await Promise.all([pending, explicit, thanks, reply]);
 
       expect(classify).toHaveBeenCalledTimes(1);
       expect(
@@ -598,6 +599,7 @@ describe('chatView.ts の補完カバレッジ', () => {
           },
         ],
         ['ありがとう', [], undefined],
+        ['推奨で進めて', [], undefined],
       ]);
     });
 
