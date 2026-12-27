@@ -14,7 +14,6 @@ import type {
   McSession,
   McSideQuestion,
 } from './protocol';
-import { visibleInterval } from './visibility';
 
 /**
  * Issue #2138の部品（引き継ぎ確認・脇道の質問・レビュー待ち・再開待ち）。app.tsxを太らせない
@@ -194,7 +193,8 @@ export function SideQuestionForm(props: { session: McSession; bridge: Bridge }):
     }
     let stopped = false;
     let inFlight = false;
-    const stop = visibleInterval(() => {
+    // 答えは終わってから5分で捨てられるため、画面が隠れていても取りに行く（Issue #2336）
+    const timer = setInterval(() => {
       if (inFlight) {
         return;
       }
@@ -223,7 +223,7 @@ export function SideQuestionForm(props: { session: McSession; bridge: Bridge }):
     }, SIDE_QUESTION_POLL_MS);
     return () => {
       stopped = true;
-      stop();
+      clearInterval(timer);
     };
   }, [bridge, session.key, questionId, running]);
 

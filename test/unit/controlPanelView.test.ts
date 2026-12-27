@@ -171,6 +171,47 @@ function stateMessagesOf(sent: unknown[]): unknown[] {
   );
 }
 
+describe('非表示の間の読み直し（Issue #2336）', () => {
+  it('共有する値だけを読んで何も送らず、再表示のreadyで全体を読んで送る', async () => {
+    const { settings, ensureSectionLoadedCalls } = fakeSettingsProvider();
+    const load = vi.fn(async () => undefined);
+    const loadShared = vi.fn(async () => undefined);
+    const list = vi.fn(async () => undefined);
+    Object.assign(settings, { load, loadShared });
+    const provider = new ControlPanelViewProvider(
+      settings,
+      fakeLogger().logger,
+      undefined,
+      undefined,
+      { store: { list } } as never,
+    );
+    const { view, sent, simulateMessage } = fakeWebviewView();
+    provider.resolveWebviewView(view as never);
+    await flushAsync();
+    const calls = () => [load, list].map((fn) => fn.mock.calls.length);
+    const before = { calls: calls(), sent: sent.length, sections: ensureSectionLoadedCalls.length };
+    expect(loadShared).not.toHaveBeenCalled();
+
+    view.visible = false;
+    await provider.refresh();
+    await provider.refreshModelCatalog();
+    await provider.refreshClaudeAccounts();
+    provider.setUsage(undefined);
+    await flushAsync();
+    expect(loadShared).toHaveBeenCalledTimes(1);
+    expect({
+      calls: calls(),
+      sent: sent.length,
+      sections: ensureSectionLoadedCalls.length,
+    }).toEqual(before);
+
+    view.visible = true;
+    await simulateMessage({ type: 'ready' });
+    expect(calls()).toEqual(before.calls.map((n) => n + 1));
+    expect(sent.length).toBe(before.sent + 1);
+  });
+});
+
 describe('ControlPanelViewProviderのセクション遅延取得（issue #225）', () => {
   it('パネルを開いた直後はsettings.load()を1回呼び、状態を送る', async () => {
     const { settings, ensureSectionLoadedCalls } = fakeSettingsProvider();

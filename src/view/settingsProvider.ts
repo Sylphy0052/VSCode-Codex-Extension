@@ -407,6 +407,9 @@ export class SettingsProvider {
    * モデル・エージェントの一覧はCLIの起動を伴うが、常にパネルへ表示する項目
    * （セクションの開閉に関わらず要る）のため、ここでは畳み対応の対象にしない。
    * config.toml / settings.jsonの読みはファイル読みのみでプロセス起動を伴わない。
+   *
+   * 会話の設定欄も同じ値を表示するため、設定パネルが非表示の間もこれだけは読み直す
+   * （Issue #2336）。
    */
   async loadShared(): Promise<void> {
     this.loaded = true;

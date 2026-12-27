@@ -46,6 +46,23 @@ function open(read: () => McSnapshot, control = vi.fn()) {
 }
 
 describe('MissionControlViewManager（Issue #2136）', () => {
+  it('表示の切り替わりと、背面で作り直された画面へ、見えているかを知らせる（Issue #2336）', () => {
+    const { panel } = open(() => snapshot(0));
+    const told = (): unknown[] =>
+      panel.webview.sent.filter((m) => (m as { type: string }).type === 'visibility');
+    panel.webview.simulateMessage({ type: 'ready' });
+    panel.simulateVisibilityChange(true);
+    expect(told()).toEqual([]);
+
+    const hidden = { type: 'visibility', visible: false };
+    panel.simulateVisibilityChange(false);
+    expect(told()).toEqual([hidden]);
+    panel.webview.simulateMessage({ type: 'ready' });
+    expect(told()).toEqual([hidden, hidden]);
+    panel.simulateVisibilityChange(true);
+    expect(told()).toEqual([hidden, hidden, { type: 'visibility', visible: true }]);
+  });
+
   it('年表の行き先は画面の準備ができてから1回だけ送り、開いていればすぐ送る（Issue #2742）', () => {
     const view = new MissionControlViewManager(
       () => snapshot(0),
