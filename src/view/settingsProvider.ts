@@ -408,7 +408,7 @@ export class SettingsProvider {
    * （セクションの開閉に関わらず要る）のため、ここでは畳み対応の対象にしない。
    * config.toml / settings.jsonの読みはファイル読みのみでプロセス起動を伴わない。
    */
-  private async loadImmediate(): Promise<void> {
+  async loadShared(): Promise<void> {
     this.loaded = true;
     // CLIの起動を待つ時間が二重にならないよう、まとめて聞く
     const [, agents] = await Promise.all([this.refreshModels(), this.loadClaudeAgents()]);
@@ -543,7 +543,7 @@ export class SettingsProvider {
    * 引き続き読み直しの対象になる）。
    */
   async load(): Promise<void> {
-    await this.loadImmediate();
+    await this.loadShared();
     await Promise.all([...this.loadedSections].map((id) => this.runFetchSection(id)));
   }
 

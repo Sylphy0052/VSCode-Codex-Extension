@@ -209,6 +209,12 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
     if (this.view === undefined) {
       return;
     }
+    // 非表示の間はチャットと共有する値だけ読み直す（Issue #2336）。残りは、再表示で
+    // 作り直されるwebviewの`ready`がここを呼び直して読む
+    if (this.view.visible === false) {
+      await this.settings.loadShared();
+      return;
+    }
     await this.settings.load();
     await this.loadHooksForAlert();
     await this.post();
@@ -239,11 +245,14 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
   /** 記録したアカウントの使用率を一覧へ反映する（Issue #1955）。設定は読み直さない。 */
   async refreshClaudeAccounts(): Promise<void> {
     // 2分ごとのポーリングから呼ばれる。設定パネル全体は組み立てず、アカウント一覧だけを送る
+    if (this.view?.visible === false) return;
     const claudeAccounts = await this.claudeAccounts?.store.list();
     await this.view?.webview.postMessage({ type: 'claudeAccounts', claudeAccounts });
   }
 
   private async post(): Promise<void> {
+    // 非表示のwebviewは残らないため、送っても届かない
+    if (this.view?.visible === false) return;
     const [userSkills, claudeAccounts] = await Promise.all([
       this.userSkills?.list() ?? Promise.resolve([]),
       this.claudeAccounts?.store.list(),
