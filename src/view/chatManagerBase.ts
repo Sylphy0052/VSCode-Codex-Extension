@@ -86,6 +86,7 @@ import { localDay } from './workUnits';
 import { buildEndSummaryMaterial, EndSummaryRunner, type EndSummaryDisplay } from './endSummary';
 import { playNotificationSound } from './notificationSound';
 import { judgeOrdinaryChatCloseHint, ordinaryChatCloseHintMaterial } from './ordinaryChatCloseHint';
+import type { SessionAutoNameTarget } from './sessionAutoName';
 import { SessionPurposeRunner } from './sessionPurpose';
 import {
   ALREADY_ANSWERED_MESSAGE,
@@ -342,6 +343,8 @@ export interface BaseChatPanel {
   userSendCount?: number;
   /** 要約エージェント（issue #1473）の実行役。初めて要約するときに作る。 */
   endSummary?: EndSummaryRunner;
+  /** タブ名の自動付け直し（Issue #1426）の対象と進行中の要約。初めて付け直すときに作る。 */
+  autoNameTarget?: SessionAutoNameTarget;
   /** セッションの目的の1文要約の実行役。最初の対象ターンで作る。 */
   sessionPurpose?: SessionPurposeRunner;
   /** セッションの目的の1文要約（Issue #2172）。まだ無ければ`undefined`。 */
@@ -4410,6 +4413,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     // 要約エージェント（issue #1473）の実行中に閉じたら、要約のプロセスも止める
     entry.endSummary?.dispose();
     entry.sessionPurpose?.dispose();
+    entry.autoNameTarget?.cancel();
     entry.session.dispose();
     entry.panel?.dispose();
     entry.panel = undefined;

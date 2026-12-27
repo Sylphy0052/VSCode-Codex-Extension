@@ -314,6 +314,8 @@ export interface SessionAutoNameDeps {
   executable: string;
   logWarn?: (message: string) => void;
   timeoutMs?: number;
+  /** CLIを起動する前に限って要約を取り下げる合図（Issue #2330）。 */
+  cancelBeforeLaunch?: AbortSignal;
   /** テストから差し替えるための口。既定は実際のヘッドレス実行。 */
   run?: ((deps: HeadlessCliDeps, prompt: string) => Promise<HeadlessOutcome>) | undefined;
 }
@@ -338,6 +340,9 @@ export async function summarizeSessionName(
       timeoutMs: deps.timeoutMs ?? CLASSIFIER_TIMEOUT_MS,
       priority: 'background',
       ...(deps.logWarn === undefined ? {} : { logWarn: deps.logWarn }),
+      ...(deps.cancelBeforeLaunch === undefined
+        ? {}
+        : { cancelBeforeLaunch: deps.cancelBeforeLaunch }),
       ...(deps.run === undefined ? {} : { run: deps.run }),
     },
     buildPrompt(material),
@@ -360,15 +365,110 @@ interface SessionNameSuggestion {
   turnCount: number;
 }
 
-/** タブ名にリポジトリは含まれないため、保存できた名前と、その材料から特定できた対象を結び付ける。 */
+/** 進行中の要約。起動前なら`cancel`で取り下げられる。 */
+interface PendingAutoName {
+  readonly sessionId: string;
+  readonly turnCount: number;
+  readonly cancel: AbortController;
+  /** リポジトリを調べ終えて、対象を比べられるか。 */
+  isResolved: boolean;
+  origin: Awaited<ReturnType<typeof resolveSessionRepository>>;
+  target: SessionWorkTarget | undefined;
+  /** 要約を始めた後に完了した最新のターンまでの会話。 */
+  latestItems: readonly ChatItem[] | undefined;
+}
+
+/**
+ * タブ名にリポジトリは含まれないため、保存できた名前と、その材料から特定できた対象を結び付ける。
+ * 進行中の要約も持ち、不要になったら起動前に取り下げる（Issue #2330）。
+ */
 export class SessionAutoNameTarget {
   private saved: (SessionNameSuggestion & { sessionId: string }) | undefined;
+  private pending: PendingAutoName | undefined;
+
+  /**
+   * 新しいターンが完了したときに呼ぶ。別の作業へ移っていれば、進行中の要約を起動前に取り下げる。
+   * 同じ対象への追記では取り下げない（待ち順を失わせないため）。呼び出し側は、続けて必ず要約を
+   * 頼み直す。
+   */
+  supersede(sessionId: string, items: readonly ChatItem[]): void {
+    this.leaveSession(sessionId);
+    if (this.pending !== undefined) {
+      this.pending.latestItems = items;
+      this.cancelIfRetargeted(this.pending);
+    }
+  }
+
+  /** 会話が切り替わっていれば、前の会話の要約を起動前に取り下げる。識別子が未定の間は判断しない。 */
+  leaveSession(currentSessionId: string | undefined): void {
+    if (currentSessionId !== undefined && this.pending?.sessionId !== currentSessionId) {
+      this.cancel();
+    }
+  }
+
+  /** 進行中の要約を起動前に取り下げる。手動の改名とタブを閉じたときに呼ぶ。 */
+  cancel(): void {
+    this.pending?.cancel.abort();
+  }
+
+  private cancelIfRetargeted(pending: PendingAutoName): void {
+    const { latestItems } = pending;
+    if (!pending.isResolved || latestItems === undefined) {
+      return;
+    }
+    const turns = splitTurns(latestItems);
+    const latest = turns.at(-1);
+    if (latest === undefined) {
+      return;
+    }
+    // 直前のターンの対象だけを「このIssue」の指す先とみなす（`suggest`の判定と同じ）
+    const target = sessionWorkTarget(
+      latest.user,
+      latest.assistant,
+      pending.origin,
+      pending.turnCount === turns.length - 1 ? pending.target : undefined,
+      hasWorkReference,
+    );
+    if (
+      target === undefined ||
+      pending.target === undefined ||
+      !sameSessionWorkTarget(pending.target, target)
+    ) {
+      pending.cancel.abort();
+    }
+  }
 
   async suggest(
     deps: SessionAutoNameDeps,
     input: Omit<SessionAutoNameInput, 'gitBranch'> & { sessionId: string; cwd: string | undefined },
   ): Promise<SessionNameSuggestion | undefined> {
     const turns = splitTurns(input.items);
+    if (turns.length === 0) return undefined;
+    const pending: PendingAutoName = {
+      sessionId: input.sessionId,
+      turnCount: turns.length,
+      cancel: new AbortController(),
+      isResolved: false,
+      origin: undefined,
+      target: undefined,
+      latestItems: undefined,
+    };
+    this.pending = pending;
+    try {
+      return await this.suggestPending(deps, input, turns, pending);
+    } finally {
+      if (this.pending === pending) {
+        this.pending = undefined;
+      }
+    }
+  }
+
+  private async suggestPending(
+    deps: SessionAutoNameDeps,
+    input: Omit<SessionAutoNameInput, 'gitBranch'> & { sessionId: string; cwd: string | undefined },
+    turns: readonly AutoNameTurn[],
+    pending: PendingAutoName,
+  ): Promise<SessionNameSuggestion | undefined> {
     const latest = turns.at(-1);
     if (latest === undefined) return undefined;
 
@@ -394,12 +494,20 @@ export class SessionAutoNameTarget {
       return undefined;
     }
 
+    pending.origin = origin;
+    pending.target = target;
+    pending.isResolved = true;
+    this.cancelIfRetargeted(pending);
+    const gitBranch = await resolveGitBranch(input.cwd);
+    // 取り下げた要約では名前が変わらない。保存済みの名前と対象は次の判定に使うため残す
+    if (pending.cancel.signal.aborted) return undefined;
+
+    const name = await summarizeSessionName(
+      { ...deps, cancelBeforeLaunch: pending.cancel.signal },
+      { items: input.items, currentName: input.currentName, gitBranch },
+    );
+    if (name === undefined && pending.cancel.signal.aborted) return undefined;
     this.saved = undefined;
-    const name = await summarizeSessionName(deps, {
-      items: input.items,
-      currentName: input.currentName,
-      gitBranch: await resolveGitBranch(input.cwd),
-    });
     if (name === undefined) return undefined;
 
     // 番号を含まない名前や複数の番号を採った名前では、次回の省略を許可しない。
