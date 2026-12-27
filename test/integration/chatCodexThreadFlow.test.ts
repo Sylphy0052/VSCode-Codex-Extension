@@ -161,7 +161,10 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
               `
               window.addEventListener('message', ({ data }) => {
                 if (data.type === 'integration/clickVerificationDraft') {
+                  // 状態の送信は間引かれるため、記録が先に届くと欄はまだ空。次の要求で押す。
                   const details = document.querySelector('#loopEvidence details');
+                  if (!details || window.verificationDraftClicked) return;
+                  window.verificationDraftClicked = true;
                   details.open = true;
                   const buttons = [...details.querySelectorAll('button')].filter(
                     (button) => button.textContent === '失敗内容を入力欄に追加',
@@ -238,8 +241,14 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
       WAIT_OPTIONS,
     );
     await webview.postMessage({ type: 'insertComposerText', text: '先に書いた指示' });
-    await webview.postMessage({ type: 'integration/clickVerificationDraft' });
-    const result = await waitFor(() => draft, Boolean, WAIT_OPTIONS);
+    const result = await waitFor(
+      async () => {
+        await webview?.postMessage({ type: 'integration/clickVerificationDraft' });
+        return draft;
+      },
+      Boolean,
+      WAIT_OPTIONS,
+    );
     assert.ok(failedEntry);
     assert.match(failedEntry.sourceHead ?? '', /^[0-9a-f]{40}$/);
     assert.match(failedEntry.sourceDirtyStateId ?? '', /^[0-9a-f]{64}$/);
