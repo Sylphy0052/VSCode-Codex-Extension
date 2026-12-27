@@ -18,6 +18,7 @@ vi.mock(import('node:child_process'), async (original) => ({
 }));
 
 const FIVE_MINUTES_MS = 5 * 60_000;
+const CACHE_LIMIT = 64;
 
 /** CLIの応答を順に返す。最後の応答は以後も繰り返す。 */
 function respondWith(...replies: { text: string; code?: number }[]): void {
@@ -63,6 +64,8 @@ interface UsageRecord {
   launches: number;
   input: number | null;
   cacheRead: number | null;
+  cacheWrite: number | null;
+  output: number | null;
 }
 
 let usage: UsageRecord[];
@@ -101,12 +104,17 @@ describe('短命CLIの結果の再利用 (#2331)', () => {
     await run(base);
     await expect(run(base)).resolves.toEqual({ ok: true, text: 'first' });
     expect(spawnMock).toHaveBeenCalledTimes(1);
-    expect(usage.map(({ outcome, launches, cacheRead }) => [outcome, launches, cacheRead])).toEqual(
-      [
-        ['ok', 1, 30],
-        ['cache', 0, null],
-      ],
-    );
+    expect(usage).toMatchObject([
+      { outcome: 'ok', launches: 1, input: 2, cacheRead: 30, cacheWrite: 8, output: 4 },
+      {
+        outcome: 'cache',
+        launches: 0,
+        input: null,
+        cacheRead: null,
+        cacheWrite: null,
+        output: null,
+      },
+    ]);
   });
 
   it.each<[string, Partial<HeadlessCliDeps>, string]>([
@@ -128,7 +136,7 @@ describe('短命CLIの結果の再利用 (#2331)', () => {
     ['直前', FIVE_MINUTES_MS - 1, 1],
     ['ちょうど', FIVE_MINUTES_MS, 1],
     ['直後', FIVE_MINUTES_MS + 1, 2],
-  ])('保存から5分の%sの起動は計%s ms後で%i回', async (_label, elapsed, launches) => {
+  ])('保存から5分の%s（%i ms後）に呼ぶと、CLIの起動は計%i回', async (_label, elapsed, launches) => {
     respondWith({ text: 'first' });
     await run(base);
     vi.setSystemTime(Date.now() + elapsed);
@@ -136,16 +144,33 @@ describe('短命CLIの結果の再利用 (#2331)', () => {
     expect(spawnMock).toHaveBeenCalledTimes(launches);
   });
 
-  it('65件目を保存すると最も古い1件だけを捨てる', async () => {
+  it('再利用しても期限は延びない', async () => {
+    respondWith({ text: 'first' }, { text: 'second' });
+    await run(base);
+    vi.setSystemTime(Date.now() + FIVE_MINUTES_MS - 1);
+    await expect(run(base)).resolves.toEqual({ ok: true, text: 'first' });
+    vi.setSystemTime(Date.now() + 2);
+    await expect(run(base)).resolves.toEqual({ ok: true, text: 'second' });
+  });
+
+  it('CLIが違えば再利用しない', async () => {
+    respondWith({ text: 'first' });
+    await run(base);
+    await run({ ...base, provider: 'codex' });
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('上限を1件超えて保存すると、最も古い1件だけを捨てる', async () => {
     respondWith({ text: 'reply' });
-    for (let i = 1; i <= 65; i += 1) {
+    const saved = CACHE_LIMIT + 1;
+    for (let i = 1; i <= saved; i += 1) {
       await run(base, `prompt-${String(i)}`);
     }
-    expect(spawnMock).toHaveBeenCalledTimes(65);
+    expect(spawnMock).toHaveBeenCalledTimes(saved);
     await run(base, 'prompt-2');
-    expect(spawnMock).toHaveBeenCalledTimes(65);
+    expect(spawnMock).toHaveBeenCalledTimes(saved);
     await run(base, 'prompt-1');
-    expect(spawnMock).toHaveBeenCalledTimes(66);
+    expect(spawnMock).toHaveBeenCalledTimes(saved + 1);
   });
 
   it('失敗した結果は再利用しない', async () => {
