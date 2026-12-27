@@ -217,6 +217,13 @@ export interface HeadlessCliDeps {
    */
   signal?: AbortSignal;
   /**
+   * CLIを起動する前に限って要求を取り下げる合図（Issue #2330）。
+   *
+   * 順番待ちの間と、`human`の要求へ実行枠を譲って待ち直す間に効き、`superseded: true`の失敗で
+   * 返す。起動済みのCLIは止めず、応答もそのまま返す（消費した分の結果と利用量を残すため）。
+   */
+  cancelBeforeLaunch?: AbortSignal;
+  /**
    * 呼び出し元の種類（例: `Reflexの判定`・`advisor`）。呼び出し元ごとの回数と所要時間をログに残す
    * のに使う（Issue #1807）。省略時は`unknown`。
    */
@@ -260,7 +267,8 @@ export type HeadlessOutcome =
       readonly ok: false;
       readonly reason: HeadlessFailureReason;
       /**
-       * 順番待ちの間に同じ`coalesceKey`の新しい要求が来て、実行せずに捨てた（Issue #1807）。
+       * 順番待ちの間に同じ`coalesceKey`の新しい要求が来たか、`cancelBeforeLaunch`で取り下げられて、
+       * 実行せずに捨てた（Issue #1807・#2330）。
        * 理由は`process-error`にしてある。CLIの不調ではないため、呼び出し元は警告を残さない。
        */
       readonly superseded?: true;
@@ -345,6 +353,13 @@ interface QueuedRequest {
   settle(outcome: HeadlessOutcome): void;
 }
 
+/** CLIを起動せずに捨てた要求の結果。 */
+const SUPERSEDED_OUTCOME: HeadlessOutcome = {
+  ok: false,
+  reason: 'process-error',
+  superseded: true,
+};
+
 const MAX_CONCURRENT_HEADLESS = 1;
 const waiting: QueuedRequest[] = [];
 let runningCount = 0;
@@ -361,6 +376,11 @@ function enqueue(
       resolve({ ok: false, reason: 'process-error' });
       return;
     }
+    if (deps.cancelBeforeLaunch?.aborted === true) {
+      recordUsage(deps, usageRequest, 'coalesced', 0);
+      resolve(SUPERSEDED_OUTCOME);
+      return;
+    }
     const onAbort = (): void => {
       const index = waiting.indexOf(request);
       if (index >= 0) {
@@ -368,6 +388,14 @@ function enqueue(
         recordUsage(deps, usageRequest, 'aborted', elapsedMs(request.enqueuedAt));
         request.settle({ ok: false, reason: 'process-error' });
         // 待ち印を外すため。高い段の待ちが消えたら、他のウィンドウへすぐ知らせる
+        drain();
+      }
+    };
+    const onCancel = (): void => {
+      const index = waiting.indexOf(request);
+      if (index >= 0) {
+        waiting.splice(index, 1);
+        settleSuperseded(request);
         drain();
       }
     };
@@ -380,6 +408,7 @@ function enqueue(
       preemptions: 0,
       settle: (outcome) => {
         deps.signal?.removeEventListener('abort', onAbort);
+        deps.cancelBeforeLaunch?.removeEventListener('abort', onCancel);
         resolve(outcome);
       },
     };
@@ -388,17 +417,23 @@ function enqueue(
       if (index >= 0) {
         const [old] = waiting.splice(index, 1);
         if (old !== undefined) {
-          const waitMs = elapsedMs(old.enqueuedAt);
-          recordCall(old.kind, 'coalesced', waitMs, 0);
-          recordUsage(old.deps, old.usageRequest, 'coalesced', waitMs);
-          old.settle({ ok: false, reason: 'process-error', superseded: true });
+          settleSuperseded(old);
         }
       }
     }
     deps.signal?.addEventListener('abort', onAbort, { once: true });
+    deps.cancelBeforeLaunch?.addEventListener('abort', onCancel, { once: true });
     insertWaiting(request, false);
     drain();
   });
+}
+
+/** 順番待ちから外した要求を、起動せずに捨てたものとして記録して返す。 */
+function settleSuperseded(request: QueuedRequest): void {
+  const waitMs = elapsedMs(request.enqueuedAt);
+  recordCall(request.kind, 'coalesced', waitMs, 0);
+  recordUsage(request.deps, request.usageRequest, 'coalesced', waitMs);
+  request.settle(SUPERSEDED_OUTCOME);
 }
 
 /**
@@ -568,24 +603,24 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
     .then((outcome) => {
       clearInterval(watcher);
       runDeps.signal?.removeEventListener('abort', recordAbortTime);
-      // 打ち切る前に応答が揃っていれば、その結果を使う
-      const preempted = !outcome.ok && yielding.signal.aborted && deps.signal?.aborted !== true;
-      recordCall(
-        request.kind,
-        preempted ? 'preempted' : outcome.ok ? 'ok' : outcome.reason,
-        waitMs,
-        elapsedMs(startedAt),
-      );
+      // 打ち切る前に応答が揃っていれば、その結果を使う。取り下げられた要求は待ち行列へ戻さない
+      const preempted =
+        !outcome.ok &&
+        outcome.superseded !== true &&
+        yielding.signal.aborted &&
+        deps.signal?.aborted !== true;
+      const result = outcome.ok
+        ? 'ok'
+        : preempted
+          ? 'preempted'
+          : outcome.superseded === true
+            ? 'coalesced'
+            : outcome.reason;
+      recordCall(request.kind, result, waitMs, elapsedMs(startedAt));
       recordUsage(
         deps,
         request.usageRequest,
-        outcome.ok
-          ? 'ok'
-          : preempted
-            ? 'preempted'
-            : deps.signal?.aborted === true
-              ? 'aborted'
-              : outcome.reason,
+        !outcome.ok && !preempted && deps.signal?.aborted === true ? 'aborted' : result,
         Math.round((usage.startedAt ?? abortedAt ?? performance.now()) - request.enqueuedAt),
         usage,
         request.preemptions > 0,
@@ -614,13 +649,17 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
 
 /**
  * 打ち切られた要求を失敗にせず、順番待ちへ戻して後で取り直す（Issue #2005）。待っている間に
- * 同じ`coalesceKey`の新しい要求が来ていれば、古いこの要求は捨てる。
+ * 同じ`coalesceKey`の新しい要求が来ているか、`cancelBeforeLaunch`で取り下げられていれば、
+ * この要求は捨てる。
  */
 function requeuePreempted(request: QueuedRequest): void {
   const key = request.deps.coalesceKey;
-  if (key !== undefined && waiting.some((r) => r.deps.coalesceKey === key)) {
+  if (
+    request.deps.cancelBeforeLaunch?.aborted === true ||
+    (key !== undefined && waiting.some((r) => r.deps.coalesceKey === key))
+  ) {
     recordUsage(request.deps, request.usageRequest, 'coalesced', 0);
-    request.settle({ ok: false, reason: 'process-error', superseded: true });
+    request.settle(SUPERSEDED_OUTCOME);
     return;
   }
   request.preemptions += 1;
@@ -858,6 +897,10 @@ async function runCodex(
   const dir = await mkdtemp(join(tmpdir(), 'loop-headless-'));
   const outputFile = join(dir, `${randomUUID()}.txt`);
   try {
+    // 一時ディレクトリを作る間に取り下げられたら起動しない
+    if (deps.cancelBeforeLaunch?.aborted === true) {
+      return SUPERSEDED_OUTCOME;
+    }
     // 空の一時ディレクトリで動かす。ツールは落としてあるが、作業ディレクトリを
     // 渡す理由が無い以上、渡さない側へ倒す（issue #962）
     const result = await runProcess(

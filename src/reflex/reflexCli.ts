@@ -39,6 +39,8 @@ export interface ReflexCliDeps {
   timeoutMs: number;
   logWarn?: (message: string) => void;
   signal?: AbortSignal;
+  /** CLIを起動する前に限って要求を取り下げる合図（Issue #2330）。 */
+  cancelBeforeLaunch?: AbortSignal;
   /** テストから差し替えるための口。既定は実際のヘッドレス実行。 */
   run?: (deps: HeadlessCliDeps, prompt: string) => Promise<HeadlessOutcome>;
   /** 呼び出し元の種類（ログ用。Issue #1807）。`runReflexJson`は`subject`を入れる。 */
@@ -65,6 +67,9 @@ export function runReflexPrompt(deps: ReflexCliDeps, prompt: string): Promise<He
       timeoutMs: deps.timeoutMs,
       ...(deps.logWarn === undefined ? {} : { logWarn: deps.logWarn }),
       ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+      ...(deps.cancelBeforeLaunch === undefined
+        ? {}
+        : { cancelBeforeLaunch: deps.cancelBeforeLaunch }),
       ...(deps.kind === undefined ? {} : { kind: deps.kind }),
       ...(deps.cacheable === undefined ? {} : { cacheable: deps.cacheable }),
       ...(deps.priority === undefined ? {} : { priority: deps.priority }),

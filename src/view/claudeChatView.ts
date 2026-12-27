@@ -3322,9 +3322,11 @@ export class ClaudeChatViewManager
     ) {
       return;
     }
+    const target = (entry.autoNameTarget ??= new SessionAutoNameTarget());
+    // 別の作業へ移っていれば、まだ起動していない古い要約を取り下げて最新の会話で頼み直す
+    target.supersede(sessionId, state.items);
     let runner = this.autoNamers.get(entry);
     if (runner === undefined) {
-      const target = new SessionAutoNameTarget();
       runner = new SerialRerun(
         () => this.runAutoName(entry, target),
         (e) =>
@@ -5886,7 +5888,8 @@ export class ClaudeChatViewManager
   /** 名前を保存する。コマンドとMission Controlの名前の変更（Issue #2160）が通る。 */
   private async applyName(entry: ClaudePanel, sessionId: string, name: string): Promise<void> {
     // 手で付けた名前を自動の付け直し（Issue #1426）で上書きしない。要約を待っている
-    // 付け直しが保存の直前に印を見るため、保存より先に付ける
+    // 付け直しが保存の直前に印を見るため、保存より先に付ける。起動前の要約は取り下げる
+    entry.autoNameTarget?.cancel();
     await this.autoName?.marks.add(pinKeyFor({ provider: 'claude', id: sessionId }));
     await this.store.rename(sessionId, name);
     entry.session.setName(name);
@@ -6408,6 +6411,7 @@ export class ClaudeChatViewManager
     if (entry.disposed) {
       return;
     }
+    entry.autoNameTarget?.leaveSession(entry.session.threadId);
     // 引き継いだ後に引き継ぎ元が自分で始めたターンは、引き継ぎ先と作業が重なるため止める
     // （Issue #1790）
     if (this.shouldStopTurnAfterHandoff(entry, state)) {
