@@ -103,10 +103,13 @@ describe('終了時に会話の記録を待つ（Issue #2892）', () => {
     next.disposable.dispose();
   });
 
-  it('拡張機能の終了処理から呼ばれる', () => {
+  // extension.tsは単体テストで読み込めないので、順序と`finally`をソースで固定する
+  it('終了処理では、HTML報告より先に始め、HTML報告が失敗しても待つ', () => {
     const source = readFileSync(path.resolve(__dirname, '../../src/extension.ts'), 'utf8');
     const body = /export async function deactivate\(\)[^{]*\{([\s\S]*?)\n\}/.exec(source)?.[1];
-    expect(body).toMatch(/= flushChatRetrospective\(\);[\s\S]*await chatRecorded;/);
+    expect(body?.replace(/\s+/g, ' ')).toContain(
+      'const chatRecorded = flushChatRetrospective(); try { await flushHtmlReports(); } finally { await chatRecorded; }',
+    );
   });
 
   it('記録が終わらなければ、上限の時間で諦める', async () => {

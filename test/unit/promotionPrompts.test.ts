@@ -153,6 +153,11 @@ describe('昇格した教訓の差し込み位置（Issue #2892）', () => {
       expect(composeTaskExecutionContract(def, task, '作業する')).toBe(
         `${contract}\n\n## 今回の指示\n作業する`,
       );
+      // 依存タスクの成果より後に入る
+      const dependent = workflow(false);
+      expect(formatTaskExecutionContract(dependent, dependent.tasks[1]!)).toMatch(
+        /### 依存タスクから受け取る成果\n- T1: 成果1\n {2}- 成果物: out1\n\n### 定型の指示\n- 文1\n- 文2$/,
+      );
     });
   });
 

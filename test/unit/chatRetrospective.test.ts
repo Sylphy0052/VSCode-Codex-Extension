@@ -443,6 +443,7 @@ describe('createChatSegmentRecorder', () => {
   }[];
   let retrospected: RunSummary[];
   let stopping: boolean;
+  let onResolveOwnRepo: () => void;
   let sources: RunKind[];
   let ownRepoRoots: string[];
   let ownRepo: Awaited<ReturnType<RunRetrospective['resolveOwnRepo']>>;
@@ -452,6 +453,7 @@ describe('createChatSegmentRecorder', () => {
     lessons = [];
     retrospected = [];
     stopping = false;
+    onResolveOwnRepo = () => undefined;
     sources = ['task', 'chat'];
     ownRepoRoots = [];
     ownRepo = { ok: true, repo: { nameWithOwner: 'owner/self', visibility: 'public' } };
@@ -480,6 +482,7 @@ describe('createChatSegmentRecorder', () => {
         },
         resolveOwnRepo: async (root) => {
           ownRepoRoots.push(root);
+          onResolveOwnRepo();
           return Promise.resolve(ownRepo);
         },
       },
@@ -557,6 +560,13 @@ describe('createChatSegmentRecorder', () => {
     stopping = true;
     expect(await recorder()(segment(), 1)).toMatchObject({ kind: 'recorded', written: true });
     expect(await savedMetrics()).toHaveLength(1);
+    expect(retrospected).toHaveLength(0);
+  });
+
+  it('リポジトリを確かめる間に終了へ入ったときも、振り返りは始めない（Issue #2892）', async () => {
+    onResolveOwnRepo = () => (stopping = true);
+    expect(await recorder()(segment(), 1)).toMatchObject({ kind: 'recorded', written: true });
+    expect(stopping).toBe(true);
     expect(retrospected).toHaveLength(0);
   });
 
