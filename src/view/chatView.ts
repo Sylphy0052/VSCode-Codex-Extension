@@ -6513,6 +6513,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     );
     sideEntry.approvalFixed = this.approvalScopeOf(entry) === 'task';
     sideEntry.isLowResource = this.isLowResourceChat(entry);
+    // 分岐元で外した一覧は、脇道でも外れたままとみなす
+    sideEntry.isSkillListHidden = this.isSkillListHidden(entry);
     // 本流の残量が少なくても、一時的な質問から永続的な引き継ぎ先を作らない。
     sideEntry.session.setAutoHandoff(false);
     let sideThreadId: string;

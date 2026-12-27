@@ -350,6 +350,56 @@ describe('省リソースの保存（Issue #2337）', () => {
     expect(otherWindow.has(`claude:${chat.id}`)).toBe(false);
   });
 
+  it('復元した画面でも、別のウィンドウで戻した値をターンの完了で上書きしない', async () => {
+    const saved = memento();
+    const id = '11111111-1111-4111-8111-111111111111';
+    const otherWindow = new LowResourceSessionStore(saved);
+    await otherWindow.set(`claude:${id}`, true);
+    const manager = createManager(new LowResourceSessionStore(saved));
+    await manager.openThread(id, '復元', '/workspace/root');
+    const session = sessions.at(-1)!;
+    const chat = { id, session, panel: __mock.createdPanels.at(-1)! };
+    chat.panel.webview.simulateMessage({ type: 'ready' });
+    expect(lastLowResource(chat)).toMatchObject({ enabled: true });
+    session.receive(line({ type: 'system', subtype: 'init', session_id: id }));
+    session.receive(line({ type: 'result', subtype: 'success', is_error: false }));
+    await flush();
+
+    await otherWindow.set(`claude:${id}`, false);
+    await runTurn(chat, '復元');
+    expect(otherWindow.has(`claude:${id}`)).toBe(false);
+  });
+
+  it('分岐した会話へ持ち越す', async () => {
+    const manager = createManager();
+    const chat = await openChat(manager);
+    chat.panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
+
+    await manager.openFork(chat.id, '分岐', '/workspace/root');
+    const panel = __mock.createdPanels.at(-1)!;
+    expect(panel).not.toBe(chat.panel);
+    panel.webview.simulateMessage({ type: 'ready' });
+    expect(lastLowResource({ ...chat, panel })).toMatchObject({ enabled: true });
+  });
+
+  it('保存に失敗した値は、次のターンの完了時に書き直す', async () => {
+    const values = memento();
+    let isFailing = true;
+    const store = new LowResourceSessionStore({
+      get: values.get,
+      update: (key, value) =>
+        isFailing ? Promise.reject(new Error('書けない')) : values.update(key, value),
+    });
+    const chat = await openChat(createManager(store));
+    chat.panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
+    await flush();
+    expect(store.has(`claude:${chat.id}`)).toBe(false);
+
+    isFailing = false;
+    await runTurn(chat, '再保存');
+    expect(store.has(`claude:${chat.id}`)).toBe(true);
+  });
+
   it('保存に失敗したら知らせ、その画面では選んだ値を使う', async () => {
     const store = new LowResourceSessionStore({
       get: <T>(_key: string, fallback: T): T => fallback,

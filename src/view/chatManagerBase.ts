@@ -2302,7 +2302,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       return;
     }
     entry.lowResourceSavedKey = key;
-    this.storeLowResource(key, entry.isLowResource);
+    // 保存できなければ、次のターンの完了時に書き直す
+    this.storeLowResource(key, entry.isLowResource, () => {
+      entry.lowResourceSavedKey = undefined;
+    });
   }
 
   /** 元の会話の省リソースを、続きとして開く別のID（分岐先）へ持ち越す。タブを開く前に呼ぶ。 */
@@ -2319,8 +2322,9 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     }
   }
 
-  private storeLowResource(key: string, enabled: boolean): void {
+  private storeLowResource(key: string, enabled: boolean, onFailed?: () => void): void {
     this.lowResourceSessions?.set(key, enabled).catch((error: unknown) => {
+      onFailed?.();
       void vscode.window.showErrorMessage(
         `省リソースの設定を保存できませんでした: ${String(error)}`,
       );

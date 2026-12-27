@@ -17,6 +17,7 @@ import { FileMentionCatalog, type FileScanPort } from '../../src/provider/fileMe
 import type { SettingsProvider } from '../../src/view/settingsProvider';
 import type { SessionControlAction } from '../../src/view/chatManagerBase';
 import { ChatViewManager, deriveTitle } from '../../src/view/chatView';
+import { LowResourceSessionStore } from '../../src/view/lowResource';
 import { passesHandoffGoalGuard } from '../../src/view/handoffGoalGuard';
 import * as handoffBoundary from '../../src/view/handoffBoundaryReflex';
 import * as handoffChoice from '../../src/view/handoffModelChoice';
@@ -4678,9 +4679,24 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
   });
 
   describe('省リソースの会話のskill選択（Issue #2337）', () => {
+    const lastLowResource = (panel: (typeof __mock.createdPanels)[number]) =>
+      panel.webview.sent.filter((m) => (m as { type?: string }).type === 'lowResource').at(-1) as {
+        enabled: boolean;
+        text: string;
+      };
+
     const openReflexChat = async (isLowResource: boolean) => {
       __mock.setConfig('agent', { 'chat.reflex.enabled': true });
       const { manager, connection } = createManager();
+      const values = new Map<string, unknown>();
+      manager.setLowResourceSessions(
+        new LowResourceSessionStore({
+          get: <T>(key: string, fallback: T): T => (values.get(key) as T | undefined) ?? fallback,
+          update: async (key: string, value: unknown): Promise<void> => {
+            values.set(key, value);
+          },
+        }),
+      );
       const opening = manager.openNew(
         '/workspace/a',
         undefined,
@@ -4706,12 +4722,7 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
       const isSelecting = (): boolean =>
         internals.skillSelectFor(internals.panels.get('thread-low')!).enabled;
       const panel = __mock.createdPanels.at(-1)!;
-      const statusText = (): string =>
-        (
-          panel.webview.sent
-            .filter((m) => (m as { type?: string }).type === 'lowResource')
-            .at(-1) as { text: string }
-        ).text;
+      const statusText = (): string => lastLowResource(panel).text;
       return { manager, connection, params, isSelecting, panel, statusText };
     };
 
@@ -4744,6 +4755,32 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
       await opening;
       const forked = internals.panels.get('thread-fork')!;
       expect(internals.skillSelectFor(forked).enabled).toBe(true);
+      const forkedPanel = __mock.createdPanels.at(-1)!;
+      expect(forkedPanel).not.toBe(panel);
+      forkedPanel.webview.simulateMessage({ type: 'ready' });
+      expect(lastLowResource(forkedPanel).enabled).toBe(true);
+    });
+
+    it('一覧を隠した会話の脇道の質問でも、省リソースを継いでskill選択を続ける', async () => {
+      const { manager, connection, panel } = await openReflexChat(false);
+      panel.webview.simulateMessage({ type: 'setLowResource', enabled: true });
+      const internals = manager as unknown as {
+        panels: Map<string, object>;
+        startSideQuestion: (entry: object, question: string) => Promise<void>;
+        skillSelectFor: (entry: object) => { enabled: boolean };
+      };
+      void internals.startSideQuestion(internals.panels.get('thread-low')!, '質問');
+      await tick();
+      connection.resolveFirst('thread/fork', threadStartResult('thread-side'));
+      await tick();
+
+      expect(internals.skillSelectFor(internals.panels.get('thread-side')!).enabled).toBe(true);
+      const sidePanel = __mock.createdPanels.at(-1)!;
+      expect(sidePanel).not.toBe(panel);
+      sidePanel.webview.simulateMessage({ type: 'ready' });
+      const status = lastLowResource(sidePanel);
+      expect(status.enabled).toBe(true);
+      expect(status.text).toContain('この会話では続けるもの: skill選択。');
     });
 
     it('省リソースで始めた会話は、一覧を隠さずにskill選択を止める', async () => {
