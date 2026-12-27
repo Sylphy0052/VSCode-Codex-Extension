@@ -188,6 +188,18 @@ export function clampRunStateContext(
   return { lines: [...essential, ...candidates], isPartial: true };
 }
 
+/** 質問50件と関門のidを残して1タスクを縮めるのに要るバイト数。 */
+const MIN_DECISION_BYTES = 2_500;
+
+/**
+ * 変わった判断待ちを載せるとき、溢れたタスクのために空けておくバイト数（最大で空きの半分）。判断待ちの
+ * 行が呼出しのたびに変わっても、溢れたタスクが毎回1件は進むようにする。
+ */
+export function reserveForOverflow(blocks: readonly string[], freeBytes: number): number {
+  const most = Math.min(Math.floor(freeBytes / 2), freeBytes - MIN_DECISION_BYTES);
+  return Math.max(0, Math.min(linesBytes(blocks), most));
+}
+
 /** 1件だけで空きを超えるタスクの行を、idを残して縮める。 */
 export function shrinkTaskBlock(block: string, maxBytes: number): string {
   return shrinkLines(block.split('\n'), maxBytes).lines.join('\n');

@@ -321,6 +321,62 @@ describe('Codexのrunのget_run_stateを出力上限に収める（Issue #2895�
     expect(received.size).toBe(60);
   });
 
+  /** 未回答の長い質問を持つタスク。`round`を変えると行が変わる。 */
+  const asking = (task: OrchestratedTask, count: number, round = 0): OrchestratedTask =>
+    ({
+      ...task,
+      questions: Array.from({ length: count }, (_, i) => ({
+        questionId: `q-${task.taskId}-${String(i)}`,
+        stage: 'implement',
+        question: `${String(round)}回目 ${'質問'.repeat(400)}`,
+        reason: '理由'.repeat(400),
+        options: [],
+        recommended: undefined,
+        status: 'awaitingUser',
+        askedAt: NOW.toISOString(),
+      })),
+    }) as unknown as OrchestratedTask;
+
+  it('見せたタスクに長い質問が新しく出たら、溢れたタスクがあっても次の応答で届く', () => {
+    const tasks = longTasks(60);
+    const first = formatTaskRunState(runOf(tasks), none, [], FULL);
+    expect(first.text).toContain('続きのタスク');
+    const asked = tasks.map((task) => (task.taskId === 'T1' ? asking(task, 1) : task));
+    const next = formatTaskRunState(runOf(asked), none, [], DIFF, first.shown);
+    expectWithinLimit([next]);
+    expect(next.text).toContain('questionId=q-T1-0');
+    // 溢れたタスクも同じ応答で進む
+    expect(idsIn(next.text).some((id) => !idsIn(first.text).includes(id))).toBe(true);
+  });
+
+  it.each([
+    ['判断待ち', (task: OrchestratedTask) => asking(task, 3)],
+    [
+      '依存先が多い',
+      (task: OrchestratedTask) => ({
+        ...task,
+        dependsOn: Array.from({ length: 2000 }, (_, i) => `T${String(i + 100)}`),
+      }),
+    ],
+  ])('小さい判断待ちの行が変わり続けても、1件で上限を超えるタスク（%s）が届く', (_label, widen) => {
+    const [t1, t2, ...rest] = longTasks(4);
+    if (t1 === undefined || t2 === undefined) throw new Error('タスクが無い');
+    const at = (round: number): TaskRun => runOf([widen(t1), asking(t2, 1, round), ...rest]);
+    // T1は前回溢れ、T2は見せてある状態から始める
+    let previous: RunStateView['shown'] = new Map([
+      ['T1', ''],
+      ['T2', '前回の行'],
+    ]);
+    const received = new Set<string>();
+    for (let round = 0; round < 4; round += 1) {
+      const view = formatTaskRunState(at(round), none, [], DIFF, previous);
+      expectWithinLimit([view]);
+      for (const [, id = ''] of view.text.matchAll(/^- (T\d+) /gm)) received.add(id);
+      previous = view.shown;
+    }
+    expect([...received].sort()).toEqual(['T1', 'T2', 'T3', 'T4']);
+  });
+
   it.each([
     ['初めての呼出しから', false],
     ['全タスクを見せた後に全タスクの行が変わったときも', true],

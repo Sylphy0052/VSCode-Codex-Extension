@@ -10,6 +10,7 @@ import { RECORD_LESSON_TOOL, parseLessonArgs, type LessonInput } from './runNote
 import {
   clampRunStateContext,
   clampRunStateHeader,
+  reserveForOverflow,
   runStateBodyBytes,
   runStateLineBytes,
   shrinkTaskBlock,
@@ -1285,22 +1286,23 @@ export function formatTaskRunState(
   };
   /**
    * 載せる表示を返す。収まらなければ`undefined`。Codexのrunで1件だけで空きを超えるタスクは、省くと
-   * 何度呼んでも届かないため、応答の先頭に来たときに長い行を縮めて載せる。
+   * 何度呼んでも届かないため、応答の先頭に来たとき（`canShrink`なら先頭でなくても）長い行を縮めて載せる。
    */
   const place = (
     { taskId }: OrchestratedTask,
     block: string,
     limit = bodyLimit,
+    canShrink = used === contextSize,
   ): string | undefined => {
     if (fits([block], limit)) {
       return block;
     }
-    if (!isCodex || used > contextSize) {
+    if (!isCodex || !canShrink) {
       return undefined;
     }
-    const partial = shrinkTaskBlock(block, bodyLimit - used);
+    const partial = shrinkTaskBlock(block, limit - used);
     partialTaskIds.push(taskId);
-    used = bodyLimit;
+    used = limit;
     return partial;
   };
   if (requested !== undefined) {
@@ -1355,11 +1357,12 @@ export function formatTaskRunState(
           : openDecision || awaitingTaskIds.has(task.taskId)
       ) {
         priority = 'decision';
+      } else if (isCodex && openDecision) {
+        // 見せた後に行が変わったか、前回溢れた判断待ち
+        priority = 'changedDecision';
       } else if (isCodex && !request.full && previous !== undefined && !previous.get(task.taskId)) {
         // 前回までに溢れたタスク。行が変わり続けるタスクに毎回押し出されないよう先に返す
         priority = 'backlog';
-      } else if (isCodex && openDecision) {
-        priority = 'changedDecision';
       } else if (awaitingTaskIds.has(task.taskId)) {
         priority = 'awaiting';
       } else if (!request.full && isFailing(task)) {
@@ -1369,9 +1372,26 @@ export function formatTaskRunState(
     }
     // 判断待ちと失敗の後は、PRを確認できるタスクから収めて再取得を減らす。
     const included = new Map<string, string>();
+    // 最後に見せたのが古い順（まだ見せていないタスクが先頭）。溢れ続けるタスクも必ず順番が来る
+    const order = new Map([...(previous?.keys() ?? [])].map((id, i) => [id, i]));
+    const oldestFirst = (group: readonly (typeof candidates)[number][]): typeof candidates =>
+      [...group].sort(
+        (a, b) =>
+          (order.get(a.task.taskId) ?? -1) - (order.get(b.task.taskId) ?? -1) ||
+          Number(isFailing(b.task)) - Number(isFailing(a.task)),
+      );
+    const backlog = oldestFirst(candidates.filter(({ priority }) => priority === 'backlog'));
+    // まだ見せていない判断待ちは数に限りがあるため、残っている間は溢れたタスクの分を空けない
+    const hasNewDecision = candidates.some(({ priority }) => priority === 'decision');
     for (const priority of priorities) {
       const previouslyUsed = used;
-      const group = candidates.filter((candidate) => candidate.priority === priority);
+      const members = candidates.filter((candidate) => candidate.priority === priority);
+      const group =
+        priority === 'backlog'
+          ? backlog
+          : priority === 'changedDecision'
+            ? oldestFirst(members)
+            : members;
       const limit =
         priority === 'ordinary' && !request.full && !isCodex
           ? Math.min(
@@ -1379,33 +1399,22 @@ export function formatTaskRunState(
               Math.max(RUN_STATE_DEFAULT_LENGTH, used + RUN_STATE_ORDINARY_ALLOWANCE),
             )
           : priority === 'changedDecision'
-            ? // 行が変わり続ける判断待ちだけで応答を埋めず、溢れたタスクに半分を残す
-              used + Math.floor((bodyLimit - used) / 2)
+            ? bodyLimit -
+              (hasNewDecision
+                ? 0
+                : reserveForOverflow(
+                    backlog.map(({ block }) => block),
+                    bodyLimit - used,
+                  ))
             : bodyLimit;
-      if (priority === 'backlog') {
-        // 最後に見せたのが古い順（まだ見せていないタスクが先頭）。溢れ続けるタスクも必ず順番が来る
-        const order = new Map([...(previous?.keys() ?? [])].map((id, i) => [id, i]));
-        const lastShown = ({ task }: (typeof group)[number]): number =>
-          order.get(task.taskId) ?? -1;
-        group.sort(
-          (a, b) =>
-            lastShown(a) - lastShown(b) || Number(isFailing(b.task)) - Number(isFailing(a.task)),
-        );
-      }
       if (priority === 'ordinary' && !request.full) {
         const hasActivePullRequest = ({ task }: (typeof group)[number]): boolean =>
           task.pullRequest !== undefined && !isTaskDone(task);
         group.sort((a, b) => Number(hasActivePullRequest(b)) - Number(hasActivePullRequest(a)));
       }
       for (const { task, block } of group) {
-        if (priority === 'changedDecision') {
-          // 縮めずに見送る。見送ったタスクは、次の呼出しで溢れたタスクとして返る
-          if (fits([block], limit)) {
-            included.set(task.taskId, block);
-          }
-          continue;
-        }
-        const placed = place(task, block, limit);
+        const isReserved = block === backlog[0]?.block && !hasNewDecision;
+        const placed = place(task, block, limit, used === contextSize || isReserved);
         if (placed !== undefined) {
           included.set(task.taskId, placed);
         }
