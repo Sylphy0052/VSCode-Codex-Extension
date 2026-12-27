@@ -131,6 +131,47 @@ describe('ワークフローのノードへ渡る文字列（Issue #2121）', ()
   });
 });
 
+/** 昇格した教訓を一時的に入れて`run`を呼ぶ。欄は実行時の既定の引数なので、呼び出し元まで届く。 */
+function withGuidance<T>(guidance: readonly string[], lessons: string[], run: () => T): T {
+  const field = guidance as string[];
+  const before = [...field];
+  field.push(...lessons);
+  try {
+    return run();
+  } finally {
+    field.splice(0, field.length, ...before);
+  }
+}
+
+describe('昇格した教訓の差し込み位置（Issue #2892）', () => {
+  it('実行契約では末尾に入り、今回の指示より前になる', () => {
+    const def = workflow(true);
+    const task = def.tasks[0]!;
+    const contract = `${CONTRACT_WITH_ISSUE}\n\n### 定型の指示\n- 文1\n- 文2`;
+    withGuidance(WORKFLOW_PROMOTED_GUIDANCE, ['文1', '文2'], () => {
+      expect(formatTaskExecutionContract(def, task)).toBe(contract);
+      expect(composeTaskExecutionContract(def, task, '作業する')).toBe(
+        `${contract}\n\n## 今回の指示\n作業する`,
+      );
+      // 依存タスクの成果より後に入る
+      const dependent = workflow(false);
+      expect(formatTaskExecutionContract(dependent, dependent.tasks[1]!)).toMatch(
+        /### 依存タスクから受け取る成果\n- T1: 成果1\n {2}- 成果物: out1\n\n### 定型の指示\n- 文1\n- 文2$/,
+      );
+    });
+  });
+
+  it('手動で送る指示では、本文の直後、メリデメとターン要約の指示より前に入る', () => {
+    const on = (instruction: string) => ({ enabled: true, instruction });
+    withGuidance(CHAT_PROMOTED_GUIDANCE, ['文1', '文2'], () => {
+      expect(appendManualSendInstructions('本文\n', on('メリデメ'), on('要約'))).toBe(
+        '本文\n\n文1\n文2\n\nメリデメ\n\n要約',
+      );
+      expect(appendManualSendInstructions('  ', on('メリデメ'), on('要約'))).toBe('  ');
+    });
+  });
+});
+
 describe('通常チャットへ渡る文字列（Issue #2121）', () => {
   const off = { enabled: false, instruction: 'x' };
   const on = (instruction: string) => ({ enabled: true, instruction });

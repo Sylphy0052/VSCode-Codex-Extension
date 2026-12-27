@@ -4307,10 +4307,12 @@ export class ClaudeChatViewManager
     // 一時停止した工程の再開（Issue #1629）は新しい会話を作らず、同じ会話を`-r`で開き直す
     const resumeId = input.resume?.sessionId;
     // CLIが会話を書き出す前に終わった会話（最初の指示の処理前など）は`-r`で開けないため、
-    // 開き直す側（再読み込み後の再開。Issue #1670）が新しい会話へ落とせるよう例外にする
+    // 開き直す側（再読み込み後の再開。Issue #1670）が新しい会話へ落とせるよう例外にする。
+    // 読めないフォルダーがあって見つからないだけなら会話は残っているので、別の例外のまま返し、
+    // 新しい会話へ落とさせない（Issue #2889）
     if (
       resumeId !== undefined &&
-      (await this.store.resolveTranscriptPath(resumeId)) === undefined
+      (await this.store.resolveTranscriptPathOrThrow(resumeId)) === undefined
     ) {
       throw new SessionRecordMissingError('再開する会話の記録が見つかりません');
     }

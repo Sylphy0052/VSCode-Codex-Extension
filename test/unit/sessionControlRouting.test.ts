@@ -1,9 +1,15 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import type { CapabilitiesView } from '../../src/provider/capabilities';
+import { readCapabilitiesView } from '../../src/provider/capabilitiesSanitize';
 import type { SessionControlAction } from '../../src/view/chatManagerBase';
 import { LONG_REPLY_TIMEOUT_MS } from '../../src/view/sessionHub';
-import { toSessionControlAction, type SessionControl } from '../../src/view/sessionControlMessage';
+import {
+  toReplyPayload,
+  toSessionControlAction,
+  type SessionControl,
+} from '../../src/view/sessionControlMessage';
 import {
   fromRemoteReply,
   remoteReplyTimeoutMs,
@@ -128,6 +134,30 @@ describe('remoteReplyTimeoutMs', () => {
 });
 
 describe('fromRemoteReply', () => {
+  it('別のウィンドウの「使えるスキル・ツール」を、応答の往復で落とさない（Issue #2890）', () => {
+    const sent: CapabilitiesView = {
+      launch: {
+        ok: true,
+        phase: 'launch',
+        items: [{ name: 's1', origin: 'user', kind: 'skill', state: 'pending' }],
+        warnings: [],
+      },
+      runtime: { ok: false, phase: 'runtime', reason: '照会に失敗' },
+      capturedAt: 1,
+    };
+    // 応答はJSONのファイルで渡り、受け手は形を確かめて読む
+    const file = JSON.stringify(toReplyPayload({ ok: true, capabilities: sent }));
+    const capabilities = readCapabilitiesView(
+      (JSON.parse(file) as { capabilities?: unknown }).capabilities,
+    );
+    expect(capabilities).toEqual(sent);
+    const payload = { capabilities };
+    expect(fromRemoteReply({ requestId: 'r1', ok: true, payload })).toMatchObject({
+      ok: true,
+      capabilities,
+    });
+  });
+
   it('応答の成否と中身を結果へ移す', () => {
     const result = fromRemoteReply({
       requestId: 'r1',

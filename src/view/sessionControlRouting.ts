@@ -151,6 +151,7 @@ export function fromRemoteReply(reply: SessionHubReply): SessionControlResult {
     sideQuestion: reply.payload?.sideQuestion,
     files: reply.payload?.files,
     commands: reply.payload?.commands,
+    capabilities: reply.payload?.capabilities,
     childHistory: reply.payload?.childHistory,
     queued: reply.payload?.queued,
     settings: reply.payload?.settings,
