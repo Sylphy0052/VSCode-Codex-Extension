@@ -20,6 +20,7 @@ const HEADER_MAX_BYTES = 2_500;
 const MIN_LINE_BYTES = 240;
 
 const HEADER_OMITTED = '（見出しの残りは1回の応答に収まらないため省いた）';
+const LINES_OMITTED = '  （残りの行は1回の応答に収まらないため省いた）';
 const PARTIAL_MARK = '…（途中まで）';
 
 /** 収めた行と、縮めるか省くかしたか。 */
@@ -75,9 +76,33 @@ function clampLines(lines: readonly string[], maxBytes: number, notice: string):
   return [...kept, notice];
 }
 
+/** `formatTaskLines`が組む質問・関門の行。外部由来の文に同じ語があっても当たらないよう、行頭から見る。 */
+const QUESTION_LINE =
+  /^ {2}(オーケストレーター|ユーザー)判断待ちの質問(?:（[^）]*）)? questionId=([^\s:]+):/;
+const GATE_LINE = /^ {2}関門 gateId=/;
+
+/** 後ろの`count`件の質問を、答える相手ごとにidだけの行へまとめる。 */
+function collapseQuestions(lines: readonly string[], count: number): string[] {
+  const indexes = lines.flatMap((line, i) => (QUESTION_LINE.test(line) ? [i] : []));
+  const collapsed = new Set(indexes.slice(-count));
+  const idsByOwner = new Map<string, string[]>();
+  for (const i of collapsed) {
+    const [, owner = '', id = ''] = QUESTION_LINE.exec(lines[i] ?? '') ?? [];
+    idsByOwner.set(owner, [...(idsByOwner.get(owner) ?? []), id]);
+  }
+  return [
+    ...lines.filter((_, i) => !collapsed.has(i)),
+    ...[...idsByOwner].map(
+      ([owner, ids]) =>
+        `  内容を省いた${owner}判断待ちの質問${String(ids.length)}件 questionId=${ids.join(', ')}`,
+    ),
+  ];
+}
+
 /**
  * 長い行から縮めて、行の数を保ったまま収める。末尾から切ると、後ろにある関門のidや制約の行が丸ごと
- * 消えるため。最小まで縮めても収まらなければ、idを持たない行を後ろから省く。
+ * 消えるため。最小まで縮めても収まらなければ、idを持たない行を後ろから省き、それでも収まらなければ
+ * 後ろの質問をidだけにまとめる。
  */
 function shrinkLines(lines: readonly string[], maxBytes: number): FittedLines {
   if (linesBytes(lines) <= maxBytes) {
@@ -96,13 +121,21 @@ function shrinkLines(lines: readonly string[], maxBytes: number): FittedLines {
     }
   }
   let kept = lines.map((line) => truncateLine(line, low));
-  while (linesBytes(kept) > maxBytes && kept.length > 1) {
-    const droppable = kept.map((line, i) => i > 0 && !/(question|gate)Id=/.test(line));
-    const last = droppable.lastIndexOf(true);
-    const target = last === -1 ? kept.length - 1 : last;
-    kept = kept.filter((_, i) => i !== target);
+  while (linesBytes(kept) > maxBytes) {
+    const last = kept
+      .map((line, i) => i > 0 && !QUESTION_LINE.test(line) && !GATE_LINE.test(line))
+      .lastIndexOf(true);
+    if (last === -1) {
+      break;
+    }
+    kept = kept.filter((_, i) => i !== last);
   }
-  return { lines: kept, isPartial: true };
+  const withIds = kept;
+  const questionCount = withIds.filter((line) => QUESTION_LINE.test(line)).length;
+  for (let n = 1; n <= questionCount && linesBytes(kept) > maxBytes; n += 1) {
+    kept = collapseQuestions(withIds, n);
+  }
+  return { lines: clampLines(kept, maxBytes, LINES_OMITTED), isPartial: true };
 }
 
 /** 見出しを上限に収める。 */

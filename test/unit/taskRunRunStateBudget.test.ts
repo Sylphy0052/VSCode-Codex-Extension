@@ -105,6 +105,10 @@ describe('Codexのrunのget_run_stateを出力上限に収める（Issue #2895�
     expect(received.length).toBeGreaterThan(0);
     expect(view.text).toContain(`続きのタスク: ${String(50 - received.length)}件（T`);
     expect(view.text).toContain('指定したタスクの一部');
+    // 省かれたタスクは見せたことにせず、引数なしの取得で届く
+    const rest = collect(run, DIFF, view.shown).flatMap((next) => idsIn(next.text));
+    expect(new Set([...received, ...rest]).size).toBe(60);
+    expect(rest).toHaveLength(60 - received.length);
   });
 
   it('長い関門が多くても、すべての関門とほかのタスクが届き、続きの取得が終わる', () => {
@@ -199,7 +203,7 @@ describe('Codexのrunのget_run_stateを出力上限に収める（Issue #2895�
     expectWithinLimit(views);
     const wideViews = views.filter((view) => view.text.includes('- T1 広い作業'));
     expect(wideViews).toHaveLength(1);
-    expect(wideViews[0]?.text).toContain('長い行を途中までにしたタスク: T1');
+    expect(wideViews[0]?.text).toContain('行を縮めたか省いたタスク: T1');
     expect(new Set(views.flatMap((view) => idsIn(view.text))).size).toBe(29);
   });
 
@@ -242,8 +246,79 @@ describe('Codexのrunのget_run_stateを出力上限に収める（Issue #2895�
         expect(view.text).toContain(`questionId=${questionId}`);
       }
       expect(view.text).toContain('関門 gateId=gate-last');
-      expect(view.text).toContain('長い行を途中までにしたタスク: T1');
+      expect(view.text).toContain('行を縮めたか省いたタスク: T1');
     }
+  });
+
+  it.each([
+    ['オーケストレーター', 'awaitingOrchestrator'],
+    ['ユーザー', 'awaitingUser'],
+  ])('%s判断待ちの質問が50件あり、goalも長くても、質問と関門のidがすべて残る', (owner, status) => {
+    const base = longTasks(1)[0];
+    if (base === undefined) throw new Error('タスクが無い');
+    const questionIds = Array.from(
+      { length: 50 },
+      (_, i) => `6f1c0a52-7d0e-4a55-9a51-${String(i).padStart(12, '0')}`,
+    );
+    const questions = questionIds.map((questionId) => ({
+      questionId,
+      stage: 'implement' as const,
+      // 本物のidの行に見せかけた文が混ざっても、本物が残る
+      question: `gateId=偽 questionId=偽 ${'質問'.repeat(400)}`,
+      reason: `questionId=偽 ${'理由'.repeat(400)}`,
+      options: [],
+      recommended: undefined,
+      status,
+      askedAt: NOW.toISOString(),
+    }));
+    const implement = { ...base.stages.implement, status: 'halted' as const };
+    const task = { ...base, stages: { ...base.stages, implement }, questions };
+    const goal = {
+      objective: '目的'.repeat(500),
+      completionCriteria: '条件'.repeat(500),
+    } as unknown as NonNullable<TaskRun['goal']>;
+    const run = openStageGate(
+      runOf([task as unknown as OrchestratedTask], { goal }),
+      'T1',
+      { gateId: 'gate-last', kind: 'stageFailed', detail: '詳細'.repeat(500) },
+      NOW,
+    );
+    const resources = Array.from({ length: 80 }, () => `  ${'資源'.repeat(20)}`);
+    for (const request of [DIFF, FULL, { full: false, taskIds: ['T1'] }]) {
+      const view = formatTaskRunState(run, none, resources, request);
+      expectWithinLimit([view]);
+      expect(questionIds.filter((id) => !view.text.includes(id))).toEqual([]);
+      expect(view.text).toContain('関門 gateId=gate-last');
+      expect(view.text).toMatch(new RegExp(`内容を省いた${owner}判断待ちの質問\\d+件 questionId=`));
+      expect(view.text).toContain('行を縮めたか省いたタスク: T1');
+    }
+  });
+
+  it('見せた判断待ちの行が呼出しのたびに変わっても、溢れたタスクが届く', () => {
+    const withGates = (round: number): TaskRun => {
+      let run = runOf(longTasks(60));
+      for (const id of run.taskOrder.slice(0, 20)) {
+        const task = run.tasks[id];
+        if (task === undefined) throw new Error(`${id}が無い`);
+        const implement = { ...task.stages.implement, status: 'halted' as const };
+        run = {
+          ...run,
+          tasks: { ...run.tasks, [id]: { ...task, stages: { ...task.stages, implement } } },
+        };
+        const detail = `${String(round)}回目 ${'理由'.repeat(150)}`;
+        run = openStageGate(run, id, { gateId: `g-${id}`, kind: 'stageFailed', detail }, NOW);
+      }
+      return run;
+    };
+    const received = new Set<string>();
+    let previous: RunStateView['shown'] | undefined;
+    for (let round = 0; round < 20; round += 1) {
+      const view = formatTaskRunState(withGates(round), none, [], DIFF, previous);
+      expectWithinLimit([view]);
+      idsIn(view.text).forEach((id) => received.add(id));
+      previous = view.shown;
+    }
+    expect(received.size).toBe(60);
   });
 
   it.each([
@@ -312,5 +387,18 @@ describe('Codexのrunのget_run_stateを出力上限に収める（Issue #2895�
     const allShown = new Map(run.taskOrder.map((id) => [id, '見せた行']));
     const again = formatTaskRunState(run, none, [], FULL, allShown);
     expect(again.shown.get('T400')).toBe('見せた行');
+  });
+
+  it('Claude Codeのrunでは、計画から外れたタスクを知らせる順も変えない', () => {
+    const run = runOf(longTasks(3), { engine: 'claude' });
+    const seen = formatTaskRunState(run, none, [], FULL).shown;
+    const [t1, ...rest] = longTasks(3);
+    if (t1 === undefined) throw new Error('タスクが無い');
+    const changed = runOf([{ ...t1, title: '変えた題' }, ...rest], { engine: 'claude' });
+    const { shown } = formatTaskRunState(changed, none, [], DIFF, seen);
+    const shorter = { ...changed, taskOrder: ['T3'] };
+    expect(formatTaskRunState(shorter, none, [], DIFF, shown).text).toContain(
+      '計画から外れたタスク: T1, T2',
+    );
   });
 });

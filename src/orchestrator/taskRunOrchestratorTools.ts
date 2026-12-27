@@ -1320,9 +1320,10 @@ export function formatTaskRunState(
       }
     }
   } else {
-    // backlog・awaiting・seenDecisionは、1回の応答が短いCodexのrunだけで使う
+    // changedDecision・backlog・awaiting・seenDecisionは、1回の応答が短いCodexのrunだけで使う
     const priorities = [
       'decision',
+      'changedDecision',
       'backlog',
       'awaiting',
       'failure',
@@ -1348,11 +1349,17 @@ export function formatTaskRunState(
       if (isCodex && !request.full && openDecision && previous?.get(task.taskId) === block) {
         // 応答が短いCodexでは、見せた判断待ちを毎回先頭に置くと、まだ見せていないタスクが届かなくなる
         priority = 'seenDecision';
-      } else if (openDecision || (!isCodex && awaitingTaskIds.has(task.taskId))) {
+      } else if (
+        isCodex
+          ? openDecision && (request.full || previous?.has(task.taskId) !== true)
+          : openDecision || awaitingTaskIds.has(task.taskId)
+      ) {
         priority = 'decision';
       } else if (isCodex && !request.full && previous !== undefined && !previous.get(task.taskId)) {
         // 前回までに溢れたタスク。行が変わり続けるタスクに毎回押し出されないよう先に返す
         priority = 'backlog';
+      } else if (isCodex && openDecision) {
+        priority = 'changedDecision';
       } else if (awaitingTaskIds.has(task.taskId)) {
         priority = 'awaiting';
       } else if (!request.full && isFailing(task)) {
@@ -1371,7 +1378,10 @@ export function formatTaskRunState(
               bodyLimit,
               Math.max(RUN_STATE_DEFAULT_LENGTH, used + RUN_STATE_ORDINARY_ALLOWANCE),
             )
-          : bodyLimit;
+          : priority === 'changedDecision'
+            ? // 行が変わり続ける判断待ちだけで応答を埋めず、溢れたタスクに半分を残す
+              used + Math.floor((bodyLimit - used) / 2)
+            : bodyLimit;
       if (priority === 'backlog') {
         // 最後に見せたのが古い順（まだ見せていないタスクが先頭）。溢れ続けるタスクも必ず順番が来る
         const order = new Map([...(previous?.keys() ?? [])].map((id, i) => [id, i]));
@@ -1388,6 +1398,13 @@ export function formatTaskRunState(
         group.sort((a, b) => Number(hasActivePullRequest(b)) - Number(hasActivePullRequest(a)));
       }
       for (const { task, block } of group) {
+        if (priority === 'changedDecision') {
+          // 縮めずに見送る。見送ったタスクは、次の呼出しで溢れたタスクとして返る
+          if (fits([block], limit)) {
+            included.set(task.taskId, block);
+          }
+          continue;
+        }
         const placed = place(task, block, limit);
         if (placed !== undefined) {
           included.set(task.taskId, placed);
@@ -1412,8 +1429,10 @@ export function formatTaskRunState(
         if (!compact) {
           lines.push(placed);
         }
-        // 並びを見せた順に保つ（溢れたタスクを古い順に返すため）
-        shown.delete(task.taskId);
+        if (isCodex) {
+          // 並びを見せた順に保つ（溢れたタスクを古い順に返すため）
+          shown.delete(task.taskId);
+        }
         shown.set(task.taskId, block);
       } else if (priority === 'seenDecision') {
         omittedSeenDecisions.push(task.taskId);
@@ -1446,7 +1465,7 @@ export function formatTaskRunState(
   }
   // 囲いの中の「途中まで」の印は外部由来の文でも書けるため、縮めたことは囲いの外でも知らせる
   if (partialTaskIds.length > 0) {
-    footer.push(`長い行を途中までにしたタスク: ${formatFooterIds(partialTaskIds)}`);
+    footer.push(`行を縮めたか省いたタスク: ${formatFooterIds(partialTaskIds)}`);
   }
   if (context.isPartial) {
     footer.push('goal・ロードマップの節: 1回に収まらないため、長い行を縮めたか一部を省いた');
