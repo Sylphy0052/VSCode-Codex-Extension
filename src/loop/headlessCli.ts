@@ -603,8 +603,12 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
     .then((outcome) => {
       clearInterval(watcher);
       runDeps.signal?.removeEventListener('abort', recordAbortTime);
-      // 打ち切る前に応答が揃っていれば、その結果を使う
-      const preempted = !outcome.ok && yielding.signal.aborted && deps.signal?.aborted !== true;
+      // 打ち切る前に応答が揃っていれば、その結果を使う。取り下げられた要求は待ち行列へ戻さない
+      const preempted =
+        !outcome.ok &&
+        outcome.superseded !== true &&
+        yielding.signal.aborted &&
+        deps.signal?.aborted !== true;
       const result = outcome.ok
         ? 'ok'
         : preempted

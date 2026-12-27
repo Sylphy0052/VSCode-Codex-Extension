@@ -382,6 +382,19 @@ describe.each(providers)('$providerの保存済みの名前', (target) => {
     expect(panel.tabName()).toBe('#1 作業');
   });
 
+  it('対象を調べ終える前に別の作業へ移っても、古い要約を起動しない', async () => {
+    const panel = createPanel(target);
+    // 間を空けずに完了させ、1件目がリポジトリの確認を待つ間に2件目を届ける
+    panel.completeTurn(`${url(1)} を実装`);
+    panel.completeTurn(`${url(2)} を実装`);
+    await settle();
+    expect(launchedIssues()).toEqual([2]);
+    finishLatest(2);
+    await settle();
+    expect(launchedIssues()).toEqual([2]);
+    expect(panel.tabName()).toBe('#2 作業');
+  });
+
   it('実行中に別の作業へ移り、その後に実行枠を譲ったら、古い要約を起動し直さない', async () => {
     const panel = createPanel(target);
     panel.completeTurn(`${url(1)} を実装`);

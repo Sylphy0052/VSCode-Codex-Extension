@@ -314,6 +314,37 @@ it('Codexの起動準備中に取り下げた要求は起動せず、起動後�
   ]);
 });
 
+it('Codexの起動準備中に実行枠の譲渡と取り下げが重なっても、利用量を1回だけ記録する', async () => {
+  vi.useFakeTimers();
+  const lines = collectUsage();
+  mkdtempMock.mockImplementationOnce(async (prefix) => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 5_000));
+    return `${prefix}fixture-not-created`;
+  });
+  delayedProcess(10, claudeResult(4));
+  const cancel = new AbortController();
+  const preparing = runHeadlessPromptDetailed(
+    { ...deps, provider: 'codex', cancelBeforeLaunch: cancel.signal },
+    'fixture-preparing',
+  );
+  const human = runHeadlessPromptDetailed(
+    { ...deps, kind: 'skillSelect', priority: 'human' },
+    'fixture-human',
+  );
+  await vi.advanceTimersByTimeAsync(4_000);
+  cancel.abort();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await expect(preparing).resolves.toMatchObject({ ok: false, superseded: true });
+  // 一時ディレクトリの片付け（実I/O）の後に、待っていた要求が起動する
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(human).resolves.toMatchObject({ ok: true });
+  expect(spawnMock).toHaveBeenCalledTimes(1);
+  expect(lines.map((line) => JSON.parse(line) as unknown)).toMatchObject([
+    { purpose: 'sessionPurpose', outcome: 'coalesced', launches: 0, skipped: 1 },
+    { purpose: 'skillSelect', outcome: 'ok', launches: 1 },
+  ]);
+});
+
 it.each([
   { cancel: true, outcome: 'aborted', waitMs: 20, runMs: 0, launches: 0 },
   { cancel: false, outcome: 'ok', waitMs: 25, runMs: 10, launches: 1 },
