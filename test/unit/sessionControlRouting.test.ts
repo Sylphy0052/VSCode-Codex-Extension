@@ -3,7 +3,11 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionControlAction } from '../../src/view/chatManagerBase';
 import { LONG_REPLY_TIMEOUT_MS } from '../../src/view/sessionHub';
-import { toSessionControlAction, type SessionControl } from '../../src/view/sessionControlMessage';
+import {
+  toReplyPayload,
+  toSessionControlAction,
+  type SessionControl,
+} from '../../src/view/sessionControlMessage';
 import {
   fromRemoteReply,
   remoteReplyTimeoutMs,
@@ -128,6 +132,17 @@ describe('remoteReplyTimeoutMs', () => {
 });
 
 describe('fromRemoteReply', () => {
+  it('別のウィンドウの「使えるスキル・ツール」を、応答の往復で落とさない（Issue #2890）', () => {
+    const list = { phase: 'launch', items: [], warnings: [] } as never;
+    const capabilities = { launch: list, runtime: list, capturedAt: 1 };
+    const payload = toReplyPayload({ ok: true, capabilities });
+    expect(payload).toEqual({ capabilities });
+    expect(fromRemoteReply({ requestId: 'r1', ok: true, payload })).toMatchObject({
+      ok: true,
+      capabilities,
+    });
+  });
+
   it('応答の成否と中身を結果へ移す', () => {
     const result = fromRemoteReply({
       requestId: 'r1',
