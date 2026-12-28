@@ -5,6 +5,7 @@ import {
   type EscalationRequest,
   type EscalationResult,
 } from './escalation';
+import { detectForgeOperations } from './forgeOperations';
 import { MESSAGING_MCP_SERVER_NAME } from './messaging';
 import { ROADMAP_ASK_ORCHESTRATOR_TOOL } from './roadmapQuestionMcp';
 import type { TaskStage } from './taskRunState';
@@ -48,12 +49,15 @@ function commandOf(rawParams: Record<string, unknown>): string {
 
 /**
  * PRのmergeか、リモートのブランチの削除に当たるコマンド。`git push origin :<branch>`の
- * 空の送り元による削除も含める。
+ * 空の送り元による削除も含める。中身を確かめられないAPI呼び出しも、人へ回すために含める。
  */
 export function isMergeOrRemoteBranchDelete(command: string): boolean {
+  const { merge, opaque } = detectForgeOperations(command);
   return (
-    /\bgh\s+(?:-\S+\s+(?:\S+\s+)?)*pr\s+merge\b/i.test(command) ||
-    /\bglab\s+(?:-\S+\s+(?:\S+\s+)?)*mr\s+merge\b/i.test(command) ||
+    merge ||
+    opaque ||
+    /\bgh\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*pr\s+merge\b/i.test(command) ||
+    /\bglab\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*mr\s+merge\b/i.test(command) ||
     /\bgh\s+api\b[^\n]*\/merge\b/i.test(command) ||
     /\bglab\s+api\b[^\n]*\/merge\b/i.test(command) ||
     /\bgit\s+push\b[^\n]*\s\+?:[^\s]+/i.test(command) ||
@@ -171,8 +175,9 @@ export type SelfImproveMergeGuard = (command: string) => Promise<string | undefi
 /** PRのmerge（ブランチ削除を除く）に当たるコマンド。 */
 function isPullRequestMerge(command: string): boolean {
   return (
-    /\bgh\s+(?:-\S+\s+(?:\S+\s+)?)*pr\s+merge\b/i.test(command) ||
-    /\bglab\s+(?:-\S+\s+(?:\S+\s+)?)*mr\s+merge\b/i.test(command) ||
+    detectForgeOperations(command).merge ||
+    /\bgh\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*pr\s+merge\b/i.test(command) ||
+    /\bglab\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*mr\s+merge\b/i.test(command) ||
     /\b(?:gh|glab)\s+api\b[^\n]*\/merge\b/i.test(command) ||
     // GraphQLのmerge（Issue #2111 最適化のmerge直前の計測を迂回させない）
     /\bgh\s+api\b[\s\S]*\b(?:mergePullRequest|enablePullRequestAutoMerge)\b/i.test(command)
