@@ -42,6 +42,12 @@ import {
   updateSecondOpinionMaterial,
   type SecondOpinionPanelPort,
 } from '../../src/view/secondOpinionCommand';
+import {
+  FAILING_SELECTIONS,
+  MALFORMED_SELECTIONS,
+  SELECTION,
+  type AttachmentView,
+} from '../helpers/attachmentSelectionFixtures';
 import { __mock, ViewColumn, window as fakeWindow, type FakeWebviewPanel } from '../mocks/vscode';
 
 // skillの選択はReflex判定で実プロセスを起動するため、判定そのものだけ差し替える
@@ -189,32 +195,6 @@ function makeTempDir(prefix: string): string {
   tempDirs.push(dir);
   return dir;
 }
-
-const SELECTION_REGION = {
-  sourceWidth: 100,
-  sourceHeight: 100,
-  cropWidth: 50,
-  cropHeight: 100,
-  scale: 1,
-};
-/** 受け付けられる差し替え。各ケースはここから1か所だけ崩す。 */
-const SELECTION = { dataUrl: 'data:image/png;base64,iVBORw==', region: SELECTION_REGION };
-const FAILING_SELECTIONS: [string, Record<string, unknown>, string][] = [
-  [
-    '1枚の上限を超える画像',
-    { dataUrl: `data:image/png;base64,${'A'.repeat(7 * 1024 * 1024)}` },
-    '1枚あたり',
-  ],
-  ['画像でない中身', { dataUrl: 'data:text/plain;base64,aGVsbG8=' }, 'text/plain は送れません'],
-  ['存在しない添付のid', { id: 'att-999' }, '添付が見つかりません'],
-];
-const MALFORMED_SELECTIONS: [string, Record<string, unknown>][] = [
-  ['regionが無い', { region: undefined }],
-  ['regionが数値でない', { region: { ...SELECTION_REGION, cropWidth: '50' } }],
-  ['regionが負の値になっている', { region: { ...SELECTION_REGION, cropHeight: -1 } }],
-  ['dataUrlが文字列でない', { dataUrl: 123 }],
-  ['idが文字列でない', { id: 1 }],
-];
 
 function createManager(options?: {
   store?: ClaudeSessionStore;
@@ -778,9 +758,9 @@ describe('webviewメッセージの振り分け: 添付・ファイル・URL', (
 
     await manager.simulateWebviewMessage(id, { type: 'attach', name: 'a.png', dataUrl });
     await flush();
-    const attachmentOf = (): { id: string; dataUrl: string; note?: string } => {
+    const attachmentOf = (): AttachmentView => {
       const states = sentOfType(panel, 'state') as {
-        state: { attachments: { id: string; dataUrl: string; note?: string }[] };
+        state: { attachments: AttachmentView[] };
       }[];
       return states[states.length - 1]!.state.attachments[0]!;
     };

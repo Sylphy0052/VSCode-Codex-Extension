@@ -99,8 +99,9 @@ export type AdvisorMaterialUpdateResult =
  * 実装は view 層が持つ（現在の作業ツリーからスナップショットを取り直す処理は `vscode` と
  * git に依存する）。ここでは「書き出せた場合に、その場所をAdvisorへ伝える」ことだけを行う。
  *
- * @returns 書き出した材料の、bundleのルートからの相対パス。送るファイルを選んだ相談では、
- *   送っていないファイルの名前を添えた{@link AdvisorWrittenMaterial}を返す
+ * @returns 書き出した材料の、bundleのルートからの相対パス。送っていないファイルの名前を
+ *   添えるときは{@link AdvisorWrittenMaterial}で返す（本番の実装は、送るファイルを選んで
+ *   いなくてもこの形で返す。文字列は、パスだけを返す従来の形）
  */
 export type AdvisorMaterialWriter = (
   bundleDir: string,
@@ -111,7 +112,7 @@ export type AdvisorMaterialWriter = (
 export interface AdvisorWrittenMaterial {
   /** 書き出した材料の、bundleのルートからの相対パス。 */
   path: string;
-  /** 変更されているが、利用者が送る対象に選ばなかったファイル。 */
+  /** 変更されているが、送っていないファイル。送るファイルを選んでいない相談では持たない。 */
   notSentPaths?: readonly string[] | undefined;
 }
 

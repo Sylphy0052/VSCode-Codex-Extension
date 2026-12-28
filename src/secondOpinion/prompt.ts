@@ -46,10 +46,10 @@ export interface WorkspaceSnapshot {
   /** 上限を超えて何かを落としたか。 */
   truncated: boolean;
   /**
-   * 変更されているが、利用者が送る対象に選ばなかったファイル（Issue #2341）。内容と差分は
-   * 材料に無い。選んだ後に増えたファイルも入る。
+   * 変更されているが、送っていないファイル（Issue #2341）。内容と差分は材料に無い。利用者が
+   * 送る対象から外したファイルのほか、選んだ後に増えたファイルも入る。
    */
-  excludedPaths?: readonly string[];
+  notSentPaths?: readonly string[];
   /**
    * 差分から丸ごと落としたファイル（Issue #926 H）。
    *
@@ -555,7 +555,7 @@ function notSentList(paths: readonly string[]): string[] {
 }
 
 /** 利用者が送る対象に選ばなかったファイルの一覧（Issue #2341）。無ければ区画を置かない。 */
-function excludedSection(paths: readonly string[] | undefined): string | undefined {
+function notSentSection(paths: readonly string[] | undefined): string | undefined {
   if (paths === undefined || paths.length === 0) {
     return undefined;
   }
@@ -653,7 +653,7 @@ function artifactSection(
         untrackedOmissions,
         untrackedTier(tier, untrackedFiles, thresholds),
       );
-      return [diffSection, untracked, excludedSection(artifact.snapshot.excludedPaths)]
+      return [diffSection, untracked, notSentSection(artifact.snapshot.notSentPaths)]
         .filter((section) => section !== undefined)
         .join('\n\n');
     }

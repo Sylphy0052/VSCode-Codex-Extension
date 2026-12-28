@@ -124,16 +124,32 @@ const MAX_PATHSPEC_CHARS = 16_000;
  * 選んだファイルだけを指すpathspecを、1回の`git`へ渡せる大きさの組に分ける（Issue #2341）。
  *
  * `:(top,literal)a`は`a/`の配下にも一致する。選んだ後で`a`がディレクトリに変わると、選んで
- * いない配下のファイルが載るので、`a/`の配下を外す指定を必ず対にする。外す指定は同じ組の
- * ほかのパスにも効くため、親子の関係にあるパス（`a`と`a/b`）は別の組へ分ける。
+ * いない配下のファイルが載るので、配下に変更があるパスには`a/`の配下を外す指定を対にする。
+ * 外す指定は同じ組のほかのパスにも効くため、親子の関係にあるパス（`a`と`a/b`）は別の組へ分ける。
+ *
+ * 配下に変更が無いパスには、外す指定を付けない。`a/`を外す指定はサブモジュール`a`自体にも
+ * 当たり、選んだサブモジュールの変更が何も知らせずに差分から落ちるため。
+ *
+ * @param changedPaths 変更されたファイル全部の名前。配下に変更があるパスを決めるのに使う
  */
 export function selectionPathspecGroups(
   include: readonly string[],
+  changedPaths: readonly string[],
   maxChars: number = MAX_PATHSPEC_CHARS,
 ): string[][] {
+  // 配下に変更があるパス（`a/b/c`が変わっていれば`a`と`a/b`）
+  const parents = new Set<string>();
+  for (const changed of changedPaths) {
+    for (let at = changed.indexOf('/'); at >= 0; at = changed.indexOf('/', at + 1)) {
+      parents.add(changed.slice(0, at));
+    }
+  }
   const groups: { paths: string[]; specs: string[]; chars: number }[] = [];
   for (const path of [...new Set(include)].sort()) {
-    const specs = [`:(top,literal)${path}`, `:(top,exclude,literal)${path}/`];
+    const specs = [
+      `:(top,literal)${path}`,
+      ...(parents.has(path) ? [`:(top,exclude,literal)${path}/`] : []),
+    ];
     const chars = specs.reduce((total, spec) => total + spec.length, 0);
     const isNested = (other: string): boolean =>
       path.startsWith(`${other}/`) || other.startsWith(`${path}/`);
@@ -182,6 +198,31 @@ async function resolvePrefix(cwd: string, git: GitCommandRunner): Promise<string
 }
 
 /**
+ * 変更された追跡ファイル全部の名前（リポジトリの最上位からのパス）。取れなければ`undefined`。
+ * 一覧の表示と取得で同じ引数を使う（食い違うと、選んだ名前が当たらない）。
+ */
+async function listChangedPaths(
+  cwd: string,
+  git: GitCommandRunner,
+  baseCommit: string,
+): Promise<string[] | undefined> {
+  const named = await git.run(
+    [
+      'diff',
+      '--name-only',
+      '-z',
+      '--no-ext-diff',
+      '--no-textconv',
+      ...SELECTABLE_DIFF_ARGS,
+      baseCommit,
+      '--',
+    ],
+    cwd,
+  );
+  return named.code === 0 ? parseUntrackedList(named.stdout) : undefined;
+}
+
+/**
  * 選べるファイルの一覧を取る。取れなかったときは「0件」にせず理由を返す。
  *
  * 追跡も未追跡も、リポジトリの最上位からのパスで返す（`git ls-files`は作業ディレクトリからの
@@ -199,28 +240,16 @@ export async function listSnapshotTargets(
   if (!baseCommit.ok) {
     return baseCommit;
   }
-  const tracked = await git.run(
-    [
-      'diff',
-      '--name-only',
-      '-z',
-      '--no-ext-diff',
-      '--no-textconv',
-      ...SELECTABLE_DIFF_ARGS,
-      baseCommit.commit,
-      '--',
-    ],
-    cwd,
-  );
+  const tracked = await listChangedPaths(cwd, git, baseCommit.commit);
   const untracked = await git.run([...UNTRACKED_LIST_ARGS], cwd);
   const prefix = await resolvePrefix(cwd, git);
-  if (tracked.code !== 0 || untracked.code !== 0 || prefix === undefined) {
+  if (tracked === undefined || untracked.code !== 0 || prefix === undefined) {
     return { ok: false, reason: '変更されたファイルの一覧を取得できませんでした' };
   }
   return {
     ok: true,
     baseCommit: baseCommit.commit,
-    tracked: parseUntrackedList(tracked.stdout),
+    tracked,
     untracked: parseUntrackedList(untracked.stdout).map((path) => `${prefix}${path}`),
   };
 }
@@ -229,7 +258,7 @@ export interface CaptureSnapshotOptions {
   /**
    * 送るファイル（Issue #2341）。リポジトリの最上位からのパスで、追跡と未追跡を区別しない
    * （{@link listSnapshotTargets}が返す形）。渡すと、ここに無いファイルは差分も内容も載せず、
-   * 名前だけを`excludedPaths`で返す。
+   * 名前だけを`notSentPaths`で返す。
    *
    * 「外すファイル」ではなく「送るファイル」で受け取るのは、取得のたびに今の変更と照らす
    * ため。外す側で持つと、選んだ後に増えたファイル、改名した先、追跡と未追跡が入れ替わった
@@ -315,7 +344,6 @@ export async function captureWorkspaceSnapshot(
     return baseCommit;
   }
   const include = options.include === undefined ? undefined : new Set(options.include);
-  const groups = include === undefined ? undefined : selectionPathspecGroups([...include]);
   const selectionArgs = include === undefined ? [] : SELECTABLE_DIFF_ARGS;
   const prefix = include === undefined ? '' : await resolvePrefix(cwd, git);
   if (prefix === undefined) {
@@ -324,6 +352,15 @@ export async function captureWorkspaceSnapshot(
       reason: '作業ディレクトリの、リポジトリの中での位置を取得できませんでした',
     };
   }
+  // 絞るときは、変更されたファイル全部の名前を先に取る。配下を外す指定を付けるパスを決める
+  // のと、送らないファイルの名前を返すのに使う（Issue #2341）
+  const allChanged =
+    include === undefined ? [] : await listChangedPaths(cwd, git, baseCommit.commit);
+  if (allChanged === undefined) {
+    return { ok: false, reason: '変更されたファイルの一覧を取得できませんでした' };
+  }
+  const groups =
+    include === undefined ? undefined : selectionPathspecGroups([...include], allChanged);
 
   // `HEAD` ではなく解決済みのハッシュを渡す。`git diff HEAD` は `HEAD` を解決し直すため、
   // `rev-parse` との間にコミットが入ると `baseCommit` と差分が別の地点を指す（#926 A）。
@@ -401,35 +438,21 @@ export async function captureWorkspaceSnapshot(
     options.untrackedReader,
     include === undefined ? undefined : { include, prefix },
   );
+  // 絞ったときは、未追跡の一覧を取れなければ材料を作らない。取れないまま進むと、選んだ
+  // 未追跡ファイルが何も知らせずに落ち、選ばなかった未追跡の名前も一覧から消える（Issue #2341）
+  if (include !== undefined && untracked.failed === true) {
+    return { ok: false, reason: '未追跡ファイルの一覧を取得できませんでした' };
+  }
   const untrackedBytes = untracked.files.reduce((total, file) => total + file.bytes, 0);
 
   // 送らないファイルの名前。中身は取らない。取得のたびに今の変更から数え直すので、選んだ後に
-  // 増えたファイルや改名した先もここへ入る（Issue #2341）
-  let excludedPaths: string[] = [];
-  if (include !== undefined) {
-    const allNamed = await git.run(
-      [
-        'diff',
-        '--name-only',
-        '-z',
-        '--no-ext-diff',
-        '--no-textconv',
-        ...SELECTABLE_DIFF_ARGS,
-        baseCommit.commit,
-        '--',
-      ],
-      cwd,
-    );
-    if (allNamed.code !== 0) {
-      return { ok: false, reason: '変更されたファイルの一覧を取得できませんでした' };
-    }
-    excludedPaths = [
-      ...new Set([
-        ...parseUntrackedList(allNamed.stdout).filter((p) => !include.has(p)),
-        ...untracked.notSelected,
-      ]),
-    ];
-  }
+  // 増えたファイルや改名した先もここへ入る。選んだのに差分へ入らなかったファイルも入れ、
+  // 何も知らせずに落とさない（Issue #2341）
+  const inDiff = new Set(changedPaths);
+  const notSentPaths =
+    include === undefined
+      ? []
+      : [...new Set([...allChanged.filter((p) => !inDiff.has(p)), ...untracked.notSelected])];
 
   if (diff.trim() === '' && untracked.files.length === 0 && untracked.omissions.length === 0) {
     return {
@@ -461,7 +484,7 @@ export async function captureWorkspaceSnapshot(
       baseCommit: baseCommit.commit,
       diff: budgeted.diff,
       truncated: budgeted.truncated,
-      ...(excludedPaths.length === 0 ? {} : { excludedPaths }),
+      ...(notSentPaths.length === 0 ? {} : { notSentPaths }),
       diffOmissions: budgeted.omissions,
       diffPartials: budgeted.partials,
       untrackedFiles: untracked.files,
@@ -503,6 +526,7 @@ async function hasCompleteReviewScope(
  *
  * `git ls-files` が失敗しても全体は失敗させない。差分だけでもレビューは成立するため、
  * 「未追跡は取れなかった」という状態で先へ進める方が、押した操作が何も返さないより良い。
+ * 送るファイルを選んだときだけは、呼び出し側が`failed`を見て材料を作らない。
  */
 async function captureUntracked(
   cwd: string,

@@ -374,11 +374,14 @@ export const MAX_NOT_SENT_FILES_SHOWN = 10;
  *
  * 相談の開始と材料の更新の両方で使う。送るファイルを選んだ相談では、選んだ後に増えた
  * ファイルも送らないので、何を送っていないかを取得のたびに出す。
+ *
+ * 名前のバッククォートは`'`へ置き換える。画面のMarkdown（`view/markdown.ts`）は1個の
+ * バッククォートの囲みしか解さないので、残すと囲みの外へ出て、続きがリンクとして描かれる。
  */
 export function describeNotSentFiles(paths: readonly string[]): string {
   const shown = paths
     .slice(0, MAX_NOT_SENT_FILES_SHOWN)
-    .map((p) => codeSpan(p))
+    .map((p) => codeSpan(p.replace(/`/g, "'")))
     .join('、');
   const rest =
     paths.length > MAX_NOT_SENT_FILES_SHOWN

@@ -37,6 +37,7 @@ import {
   listSnapshotTargets,
   selectionPathspecGroups,
 } from '../../src/secondOpinion/snapshot';
+import { parseInline } from '../../src/view/markdown';
 import {
   startSecondOpinion,
   updateSecondOpinionMaterial,
@@ -150,7 +151,7 @@ describe('送るファイルを選んだスナップショット', () => {
       expect(all).not.toContain(hidden);
     }
     expect(captured.material.changedPaths).toEqual(['keep.txt']);
-    expect(captured.snapshot.excludedPaths).toEqual(NOT_SELECTED);
+    expect(captured.snapshot.notSentPaths).toEqual(NOT_SELECTED);
   });
 
   it('サブディレクトリから開いても、最上位からのパスで選んだ未追跡ファイルを送る', async () => {
@@ -225,7 +226,7 @@ describe('送るファイルを選んだスナップショット', () => {
     for (const hidden of HIDDEN) {
       expect(all).not.toContain(hidden);
     }
-    expect(captured.snapshot.excludedPaths).toEqual(expect.arrayContaining(names));
+    expect(captured.snapshot.notSentPaths).toEqual(expect.arrayContaining(names));
   });
 
   it('選んだ後に増えたファイルは、追跡でも未追跡でも中身を載せず、名前だけを返す', async () => {
@@ -239,7 +240,7 @@ describe('送るファイルを選んだスナップショット', () => {
     expect(all).toContain('KEEP-AFTER');
     expect(all).not.toContain('LATE-UNTRACKED');
     expect(all).not.toContain('LATE-TRACKED');
-    expect(captured.snapshot.excludedPaths).toEqual(
+    expect(captured.snapshot.notSentPaths).toEqual(
       expect.arrayContaining(['late-untracked.txt', 'late-tracked.txt']),
     );
   });
@@ -259,7 +260,7 @@ describe('送るファイルを選んだスナップショット', () => {
     expect(all).not.toContain('INNER-TRACKED');
     expect(all).not.toContain('LATER-UNTRACKED');
     expect(captured.material.changedPaths).toEqual(['keep.txt']);
-    expect(captured.snapshot.excludedPaths).toEqual(
+    expect(captured.snapshot.notSentPaths).toEqual(
       expect.arrayContaining(['keep.txt/inner.txt', 'sub/untracked-drop.txt/later.txt']),
     );
   });
@@ -304,7 +305,7 @@ describe('送るファイルを選んだスナップショット', () => {
 
   it('送るファイルが多くても、1回のgitへ渡す引数を上限に収めて全部を送る', async () => {
     const names = Array.from(
-      { length: 120 },
+      { length: 240 },
       (_unused, index) => `many/${'x'.repeat(60)}-${String(index).padStart(3, '0')}.txt`,
     );
     for (const name of names) {
@@ -333,9 +334,126 @@ describe('送るファイルを選んだスナップショット', () => {
     expect(result.material.fullDiff).toContain(`BODY-${names[0]}`);
     expect(result.material.fullDiff).toContain(`BODY-${names[names.length - 1]}`);
     expect(result.material.fullDiff).not.toContain('KEEP-AFTER');
-    // 120件のpathspecは合わせて16,000文字を超えるので、1回では渡していない
+    // 240件のpathspecは合わせて16,000文字を超えるので、1回では渡していない
     expect(Math.max(...pathspecChars)).toBeLessThanOrEqual(16_000);
     expect(pathspecChars.filter((chars) => chars > 0).length).toBeGreaterThan(3);
+  });
+
+  it('選んだサブモジュールの変更は、ほかのファイルを外しても差分に載る', async () => {
+    const identity = ['-c', 'user.email=test@example.com', '-c', 'user.name=test'];
+    const source = mkdtempSync(path.join(tmpdir(), 'so-select-sub-'));
+    try {
+      git('-C', source, 'init', '-q');
+      git('-C', source, ...identity, 'commit', '-q', '--allow-empty', '-m', 'sub-1');
+      // ローカルのパスからの取得は、新しいgitでは既定で止められている
+      git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'vendor');
+      git('commit', '-qm', 'サブモジュールを足す', '--', '.gitmodules', 'vendor');
+      git(
+        '-C',
+        path.join(repo, 'vendor'),
+        ...identity,
+        'commit',
+        '-q',
+        '--allow-empty',
+        '-m',
+        's2',
+      );
+
+      const both = await capture(repo, { include: ['keep.txt', 'vendor'] });
+
+      expect([...both.material.changedPaths].sort()).toEqual(['keep.txt', 'vendor']);
+      expect(both.material.fullDiff).toContain('vendor');
+      expect(both.snapshot.notSentPaths).not.toContain('vendor');
+      // サブモジュールだけを選んでも「送れる変更がありません」にならない
+      const only = await capture(repo, { include: ['vendor'] });
+      expect(only.material.changedPaths).toEqual(['vendor']);
+    } finally {
+      rmSync(source, { recursive: true, force: true });
+    }
+  });
+
+  it('選んだファイルをgitが差分に返さなかったら、送っていないファイルとして名前を返す', async () => {
+    const dropping: GitCommandRunner = {
+      run: (args, cwd, options) =>
+        nodeGitCommandRunner.run(
+          args.map((arg) =>
+            arg === ':(top,literal)sub/drop [1].txt' ? ':(top,literal)no-such-file' : arg,
+          ),
+          cwd,
+          options,
+        ),
+    };
+
+    const result = await captureWorkspaceSnapshot(repo, dropping, {
+      include: ['keep.txt', 'sub/drop [1].txt'],
+    });
+
+    if (!result.ok) {
+      throw new Error(result.reason);
+    }
+    expect(result.material.changedPaths).toEqual(['keep.txt']);
+    expect(result.snapshot.notSentPaths).toContain('sub/drop [1].txt');
+  });
+
+  it.each<[string, (args: readonly string[]) => boolean, string]>([
+    [
+      '作業ディレクトリの位置',
+      (args) => args.includes('--show-prefix'),
+      '位置を取得できませんでした',
+    ],
+    [
+      '変更されたファイル全部の一覧',
+      (args) => args.includes('--name-only') && args[args.length - 1] === '--',
+      '変更されたファイルの一覧を取得できませんでした',
+    ],
+    [
+      '選んだファイルの差分の一覧',
+      (args) => args.includes('--name-only') && args[args.length - 1] !== '--',
+      '選んでいないファイルが差分に入るおそれ',
+    ],
+    [
+      '未追跡ファイルの一覧',
+      (args) => args[0] === 'ls-files',
+      '未追跡ファイルの一覧を取得できませんでした',
+    ],
+  ])('%sを取れなければ、絞った材料を作らずに理由を返す', async (_name, match, reason) => {
+    const result = await captureWorkspaceSnapshot(repo, failingOn(match), { include });
+
+    expect(result).toEqual({ ok: false, reason: expect.stringContaining(reason) });
+  });
+
+  it('分けて取る差分の2組目が失敗したら、1組目だけの材料を作らない', async () => {
+    // 親子の関係にあるパスは別の組になるので、差分を2回に分けて取る
+    rmSync(path.join(repo, 'keep.txt'));
+    write('keep.txt/inner.txt', 'INNER-TRACKED\n');
+    git('add', 'keep.txt/inner.txt');
+    let bodyDiffs = 0;
+    const failingSecond: GitCommandRunner = {
+      run: (args, cwd, options) => {
+        const isBodyDiff =
+          args[0] === 'diff' &&
+          !args.includes('--name-only') &&
+          !args.includes('--binary') &&
+          args[args.length - 1] !== '--';
+        if (isBodyDiff) {
+          bodyDiffs += 1;
+          if (bodyDiffs === 2) {
+            return Promise.resolve({ code: 1, stdout: '', stderr: 'boom' });
+          }
+        }
+        return nodeGitCommandRunner.run(args, cwd, options);
+      },
+    };
+
+    const result = await captureWorkspaceSnapshot(repo, failingSecond, {
+      include: ['keep.txt', 'keep.txt/inner.txt'],
+    });
+
+    expect(bodyDiffs).toBe(2);
+    expect(result).toEqual({
+      ok: false,
+      reason: expect.stringContaining('git diff に失敗しました'),
+    });
   });
 });
 
@@ -345,21 +463,28 @@ describe('選んだファイルを指すpathspecの組', () => {
       .filter((spec) => spec.startsWith(':(top,literal)'))
       .map((spec) => spec.slice(':(top,literal)'.length));
 
-  it('どのパスにも、その配下を外す指定を同じ組で対にする', () => {
-    const groups = selectionPathspecGroups(['b.txt', 'a.txt']);
+  it('配下に変更があるパスにだけ、その配下を外す指定を同じ組で対にする', () => {
+    const groups = selectionPathspecGroups(
+      ['b.txt', 'a.txt', 'x/y', 'vendor'],
+      ['a.txt', 'a.txt/inner', 'b.txt', 'vendor', 'x/y', 'x/y/deep/z'],
+    );
 
     expect(groups).toEqual([
       [
         ':(top,literal)a.txt',
         ':(top,exclude,literal)a.txt/',
         ':(top,literal)b.txt',
-        ':(top,exclude,literal)b.txt/',
+        // 配下に変更が無いパスには付けない（サブモジュールは、外す指定が自分自身にも当たる）
+        ':(top,literal)vendor',
+        ':(top,literal)x/y',
+        ':(top,exclude,literal)x/y/',
       ],
     ]);
   });
 
   it('親子の関係にあるパスは別の組へ分け、名前が前方一致するだけのパスは分けない', () => {
-    const groups = selectionPathspecGroups(['a', 'a/b', 'a/b/c', 'ab']);
+    const nested = ['a', 'a/b', 'a/b/c', 'ab'];
+    const groups = selectionPathspecGroups(nested, nested);
 
     for (const group of groups) {
       const paths = pathsOf(group);
@@ -374,7 +499,7 @@ describe('選んだファイルを指すpathspecの組', () => {
   it('1組の文字数が上限を超えず、どのパスも1回だけ入る', () => {
     const paths = Array.from({ length: 300 }, (_unused, index) => `dir/${'y'.repeat(90)}-${index}`);
 
-    const groups = selectionPathspecGroups(paths, 2_000);
+    const groups = selectionPathspecGroups(paths, paths, 2_000);
 
     expect(groups.length).toBeGreaterThan(1);
     for (const group of groups) {
@@ -384,8 +509,8 @@ describe('選んだファイルを指すpathspecの組', () => {
   });
 
   it('同じパスを2回渡しても1回だけ入れ、0件なら組を作らない', () => {
-    expect(selectionPathspecGroups(['a', 'a']).flatMap(pathsOf)).toEqual(['a']);
-    expect(selectionPathspecGroups([])).toEqual([]);
+    expect(selectionPathspecGroups(['a', 'a'], ['a']).flatMap(pathsOf)).toEqual(['a']);
+    expect(selectionPathspecGroups([], ['a'])).toEqual([]);
   });
 });
 
@@ -410,7 +535,7 @@ describe('送っていないファイルの表示', () => {
         userRequest: '確認して',
         artifact: {
           kind: 'workspaceChanges',
-          snapshot: { ...snapshot, excludedPaths: numbered(count) },
+          snapshot: { ...snapshot, notSentPaths: numbered(count) },
         },
       });
 
@@ -420,6 +545,15 @@ describe('送っていないファイルの表示', () => {
     const over = promptFor(MAX_DIFF_OMISSION_ENTRIES + 2);
     expect(over).toContain('- ほか2件');
     expect(over).not.toContain(`file-${MAX_DIFF_OMISSION_ENTRIES}.txt`);
+  });
+
+  it('名前にバッククォートが入っていても、会話の項目でコードの囲みの外へ出さない', () => {
+    const tokens = parseInline(describeNotSentFiles(['a`[開く](https://example.com/x).txt']));
+
+    expect(tokens.filter((token) => token.type === 'link')).toEqual([]);
+    expect(tokens.filter((token) => token.type === 'code').map((token) => token.value)).toEqual([
+      "a'[開く](https://example.com/x).txt",
+    ]);
   });
 
   it('名前に復帰や行の区切りが入っていても、コードスパンの外へ出さない', () => {
@@ -532,6 +666,7 @@ class FakePort implements SecondOpinionPanelPort {
 
 interface PickerItem {
   label: string;
+  description?: string;
   path?: string;
   chooseFiles?: boolean;
 }
@@ -593,6 +728,28 @@ describe('セカンドオピニオンの開始と材料の更新', () => {
     expect(shownIn(port)).toContain('送っていないファイル');
     expect(shownIn(port)).toContain('`sub/drop [1].txt`');
     expect(shownIn(port)).not.toContain('keep.txt');
+  });
+
+  it('追跡から外したファイルは1行にまとめ、外すと追跡の差分も未追跡の中身も載らない', async () => {
+    const dropped = 'sub/drop [1].txt';
+    git('rm', '--cached', '-q', dropped);
+    let rows: PickerItem[] = [];
+    answerPicks((items) => {
+      rows = items.filter((item) => item.path === dropped);
+      // 「未追跡」と付いた行だけを外す。2行に分かれていると、もう片方の行から中身が渡る
+      return items.filter(
+        (item) => !(item.path === dropped && item.description?.includes('未追跡') === true),
+      );
+    });
+    const port = new FakePort(repo);
+
+    await start(undefined, port);
+
+    expect(rows).toHaveLength(1);
+    expect(delivered()).toContain('KEEP-AFTER');
+    expect(delivered()).not.toContain('DROP-AFTER');
+    expect(delivered()).not.toContain('drop-before');
+    expect(shownIn(port)).toContain(`\`${dropped}\``);
   });
 
   it('全部を残したときは、写しと会話の背景をこれまでどおり渡す', async () => {

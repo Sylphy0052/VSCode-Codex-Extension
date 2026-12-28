@@ -259,20 +259,25 @@ async function pickEffort(
   return picked?.effort;
 }
 
+/** 追加資料として選んだもの。 */
+interface ArtifactChoice {
+  artifactKind: SecondOpinionArtifactKind;
+  directReview: boolean;
+  /** 送るファイルを選ぶ手順へ進む（Issue #2341）。 */
+  chooseFiles?: boolean;
+}
+
+/** 追加資料の選択肢の1行。 */
+interface ArtifactChoiceItem extends ArtifactChoice {
+  label: string;
+  detail: string;
+}
+
 async function pickArtifactKind(
   summaryEnabled: boolean,
   canUseReviewEvidence: boolean,
-): Promise<
-  | { artifactKind: SecondOpinionArtifactKind; directReview: boolean; chooseFiles?: boolean }
-  | undefined
-> {
-  const choices: {
-    label: string;
-    detail: string;
-    artifactKind: SecondOpinionArtifactKind;
-    directReview: boolean;
-    chooseFiles?: boolean;
-  }[] = SECOND_OPINION_ARTIFACT_KINDS.flatMap((kind) => {
+): Promise<ArtifactChoice | undefined> {
+  const choices: ArtifactChoiceItem[] = SECOND_OPINION_ARTIFACT_KINDS.flatMap((kind) => {
     const choice = {
       label: ARTIFACT_KIND_LABELS[kind],
       detail: ARTIFACT_KIND_DETAILS[kind],
@@ -389,14 +394,21 @@ async function pickFilesToSend(
     void vscode.window.showErrorMessage(`セカンドオピニオン: ${targets.reason}`);
     return undefined;
   }
+  // 追跡から外しただけのファイル（`git rm --cached`）は、追跡の変更と未追跡の両方に出る。
+  // 送るかどうかはパスで決まるので、1行にまとめる。2行に分けると、片方のチェックを外しても
+  // もう片方の行から中身が渡る
+  const tracked = new Set(targets.tracked);
+  const untracked = new Set(targets.untracked);
   const items = [
-    ...targets.tracked.map((path) => ({ label: path, path, picked: true })),
-    ...targets.untracked.map((path) => ({
+    ...targets.tracked.map((path) => ({
       label: path,
-      description: '未追跡',
+      ...(untracked.has(path) ? { description: '未追跡（追跡から外した）' } : {}),
       path,
       picked: true,
     })),
+    ...targets.untracked
+      .filter((path) => !tracked.has(path))
+      .map((path) => ({ label: path, description: '未追跡', path, picked: true })),
   ];
   if (items.length === 0) {
     void vscode.window.showErrorMessage(
@@ -408,8 +420,9 @@ async function pickFilesToSend(
     canPickMany: true,
     ignoreFocusOut: true,
     title: '送るファイルを選ぶ',
-    // 入力欄に収まる長さにする（全角で33字ほどから先は、選んだ件数の表示に隠れる）
-    placeHolder: '外したファイルと後から増えたファイルは、中身を渡しません',
+    // 入力欄に収まる長さにする（全角で33字ほどから先は、選んだ件数の表示に隠れる）。
+    // 全部を残したときは絞らずに送るので、後から増えたファイルの扱いには条件を付ける
+    placeHolder: '1件でも外すと、後から増えたファイルも中身を渡しません',
   });
   if (picked === undefined) {
     return undefined;
@@ -689,8 +702,7 @@ export async function startSecondOpinion(
   const artifact = captured.artifact;
   // 会話に残る項目にも、何を送らなかったかを出す。取得した時点の一覧を使うので、選ぶ間に
   // 増えたファイルも入る
-  const notSent =
-    artifact.kind === 'workspaceChanges' ? artifact.snapshot.excludedPaths : undefined;
+  const notSent = artifact.kind === 'workspaceChanges' ? artifact.snapshot.notSentPaths : undefined;
   if (notSent !== undefined && notSent.length > 0) {
     displayRequest += `\n\n${describeNotSentFiles(notSent)}`;
   }
@@ -1044,7 +1056,7 @@ function materialWriterFor(
       log,
     });
     // 送っていないファイルは更新のたびに数え直し、相談先と会話の項目の両方へ伝える
-    return { path, notSentPaths: next.snapshot.excludedPaths };
+    return { path, notSentPaths: next.snapshot.notSentPaths };
   };
 }
 

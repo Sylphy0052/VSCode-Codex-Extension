@@ -7,6 +7,11 @@
  * バッククォートと逆斜線は書かない（差し込み先がテンプレートリテラルのため）。
  */
 export const IMAGE_SELECT_SOURCE = `
+  /** 範囲の変更として扱うドラッグの、画面上の長さの下限（CSSピクセル）。縦と横のそれぞれに当てる。 */
+  const MIN_DRAG_PX = 4;
+  /** jpegとwebpで書き出すときの品質（0〜1）。canvasがjpegに使う既定値と同じ。pngには効かない。 */
+  const EXPORT_QUALITY = 0.92;
+
   /** 選んだ矩形を画像の画素の整数へ直し、画像の内側へ収める。 */
   function clampCrop(rect, width, height) {
     const whole = (value, fallback, min, max) =>
@@ -126,8 +131,8 @@ export const IMAGE_SELECT_SOURCE = `
       const to = point(event);
       const box = view.getBoundingClientRect();
       // ただのクリックや、ほぼ水平・垂直のドラッグで細い範囲にしない。画面上の長さで数える
-      // （画像の画素で数えると、縮めて表示した大きい画像では、手のぶれでも4画素を超える）
-      const isSmall = (moved, shown, actual) => (moved * shown) / actual < 4;
+      // （画像の画素で数えると、縮めて表示した大きい画像では、手のぶれでも下限を超える）
+      const isSmall = (moved, shown, actual) => (moved * shown) / actual < MIN_DRAG_PX;
       if (
         isSmall(Math.abs(to.x - dragStart.x), box.width, width) ||
         isSmall(Math.abs(to.y - dragStart.y), box.height, height)
@@ -175,7 +180,7 @@ export const IMAGE_SELECT_SOURCE = `
       post({
         type: 'selectAttachment',
         id: item.id,
-        dataUrl: out.toDataURL(type, 0.92),
+        dataUrl: out.toDataURL(type, EXPORT_QUALITY),
         region: {
           sourceWidth: width,
           sourceHeight: height,

@@ -25,6 +25,12 @@ import * as vscode from 'vscode';
 import { emptyConfig, type CodexConfig } from '../../src/codex/types';
 import { __mock } from '../mocks/vscode';
 import {
+  FAILING_SELECTIONS,
+  MALFORMED_SELECTIONS,
+  SELECTION,
+  type AttachmentView,
+} from '../helpers/attachmentSelectionFixtures';
+import {
   fakeConnectionFactory,
   type FakeAppServerConnection,
 } from '../helpers/fakeAppServerConnection';
@@ -157,32 +163,6 @@ interface OpenedChat {
   /** 内部のパネル（entry）のセッション。 */
   session: () => ChatSession;
 }
-
-const SELECTION_REGION = {
-  sourceWidth: 100,
-  sourceHeight: 100,
-  cropWidth: 50,
-  cropHeight: 100,
-  scale: 1,
-};
-/** 受け付けられる差し替え。各ケースはここから1か所だけ崩す。 */
-const SELECTION = { dataUrl: 'data:image/png;base64,iVBORw==', region: SELECTION_REGION };
-const FAILING_SELECTIONS: [string, Record<string, unknown>, string][] = [
-  [
-    '1枚の上限を超える画像',
-    { dataUrl: `data:image/png;base64,${'A'.repeat(7 * 1024 * 1024)}` },
-    '1枚あたり',
-  ],
-  ['画像でない中身', { dataUrl: 'data:text/plain;base64,aGVsbG8=' }, 'text/plain は送れません'],
-  ['存在しない添付のid', { id: 'att-999' }, '添付が見つかりません'],
-];
-const MALFORMED_SELECTIONS: [string, Record<string, unknown>][] = [
-  ['regionが無い', { region: undefined }],
-  ['regionが数値でない', { region: { ...SELECTION_REGION, cropWidth: '50' } }],
-  ['regionが負の値になっている', { region: { ...SELECTION_REGION, cropHeight: -1 } }],
-  ['dataUrlが文字列でない', { dataUrl: 123 }],
-  ['idが文字列でない', { id: 1 }],
-];
 
 async function openChat(
   options: ManagerOptions = {},
@@ -691,10 +671,10 @@ describe('chatView.ts の補完カバレッジ', () => {
       };
       await chat.post({ type: 'attach', name: 'a.png', dataUrl });
       await flushStatePosts();
-      const attachmentOf = (): { id: string; dataUrl: string; note?: string } => {
+      const attachmentOf = (): AttachmentView => {
         const states = sentOfType(chat, 'state');
         const last = states[states.length - 1]?.['state'] as {
-          attachments: { id: string; dataUrl: string; note?: string }[];
+          attachments: AttachmentView[];
         };
         return last.attachments[0]!;
       };
