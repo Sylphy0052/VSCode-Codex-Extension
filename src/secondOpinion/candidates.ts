@@ -8,26 +8,40 @@
  * `vscode` には依存しない。設定の読み出しは `config.ts`、表示は view 層の責務。
  */
 
+import { CLAUDE_EFFORTS } from '../claude/types';
 import { isEffortToken } from '../codex/modelCatalog';
 
 /** 依頼先の候補1件。 */
 export interface SecondOpinionCandidate {
   /** 選択UIの表示名。空文字は不可。 */
   name: string;
-  /** Codexのモデルslug。 */
+  /** モデル名。Codexは系統名か版まで書いた名前、Claude Codeは別名。 */
   model: string;
   /** `model_reasoning_effort` に渡す値。 */
   effort: string;
+  /** このモデルを開くCLI。省略した設定は`codex`として読む。 */
+  provider: SecondOpinionProvider;
 }
 
+/** 相談先を開くCLI。会話しているのと同じCLIを使う（Issue #2923）。 */
+export type SecondOpinionProvider = 'codex' | 'claude';
+
+/** Claude Codeの会話で、候補が設定されていないときの相談先。 */
+const DEFAULT_CLAUDE_SECOND_OPINION_CANDIDATE: SecondOpinionCandidate = {
+  name: 'Sonnet (high)',
+  model: 'sonnet',
+  effort: 'high',
+  provider: 'claude',
+};
+
 /**
- * 既定の候補。Issue #894 で決めた「セカンドオピニオン本体は Sol / high」をそのまま持つ。
+ * Codexの会話の既定の候補（Luna / high。Issue #2923）。
  *
  * 候補が0件になると機能そのものが起動できなくなるため、設定が壊れているときは
  * 必ずここへ丸める（受入基準13）。
  */
 export const DEFAULT_SECOND_OPINION_CANDIDATES: readonly SecondOpinionCandidate[] = [
-  { name: 'Sol (high)', model: 'gpt-6.1-sol', effort: 'high' },
+  { name: 'Luna (high)', model: 'luna', effort: 'high', provider: 'codex' },
 ];
 
 export interface ParsedSecondOpinionCandidates {
@@ -199,8 +213,15 @@ export function normalizeSecondOpinionCandidates(value: unknown): ParsedSecondOp
       warnings.push(`セカンドオピニオンの候補名が重複しているため後の方を無視しました: ${name}`);
       continue;
     }
+    const provider = record['provider'] ?? 'codex';
+    if (provider !== 'codex' && provider !== 'claude') {
+      warnings.push(
+        `セカンドオピニオンの候補「${label}」の provider が codex・claude のどちらでもないため無視しました: ${JSON.stringify(provider)}`,
+      );
+      continue;
+    }
     seenNames.add(name);
-    candidates.push({ name, model, effort });
+    candidates.push({ name, model, effort, provider });
   }
 
   if (candidates.length === 0) {
@@ -208,6 +229,22 @@ export function normalizeSecondOpinionCandidates(value: unknown): ParsedSecondOp
     return { candidates: [...DEFAULT_SECOND_OPINION_CANDIDATES], warnings };
   }
   return { candidates, warnings };
+}
+
+/**
+ * 会話のCLIと同じ`provider`の候補。1件も無ければそのCLIの既定を返す（Issue #2923）。
+ */
+export function secondOpinionCandidatesFor(
+  provider: SecondOpinionProvider,
+  candidates: readonly SecondOpinionCandidate[],
+): SecondOpinionCandidate[] {
+  const own = candidates.filter((candidate) => candidate.provider === provider);
+  if (own.length > 0) {
+    return own;
+  }
+  return provider === 'claude'
+    ? [{ ...DEFAULT_CLAUDE_SECOND_OPINION_CANDIDATE }]
+    : DEFAULT_SECOND_OPINION_CANDIDATES.map((candidate) => ({ ...candidate }));
 }
 
 /** 会話の要約（Issue #903）を作るセッションの設定。 */
@@ -221,14 +258,14 @@ export interface SecondOpinionSummarySettings {
 /**
  * 要約の既定。
  *
- * モデルもeffortも既定の候補（`gpt-6.1-sol` / `high`）より下げてあるのは、要約に求めるのが
+ * effortを既定の候補（`high`）より下げてあるのは、要約に求めるのが
  * 判断ではなく事実の圧縮で、ここへ時間と費用を掛けても独立した意見の質は上がらないため。
  * しかも要約セッションは会話が `SUMMARY_SKIP_THRESHOLD_CHARS` を超えるたびに開く（Issue #1001）。
  * 要約が痩せて本体の判断が狂うようなら、設定でモデルを上げられる。
  */
 export const DEFAULT_SECOND_OPINION_SUMMARY: SecondOpinionSummarySettings = {
   enabled: true,
-  model: 'gpt-6-luna',
+  model: 'luna',
   effort: 'low',
 };
 
@@ -289,4 +326,30 @@ export function normalizeSecondOpinionSummary(value: unknown): ParsedSecondOpini
   }
 
   return { summary: { enabled, model, effort }, warnings };
+}
+
+/** Claude Codeが受け付けるモデル名（別名と`claude-`で始まる名前）。 */
+function isClaudeModelName(model: string): boolean {
+  return /^(claude-|(opusplan|opus|sonnet|haiku|fable)(\[|$))/.test(model);
+}
+
+/**
+ * 会話のCLIで使う要約の設定（Issue #2923）。設定のモデルが別のCLIのものなら、
+ * 会話のCLIの軽量モデルへ置き換える。
+ */
+export function secondOpinionSummaryFor(
+  provider: SecondOpinionProvider,
+  summary: SecondOpinionSummarySettings,
+): SecondOpinionSummarySettings {
+  if (isClaudeModelName(summary.model) === (provider === 'claude')) {
+    return summary;
+  }
+  return {
+    ...summary,
+    model: provider === 'claude' ? 'sonnet' : DEFAULT_SECOND_OPINION_SUMMARY.model,
+    // 指定は両CLIで通る値（Claude Codeのeffort）のときだけ残す
+    effort: (CLAUDE_EFFORTS as readonly string[]).includes(summary.effort)
+      ? summary.effort
+      : DEFAULT_SECOND_OPINION_SUMMARY.effort,
+  };
 }

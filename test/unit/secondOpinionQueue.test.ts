@@ -85,6 +85,7 @@ const unusedGit: GitCommandRunner = {
 
 /** 親の状態を外から動かせるポート。会話へ残した項目も控える。 */
 class FakePort implements SecondOpinionPanelPort {
+  readonly provider = 'codex';
   readonly parentSessionId = 'parent-a';
   readonly cwd = '/repo';
   readonly notes: Array<{ id: string; display: SecondOpinionDisplay }> = [];

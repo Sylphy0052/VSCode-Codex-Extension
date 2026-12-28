@@ -99,6 +99,7 @@ import {
   type ObservedMcpServer,
 } from '../provider/capabilities';
 import { effortsFor } from '../codex/modelCatalog';
+import { isCodexModelFamily, resolveCodexModel } from '../codex/modelFamily';
 import { readSkillsList } from '../codex/skillsList';
 import { readRateLimits, type UsageSnapshot } from '../codex/usage';
 import {
@@ -4567,7 +4568,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * タスクを`failed`にできるようにする。
    */
   async openTaskSession(input: TaskSessionInput): Promise<TaskSession> {
-    const taskConfig = toCodexConfig(input);
+    const requested = toCodexConfig(input);
+    // 系統名は起動の直前に最新の版へ解決し、会話には解決した後の名前を持たせる（Issue #2923）
+    const taskConfig = isCodexModelFamily(requested.model)
+      ? { ...requested, model: await resolveCodexModel(requested.model) }
+      : requested;
     // オーケストレーターセッション（design.md §16.23）・衝突解決セッション
     // （Issue #413 PR4）はタスクと同じ経路で開くが、タブ名だけ分けて人が見分けられるように
     // する（組み立ては`sessionTitle.ts`。Issue #533）
@@ -4676,8 +4681,22 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         '再開する会話が別のタブで開かれています。そのタブを閉じてから再開してください',
       );
     }
+    // 系統名で指定した会話の再開は版を変えない。モデルを上書きせず、スレッドのモデルを引き継ぐ
+    // （Issue #2923）
+    const keepsThreadModel = isCodexModelFamily(input.config.model);
     try {
-      await entry.session.resume(resumeId, input.cwd, { config, threadConfig });
+      let resumedModel: string | undefined;
+      await entry.session.resume(resumeId, input.cwd, {
+        config: keepsThreadModel ? { ...config, model: '' } : config,
+        threadConfig,
+        onResumed: (_id, model) => {
+          resumedModel = model;
+        },
+      });
+      if (keepsThreadModel) {
+        // 応答にモデルが無くても、解決し直した版では上書きしない（空ならスレッドのまま）
+        entry.modelSettings = { ...entry.modelSettings, model: resumedModel ?? '' };
+      }
     } catch (error) {
       // 会話の記録が無い失敗は、新しい会話で始め直せるように型で区別する（Issue #2225）
       if (errorMessage(error).includes(NO_ROLLOUT_MESSAGE)) {
@@ -6264,8 +6283,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   /**
    * 要約セッションのrolloutを消すための口を作る（Issue #942）。
    *
-   * Claude Code画面のセカンドオピニオンも要約だけはCodexのセッションを開くため、
-   * `extension.ts` から`ClaudeChatViewManager`へも同じものを渡す。
    */
   summaryRolloutDeps(): SummaryRolloutDeps {
     return createNodeSummaryRolloutDeps(codexPaths(this.codexHome).sessions, this.fs, this.log);
@@ -6289,7 +6306,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * セカンドオピニオン（Issue #894）を起動する。
    *
    * 脇道の質問（`startSideQuestion`）と違い、この会話は一切渡さない。独立したCodex
-   * セッションを開き、起動時点の成果物と依頼文だけを見て評価させ、その結果をこの会話へ
+   * セッションを開き（Issue #2923）、起動時点の成果物と依頼文だけを見て評価させ、その結果をこの会話へ
    * 表示するだけに留める（親セッションへ発言として送り返すことはしない）。
    */
   private async startSecondOpinionFor(entry: ChatPanel): Promise<void> {
@@ -6316,6 +6333,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     return {
       // 親のターンが走っている間は、セッションを開く直前で待たせる（Issue #949）
       ...secondOpinionParentPortFor(entry),
+      provider: 'codex',
       parentSessionId: entry.secondOpinionKey,
       cwd: entry.cwd,
       reviewEvidenceStore: this.completionEvidenceStore,

@@ -27,7 +27,7 @@ import {
 export const REFLEX_MODELS: Record<HeadlessProvider, string> = {
   claude: 'sonnet',
   // CodexはClaude Codeのような短縮名を受け付けないため、正式なモデルslugを渡す。
-  codex: 'gpt-6-luna',
+  codex: 'luna',
 };
 
 export interface ReflexCliDeps {

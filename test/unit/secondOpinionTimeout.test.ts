@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { SecondOpinionCandidate } from '../../src/secondOpinion/candidates';
 import { readManifestConfigurationProperties } from '../helpers/manifestConfiguration';
 import { initialChatState, type ChatItem, type ChatState } from '../../src/appserver/chatState';
 import type { LoopPlan, LoopStopReason } from '../../src/loop/loopController';
@@ -105,7 +106,12 @@ const SESSION_INPUT: TaskSessionInput = {
   sandbox: 'read-only',
 };
 
-const CANDIDATE = { name: 'Sol (high)', model: 'gpt-6.1-sol', effort: 'high' };
+const CANDIDATE: SecondOpinionCandidate = {
+  name: 'Sol (high)',
+  model: 'gpt-6.1-sol',
+  effort: 'high',
+  provider: 'codex',
+};
 const SNAPSHOT_CONTEXT = {
   kind: 'workspaceChanges' as const,
   snapshot: {

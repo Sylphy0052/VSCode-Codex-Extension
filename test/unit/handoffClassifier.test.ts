@@ -212,7 +212,7 @@ describe('classifyHandoff', () => {
       model: REFLEX_MODELS.codex,
     });
     expect(REFLEX_MODELS.claude).toBe('sonnet');
-    expect(REFLEX_MODELS.codex).toBe('gpt-6-luna');
+    expect(REFLEX_MODELS.codex).toBe('luna');
   });
 
   it('既定のタイムアウトは120秒で、設定された値はそのまま渡す（Issue #1097）', async () => {

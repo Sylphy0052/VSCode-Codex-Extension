@@ -1,7 +1,7 @@
 /**
  * セカンドオピニオン（Issue #894）の実行。
  *
- * 親セッションとは別に、独立したCodexセッションを1つ開き、1ターンだけ送って
+ * 親セッションとは別に、会話と同じCLIの独立したセッションを1つ開き、1ターンだけ送って
  * 最終回答を受け取り、閉じる。実体は `planner.ts` の `runSingleTurnTask`（分解セッションと
  * 共有する単発ターンの土台）で、ここが決めるのは「何を渡すか」「どの候補で走らせるか」
  * 「タブを開くか」だけ。
@@ -59,14 +59,28 @@ const SECOND_OPINION_LOG_PREFIX = '[secondOpinion]';
 export function buildSecondOpinionSessionInput(
   cwd: string,
   candidate: SecondOpinionCandidate,
+  /** 親の会話のプロファイル。Claudeの相談も同じアカウントで開く。 */
+  claudeProfileId?: string,
 ): TaskSessionInput {
+  const config = { model: candidate.model, effort: candidate.effort };
+  if (candidate.provider === 'claude') {
+    // Claudeは`disableMcpServers`と`disableSkills`を見ないので、調べるだけの会話にして
+    // 設定・MCPを読ませず、承認要求は`runSingleTurnTask`がすべて断る（Issue #2923）
+    return {
+      cwd,
+      config: { ...config, approvalMode: 'manual' },
+      sandbox: SANDBOX_MODES[0],
+      researchOnly: true,
+      noShell: true,
+      ...(claudeProfileId === undefined ? {} : { claudeProfileId }),
+      disableAutoHandoff: true,
+      suppressSkillRetro: true,
+      reflex: false,
+    };
+  }
   return {
     cwd,
-    config: {
-      model: candidate.model,
-      effort: candidate.effort,
-      approvalMode: SECOND_OPINION_APPROVAL_MODE,
-    },
+    config: { ...config, approvalMode: SECOND_OPINION_APPROVAL_MODE },
     sandbox: SANDBOX_MODES[0],
     // 材料を読んで答えるだけのターンでMCPのツールは要らない。既定のまま開くと
     // 利用者のサーバと組み込みの `codex_apps` が接続され、その分だけ遅くなる（Issue #944）
@@ -78,6 +92,8 @@ export function buildSecondOpinionSessionInput(
 }
 
 export interface SecondOpinionRequest {
+  /** 親の会話のClaudeプロファイル。Claudeの相談も同じアカウントで開く。 */
+  claudeProfileId?: string | undefined;
   /** 親セッションの作業ディレクトリ。 */
   cwd: string;
   candidate: SecondOpinionCandidate;
@@ -216,7 +232,7 @@ export async function runSecondOpinion(
   // 依頼文・差分の中身は出さない（credential・顧客情報・proprietary codeが入りうる。
   // 受入基準14）。出すのは実行条件と分量だけ
   log?.info(
-    `${SECOND_OPINION_LOG_PREFIX} start provider=codex model=${request.candidate.model} ` +
+    `${SECOND_OPINION_LOG_PREFIX} start provider=${request.candidate.provider} model=${request.candidate.model} ` +
       `effort=${request.candidate.effort} headless=${String(request.headless)} ` +
       `artifact=${request.artifact.kind} ` +
       `summary=${describeBackgroundForLog(request)} ` +
@@ -239,8 +255,8 @@ export async function runSecondOpinion(
   try {
     const response = await runSingleTurnTask(
       host,
-      'codex',
-      buildSecondOpinionSessionInput(request.cwd, request.candidate),
+      request.candidate.provider,
+      buildSecondOpinionSessionInput(request.cwd, request.candidate, request.claudeProfileId),
       redaction.text,
       {
         timeoutMs: request.timeoutMs ?? DEFAULT_SECOND_OPINION_TIMEOUT_MS,

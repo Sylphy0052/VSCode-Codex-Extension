@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import type { SecondOpinionCandidate } from '../../src/secondOpinion/candidates';
+import { describe, expect, it, vi } from 'vitest';
 import { initialChatState, type ChatState } from '../../src/appserver/chatState';
 import type { LoopPlan, LoopStopReason } from '../../src/loop/loopController';
 import type {
@@ -90,7 +91,12 @@ class FakeHost implements TaskSessionHost {
   }
 }
 
-const CANDIDATE = { name: 'Sol (high)', model: 'gpt-6.1-sol', effort: 'high' };
+const CANDIDATE: SecondOpinionCandidate = {
+  name: 'Sol (high)',
+  model: 'gpt-6.1-sol',
+  effort: 'high',
+  provider: 'codex',
+};
 const CONVERSATION = '## 依頼\n\nテストを直して\n\n---\n\n## Codex\n\n直しました';
 const SNAPSHOT_CONTEXT = {
   kind: 'workspaceChanges' as const,
@@ -124,6 +130,35 @@ describe('summarizeConversation（Issue #903）', () => {
     expect(host.openCalls[0]?.sandbox).toBe('read-only');
     expect(host.sessions[0]?.openCalls).toBe(0);
     expect(host.sessions[0]?.disposeCalls).toBe(1);
+  });
+
+  it('Claudeの要約は、そのセッションの会話記録を消す（Issue #2923）', async () => {
+    const host = new FakeHost();
+    const discardClaudeRecord = vi.fn(async (_sessionId: string) => true);
+    const result = await summarizeConversation(host, {
+      provider: 'claude',
+      model: 'sonnet',
+      effort: 'low',
+      conversation: CONVERSATION,
+      discardClaudeRecord,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(discardClaudeRecord.mock.calls).toEqual([[host.sessions[0]?.sessionId]]);
+  });
+
+  it('会話記録の削除が失敗しても要約は返す（Issue #2923）', async () => {
+    const result = await summarizeConversation(new FakeHost(), {
+      provider: 'claude',
+      model: 'sonnet',
+      effort: 'low',
+      conversation: CONVERSATION,
+      discardClaudeRecord: async () => {
+        throw new Error('EACCES');
+      },
+    });
+
+    expect(result).toEqual({ ok: true, summary: '要約です' });
   });
 
   it('要約セッションのcwdは実workspaceではなく、空の一時ディレクトリになる（Issue #926 E）', async () => {
@@ -301,20 +336,20 @@ describe('要約の結末に応じた会話の注記（Issue #903）', () => {
 describe('normalizeSecondOpinionSummary（Issue #903）', () => {
   it('未指定なら既定（有効・Luna・low）を使う', () => {
     expect(normalizeSecondOpinionSummary(undefined)).toEqual({
-      summary: { enabled: true, model: 'gpt-6-luna', effort: 'low' },
+      summary: { enabled: true, model: 'luna', effort: 'low' },
       warnings: [],
     });
   });
 
   it('オブジェクトでなければ丸ごと既定へ戻し、理由を返す', () => {
     const result = normalizeSecondOpinionSummary('yes');
-    expect(result.summary).toEqual({ enabled: true, model: 'gpt-6-luna', effort: 'low' });
+    expect(result.summary).toEqual({ enabled: true, model: 'luna', effort: 'low' });
     expect(result.warnings[0]).toContain('agent.secondOpinion.summary');
   });
 
   it('項目単位で落とす（modelだけ壊れていてもenabledの指定は生きる）', () => {
     const result = normalizeSecondOpinionSummary({ enabled: false, model: 'bad model' });
-    expect(result.summary).toEqual({ enabled: false, model: 'gpt-6-luna', effort: 'low' });
+    expect(result.summary).toEqual({ enabled: false, model: 'luna', effort: 'low' });
     expect(result.warnings[0]).toContain('model');
   });
 

@@ -64,9 +64,9 @@ const ROLE_TIERS: Record<TeamRole, RoleTier> = {
 
 /** 重さ → プロバイダごとのモデルslug。 */
 const TIER_MODELS: Record<RoleTier, Record<Provider, string>> = {
-  light: { codex: 'gpt-6-luna', claude: 'sonnet' },
-  standard: { codex: 'gpt-6.1-sol', claude: 'sonnet' },
-  deep: { codex: 'gpt-6.1-sol', claude: 'opus' },
+  light: { codex: 'luna', claude: 'sonnet' },
+  standard: { codex: 'sol', claude: 'sonnet' },
+  deep: { codex: 'sol', claude: 'opus' },
 };
 
 /**

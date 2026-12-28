@@ -21,6 +21,7 @@ const CANDIDATE: SecondOpinionCandidate = {
   name: 'GPT-6 sol',
   model: 'gpt-6.1-sol',
   effort: 'high',
+  provider: 'codex',
 };
 
 class FakeSession implements TaskSession {

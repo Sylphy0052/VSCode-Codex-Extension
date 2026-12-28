@@ -199,6 +199,12 @@ export interface TaskSessionInput {
    * 承認の要求への答えは呼び出し側が{@link TaskSession.setApprovalHandler}で決める。
    */
   researchOnly?: boolean;
+  /**
+   * `researchOnly`の会話で、Claude CodeにBashも持たせない（Issue #2923）。`manual`でも
+   * 読み取り専用と判定されたコマンドは承認なしで走るため、差分や会話の写しを読ませる
+   * セカンドオピニオンと要約では使う。Codexは読み取り専用のsandboxで動くので見ない。
+   */
+  noShell?: boolean;
   /** タブの名前（Issue #2622）。渡すと、役割や識別子から組み立てる名前の代わりに使う。 */
   tabTitle?: string;
   /**

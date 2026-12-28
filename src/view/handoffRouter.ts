@@ -1,4 +1,5 @@
 import { effortsFor, type ModelInfo } from '../codex/modelCatalog';
+import { latestCodexFamilyModel } from '../codex/modelFamily';
 import type { HeadlessProvider } from '../loop/headlessCli';
 
 /**
@@ -310,17 +311,6 @@ export function levelFor(assessment: TaskAssessment): { level: ModelLevel; score
   return { level: score <= 6 ? 3 : 4, score };
 }
 
-/** `6.10` を `6.9` より新しいと扱うため、版は数の組として比べる。 */
-function compareVersions(a: readonly number[], b: readonly number[]): number {
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const diff = (a[i] ?? 0) - (b[i] ?? 0);
-    if (diff !== 0) {
-      return diff;
-    }
-  }
-  return 0;
-}
-
 /**
  * 系統の最新版を一覧から選ぶ。無ければ `undefined`。
  *
@@ -336,18 +326,7 @@ export function pickFamilyModel(
     const exact = models.find((m) => m.slug.toLowerCase() === family);
     return (exact ?? models.find((m) => m.slug.toLowerCase().includes(family)))?.slug;
   }
-  const pattern = new RegExp(`^gpt-(\\d+(?:\\.\\d+)*)-${family}$`, 'i');
-  let latest: { slug: string; version: number[] } | undefined;
-  for (const { slug } of models) {
-    const version = pattern.exec(slug)?.[1]?.split('.').map(Number);
-    if (
-      version !== undefined &&
-      (latest === undefined || compareVersions(version, latest.version) > 0)
-    ) {
-      latest = { slug, version };
-    }
-  }
-  return latest?.slug;
+  return latestCodexFamilyModel(family, models);
 }
 
 /** 方針で動かした後の並びの位置。端で止め、Claude Codeは `full` 以外ならOpusで止める。 */

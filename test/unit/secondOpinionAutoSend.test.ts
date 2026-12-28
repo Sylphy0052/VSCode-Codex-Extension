@@ -97,6 +97,7 @@ const unusedGit: GitCommandRunner = {
 
 /** 送られた文面を控えるポート。親は常に暇で、待機は挟まない。 */
 class FakePort implements SecondOpinionPanelPort {
+  readonly provider = 'codex';
   readonly parentSessionId = 'parent-auto-send';
   readonly cwd = '/repo';
   readonly notes: Array<{ id: string; display: SecondOpinionDisplay }> = [];
@@ -133,6 +134,7 @@ const CANDIDATE: SecondOpinionCandidate = {
   name: 'Sol (high)',
   model: 'gpt-6.1-sol',
   effort: 'high',
+  provider: 'codex',
 };
 
 /** 追加資料は「なし」を選ぶ。候補もeffortも1つで、選択UIは出ない。 */

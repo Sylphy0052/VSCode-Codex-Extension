@@ -5,6 +5,7 @@ import type { ClaudeDefaults } from '../claude/settingsJson';
 import type { CodexDefaults } from '../codex/configToml';
 import { CLAUDE_EFFORTS, CLAUDE_PERMISSION_MODES } from '../claude/types';
 import { effortsFor, FALLBACK_EFFORTS, type ModelInfo } from '../codex/modelCatalog';
+import { isCodexModelFamily, latestCodexFamilyModel } from '../codex/modelFamily';
 import { buildEffectivePresetConfig, type SessionPreset } from '../sessionPresets';
 import { explainSetting, type SettingKey, type SettingLayers } from './settingOrigin';
 import {
@@ -222,6 +223,13 @@ function resolveLocalChoice(
     : { error: `ローカルの推論先と${conflicting.join('・')}は同時に指定できません` };
 }
 
+/** Codexの系統名を一覧の最新版へ置き換える。一覧に無ければそのまま返す。 */
+function concreteModel(provider: McProvider, model: string, models: readonly ModelInfo[]): string {
+  return provider === 'codex' && isCodexModelFamily(model)
+    ? (latestCodexFamilyModel(model, models) ?? model)
+    : model;
+}
+
 /**
  * 選んだ設定から実効値を組み立てる。何も選んでいなければ`undefined`（既定の起動のまま）。
  * 候補に無いmodel・effort、設定より緩い承認方針は理由の文で断る。
@@ -282,10 +290,13 @@ function resolveModelSettings(
   }
   const current = catalog.current[provider];
   const models = catalog.models[provider];
-  const model = settings.model ?? current.model;
-  if (settings.model !== undefined && models.length > 0) {
-    if (!models.some((m) => m.slug === settings.model)) {
-      return { error: `model「${settings.model}」は候補にありません` };
+  // Codexの系統名は、一覧と照合する前に最新の版へ置き換える（Issue #2923）
+  const picked =
+    settings.model === undefined ? undefined : concreteModel(provider, settings.model, models);
+  const model = picked ?? concreteModel(provider, current.model, models);
+  if (picked !== undefined && models.length > 0) {
+    if (!models.some((m) => m.slug === picked)) {
+      return { error: `model「${picked}」は候補にありません` };
     }
   }
   const effort = settings.effort ?? current.effort;
@@ -359,17 +370,24 @@ export function rememberLaunchDefaults(
 /** 候補と現在の設定だけから解決する。CLIを起動せず、画面から実効値を受け取らない。 */
 export function previewPreset(
   presetId: string,
-  overrides: McLaunchSettings,
+  given: McLaunchSettings,
   provider: McProvider,
   catalog: LaunchCatalog,
   directory?: { cwd: string; worktree: boolean },
 ): (EffectiveLaunchSettings & { preview: McPresetPreview }) | { error: string } {
-  const preset = catalog.presets.find((p) => p.name === presetId);
-  if (!preset) return { error: `プリセット「${presetId}」が見つかりません` };
-  if (preset.provider !== provider)
-    return { error: `プリセット「${presetId}」は${preset.provider}用です` };
-  const current = catalog.current[provider];
+  const found = catalog.presets.find((p) => p.name === presetId);
+  if (!found) return { error: `プリセット「${presetId}」が見つかりません` };
+  if (found.provider !== provider)
+    return { error: `プリセット「${presetId}」は${found.provider}用です` };
   const models = catalog.models[provider];
+  // Codexの系統名は、一覧と照合する前に最新の版へ置き換える（Issue #2923）
+  const preset = { ...found, model: concreteModel(provider, found.model, models) };
+  const saved = catalog.current[provider];
+  const current = { ...saved, model: concreteModel(provider, saved.model, models) };
+  const overrides =
+    given.model === undefined
+      ? given
+      : { ...given, model: concreteModel(provider, given.model, models) };
   const claude = provider === 'claude';
   const invalid = catalog.invalidFields?.get(presetId) ?? [];
   const rows: McPresetRow[] = [];

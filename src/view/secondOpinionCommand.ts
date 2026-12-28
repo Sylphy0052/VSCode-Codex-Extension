@@ -2,9 +2,9 @@
  * セカンドオピニオン（Issue #894 / #926）の起動導線。
  *
  * 依頼先・追加資料・依頼文を人に選ばせ、起動時点の成果物を固定してから、独立した
- * Codexセッションへ1ターンだけ送り、結果を元の会話へ差し込む。CodexとClaude Codeの
- * どちらの画面から押しても**Codexのセッションを開く**（この機能の値打ちはモデルの
- * 多様性ではなく評価主体の分離にあるため。Issue #894 の決定3）。
+ * セッションへ1ターンだけ送り、結果を元の会話へ差し込む。セッションは**会話しているのと
+ * 同じCLI**で開く（Claude CodeならSonnet、CodexならLunaが既定。Issue #2923）。
+ * 独立した意見かどうかは、別の会話として開くことで保つ（Issue #894 の決定3）。
  *
  * 画面ごとに違うのは「どの会話へ差し込むか」「直近の応答は何か」だけで、それらは
  * {@link SecondOpinionPanelPort} として呼び出し側（`chatView.ts` / `claudeChatView.ts`）が
@@ -19,10 +19,16 @@ import {
   type SecondOpinionConfig,
 } from '../config';
 import { FALLBACK_EFFORTS } from '../codex/modelCatalog';
+import { isCodexModelFamily, resolveCodexModel } from '../codex/modelFamily';
 import type { Logger } from '../log';
 import type { TaskSessionHost } from '../orchestrator/taskSession';
 import { nodeGitCommandRunner, type GitCommandRunner } from '../orchestrator/worktree';
-import type { SecondOpinionCandidate } from '../secondOpinion/candidates';
+import {
+  secondOpinionCandidatesFor,
+  secondOpinionSummaryFor,
+  type SecondOpinionCandidate,
+  type SecondOpinionProvider,
+} from '../secondOpinion/candidates';
 import {
   AdvisorSession,
   AdvisorSessionStore,
@@ -103,6 +109,10 @@ import type { VerificationStore } from '../verification/store';
  * （Issue #926 B）。呼び出し側でも try/finally で守っているが、二重の保険とする。
  */
 export interface SecondOpinionPanelPort extends SecondOpinionParentPort {
+  /** この会話のCLI。相談と要約も同じCLIで開く（Issue #2923）。 */
+  provider: SecondOpinionProvider;
+  /** この会話のClaudeプロファイル。既定のアカウントなら未指定。 */
+  claudeProfileId?: string | undefined;
   /** 重複起動の判定キー（親セッションのid）。 */
   parentSessionId: string;
   /** 親セッションの作業ディレクトリ。未設定ならワークスペースを使う。 */
@@ -128,6 +138,8 @@ export interface SecondOpinionPanelPort extends SecondOpinionParentPort {
    * 要約セッションは親会話の複製をディスクへ残すが、その複製は一時ディレクトリのcwdを
    * 持つため拡張の履歴一覧に出ない。渡されたときだけ後始末する（未設定なら何もしない）。
    */
+  /** Claudeの要約セッションの会話記録を消す口。 */
+  discardClaudeRecord?: ((sessionId: string) => Promise<boolean>) | undefined;
   summaryRollout?: SummaryRolloutDeps | undefined;
   /** 会話へ1項目として残す/更新する。 */
   note(id: string, display: SecondOpinionDisplay): void;
@@ -204,7 +216,7 @@ async function pickCandidate(
       description: `${candidate.model} / ${candidate.effort}`,
       candidate,
     })),
-    { title: 'セカンドオピニオンの依頼先', placeHolder: '独立したCodexセッションのモデル' },
+    { title: 'セカンドオピニオンの依頼先', placeHolder: '独立したセッションのモデル' },
   );
   return picked?.candidate;
 }
@@ -374,6 +386,13 @@ async function captureArtifact(
  * そのまま背景として渡す（Issue #944）。要約セッションは本体の**前に直列で**走るため、
  * 圧縮する必要が無い長さの会話にまでその1往復を払うと、待ち時間だけが増える。
  */
+/** Codexの系統名を最新の版へ置き換える。一覧に無ければそのまま返し、起動時に扱う。 */
+async function concreteModel(provider: SecondOpinionProvider, model: string): Promise<string> {
+  return provider === 'codex' && isCodexModelFamily(model)
+    ? (await resolveCodexModel(model)) || model
+    : model;
+}
+
 async function buildConversationSummary(
   port: SecondOpinionPanelPort,
   host: TaskSessionHost,
@@ -387,7 +406,8 @@ async function buildConversationSummary(
   /** 利用者が止めた結果か（Issue #940）。真なら呼び出し側は本体を開始しない。 */
   cancelledByUser: boolean;
 }> {
-  if (!config.summary.enabled) {
+  const summary = secondOpinionSummaryFor(port.provider, config.summary);
+  if (!summary.enabled) {
     return { text: undefined, kind: 'summary', failure: undefined, cancelledByUser: false };
   }
   const conversation = port.conversationTranscript();
@@ -400,14 +420,18 @@ async function buildConversationSummary(
     );
     return { text: conversation, kind: 'transcript', failure: undefined, cancelledByUser: false };
   }
+  const summaryModel = await concreteModel(port.provider, summary.model);
   const result = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Window, title: '会話の要約を作成しています…' },
     () =>
       summarizeConversation(
         host,
         {
-          model: config.summary.model,
-          effort: config.summary.effort,
+          provider: port.provider,
+          model: summaryModel,
+          effort: summary.effort,
+          discardClaudeRecord: port.discardClaudeRecord,
+          claudeProfileId: port.claudeProfileId,
           conversation,
           // 要約中に止められることがある（Issue #940）。本体より前の直列区間なので、
           // 待ち時間としてはここが一番長くなることもある
@@ -480,11 +504,14 @@ export async function startSecondOpinion(
   }
 
   const previousLedger = reconsider?.ledgers.get(port.parentSessionId);
-  const picked =
-    reconsider === undefined ? await pickCandidate(config.candidates) : config.candidates[0];
-  if (picked === undefined) {
+  // 相談先は会話しているのと同じCLIの候補だけにする（Issue #2923）
+  const candidates = secondOpinionCandidatesFor(port.provider, config.candidates);
+  const chosen = reconsider === undefined ? await pickCandidate(candidates) : candidates[0];
+  if (chosen === undefined) {
     return;
   }
+  // 画面とeffortの選択肢には、系統名を解決した後の名前を使う
+  const picked = { ...chosen, model: await concreteModel(chosen.provider, chosen.model) };
   const effort = reconsider === undefined ? await pickEffort(picked, listEfforts) : picked.effort;
   if (effort === undefined) {
     return;
@@ -654,6 +681,7 @@ export async function startSecondOpinion(
         artifact,
         headless: config.headless,
         timeoutMs: config.timeoutMs,
+        claudeProfileId: port.claudeProfileId,
         conversationSummary: summary?.text,
         conversationBackgroundKind: summary?.kind,
         reviewMaterials,

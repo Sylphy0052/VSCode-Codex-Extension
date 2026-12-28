@@ -21,6 +21,8 @@ import {
   runTrialStage,
   trialEnvironment,
 } from '../../src/orchestrator/optimizeTrialSession';
+import { configureCodexModelSource } from '../../src/codex/modelFamily';
+import type { ModelInfo } from '../../src/codex/modelCatalog';
 
 function settingsOf(args: string[]): Record<string, unknown> {
   const i = args.indexOf('--settings');
@@ -356,6 +358,33 @@ describe('runTrialStage', () => {
     expect(await realpath(await resolveGitCommonDir(tree))).toBe(
       await realpath(join(repo, '.git')),
     );
+  });
+
+  it('Codex: 系統名のモデルは一覧の最新の版で起動する（Issue #2923）', async () => {
+    const argvFile = join(dir, 'argv.json');
+    const executable = await fakeCli(`
+      const args = process.argv.slice(2);
+      require('fs').writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));
+      require('fs').writeFileSync(args[args.indexOf('-o') + 1], 'ok');
+    `);
+    configureCodexModelSource({
+      list: async () => [{ slug: 'gpt-6.1-sol' }, { slug: 'gpt-6.2-sol' }] as ModelInfo[],
+      warn: () => undefined,
+    });
+    try {
+      await runTrialStage({
+        stage: 'hypothesis',
+        prompt: 'p',
+        cwd: dir,
+        engine: { engine: 'codex', executable, model: 'sol' },
+        timeoutMs: 10_000,
+        recordDir: join(dir, 'records'),
+      });
+    } finally {
+      configureCodexModelSource(undefined);
+    }
+    const argv = JSON.parse(await readFile(argvFile, 'utf8')) as string[];
+    expect(argv[argv.indexOf('-m') + 1]).toBe('gpt-6.2-sol');
   });
 
   it('Codex: -oのファイルから最終メッセージを読む', async () => {

@@ -172,6 +172,7 @@ describe('runSingleTurnTask の後始末（Issue #926 C）', () => {
 /** `note()` だけが投げるポート。破棄済みパネルへ書き込む経路の再現。 */
 function throwingPort(overrides: Partial<SecondOpinionPanelPort> = {}): SecondOpinionPanelPort {
   return {
+    provider: 'codex',
     parentSessionId: 'parent-a',
     cwd: '/repo',
     lastAssistantResponse: () => '直近の応答',

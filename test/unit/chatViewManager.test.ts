@@ -52,6 +52,8 @@ vi.mock('../../src/view/taskProfile', async (importOriginal) => ({
   judgeTaskProfile: vi.fn(),
 }));
 
+import { configureCodexModelSource } from '../../src/codex/modelFamily';
+import type { ModelInfo } from '../../src/codex/modelCatalog';
 /** 難しい作業への変わり目。会話の最初でなくても3段目・highになる。 */
 const HARD_TASK: TaskProfileReading = {
   moves: [0, 0, 1, 0],
@@ -239,6 +241,49 @@ describe('ChatViewManager', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  describe('系統名で指定したモデル（Issue #2923）', () => {
+    beforeEach(() => {
+      configureCodexModelSource({
+        list: async () => [{ slug: 'gpt-6.1-sol' }, { slug: 'gpt-6.2-sol' }] as ModelInfo[],
+        warn: () => undefined,
+      });
+    });
+    afterEach(() => configureCodexModelSource(undefined));
+
+    it('最新の版へ解決してthread/startへ渡す', async () => {
+      const { manager, connection } = createManager();
+      const started = manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: { ...EMPTY_TASK_CONFIG, model: 'sol' },
+        sandbox: '',
+      });
+      await tick();
+
+      const start = connection.requests.find((r) => r.method === 'thread/start');
+      expect(start?.params).toMatchObject({ model: 'gpt-6.2-sol' });
+
+      connection.resolveFirst('thread/start', threadStartResult('thread-A'));
+      await started;
+    });
+
+    it('再開はモデルを上書きせず、版を変えない', async () => {
+      const { manager, connection } = createManager();
+      const started = manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: { ...EMPTY_TASK_CONFIG, model: 'sol' },
+        sandbox: '',
+        resume: { sessionId: 'thread-A' },
+      });
+      await tick();
+
+      const resume = connection.requests.find((r) => r.method === 'thread/resume');
+      expect(resume?.params).not.toHaveProperty('model');
+
+      connection.resolveFirst('thread/resume', threadStartResult('thread-A'));
+      await started;
+    });
   });
 
   describe('MCPを無効化するセッション（Issue #944・Issue #1112）', () => {

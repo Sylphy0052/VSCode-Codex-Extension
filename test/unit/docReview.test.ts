@@ -56,7 +56,7 @@ describe('設定の読み取り（Issue #2623）', () => {
       value: { assignments: DEFAULT_DOC_REVIEW_ASSIGNMENTS, maxParallel: 3, timeoutSeconds: 600 },
     });
     // 計測で決めた担当（docs/doc-review-eval.md）
-    const sol = { provider: 'codex', model: 'gpt-6.1-sol', effort: 'medium' };
+    const sol = { provider: 'codex', model: 'sol', effort: 'medium' };
     expect(DEFAULT_DOC_REVIEW_ASSIGNMENTS).toEqual({
       author: sol,
       reader: sol,
@@ -64,7 +64,7 @@ describe('設定の読み取り（Issue #2623）', () => {
       manager: sol,
       engineer: { ...sol, effort: 'high' },
       novice: sol,
-      aiSmell: { ...sol, model: 'gpt-6-luna' },
+      aiSmell: { ...sol, model: 'luna' },
     });
   });
 
@@ -128,7 +128,7 @@ describe('設定の読み取り（Issue #2623）', () => {
 });
 
 describe('担当の決定（CLIが無いときの置き換え）', () => {
-  const deep = { claude: 'opus', codex: 'gpt-6.1-sol' } as const;
+  const deep = { claude: 'opus', codex: 'sol' } as const;
   const settings = { assignments: DEFAULT_DOC_REVIEW_ASSIGNMENTS };
   const all = [...DOC_REVIEW_ASPECT_IDS];
 
@@ -165,7 +165,7 @@ describe('担当の決定（CLIが無いときの置き換え）', () => {
       {
         assignments: {
           ...DEFAULT_DOC_REVIEW_ASSIGNMENTS,
-          reader: { provider: 'codex', model: 'gpt-6.1-sol', effort: 'ultra' },
+          reader: { provider: 'codex', model: 'sol', effort: 'ultra' },
         },
       },
       new Set<Provider>(['claude']),
@@ -195,7 +195,7 @@ describe('担当の決定（CLIが無いときの置き換え）', () => {
     });
 
     it.each([
-      [['codex', 'claude'], 'codex', 'gpt-6.1-sol'],
+      [['codex', 'claude'], 'codex', 'sol'],
       [['claude'], 'claude', 'opus'],
     ] as const)('使えないとき、%jがあれば%sへ置き換えて理由を残す', (usable, provider, model) => {
       const resolved = resolve([...usable], '隔離できない');
@@ -648,7 +648,7 @@ function setup(options: Setup = {}) {
     hosts: { claude: host('claude'), codex: host('codex') },
     readSettings: () => parseDocReviewSettings(options.settings ?? {}),
     usableProviders: () => new Set(options.usable ?? ['claude', 'codex']),
-    deepModels: { claude: 'opus', codex: 'gpt-6.1-sol' },
+    deepModels: { claude: 'opus', codex: 'sol' },
     antigravity: options.antigravity,
     isTrusted: () => true,
     mask,
@@ -726,8 +726,8 @@ describe('文書レビューの進行と報告（Issue #2623）', () => {
     ]) {
       expect(report).toContain(`## ${label}\n`);
     }
-    expect(report).toContain('Codex gpt-6.1-sol（effort high）');
-    expect(report).toContain('| 筆者 | Codex gpt-6.1-sol（effort medium） | 完了 |');
+    expect(report).toContain('Codex sol（effort high）');
+    expect(report).toContain('| 筆者 | Codex sol（effort medium） | 完了 |');
     expect(report).toContain('1234');
     expect(report).toContain('想定する読者: 新任の担当者');
     expect(report).toContain('失敗した観点: なし');
@@ -878,7 +878,7 @@ describe('文書レビューの進行と報告（Issue #2623）', () => {
       ['claude', 'opus'],
     ]);
     expect(documents[0]).toContain(
-      '担当の置き換え: エンジニアをCodex gpt-6.1-sol（effort high）からClaude Code opus（effort high）へ',
+      '担当の置き換え: エンジニアをCodex sol（effort high）からClaude Code opus（effort high）へ',
     );
   });
 
