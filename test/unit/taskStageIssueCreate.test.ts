@@ -40,7 +40,7 @@ describe('createIssueFilingPorts（Issue #2339）', () => {
       'api',
       '--hostname',
       'github.com',
-      'repos/owner/repo/issues?state=all&since=2026-12-28T00%3A00%3A00.000Z&per_page=100&page=1',
+      'repos/owner/repo/issues?state=all&since=2026-12-28T00%3A00%3A00.000Z&sort=created&direction=desc&per_page=100&page=1',
     ]);
 
     t.cli.run.mockResolvedValueOnce(ok('https://github.com/owner/repo/issues/8\n'));
@@ -89,6 +89,27 @@ describe('createIssueFilingPorts（Issue #2339）', () => {
     expect(await t.filing.listIssuesSince('/w', repository!, SINCE)).toHaveLength(100);
     expect(t.cli.run).toHaveBeenCalledTimes(2);
     expect(await t.filing.listIssuesSince('/w', repository!, SINCE)).toBeUndefined();
+    expect(t.cli.run).toHaveBeenCalledTimes(2 + 50);
+  });
+
+  it('PRが混ざって件数が減っても次のページを読み、起点より古い行まで来たら打ち切る', async () => {
+    const pageOf = (lastCreatedAt: string): string =>
+      JSON.stringify(
+        Array.from({ length: 100 }, (_, i) => ({
+          number: i + 1,
+          title: '題',
+          body: '',
+          created_at: i === 99 ? lastCreatedAt : CREATED,
+          ...(i < 40 ? { pull_request: {} } : {}),
+        })),
+      );
+    const t = ports('git@github.com:owner/repo.git', '[]');
+    const repository = await t.filing.resolveRepository('/w');
+    t.cli.run
+      .mockResolvedValueOnce(ok(pageOf(CREATED)))
+      .mockResolvedValueOnce(ok(pageOf('2026-12-27T00:00:00Z')));
+    expect(await t.filing.listIssuesSince('/w', repository!, SINCE)).toHaveLength(60 + 59);
+    expect(t.cli.run).toHaveBeenCalledTimes(2);
   });
 
   it('操作の行のエスケープはGitLabの起票にだけ掛ける', async () => {

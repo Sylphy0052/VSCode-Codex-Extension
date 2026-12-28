@@ -1804,11 +1804,11 @@ function formatTaskLines(
       `  関門 gateId=${inline(gate.gateId, MAX_QUESTION_ID_LENGTH)} 種類=${gate.kind} 工程=${gate.stage} 状態=${status}`,
       `    内容: ${inline(gate.detail)}`,
     );
-    if (isHumanOnlyGate(gate.kind)) {
+    if (isHumanOnlyGate(gate)) {
       lines.push(
         gate.kind === 'startCondition'
           ? '    人だけが決着できる着手条件の関門。ユーザーがKanbanで「満たした」か「今回は外す」を選ぶまで工程は始まらない（resolve_gate・start_stageは拒まれる）'
-          : '    人だけが決着できる最適化の関門。ユーザーがKanbanで決めるのを待つ（resolve_gateは拒まれる）',
+          : `    人だけが決着できる${gate.kind === 'optimization' ? '最適化' : '起票の確認'}の関門。ユーザーがKanbanで決めるのを待つ（resolve_gateは拒まれる）`,
       );
     }
     if (gate.reflexSummary !== undefined) {

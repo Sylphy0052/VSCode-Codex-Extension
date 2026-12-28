@@ -48,26 +48,32 @@ export interface FileIssueRequest {
   runId: string;
   taskId: string;
   draft: { title: string; body: string; repository: MergeRepository };
-  /** この工程の最初の実行回を始めた時刻。これより前のIssueは起票済みの候補にしない。 */
-  startedAt: Date;
+  /**
+   * runを始めた時刻。これより前のIssueは起票済みの候補にしない。工程の時刻は、古い状態を持つ別の
+   * ウィンドウでは残っていないことがあるので使わない。
+   */
+  runStartedAt: Date;
   /** やり直しのときだけ渡す。 */
   retry?: {
     /** 前の実行回の起票がまだ終わっていない可能性がある残り時間。 */
     settleMs: number;
-    /** 前の実行回が目印を付けない以前の版のセッションなら`true`。題の一致で起票済みと扱う。 */
-    adoptByTitle: boolean;
+    /**
+     * 目印を付けない以前の版のセッションが始めた時刻。これ以降に作られたIssueは、題の一致で
+     * 起票済みと扱う。以前の版の実行回が無ければ`undefined`。
+     */
+    adoptByTitleSince: Date | undefined;
   };
 }
 
 export type FileIssueResult =
   | { kind: 'filed'; issueNumber: number; title: string }
-  /** `humanOnly`は、Reflexにやり直しを選ばせず人に確かめてもらう失敗。 */
+  /** `humanOnly`は、人だけにやり直しを選ばせる失敗。 */
   | { kind: 'failed'; message: string; humanOnly?: true }
   /** 起票する前に、工程が止められた・やり直された。 */
   | { kind: 'cancelled' };
 
 function normalizeBody(body: string): string {
-  return body.replace(/\r\n/gu, '\n').trim();
+  return body.replace(/\r\n?/gu, '\n').trim();
 }
 
 function sameRepository(a: MergeRepository, b: MergeRepository): boolean {
@@ -76,6 +82,20 @@ function sameRepository(a: MergeRepository, b: MergeRepository): boolean {
     a.host.toLowerCase() === b.host.toLowerCase() &&
     a.path.toLowerCase() === b.path.toLowerCase()
   );
+}
+
+/**
+ * 下書きに含まれる認証情報らしい文字列の種類（値は返さない）。無ければ`undefined`。公開repoへ出ると
+ * 取り消せず、伏せて出すと承認した本文と変わるので、見つけたら起票しない。普通の文を誤って拾うことが
+ * あるため、書き直せる`issuePlan`の報告でも確かめる。
+ */
+export function findDraftCredentials(draft: { title: string; body: string }): string | undefined {
+  const text = `${draft.title}\n${draft.body}`;
+  const kinds = Object.keys(redactCredentials(text).counts);
+  if (kinds.length > 0) {
+    return kinds.join('、');
+  }
+  return PRIVATE_KEY_HEADER.test(text) ? '秘密鍵' : undefined;
 }
 
 export async function fileApprovedIssue(
@@ -90,18 +110,14 @@ export async function fileApprovedIssue(
     message,
     humanOnly: true,
   });
-  const title = stripControlChars(draft.title.trim());
+  const title = stripControlChars(draft.title).trim();
   const draftBody = normalizeBody(stripControlCharsPreservingNewlines(draft.body));
   if (title === '' || draftBody === '') {
     return failed('Issueの下書きのタイトルか本文が空');
   }
-  // 公開repoへ出ると取り消せない。伏せて出すと承認した本文と変わるので、起票せず人へ回す
-  const draftText = `${title}\n${draftBody}`;
-  const found = Object.keys(redactCredentials(draftText).counts);
-  if (found.length > 0 || PRIVATE_KEY_HEADER.test(draftText)) {
-    return needsHuman(
-      `Issueの下書きに認証情報らしい文字列があるため起票しない（${found.length > 0 ? found.join('、') : '秘密鍵'}）`,
-    );
+  const credentials = findDraftCredentials(draft);
+  if (credentials !== undefined) {
+    return needsHuman(`Issueの下書きに認証情報らしい文字列があるため起票しない（${credentials}）`);
   }
   const repository = await ports.resolveRepository(repoRoot);
   if (repository === undefined) {
@@ -113,9 +129,12 @@ export async function fileApprovedIssue(
     );
   }
   const marker = `<!-- task-run-issue: ${request.runId}/${request.taskId} -->`;
+  const adoptSince = retry?.adoptByTitleSince;
   const isFiled = (issue: FiledIssue): boolean =>
-    issue.title.trim() === title && (issue.body.includes(marker) || retry?.adoptByTitle === true);
-  const since = new Date(request.startedAt.getTime() - CLOCK_MARGIN_MS);
+    issue.title.trim() === title &&
+    (issue.body.includes(marker) ||
+      (adoptSince !== undefined && Date.parse(issue.createdAt) >= adoptSince.getTime()));
+  const since = new Date(request.runStartedAt.getTime() - CLOCK_MARGIN_MS);
   const findFiled = async (): Promise<{ issueNumber: number | undefined } | undefined> => {
     const issues = await ports.listIssuesSince(repoRoot, repository, since);
     if (issues === undefined) {
@@ -158,11 +177,14 @@ export async function fileApprovedIssue(
     : filed(after.issueNumber);
 }
 
-/** 一覧の1ページを読む。`rows`はPRを含む行数で、次のページがあるかの判断に使う。 */
+/**
+ * 一覧の1ページを読む。`rows`はPRを含む行数、`oldest`は最後の行の作成日時（無ければ`NaN`）で、
+ * 次のページを読むかの判断に使う。
+ */
 function parseIssuePage(
   stdout: string,
   forge: MergeRepository['forge'],
-): { rows: number; issues: FiledIssue[] } | undefined {
+): { rows: number; oldest: number; issues: FiledIssue[] } | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
@@ -184,7 +206,12 @@ function parseIssuePage(
       ? [{ number, title, body: typeof body === 'string' ? body : '', createdAt }]
       : [];
   });
-  return { rows: parsed.length, issues };
+  const last: unknown = parsed.at(-1);
+  const oldest =
+    typeof last === 'object' && last !== null && 'created_at' in last
+      ? Date.parse(String(last.created_at))
+      : Number.NaN;
+  return { rows: parsed.length, oldest, issues };
 }
 
 function issuePageArgs(
@@ -192,7 +219,9 @@ function issuePageArgs(
   since: Date,
   page: number,
 ): { command: 'gh' | 'glab'; args: string[] } {
-  const paging = `per_page=${String(ISSUE_PAGE_SIZE)}&page=${String(page)}`;
+  const order =
+    forge === 'github' ? 'sort=created&direction=desc' : 'order_by=created_at&sort=desc';
+  const paging = `${order}&per_page=${String(ISSUE_PAGE_SIZE)}&page=${String(page)}`;
   const from = encodeURIComponent(since.toISOString());
   // GitHubの`since`は更新日時で絞る。更新は作成より前にならないので、作成日時の条件を漏らさない
   return forge === 'github'
@@ -241,7 +270,8 @@ export function createIssueFilingPorts(
           return undefined;
         }
         issues.push(...read.issues.filter((i) => Date.parse(i.createdAt) >= since.getTime()));
-        if (read.rows < ISSUE_PAGE_SIZE) {
+        // 作成の新しい順なので、起点より古い行まで来たら続きは要らない
+        if (read.rows < ISSUE_PAGE_SIZE || read.oldest < since.getTime()) {
           return issues;
         }
       }

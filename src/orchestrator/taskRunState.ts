@@ -397,6 +397,8 @@ export interface StageGate {
   /** Reflexの判定の要約（人へ回した理由を含む）。 */
   reflexSummary: string | undefined;
   resolution: { choice: StageGateChoice; by: StageDecider; at: string } | undefined;
+  /** `stageFailed`の関門のうち、人だけが決着できるもの（Issue #2339）。 */
+  humanOnly?: true;
   /** `optimization`の関門だけ。立てた理由（Issue #2106）。 */
   optimizeReason?: OptimizeGateReason;
   /**

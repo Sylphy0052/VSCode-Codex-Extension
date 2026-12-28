@@ -40,6 +40,7 @@ import type { FetchIssueOptions } from '../../src/orchestrator/forge';
 import type { IssueReader } from '../../src/orchestrator/taskRunRoadmapForge';
 import { approveMergeRetention } from '../../src/orchestrator/taskMergeRetention';
 import type { MergeEvidence, MergeRepository } from '../../src/orchestrator/taskMergeEvidence';
+import { resolveStageGate } from '../../src/orchestrator/taskRunGates';
 import type { FiledIssue } from '../../src/orchestrator/taskStageIssueCreate';
 import {
   FIXTURE_NOW,
@@ -3117,13 +3118,33 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
       now += elapsedMs;
       await pumped(t);
       expect(t.issueFiling.wait.mock.calls.map((c) => c[0])).toEqual(waits);
-      // どの実行回でも、最初の実行回の1時間前からを調べる
+      // どの実行回でも、runの開始の1時間前からを調べる
       expect(t.issueFiling.listIssuesSince.mock.calls.map((c) => c[2].getTime())).toEqual([
         FIXTURE_NOW.getTime() - 3_600_000,
         FIXTURE_NOW.getTime() - 3_600_000,
       ]);
     },
   );
+
+  it('題に制御文字があっても、応答を失った後に起票済みのIssueを見つける', async () => {
+    const t = build([createRun({ issueDraft: { ...DRAFT, title: '題\u0007A\u0007' } })]);
+    t.observation.fetchIssueTitle.mockResolvedValue('題 A');
+    t.issueFiling.createIssue.mockResolvedValue({ ok: false, message: 'timeout' });
+    t.issueFiling.listIssuesSince
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ...filedIssue, title: '題 A' }]);
+    await pumped(t);
+    expect(t.task().issueNumber).toBe(7);
+    expect(t.task().stages.issueCreate.status).toBe('done');
+  });
+
+  it('単独のCRは改行にそろえて起票する（操作の行を隠させない）', async () => {
+    const t = build([createRun({ issueDraft: { ...DRAFT, body: `${ISSUE_BODY}\r/\rclose` } })]);
+    await pumped(t);
+    expect(t.issueFiling.createIssue.mock.calls[0]?.[2].body).toBe(
+      `${ISSUE_BODY}\n/\nclose\n\n${MARKER}\n`,
+    );
+  });
 
   it('題の制御文字は、起票と照合の両方で同じ形にそろえる', async () => {
     const t = build([createRun({ issueDraft: { ...DRAFT, title: '題\u0007A' } })]);
@@ -3144,7 +3165,57 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
     expect(judgeGate).not.toHaveBeenCalled();
     expect(t.issueFiling.createIssue).not.toHaveBeenCalled();
     expect(t.task().failure).toContain(reason);
-    expect(t.task().gates?.at(-1)?.status).toBe('awaitingUser');
+    const gate = t.task().gates!.at(-1)!;
+    expect(gate.status).toBe('awaitingUser');
+    // Reflexが承認しても、オーケストレーターには決着させない
+    const by = (decider: 'orchestrator' | 'user') =>
+      resolveStageGate(
+        t.run(),
+        'T1',
+        gate.gateId,
+        { choice: 'retry', by: decider, reflexApproved: true },
+        FIXTURE_NOW,
+      ).tasks['T1']?.stages.issueCreate.status;
+    expect(by('orchestrator')).toBe('halted');
+    expect(by('user')).toBe('notStarted');
+  });
+
+  it('工程の記録が無くても、runの開始より後のIssueなら起票済みと分かる', async () => {
+    const startedAt = new Date(FIXTURE_NOW.getTime() - 5 * 3_600_000).toISOString();
+    const t = build([{ ...createRun(), startedAt }]);
+    await pumped(t);
+    expect(t.issueFiling.listIssuesSince.mock.calls[0]?.[2].getTime()).toBe(
+      FIXTURE_NOW.getTime() - 6 * 3_600_000,
+    );
+  });
+
+  it('以前の版のセッションより前に作られた同じ題のIssueは引き継がない', async () => {
+    const t = build([createRun()]);
+    t.issueFiling.listIssuesSince.mockResolvedValueOnce(undefined);
+    await pumped(t);
+    await retried(t);
+    await t.store.update('run-1', (r) => {
+      const task = r!.tasks['T1']!;
+      const record = task.stages.issueCreate;
+      const attempts = record.attempts.map((a) => ({ ...a, sessionRef: 'old-session' }));
+      const stages = { ...task.stages, issueCreate: { ...record, attempts } };
+      return { ...r!, tasks: { T1: { ...task, stages } } };
+    });
+    const createdAt = new Date(FIXTURE_NOW.getTime() - 1000).toISOString();
+    t.issueFiling.listIssuesSince.mockResolvedValue([
+      { number: 9, title: '題', body: '別の本文', createdAt },
+    ]);
+    await pumped(t);
+    expect(t.issueFiling.createIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it('認証情報らしい文字列がある下書きは、書き直せる計画の工程で差し戻す', async () => {
+    const t = await started();
+    const rejected = await reportDone(t, { issueBody: `${ISSUE_BODY}\nUse Basic authentication` });
+    expect(rejected).toMatchObject({ isError: true });
+    expect(rejected.text).toContain('言い換え');
+    expect(t.task().stages.issuePlan.status).toBe('running');
+    expect(await reportDone(t)).toMatchObject({ isError: false });
   });
 
   it('認証情報らしい文字列を含む下書きは起票せず、値を理由に出さない', async () => {

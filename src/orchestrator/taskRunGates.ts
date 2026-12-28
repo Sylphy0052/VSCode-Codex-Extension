@@ -73,17 +73,18 @@ const ALLOWED_CHOICES: Record<StageGateKind, readonly StageGateChoice[]> = {
 };
 
 /**
- * 最適化・着手条件の関門は人だけが決着できる。`resolve_gate`で拒むときの理由（Issue #2106・#2222）。
+ * 最適化・着手条件と、起票の確認の関門は人だけが決着できる。`resolve_gate`で拒むときの理由
+ * （Issue #2106・#2222・#2339）。
  */
 export const HUMAN_ONLY_GATE_MESSAGE =
-  '最適化・着手条件の関門は人だけが決着できる。Orchestratorは決着させられないので、ユーザーがKanbanで決めるのを待つ（本文で確かめない）';
+  '最適化・着手条件・起票の確認の関門は人だけが決着できる。Orchestratorは決着させられないので、ユーザーがKanbanで決めるのを待つ（本文で確かめない）';
 
 /**
- * 人だけが決着できる関門の種類か（Issue #2222）。Reflexの判定・Orchestratorの`resolve_gate`・
+ * 人だけが決着できる関門か（Issue #2222）。Reflexの判定・Orchestratorの`resolve_gate`・
  * Reflexの審査にかけない。
  */
-export function isHumanOnlyGate(kind: StageGateKind): boolean {
-  return kind === 'optimization' || kind === 'startCondition';
+export function isHumanOnlyGate(gate: Pick<StageGate, 'kind' | 'humanOnly'>): boolean {
+  return gate.kind === 'optimization' || gate.kind === 'startCondition' || gate.humanOnly === true;
 }
 
 /**
@@ -356,7 +357,12 @@ export function orchestratorGateScope(task: OrchestratedTask, gate: StageGate): 
 export function openStageGate(
   run: TaskRun,
   taskId: string,
-  input: { gateId: string; kind: 'reviewFindings' | 'stageFailed'; detail: string },
+  input: {
+    gateId: string;
+    kind: 'reviewFindings' | 'stageFailed';
+    detail: string;
+    humanOnly?: true;
+  },
   now: Date,
 ): TaskRun {
   const task = getTask(run, taskId);
@@ -379,8 +385,9 @@ export function openStageGate(
     gateId: input.gateId,
     kind: input.kind,
     stage: gateStage,
-    status: limit === undefined ? 'judging' : 'awaitingUser',
+    status: limit === undefined && input.humanOnly !== true ? 'judging' : 'awaitingUser',
     detail: input.detail,
+    ...(input.humanOnly === true ? { humanOnly: true as const } : {}),
     reflexSummary: limit ?? (exhausted ? REVIEW_ROUNDS_EXHAUSTED_SUMMARY : undefined),
     resolution: undefined,
     openedAt: at,
@@ -1069,7 +1076,7 @@ function resolveOtherStageGate(
     if (resolution.by === 'reflex' && gate.status !== 'judging') {
       return undefined;
     }
-    if (isHumanOnlyGate(gate.kind) && resolution.by !== 'user') {
+    if (isHumanOnlyGate(gate) && resolution.by !== 'user') {
       return undefined;
     }
     if (

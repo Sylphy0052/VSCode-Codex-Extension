@@ -95,6 +95,7 @@ import {
 import { CLI_TIMEOUT_MS } from './forge';
 import {
   fileApprovedIssue,
+  findDraftCredentials,
   type FileIssueResult,
   type IssueFilingPorts,
 } from './taskStageIssueCreate';
@@ -612,18 +613,19 @@ export class TaskStageRunner {
     this.judgeGateLater(runId, taskId, gateId, next, reflexEnabled);
   }
 
-  /** 工程を止め、Reflexにもオーケストレーターにも渡さず、人の判断待ちで関門を開く。 */
+  /** 工程を止め、人だけが決着できる関門を開く。Reflexとオーケストレーターには決めさせない。 */
   private async haltForUser(runId: string, taskId: string, failure: string): Promise<void> {
     const gateId = this.newId();
     await this.mutate(runId, (r) => {
-      const now = this.now();
-      const halted = haltStage(r, taskId, 'needsAction', failure, now);
-      if (halted === r) {
-        return r;
-      }
-      const gate = { gateId, kind: 'stageFailed', detail: failure } as const;
-      const opened = openStageGate(halted, taskId, gate, now);
-      return escalateStageGate(opened, taskId, gateId, undefined, now);
+      const halted = haltStage(r, taskId, 'needsAction', failure, this.now());
+      return halted === r
+        ? r
+        : openStageGate(
+            halted,
+            taskId,
+            { gateId, kind: 'stageFailed', detail: failure, humanOnly: true },
+            this.now(),
+          );
     });
   }
 
@@ -747,7 +749,7 @@ export class TaskStageRunner {
       run === undefined ||
       task === undefined ||
       gate?.status !== 'judging' ||
-      isHumanOnlyGate(gate.kind)
+      isHumanOnlyGate(gate)
     ) {
       return;
     }
@@ -1325,6 +1327,7 @@ export class TaskStageRunner {
     }
     const previous = task.stages.issueCreate.attempts.filter((a) => a.attemptId !== ref.attemptId);
     const lastEndedAt = Date.parse(previous.at(-1)?.endedAt ?? '');
+    const legacy = previous.find((a) => a.sessionRef !== undefined);
     return fileApprovedIssue(
       this.deps.issueFiling,
       {
@@ -1332,7 +1335,7 @@ export class TaskStageRunner {
         runId,
         taskId,
         draft: { ...draft, repository: draft.repository },
-        startedAt: new Date(task.stages.issueCreate.attempts[0]?.startedAt ?? this.now()),
+        runStartedAt: new Date(run.startedAt),
         ...(previous.length === 0
           ? {}
           : {
@@ -1340,7 +1343,7 @@ export class TaskStageRunner {
                 settleMs: Number.isNaN(lastEndedAt)
                   ? 0
                   : lastEndedAt + CLI_TIMEOUT_MS - this.now().getTime(),
-                adoptByTitle: previous.some((a) => a.sessionRef !== undefined),
+                adoptByTitleSince: legacy === undefined ? undefined : new Date(legacy.startedAt),
               },
             }),
       },
@@ -2254,6 +2257,13 @@ export class TaskStageRunner {
       }
       let output = observed.output;
       if (output.stage === 'issuePlan') {
+        const credentials = findDraftCredentials(output.issueDraft);
+        if (credentials !== undefined) {
+          return {
+            text: `完了を受け付けられません: Issueの下書きに認証情報らしい文字列がある（${credentials}）。値を書かず、誤検知なら言い換えて報告し直す。`,
+            isError: true,
+          };
+        }
         // 起票の時点でoriginが変わっていないかを照らせるよう、下書きに起票先を残す
         const repository = await this.deps.issueFiling.resolveRepository(run.workspaceRoot);
         if (repository === undefined) {
