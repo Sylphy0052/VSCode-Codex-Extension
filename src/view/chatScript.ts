@@ -1647,6 +1647,35 @@ export function chatScript(
     }
   }
 
+  // 承認欄は状態が届くたびに作り直す。キーボードの現在位置を保つ（Issue #2338）
+  const APPROVAL_FOCUSABLE = 'button, input, textarea, select, summary, a[href], [tabindex]';
+
+  function rememberApprovalFocus(approvals) {
+    const node = document.activeElement;
+    const card = node && node.closest('[data-request-id]');
+    if (!card || !approvals.contains(card)) return null;
+    const index = Array.from(card.querySelectorAll(APPROVAL_FOCUSABLE)).indexOf(node);
+    return { node, requestId: card.dataset.requestId, index, label: node.textContent };
+  }
+
+  function restoreApprovalFocus(approvals, focused) {
+    // 質問カードは同じ要素を使い回すので、そのまま戻せる
+    if (approvals.contains(focused.node)) {
+      focused.node.focus();
+      return;
+    }
+    const card = Array.from(approvals.children).find(
+      (child) => child.dataset.requestId === focused.requestId,
+    );
+    const next = card && card.querySelectorAll(APPROVAL_FOCUSABLE)[focused.index];
+    if (next && next.textContent === focused.label) {
+      next.focus();
+      return;
+    }
+    // 操作中のカードが消えた。続けてEnterを押しても別の承認にならないよう、欄そのものへ移す
+    approvals.focus();
+  }
+
   function renderApproval(approval, items) {
     // AskUserQuestion（issue #685）は選択UIが要る特殊な承認カードなので、通常の
     // 許可/拒否ボタンとは別の描画に分ける。選択中の状態を保つため要素を使い回す
@@ -2760,12 +2789,14 @@ export function chatScript(
     for (const key of [...askUserQuestionNodes.keys()]) {
       if (!pendingRequestIds.has(key)) askUserQuestionNodes.delete(key);
     }
+    const approvalFocus = rememberApprovalFocus(approvals);
     approvals.replaceChildren();
     for (const approval of state.approvals) {
       const card = renderApproval(approval, state.items || []);
       card.dataset.requestId = String(approval.requestId);
       approvals.appendChild(card);
     }
+    if (approvalFocus) restoreApprovalFocus(approvals, approvalFocus);
     renderPrompts(state.prompts);
 
     renderTodos(state.todos);

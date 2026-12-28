@@ -1785,7 +1785,7 @@ ${chatStyles()}
       <button id="scrollToBottom" type="button" aria-label="会話の一番下へ移動" title="会話の一番下へ移動します" hidden>${COMPOSER_ICONS.scrollToBottom}</button>
     </div>
   </div>
-  <div id="approvals"></div>
+  <div id="approvals" tabindex="-1"></div>
   <div id="prompts"></div>
   <div id="queue" hidden>
     <div class="head">
