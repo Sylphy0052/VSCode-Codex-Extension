@@ -1549,6 +1549,8 @@ export type McHostMessage =
   | ({ type: 'openLineage' } & McLineageTarget)
   /** 画面が見えているかの通知（Issue #2336）。見えない間は画面の定期の取り直しを止める。 */
   | { type: 'visibility'; visible: boolean }
+  /** `restore`の応答を返した後に、分岐先の起動が失敗した（Issue #2338）。 */
+  | { type: 'restoreFailed'; provider: string; threadId: string; message: string }
   | McConversationView
   | { type: 'snapshot'; snapshot: McSnapshot }
   /** 表示中の成果物のファイルが変わった（Issue #2421）。 */
@@ -2096,6 +2098,8 @@ export type McWebviewMessage =
   | ({ type: 'takeover'; seq: number; request: TakeoverRequest } & McTarget)
   /** 会話とファイルの復元（Issue #2429）。 */
   | ({ type: 'restore'; seq: number; request: RestoreRequest } & McTarget)
+  /** 復元の失敗を画面に表示した。届かなければ拡張が通知する（Issue #2338）。 */
+  | { type: 'restoreShown'; previewId: string }
   | ({ type: 'gitChange'; seq: number; request: GitRequest } & (
       McTarget | { conversationKey: string }
     ))

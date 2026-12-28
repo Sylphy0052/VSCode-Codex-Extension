@@ -1786,6 +1786,7 @@ ${chatStyles()}
     </div>
   </div>
   <div id="approvals"></div>
+  <div id="chatStatus" role="status"></div>
   <div id="prompts"></div>
   <div id="queue" hidden>
     <div class="head">

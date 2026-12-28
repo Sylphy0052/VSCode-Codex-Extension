@@ -266,6 +266,14 @@ export class FileUndo {
   }
 }
 
+/**
+ * 通知に出す形にする。文にはファイル名やCLIのエラーが入り、VS Codeの通知は`[文字](command:...)`を
+ * リンクにするので、その形を崩す（Issue #2338）。
+ */
+export function asNoticeText(message: string): string {
+  return message.replaceAll('](', '] (');
+}
+
 /** 理由の文に句点を補う。CLIの出力をそのまま含むので、終わり方が決まっていない。 */
 export function asSentence(reason: string): string {
   const text = reason.trim();

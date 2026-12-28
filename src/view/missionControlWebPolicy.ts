@@ -109,6 +109,7 @@ const TYPE_POLICY = {
   takeover: 'deny',
   // 分岐した会話をVS Codeのタブで開くので、ブラウザー版からは受けない（Issue #2429）
   restore: 'deny',
+  restoreShown: 'deny',
   // VS Codeの画面・ダイアログに頼る操作
   runCommand: 'deny',
   // VS Codeのコマンド（agent.taskRun.start）で入力欄を出す

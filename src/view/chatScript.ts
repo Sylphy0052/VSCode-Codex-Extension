@@ -1647,6 +1647,102 @@ export function chatScript(
     }
   }
 
+  // 読み上げ用の欄は、状態が変わったときだけ書き換える（Issue #2338）
+  let restoreHadFocus = false;
+  let announced = { restore: undefined, waiting: new Set(), busy: false };
+
+  function announceState(state) {
+    const restore = state.restore && state.restore.state;
+    const waiting = new Set([
+      ...state.approvals.map((a) => 'approval:' + a.requestId),
+      ...(state.prompts || []).map((p) => 'prompt:' + p.requestId),
+    ]);
+    const busy = !!state.busy;
+    // nullは書き換えない。空文字は前の文を消し、次に同じ文を書いたときも読み上げさせる
+    let text = null;
+    if (restore !== announced.restore) {
+      if (restore === 'loading') text = '会話を読み込んでいます';
+      else if (restore === 'failed') text = el('deferredRestoreMessage').textContent;
+      else if (restore === undefined) text = '会話を読み込みました';
+    }
+    if ([...waiting].some((id) => !announced.waiting.has(id))) {
+      text = '承認または回答の待ちが' + waiting.size + '件あります';
+    } else if (announced.busy && !busy) {
+      text = '応答が終了しました';
+    } else if (waiting.size < announced.waiting.size) {
+      text = waiting.size === 0 ? '' : '承認または回答の待ちは残り' + waiting.size + '件です';
+    } else if (!announced.busy && busy && text === null) {
+      text = '';
+    }
+    announced = { restore, waiting, busy };
+    if (text === null) return;
+    const status = el('chatStatus');
+    // 待ちが同じ件数で入れ替わると同じ文になり、読み上げられないことがある。末尾の空白で違う文にする
+    status.textContent = text !== '' && text === status.textContent ? text + '\\u00a0' : text;
+  }
+
+  // エディタなど別の場所で入力している間にフォーカスを移すと、続けて打った文字やEnterが承認や送信に
+  // なる。その間は移さずに覚えておき、この画面へ戻ってきたときに移す（Issue #2338）
+  let focusOnReturn = null;
+
+  function focusWhenActive(target) {
+    if (document.hasFocus()) {
+      target()?.focus();
+      return;
+    }
+    focusOnReturn = { target, from: document.activeElement };
+  }
+
+  window.addEventListener('focus', () => {
+    const pending = focusOnReturn;
+    focusOnReturn = null;
+    if (!pending) return;
+    const active = document.activeElement;
+    // 戻るときに他の場所を選んでいれば奪わない
+    if (active !== document.body && active !== pending.from) return;
+    // クリックで戻ったときに押す先がずれないよう、スクロールはさせない
+    pending.target()?.focus({ preventScroll: true });
+  });
+
+  // 承認欄は状態が届くたびに作り直す。キーボードの現在位置を保つ（Issue #2338）
+  const APPROVAL_FOCUSABLE = 'button, input, textarea, select, summary, a[href], [tabindex]';
+
+  function rememberApprovalFocus(approvals) {
+    const node = document.activeElement;
+    const card = node && node.closest('[data-request-id]');
+    if (!card || !approvals.contains(card)) return null;
+    const index = Array.from(card.querySelectorAll(APPROVAL_FOCUSABLE)).indexOf(node);
+    return { node, requestId: card.dataset.requestId, index, content: card.textContent };
+  }
+
+  /** 描き直した承認欄で、フォーカスを戻す先。 */
+  function approvalFocusTarget(approvals, focused) {
+    // 質問カードは同じ要素を使い回すので、そのまま戻せる
+    if (approvals.contains(focused.node)) return focused.node;
+    const card = Array.from(approvals.children).find(
+      (child) => child.dataset.requestId === focused.requestId,
+    );
+    // 番号が同じでも中身が変わっていれば別の承認かもしれないので、ボタンへは戻さない
+    const next =
+      card &&
+      card.textContent === focused.content &&
+      card.querySelectorAll(APPROVAL_FOCUSABLE)[focused.index];
+    // 操作中のカードが消えたか変わった。続けてEnterを押しても別の承認にならないよう、欄そのものへ移す
+    return next || approvalsRegion();
+  }
+
+  function approvalsRegion() {
+    const approvals = el('approvals');
+    approvals.tabIndex = -1;
+    return approvals;
+  }
+
+  // 答えたボタンは二重に押せないよう無効になり、フォーカスが外れる。キーで押したとき（detailが0）は
+  // 承認欄へ移し、続きをTabでたどれるようにする
+  el('approvals').addEventListener('click', (event) => {
+    if (event.detail === 0 && event.target.disabled) approvalsRegion().focus();
+  });
+
   function renderApproval(approval, items) {
     // AskUserQuestion（issue #685）は選択UIが要る特殊な承認カードなので、通常の
     // 許可/拒否ボタンとは別の描画に分ける。選択中の状態を保つため要素を使い回す
@@ -2741,8 +2837,14 @@ export function chatScript(
     deferredRestore.hidden = !restoreVisible;
     if (restoreVisible) {
       const loading = restore.state === 'loading';
+      // 無効にした瞬間にフォーカスが外れるので、その前に覚えておく（Issue #2338）
+      if (loading && document.activeElement === loadDeferredRestore) restoreHadFocus = true;
       loadDeferredRestore.disabled = loading;
-      loadDeferredRestore.textContent = loading ? '読み込み中…' : '会話を読み込む';
+      loadDeferredRestore.textContent = loading
+        ? '読み込み中…'
+        : restore.state === 'failed'
+          ? '会話を読み込む（再試行）'
+          : '会話を読み込む';
       deferredRestoreMessage.textContent =
         restore.state === 'failed'
           ? '会話を読み込めませんでした: ' + (restore.message || '不明なエラー')
@@ -2760,12 +2862,14 @@ export function chatScript(
     for (const key of [...askUserQuestionNodes.keys()]) {
       if (!pendingRequestIds.has(key)) askUserQuestionNodes.delete(key);
     }
+    const approvalFocus = rememberApprovalFocus(approvals);
     approvals.replaceChildren();
     for (const approval of state.approvals) {
       const card = renderApproval(approval, state.items || []);
       card.dataset.requestId = String(approval.requestId);
       approvals.appendChild(card);
     }
+    if (approvalFocus) focusWhenActive(() => approvalFocusTarget(approvals, approvalFocus));
     renderPrompts(state.prompts);
 
     renderTodos(state.todos);
@@ -2784,6 +2888,7 @@ export function chatScript(
     // 応答中でも送れる。既定では待ち行列に積むだけで応答は止まらない
     el('send').disabled = restoreVisible;
     el('input').disabled = restoreVisible;
+    announceState(state);
     // 圧縮は新しいターンを起こす。応答中に重ねると割り込みになるため止める
     el('compact').disabled = !!state.busy;
     // インポートの確認要求も新しいターンを起こす（Claude Code画面のみ、issue #200）
@@ -2803,6 +2908,18 @@ export function chatScript(
     applyAutoReply(state.autoReply);
     applyFastMode(state);
     renderAttachments(state.attachments);
+    if (restoreHadFocus && (!restoreVisible || restore.state === 'failed')) {
+      restoreHadFocus = false;
+      const active = document.activeElement;
+      if (active === document.body || active === loadDeferredRestore) {
+        focusWhenActive(() => {
+          if (!deferredRestore.hidden) return loadDeferredRestore;
+          // 下書きか添付があるときに入力欄へ移すと、続けて押したEnterで送ってしまう
+          const hasDraft = el('input').value !== '' || el('attachments').childElementCount > 0;
+          return hasDraft ? log : el('input');
+        });
+      }
+    }
     composerSend = state.composerSend;
     renderComposerSend();
     applyLoop(state.loop);

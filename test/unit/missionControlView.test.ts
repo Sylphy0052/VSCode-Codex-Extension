@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/log';
 import { readMissionControlStallMs } from '../../src/view/missionControlLauncher';
 import { SessionGroupStore } from '../../src/view/missionControlGroups';
@@ -6,7 +6,7 @@ import { TemplateStore } from '../../src/view/missionControlTemplates';
 import { MissionControlViewManager } from '../../src/view/missionControlView';
 import { OTHER_WINDOW_GIT } from '../../src/webview/missionControl/gitProtocol';
 import type { McSnapshot } from '../../src/webview/missionControl/protocol';
-import { __mock, commands, env, Uri, type FakeWebviewPanel } from '../mocks/vscode';
+import { __mock, commands, env, Uri, window, type FakeWebviewPanel } from '../mocks/vscode';
 
 const log: Logger = {
   info: () => undefined,
@@ -1541,11 +1541,133 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
       ok: false,
       error: '確かめ直してください',
     });
-    expect(restorer.apply).toHaveBeenCalledWith(ref, 'p1');
+    expect(restorer.apply).toHaveBeenCalledWith(ref, 'p1', expect.anything());
     cwd = undefined;
     expect(await ask(7, target, list)).toMatchObject(unavailable);
     expect(restorer.list).toHaveBeenCalledTimes(1);
     view.dispose();
+  });
+
+  describe('restore: 失敗の通知（Issue #2338）', () => {
+    const target = { windowId: here, provider: 'codex', threadId: 't' };
+    let late: ((message: string) => void) | undefined;
+    const start = async (hide = false, reason = '戻せない') => {
+      vi.useFakeTimers();
+      const restorer = {
+        list: vi.fn(),
+        preview: vi.fn(),
+        apply: vi.fn(async (_ref, _id, report?: { lateFailure?(message: string): void }) => {
+          late = report?.lateFailure;
+          throw new Error(reason);
+        }),
+      };
+      const view = new MissionControlViewManager(
+        () => snapshot(0),
+        vi.fn(async () => ({ ok: false })),
+        Uri.file('/ext') as never,
+        log,
+        undefined,
+        {
+          gitScreen: {
+            controller: { cancel: () => undefined },
+            resolve: () => ({ cwd: '/w/r', session: {} }),
+          },
+          restorer,
+        } as never,
+      );
+      const errors = vi.spyOn(window, 'showErrorMessage');
+      errors.mockClear();
+      view.show();
+      const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+      panel.webview.simulateMessage({ type: 'ready' });
+      panel.webview.simulateMessage({ type: 'watch', target, sessionDetail: true });
+      panel.webview.simulateMessage({
+        type: 'restore',
+        seq: 1,
+        ...target,
+        request: { op: 'apply', previewId: 'p1' },
+      });
+      if (hide) panel.simulateVisibilityChange(false);
+      await vi.advanceTimersByTimeAsync(0);
+      return { view, panel, errors };
+    };
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('画面が表示したと答えたら通知しない', async () => {
+      const { view, panel, errors } = await start();
+      panel.webview.simulateMessage({ type: 'restoreShown', previewId: 'p1' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(errors).not.toHaveBeenCalled();
+      view.dispose();
+    });
+
+    it('答えが無いか別の番号なら、1回だけ通知する', async () => {
+      const { view, panel, errors } = await start();
+      panel.webview.simulateMessage({ type: 'restoreShown', previewId: 'other' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(errors.mock.calls).toEqual([['戻せない']]);
+      view.dispose();
+    });
+
+    it('画面が裏に回ったままなら、表示したと答えても通知する', async () => {
+      const { view, panel, errors } = await start(true);
+      panel.webview.simulateMessage({ type: 'restoreShown', previewId: 'p1' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(errors.mock.calls).toEqual([['戻せない']]);
+      view.dispose();
+    });
+
+    it('失敗した瞬間だけ裏に回り、すぐ戻って表示したなら通知しない', async () => {
+      const { view, panel, errors } = await start(true);
+      // 答えと再表示が少し遅れても待つ
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(errors).not.toHaveBeenCalled();
+      panel.webview.simulateMessage({ type: 'restoreShown', previewId: 'p1' });
+      panel.simulateVisibilityChange(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(errors).not.toHaveBeenCalled();
+      view.dispose();
+    });
+
+    it('答えを待つ間に画面を閉じても通知する', async () => {
+      const { view, panel, errors } = await start();
+      panel.dispose();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(errors.mock.calls).toEqual([['戻せない']]);
+      view.dispose();
+    });
+
+    it('表示したと答えた画面を閉じて開き直したら通知する', async () => {
+      const { view, panel, errors } = await start();
+      panel.webview.simulateMessage({ type: 'restoreShown', previewId: 'p1' });
+      panel.dispose();
+      view.show();
+      expect(__mock.lastCreatedPanel()).not.toBe(panel);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(errors.mock.calls).toEqual([['戻せない']]);
+      view.dispose();
+    });
+
+    it('失敗の文に入ったコマンドのリンクは、通知で押せない形にする', async () => {
+      const { view, errors } = await start(false, '内容が変わりました: [a](command:x).txt');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(errors.mock.calls).toEqual([['内容が変わりました: [a] (command:x).txt']]);
+      view.dispose();
+    });
+
+    it('後から届いた起動の失敗を、宛先を付けて画面へ送る', async () => {
+      const { view, panel } = await start();
+      late?.('起動できない');
+      expect(panel.webview.sent).toContainEqual({
+        type: 'restoreFailed',
+        provider: 'codex',
+        threadId: 't',
+        message: '起動できない',
+      });
+      view.dispose();
+    });
   });
 
   it('forgeListing・forgeIssueBody: 開いていないフォルダー・数でない番号・未対応のportは理由を返す（Issue #2519）', async () => {

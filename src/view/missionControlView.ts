@@ -83,6 +83,7 @@ import {
 } from './missionControlGroups';
 import { collectLineage, type LineageSources, MAX_LINEAGE_NODES } from './conversationLineage';
 import { isLineageFocus } from './lineageBanner';
+import { asNoticeText } from '../restore/files';
 import { isValidSessionId } from './sessionLinks';
 import { type LineageEntrySources, readLineageDetail, readLineageEntries } from './lineageEntries';
 import {
@@ -263,6 +264,8 @@ export interface McLaunchPort {
 const ANTIGRAVITY_UNAVAILABLE = 'Antigravityはこの画面では始められません';
 /** Antigravityの会話IDの長さの上限。実際のID（UUID）より十分長い。 */
 const MAX_ANTIGRAVITY_THREAD_ID_LENGTH = 256;
+/** 復元の失敗を画面が表示したと答えるのを待つ長さ。過ぎたら通知する。 */
+const RESTORE_SHOWN_WAIT_MS = 3_000;
 const TAB_REQUIRED =
   'この会話は、このウィンドウの信頼済みの作業フォルダーのタブで開いていないため使えません。タブで開いてから確認してください。';
 
@@ -454,6 +457,8 @@ export class MissionControlViewManager implements vscode.Disposable {
   /** ライブtailの対象（詳細で選択中のセッション）。 */
   private watched: McTarget | undefined;
   private watchingSessionDetail = false;
+  /** 判断を待っている復元の失敗。キーは確かめた内容の番号、値は画面が表示したと答えたか。 */
+  private readonly restoreFailures = new Map<string, boolean>();
   private liveTimer: ReturnType<typeof setInterval> | undefined;
   private liveInFlight = false;
   private readonly gitCounts = new GitCountsTracker(() => this.refresh());
@@ -771,6 +776,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'restore':
         this.handleRestore(m);
+        return;
+      case 'restoreShown':
+        this.handleRestoreShown(m);
         return;
       case 'documentLinks':
         this.handleDocumentLinks(m);
@@ -2230,6 +2238,28 @@ export class MissionControlViewManager implements vscode.Disposable {
       : undefined;
   }
 
+  /**
+   * 復元の失敗を画面が表示しなければ通知する（Issue #2338）。待つ間に別の会話へ切り替えると復元の
+   * 欄が無くなるため、画面からの返事で確かめる。分岐先のタブを開いてから失敗すると画面は一時的に
+   * 裏へ回るので、見えているかは少し待ってから判断する。
+   */
+  private reportRestoreFailure(previewId: string, text: string): void {
+    const { panel } = this;
+    this.restoreFailures.set(previewId, false);
+    setTimeout(() => {
+      const wasShown = this.restoreFailures.get(previewId) === true;
+      this.restoreFailures.delete(previewId);
+      // 開き直した画面には失敗の文が残っていないので、答えた画面と同じかも見る
+      const isStillShown = wasShown && this.panel === panel && panel?.visible === true;
+      if (!isStillShown) void vscode.window.showErrorMessage(asNoticeText(text));
+    }, RESTORE_SHOWN_WAIT_MS);
+  }
+
+  private handleRestoreShown({ previewId }: Record<string, unknown>): void {
+    if (typeof previewId === 'string' && this.restoreFailures.has(previewId))
+      this.restoreFailures.set(previewId, true);
+  }
+
   private handleRestore(message: Record<string, unknown>): void {
     const { seq } = message;
     if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return;
@@ -2246,13 +2276,26 @@ export class MissionControlViewManager implements vscode.Disposable {
       reply({ ok: true, restore: { kind: 'unavailable', reason: TAB_REQUIRED } });
       return;
     }
-    void runRestoreRequest(restorer, opened.ref, message.request).then(
+    void runRestoreRequest(restorer, opened.ref, message.request, {
+      lateFailure: (text) => {
+        const { provider, threadId } = message;
+        if (this.panel !== panel) return;
+        void panel?.webview.postMessage({
+          type: 'restoreFailed',
+          provider,
+          threadId,
+          message: text,
+        });
+      },
+    }).then(
       (restore) => reply({ ok: true, restore }),
-      (error: unknown) =>
-        reply({
-          ok: false,
-          error: error instanceof Error ? error.message : '会話とファイルを戻せませんでした。',
-        }),
+      (error: unknown) => {
+        const text = error instanceof Error ? error.message : '会話とファイルを戻せませんでした。';
+        const { op, previewId } = (message.request ?? {}) as Record<string, unknown>;
+        if (op === 'apply' && typeof previewId === 'string')
+          this.reportRestoreFailure(previewId, text);
+        reply({ ok: false, error: text });
+      },
     );
   }
 

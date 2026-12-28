@@ -15,6 +15,7 @@ import { isPathWithinRoot } from '../orchestrator/escalation';
 import type { RestorePoint, RestorePreview } from '../webview/missionControl/restoreProtocol';
 import {
   FileUndo,
+  asNoticeText,
   asSentence,
   backupDirectory,
   hashOf,
@@ -107,6 +108,11 @@ function signatureOf({ targets, files, untracked, blocked }: RestorePlan): strin
   ]);
 }
 
+export interface RestoreReport {
+  /** `apply`が返った後に起動の失敗が届いたとき。画面の成功の文を置き換えるのに使う。 */
+  lateFailure?(message: string): void;
+}
+
 export class Restorer {
   private pending: PendingPreview | undefined;
   private running = false;
@@ -139,8 +145,8 @@ export class Restorer {
     };
   }
 
-  /** 確かめた内容で戻す。結果の文を返す。 */
-  async apply(ref: RestoreRef, previewId: string): Promise<string> {
+  /** 確かめた内容で戻す。結果の文を返す。失敗は投げるだけで通知しないので、呼び出し側が必ず知らせる。 */
+  async apply(ref: RestoreRef, previewId: string, report: RestoreReport = {}): Promise<string> {
     if (this.running) throw new Error('別の復元を進めています。終わってからやり直してください。');
     const pending = this.pending;
     if (pending?.id !== previewId || !sameRef(pending.ref, ref))
@@ -148,13 +154,13 @@ export class Restorer {
     this.pending = undefined;
     this.running = true;
     try {
-      return await this.restore(pending);
+      return await this.restore(pending, report);
     } finally {
       this.running = false;
     }
   }
 
-  private async restore(pending: PendingPreview): Promise<string> {
+  private async restore(pending: PendingPreview, report: RestoreReport): Promise<string> {
     const now = (this.deps.now ?? Date.now)();
     const source = this.sourceOf(pending.ref);
     // 戻せないと分かっているときは、分岐を作らない
@@ -187,13 +193,12 @@ export class Restorer {
       targets.map((t) => t.path),
     );
     const directory = backupDirectory(this.deps.backupRoot, now);
-    // 待っている間にMission Controlを閉じると返事が届かないので、通知にも出す
     const giveBack = (reason: string): string => {
       const kept = fs.existsSync(directory) ? directory : undefined;
-      const message = `会話とファイルを戻せませんでした: ${asSentence(reason)} ${undoNote(undo.undo(), kept)}`;
-      this.deps.notify(message);
-      return message;
+      return `会話とファイルを戻せませんでした: ${asSentence(reason)} ${undoNote(undo.undo(), kept)}`;
     };
+    const fail = (error: unknown): Error =>
+      new Error(`${giveBack(reasonOf(error))}${unused}`, { cause: error });
     try {
       const changed = undo.changedSince(targets);
       if (changed.length > 0)
@@ -201,13 +206,18 @@ export class Restorer {
       undo.save(directory);
       undo.write(targets);
     } catch (error) {
-      throw new Error(`${giveBack(reasonOf(error))}${unused}`, { cause: error });
+      throw fail(error);
     }
 
     try {
-      await branch.open((reason) => void giveBack(reason));
+      // 開いた後に届く失敗は`apply`の返事に載らないので、必ず通知する
+      await branch.open((reason) => {
+        const message = giveBack(reason);
+        this.deps.notify(asNoticeText(message));
+        report.lateFailure?.(message);
+      });
     } catch (error) {
-      throw new Error(`${giveBack(reasonOf(error))}${unused}`, { cause: error });
+      throw fail(error);
     }
     const kept = fs.existsSync(directory)
       ? `戻す前の内容は7日間、次の場所に残します: ${directory}`
