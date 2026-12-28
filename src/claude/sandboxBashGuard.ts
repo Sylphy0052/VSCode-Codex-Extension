@@ -83,7 +83,7 @@ const WRAPPERS = new Set([
 ]);
 
 /** gitのグローバルオプションのうち、次の語を値に取るもの。 */
-const GIT_OPTIONS_WITH_VALUE = new Set([
+export const GIT_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
   '-C',
   '-c',
   '--git-dir',

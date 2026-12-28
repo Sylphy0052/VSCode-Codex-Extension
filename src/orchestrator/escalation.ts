@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 
+import { detectForgeOperations } from './forgeOperations';
 import { sanitizeForLog } from './sanitize';
 import type { WorkflowTask } from './workflow';
 
@@ -328,7 +329,12 @@ function isWorktreeReset(command: string): boolean {
  * `/i` を付け、大文字化での回避を防ぐ。
  */
 export function isBranchOrTagDelete(command: string): boolean {
-  return isLocalBranchOrTagDelete(command) || /\bgit\s+push\b[^\n]*--delete\b/i.test(command);
+  return (
+    isLocalBranchOrTagDelete(command) ||
+    /\bgit\s+push\b[^\n]*--delete\b/i.test(command) ||
+    // 字面の照合が拾えない書き方は、語に分けて見る（Issue #2911）
+    detectForgeOperations(command).deleteRef
+  );
 }
 
 /** ローカルのブランチ・タグの削除（`git branch -d` / `git tag -d`）。 */
