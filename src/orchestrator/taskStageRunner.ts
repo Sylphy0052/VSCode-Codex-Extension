@@ -1328,7 +1328,9 @@ export class TaskStageRunner {
           try {
             await save();
           } catch (e) {
-            if (this.isFilingWanted(runId, ref)) {
+            // 専有権の喪失などと区別するため、保存した状態だけを見る
+            const current = this.deps.store.find(runId);
+            if (current !== undefined && checkStageReport(current, ref).ok) {
               throw e;
             }
             // 工程は進んでいるので保存は済んでおり、その後の通知だけが失敗した

@@ -3447,6 +3447,25 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
     }
   });
 
+  it('保存の失敗に専有権の喪失が重なっても、起票した番号を知らせる', async () => {
+    let holds = true;
+    const t = build([createRun()], {
+      deps: { drive: { canDrive: async () => holds, holds: () => holds } },
+    });
+    const { update } = t.store;
+    t.store.update = async (runId, fn) => {
+      if (t.task().stages.issueCreate.status === 'running') {
+        holds = false;
+        throw new Error('保存できない');
+      }
+      return update(runId, fn);
+    };
+    await pumped(t);
+    await flush();
+    expect(t.warnings.some((w) => w.includes('Issue #5'))).toBe(true);
+    expect(t.warnings.some((w) => w.includes('通知に失敗'))).toBe(false);
+  });
+
   it('保存し直すのを待つ間も人が止められ、止めた後は書き換えない', async () => {
     const t = build([createRun()]);
     let resume: () => void = () => undefined;
