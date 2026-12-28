@@ -90,6 +90,16 @@ function mount(applyReply: object) {
     clearTimeout: clearHeldTimeout,
   });
   window.eval(bundle ?? '');
+  let isActive = true;
+  window.document.hasFocus = () => isActive;
+  /** エディタなど別の場所へ移る。戻ると`focus`が届く。 */
+  const leave = (): void => {
+    isActive = false;
+  };
+  const comeBack = (): void => {
+    isActive = true;
+    window.dispatchEvent(new window.Event('focus'));
+  };
   const show = (window as unknown as { show(threadId: string): void }).show;
   show('t1');
   const press = async (label: string) => {
@@ -108,6 +118,8 @@ function mount(applyReply: object) {
     deliver,
     show,
     press,
+    leave,
+    comeBack,
     text: (role: string) => doc.querySelector(`[role="${role}"]`)?.textContent,
     focused: () => doc.activeElement?.textContent,
     shown: () => posted.filter((m) => m.type === 'restoreShown'),
@@ -169,6 +181,20 @@ describe('復元パネル', () => {
     panel.answer();
     await vi.waitFor(() => expect(panel.text('alert')).toBe('戻せませんでした。'));
     expect(panel.doc.activeElement?.id).toBe('other');
+  });
+
+  it('別の場所で入力している間は奪わず、戻ってきたら結果へ移す', async () => {
+    const panel = mount(FAILED);
+    await panel.apply();
+    // 実際の画面では、無効になったボタンからフォーカスが外れる
+    (panel.doc.activeElement as HTMLElement).blur();
+    panel.leave();
+    panel.answer();
+    await vi.waitFor(() => expect(panel.text('alert')).toBe('戻せませんでした。'));
+    await settle();
+    expect(panel.doc.activeElement).toBe(panel.doc.body);
+    panel.comeBack();
+    expect(panel.focused()).toBe('戻せませんでした。');
   });
 
   it('影響を確かめた後は、押したボタンに残る', async () => {

@@ -31,12 +31,22 @@ function boot() {
     const state = { items: [], approvals, prompts: [], settings };
     window.dispatchEvent(new window.MessageEvent('message', { data: { type: 'state', state } }));
   };
+  let isActive = true;
+  window.document.hasFocus = () => isActive;
+  /** エディタなど別の場所へ移る。戻ると`focus`が届く。 */
+  const leave = (): void => {
+    isActive = false;
+  };
+  const comeBack = (): void => {
+    isActive = true;
+    window.dispatchEvent(new window.Event('focus'));
+  };
   const buttons = (requestId: number) => [
     ...window.document.querySelectorAll<HTMLButtonElement>(
       `#approvals [data-request-id="${requestId}"] button`,
     ),
   ];
-  return { window, show, buttons };
+  return { window, show, buttons, leave, comeBack };
 }
 
 const command = (requestId: number) => ({
@@ -56,6 +66,44 @@ describe('承認欄のフォーカス', () => {
     const active = view.window.document.activeElement;
     expect(active).toBe(view.buttons(2)[1]);
     expect(active).not.toBe(before);
+    view.window.close();
+  });
+
+  it('別の場所で入力している間は奪わず、戻ってきたら同じボタンへ移す', () => {
+    const view = boot();
+    view.show([command(1), command(2)]);
+    view.buttons(2)[1]!.focus();
+    view.leave();
+    view.show([command(1), command(2)]);
+    view.show([command(1), command(2)]);
+    expect(view.window.document.activeElement).toBe(view.window.document.body);
+    view.comeBack();
+    expect(view.window.document.activeElement).toBe(view.buttons(2)[1]);
+    view.window.close();
+  });
+
+  it('離れている間に中身が変わった承認は、戻ってきてもボタンではなく承認欄へ移す', () => {
+    const view = boot();
+    view.show([command(1)]);
+    view.buttons(1)[0]!.focus();
+    view.leave();
+    view.show([command(1)]);
+    view.show([{ ...command(1), detail: 'rm -r build' }]);
+    view.comeBack();
+    expect(view.window.document.activeElement?.id).toBe('approvals');
+    view.window.close();
+  });
+
+  it('戻ってきたときに他の場所を選んでいれば、承認のボタンへ移さない', () => {
+    const view = boot();
+    view.show([command(1)]);
+    view.buttons(1)[0]!.focus();
+    view.leave();
+    view.show([command(1)]);
+    const input = view.window.document.getElementById('input')!;
+    input.focus();
+    view.comeBack();
+    expect(view.window.document.activeElement).toBe(input);
     view.window.close();
   });
 

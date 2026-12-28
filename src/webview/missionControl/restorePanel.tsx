@@ -40,17 +40,25 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: Res
     [bridge, session.provider, session.threadId],
   );
 
-  // 押したボタンは待つ間に無効になるか消えて現在位置を失うので、元のボタンか結果へ戻す（Issue #2338）
-  useLayoutEffect(() => {
+  // 押したボタンは待つ間に無効になるか消えて現在位置を失うので、元のボタンか結果へ戻す（Issue #2338）。
+  // エディタなど別の場所で入力している間は奪わず、この画面へ戻ってきたときに移す
+  const moveFocus = (options?: FocusOptions): void => {
     const next = focusNext.current;
-    if (!next) return;
+    if (!next || !document.hasFocus()) return;
     focusNext.current = undefined;
     const active = document.activeElement;
     // 待つ間に他の場所へ移っていれば、奪わない
     if (active && active !== document.body && !section.current?.contains(active)) return;
     const target = next === 'open' ? openButton.current : next === 'result' ? null : next;
-    (target?.isConnected ? target : resultArea.current)?.focus();
-  });
+    (target?.isConnected ? target : resultArea.current)?.focus(options);
+  };
+  useLayoutEffect(() => moveFocus());
+  useLayoutEffect(() => {
+    // クリックで戻ったときに押す先がずれないよう、スクロールはさせない
+    const onReturn = (): void => moveFocus({ preventScroll: true });
+    window.addEventListener('focus', onReturn);
+    return () => window.removeEventListener('focus', onReturn);
+  }, []);
 
   const send = async (request: RestoreRequest, pressed: HTMLElement) => {
     setBusy(true);
