@@ -840,24 +840,42 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     deps.supersededSessions.isSuperseded = (id) => orchestrator.isSupersededSessionRef(id);
   }
   // 自動再開したrunのOrchestratorを開き直す（Issue #2225）。開けなくてもrunは止めない
-  const reopenOrchestrator = async (runId: string): Promise<void> => {
+  const reopenOrchestrator = async (runId: string): Promise<boolean> => {
     const opened = await orchestrator.openAfterReload(runId).catch((e: unknown) => {
       warn(`${runId}のOrchestratorの開き直しに失敗: ${String(e)}`);
       return false;
     });
-    if (!opened) {
-      warn(`${runId}のOrchestratorを再読み込み後に開けませんでした`);
-      void vscode.window.showWarningMessage(
-        '再読み込み後にOrchestratorを開けませんでした。Kanbanから開き直してください。',
-      );
-    }
+    if (!opened) warn(`${runId}のOrchestratorを再読み込み後に開けませんでした`);
+    return opened;
+  };
+  const notifyNotReopened = async (attempts: Promise<boolean>[]): Promise<void> => {
+    const count = (await Promise.all(attempts)).filter((opened) => !opened).length;
+    if (count === 0) return;
+    const subject = count === 1 ? 'Orchestrator' : `${count}件のOrchestrator`;
+    void vscode.window.showWarningMessage(
+      `再読み込み後に${subject}を開けませんでした。Kanbanから開き直してください。`,
+    );
   };
 
+  // 復元中の失敗はrunごとに出さず、まとめて1件にする（Issue #2338）。専有権の空きを待って
+  // 復元の後に再開したrunは、その都度知らせる
+  let reopening: Promise<boolean>[] | undefined = [];
   void controller
-    .restore({ onResumed: (runId) => void reopenOrchestrator(runId) })
+    .restore({
+      onResumed: (runId) => {
+        const attempt = reopenOrchestrator(runId);
+        if (reopening) reopening.push(attempt);
+        else void notifyNotReopened([attempt]);
+      },
+    })
     .then(() => monitor.refresh())
     .catch((e: unknown) => {
       warn(`再読み込み後の復元に失敗: ${String(e)}`);
+    })
+    .finally(() => {
+      const attempts = reopening ?? [];
+      reopening = undefined;
+      return notifyNotReopened(attempts);
     });
 
   return [

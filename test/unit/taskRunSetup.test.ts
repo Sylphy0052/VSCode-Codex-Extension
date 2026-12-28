@@ -439,6 +439,34 @@ describe('setupTaskRun: 組み立てと破棄', () => {
     expect(log.warnings).toContain('[task run] r1のOrchestratorを再読み込み後に開けませんでした');
   });
 
+  it('復元中に開けなかったOrchestratorの通知は1件にまとめ、後からの分は都度出す（Issue #2338）', async () => {
+    fakes.orchestrator.openAfterReload.mockResolvedValue(false);
+    const warn = vi.spyOn(vscode.window, 'showWarningMessage');
+    let finish: () => void = () => undefined;
+    let resumed: (runId: string) => void = () => undefined;
+    fakes.controller.restore.mockImplementation((options: { onResumed: typeof resumed }) => {
+      resumed = options.onResumed;
+      options.onResumed('r1');
+      options.onResumed('r2');
+      return new Promise<void>((resolve) => (finish = resolve));
+    });
+    setup();
+    await flush();
+    expect(warn).not.toHaveBeenCalled();
+
+    finish();
+    await flush();
+    expect(warn.mock.calls).toEqual([
+      ['再読み込み後に2件のOrchestratorを開けませんでした。Kanbanから開き直してください。'],
+    ]);
+
+    resumed('r3');
+    await flush();
+    expect(warn.mock.calls[1]).toEqual([
+      '再読み込み後にOrchestratorを開けませんでした。Kanbanから開き直してください。',
+    ]);
+  });
+
   it('復元に失敗したら警告を残し、monitorは更新しない', async () => {
     fakes.controller.restore.mockRejectedValue(new Error('壊れた'));
     setup();
