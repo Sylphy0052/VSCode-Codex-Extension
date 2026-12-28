@@ -54,6 +54,11 @@ function recentHistory(text: string): string {
   return text.length > 64000 ? RECENT_MARK + text.slice(-64000) : text;
 }
 
+/** 切り出した文字列は元の全文を参照し続けるため、控えには写しを持つ。単独サロゲートも保つ。 */
+function detachHistory(text: string): string {
+  return Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
 /** 通常タブに発話が残らない共通画面の接続用。履歴から指示は送らない。 */
 export class ConversationTranscript {
   private text = '';
@@ -134,7 +139,7 @@ export class SessionOpenings {
       threadId,
       cwd,
       title,
-      text: recentHistory(endpoint.history()),
+      text: detachHistory(recentHistory(endpoint.history())),
       scope: endpoint.historyScope?.(),
       updatedAt: Date.now(),
     };
