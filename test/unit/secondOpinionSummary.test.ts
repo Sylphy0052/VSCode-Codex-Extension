@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import type { SecondOpinionCandidate } from '../../src/secondOpinion/candidates';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { initialChatState, type ChatState } from '../../src/appserver/chatState';
 import type { LoopPlan, LoopStopReason } from '../../src/loop/loopController';
 import type {
@@ -130,6 +130,35 @@ describe('summarizeConversation（Issue #903）', () => {
     expect(host.openCalls[0]?.sandbox).toBe('read-only');
     expect(host.sessions[0]?.openCalls).toBe(0);
     expect(host.sessions[0]?.disposeCalls).toBe(1);
+  });
+
+  it('Claudeの要約は、そのセッションの会話記録を消す（Issue #2923）', async () => {
+    const host = new FakeHost();
+    const discardClaudeRecord = vi.fn(async (_sessionId: string) => true);
+    const result = await summarizeConversation(host, {
+      provider: 'claude',
+      model: 'sonnet',
+      effort: 'low',
+      conversation: CONVERSATION,
+      discardClaudeRecord,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(discardClaudeRecord.mock.calls).toEqual([[host.sessions[0]?.sessionId]]);
+  });
+
+  it('会話記録の削除が失敗しても要約は返す（Issue #2923）', async () => {
+    const result = await summarizeConversation(new FakeHost(), {
+      provider: 'claude',
+      model: 'sonnet',
+      effort: 'low',
+      conversation: CONVERSATION,
+      discardClaudeRecord: async () => {
+        throw new Error('EACCES');
+      },
+    });
+
+    expect(result).toEqual({ ok: true, summary: '要約です' });
   });
 
   it('要約セッションのcwdは実workspaceではなく、空の一時ディレクトリになる（Issue #926 E）', async () => {

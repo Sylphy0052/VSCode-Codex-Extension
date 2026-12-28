@@ -59,6 +59,8 @@ const SECOND_OPINION_LOG_PREFIX = '[secondOpinion]';
 export function buildSecondOpinionSessionInput(
   cwd: string,
   candidate: SecondOpinionCandidate,
+  /** 親の会話のプロファイル。Claudeの相談も同じアカウントで開く。 */
+  claudeProfileId?: string,
 ): TaskSessionInput {
   const config = { model: candidate.model, effort: candidate.effort };
   if (candidate.provider === 'claude') {
@@ -69,6 +71,8 @@ export function buildSecondOpinionSessionInput(
       config: { ...config, approvalMode: 'manual' },
       sandbox: SANDBOX_MODES[0],
       researchOnly: true,
+      noShell: true,
+      ...(claudeProfileId === undefined ? {} : { claudeProfileId }),
       disableAutoHandoff: true,
       suppressSkillRetro: true,
       reflex: false,
@@ -88,6 +92,8 @@ export function buildSecondOpinionSessionInput(
 }
 
 export interface SecondOpinionRequest {
+  /** 親の会話のClaudeプロファイル。Claudeの相談も同じアカウントで開く。 */
+  claudeProfileId?: string | undefined;
   /** 親セッションの作業ディレクトリ。 */
   cwd: string;
   candidate: SecondOpinionCandidate;
@@ -250,7 +256,7 @@ export async function runSecondOpinion(
     const response = await runSingleTurnTask(
       host,
       request.candidate.provider,
-      buildSecondOpinionSessionInput(request.cwd, request.candidate),
+      buildSecondOpinionSessionInput(request.cwd, request.candidate, request.claudeProfileId),
       redaction.text,
       {
         timeoutMs: request.timeoutMs ?? DEFAULT_SECOND_OPINION_TIMEOUT_MS,

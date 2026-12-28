@@ -25,7 +25,8 @@ export async function removeClaudeTranscript(
     }
     const filePath = await resolve(sessionId);
     if (filePath !== undefined) {
-      await rm(filePath, { force: true });
+      // 消せなくても次の回で試し直し、残ったかは最後に確かめる
+      await rm(filePath, { force: true }).catch(() => undefined);
       // 他の記録があるフォルダーは空でないので残る
       await rmdir(dirname(filePath)).catch(() => undefined);
     }

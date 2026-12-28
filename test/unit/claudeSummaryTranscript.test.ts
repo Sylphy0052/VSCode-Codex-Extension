@@ -54,3 +54,15 @@ describe('removeClaudeTranscript（Issue #2923）', () => {
     expect(await exists(path)).toBe(false);
   });
 });
+
+describe('removeClaudeTranscript（消せない場合）', () => {
+  it('記録が残っていれば例外にせず false を返す', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'summary-transcript-'));
+    try {
+      // ディレクトリはrm（非再帰）で消せない
+      expect(await removeClaudeTranscript(async () => dir, 'a', 0)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

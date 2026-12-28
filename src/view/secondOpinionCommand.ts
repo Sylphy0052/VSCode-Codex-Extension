@@ -111,6 +111,8 @@ import type { VerificationStore } from '../verification/store';
 export interface SecondOpinionPanelPort extends SecondOpinionParentPort {
   /** この会話のCLI。相談と要約も同じCLIで開く（Issue #2923）。 */
   provider: SecondOpinionProvider;
+  /** この会話のClaudeプロファイル。既定のアカウントなら未指定。 */
+  claudeProfileId?: string | undefined;
   /** 重複起動の判定キー（親セッションのid）。 */
   parentSessionId: string;
   /** 親セッションの作業ディレクトリ。未設定ならワークスペースを使う。 */
@@ -429,6 +431,7 @@ async function buildConversationSummary(
           model: summaryModel,
           effort: summary.effort,
           discardClaudeRecord: port.discardClaudeRecord,
+          claudeProfileId: port.claudeProfileId,
           conversation,
           // 要約中に止められることがある（Issue #940）。本体より前の直列区間なので、
           // 待ち時間としてはここが一番長くなることもある
@@ -678,6 +681,7 @@ export async function startSecondOpinion(
         artifact,
         headless: config.headless,
         timeoutMs: config.timeoutMs,
+        claudeProfileId: port.claudeProfileId,
         conversationSummary: summary?.text,
         conversationBackgroundKind: summary?.kind,
         reviewMaterials,

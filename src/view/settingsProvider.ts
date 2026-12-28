@@ -197,6 +197,9 @@ export interface ClaudeSettingsSnapshot {
   plugins: PluginsSnapshot;
 }
 
+/** 系統名の解決に使うCodexのモデル一覧を取り直すまでの時間（Issue #2923）。 */
+const CODEX_MODELS_TTL_MS = 60 * 60_000;
+
 /**
  * モデル・effort・承認方法・サンドボックスの選択肢と現在値を供給する。
  *
@@ -360,11 +363,25 @@ export class SettingsProvider {
 
   /** Codexの系統名を解決する一覧（Issue #2923）。未取得ならCodexの分だけ取りに行く。 */
   async codexModelCandidates(): Promise<readonly ModelInfo[]> {
-    if (this.models.length === 0) {
-      this.models = await this.loadCodexModels();
+    const fresh = Date.now() - this.codexModelsReadAt < CODEX_MODELS_TTL_MS;
+    if (this.models.length > 0 && fresh) {
+      return this.models;
     }
+    // 議論や文書レビューは続けて何本も開くので、取得は1本にまとめる
+    this.pendingCodexModels ??= this.loadCodexModels()
+      .then((models) => {
+        this.models = models;
+        this.codexModelsReadAt = Date.now();
+      })
+      .finally(() => {
+        this.pendingCodexModels = undefined;
+      });
+    await this.pendingCodexModels;
     return this.models;
   }
+
+  private codexModelsReadAt = 0;
+  private pendingCodexModels: Promise<void> | undefined;
 
   /** modelの候補（Mission Controlの起動オプション。Issue #2149の2）。未取得なら取りに行く。 */
   async modelCandidates(provider: 'codex' | 'claude'): Promise<readonly ModelInfo[]> {

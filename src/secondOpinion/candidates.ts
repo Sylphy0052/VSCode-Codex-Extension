@@ -8,6 +8,7 @@
  * `vscode` には依存しない。設定の読み出しは `config.ts`、表示は view 層の責務。
  */
 
+import { CLAUDE_EFFORTS } from '../claude/types';
 import { isEffortToken } from '../codex/modelCatalog';
 
 /** 依頼先の候補1件。 */
@@ -329,7 +330,7 @@ export function normalizeSecondOpinionSummary(value: unknown): ParsedSecondOpini
 
 /** Claude Codeが受け付けるモデル名（別名と`claude-`で始まる名前）。 */
 function isClaudeModelName(model: string): boolean {
-  return /^(claude-|(opus|sonnet|haiku|fable)(\[|$))/.test(model);
+  return /^(claude-|(opusplan|opus|sonnet|haiku|fable)(\[|$))/.test(model);
 }
 
 /**
@@ -346,6 +347,10 @@ export function secondOpinionSummaryFor(
   return {
     ...summary,
     model: provider === 'claude' ? 'sonnet' : DEFAULT_SECOND_OPINION_SUMMARY.model,
-    effort: DEFAULT_SECOND_OPINION_SUMMARY.effort,
+    // effortはそのCLIで通る値なら指定を残す
+    effort:
+      provider === 'codex' || (CLAUDE_EFFORTS as readonly string[]).includes(summary.effort)
+        ? summary.effort
+        : DEFAULT_SECOND_OPINION_SUMMARY.effort,
   };
 }

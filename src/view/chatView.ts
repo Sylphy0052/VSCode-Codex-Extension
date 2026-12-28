@@ -4693,8 +4693,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           resumedModel = model;
         },
       });
-      if (keepsThreadModel && resumedModel !== undefined) {
-        entry.modelSettings = { ...entry.modelSettings, model: resumedModel };
+      if (keepsThreadModel) {
+        // 応答にモデルが無くても、解決し直した版では上書きしない（空ならスレッドのまま）
+        entry.modelSettings = { ...entry.modelSettings, model: resumedModel ?? '' };
       }
     } catch (error) {
       // 会話の記録が無い失敗は、新しい会話で始め直せるように型で区別する（Issue #2225）

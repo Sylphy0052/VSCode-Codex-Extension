@@ -107,7 +107,10 @@ import {
   progressSideQuestionDisplay,
 } from '../claude/sideQuestion';
 import type { SideQuestionHistoryEntry } from '../claude/control';
-import { RESEARCH_ONLY_CLAUDE_ARGS } from '../claude/researchOnlyArgs';
+import {
+  RESEARCH_ONLY_CLAUDE_ARGS,
+  RESEARCH_ONLY_NO_SHELL_CLAUDE_ARGS,
+} from '../claude/researchOnlyArgs';
 import type { ClaudeSessionStore } from '../claude/sessionStore';
 import { canShutdownIdle } from '../claude/idleShutdown';
 import {
@@ -809,7 +812,11 @@ function toClaudeConfig(
     permissionMode: input.researchOnly === true ? 'manual' : input.config.approvalMode,
     agent: '',
     additionalArgs: [
-      ...(input.researchOnly === true ? RESEARCH_ONLY_CLAUDE_ARGS : []),
+      ...(input.researchOnly !== true
+        ? []
+        : input.noShell === true
+          ? RESEARCH_ONLY_NO_SHELL_CLAUDE_ARGS
+          : RESEARCH_ONLY_CLAUDE_ARGS),
       ...(input.mcp !== undefined
         ? [
             '--mcp-config',
@@ -4339,6 +4346,12 @@ export class ClaudeChatViewManager
       input.claudeProfileId === undefined
         ? undefined
         : await this.resolveProfileLaunchForTask(input.claudeProfileId, input.cwd);
+    // 調べるだけの会話は設定を読ませないので、プロファイルの`--settings`も渡さない
+    // （`permissions.allow`が戻ると、承認の要求が届かずに通る。Issue #2923）
+    const launch =
+      profileLaunch === undefined || input.researchOnly !== true
+        ? profileLaunch
+        : { ...profileLaunch, settingsPath: undefined };
     const sessionId = resumeId ?? randomSessionId();
     // オーケストレーターセッション（design.md §16.23）・衝突解決セッション
     // （Issue #413 PR4）はタスクと同じ経路で開くが、タブ名だけ分けて人が見分けられるように
@@ -4360,8 +4373,8 @@ export class ClaudeChatViewManager
     this.applyTaskSessionSwitches(entry, input);
     this.panels.set(sessionId, entry);
     this.adoptHeldTaskPanel(held, entry);
-    if (profileLaunch !== undefined) {
-      entry.session.setProfile(profileLaunch);
+    if (launch !== undefined) {
+      entry.session.setProfile(launch);
       this.refreshProfileUsage(entry);
     }
     if (resumeId === undefined) {
@@ -5477,6 +5490,7 @@ export class ClaudeChatViewManager
       // 親のターンが走っている間は、セッションを開く直前で待たせる（Issue #949）
       ...secondOpinionParentPortFor(entry),
       provider: 'claude',
+      claudeProfileId: entry.session.profileId,
       parentSessionId: entry.secondOpinionKey,
       cwd: entry.cwd,
       reviewEvidenceStore: this.completionEvidenceStore,

@@ -48,6 +48,11 @@ export interface CodexModelSource {
   warn(message: string): void;
 }
 
+/**
+ * 一覧の取得を待つ上限。app-serverが返らないときに、短い判定まで止め続けないようにする。
+ */
+const LIST_TIMEOUT_MS = 10_000;
+
 let source: CodexModelSource | undefined;
 
 export function configureCodexModelSource(next: CodexModelSource | undefined): void {
@@ -65,16 +70,27 @@ export async function resolveCodexModel(model: string): Promise<string> {
     return model;
   }
   let models: readonly ModelInfo[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    models = (await source?.list()) ?? [];
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${LIST_TIMEOUT_MS / 1000}秒以内に応答がありません`)),
+        LIST_TIMEOUT_MS,
+      );
+    });
+    models = (await Promise.race([source?.list() ?? Promise.resolve([]), timeout])) ?? [];
   } catch (error) {
     source?.warn(
       `Codexのモデル一覧を取得できませんでした: ${error instanceof Error ? error.message : String(error)}`,
     );
+  } finally {
+    clearTimeout(timer);
   }
   const latest = latestCodexFamilyModel(model, models);
   if (latest === undefined) {
-    source?.warn(`モデル一覧に系統「${model}」が無いため、CLIの既定のモデルで起動します`);
+    const reason =
+      models.length === 0 ? 'モデル一覧が空のため' : `モデル一覧に系統「${model}」が無いため`;
+    source?.warn(`${reason}、「${model}」の代わりにCLIの既定のモデルで起動します`);
     return '';
   }
   return latest;

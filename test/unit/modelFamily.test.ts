@@ -59,3 +59,20 @@ describe('resolveCodexModel（Issue #2923）', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('boom'));
   });
 });
+
+describe('resolveCodexModel（一覧が返らない場合）', () => {
+  afterEach(() => {
+    configureCodexModelSource(undefined);
+    vi.useRealTimers();
+  });
+
+  it('上限で打ち切って空にし、警告する', async () => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    configureCodexModelSource({ list: () => new Promise(() => {}), warn });
+    const resolved = resolveCodexModel('sol');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await resolved).toBe('');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('応答がありません'));
+  });
+});

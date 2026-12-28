@@ -143,6 +143,7 @@ export function buildSummarySessionInput(
   model: string,
   effort: string,
   provider: SecondOpinionProvider = 'codex',
+  claudeProfileId?: string,
 ): TaskSessionInput {
   if (provider === 'claude') {
     return {
@@ -150,6 +151,8 @@ export function buildSummarySessionInput(
       config: { model, effort, approvalMode: 'manual' },
       sandbox: SANDBOX_MODES[0],
       researchOnly: true,
+      noShell: true,
+      ...(claudeProfileId === undefined ? {} : { claudeProfileId }),
       disableAutoHandoff: true,
       suppressSkillRetro: true,
       reflex: false,
@@ -214,6 +217,8 @@ export interface ConversationSummaryRequest {
   rollout?: SummaryRolloutDeps | undefined;
   /** 要約に使うCLI。会話のCLIと同じにする（Issue #2923）。省略時は`codex`。 */
   provider?: SecondOpinionProvider | undefined;
+  /** 親の会話のClaudeプロファイル。要約も同じアカウントで開く。 */
+  claudeProfileId?: string | undefined;
   /** Claudeの要約セッションの会話記録を消す口。消せたら`true`。 */
   discardClaudeRecord?: ((sessionId: string) => Promise<boolean>) | undefined;
 }
@@ -276,7 +281,13 @@ export async function summarizeConversation(
     const response = await runSingleTurnTask(
       host,
       provider,
-      buildSummarySessionInput(isolatedDir, request.model, request.effort, provider),
+      buildSummarySessionInput(
+        isolatedDir,
+        request.model,
+        request.effort,
+        provider,
+        request.claudeProfileId,
+      ),
       redaction.text,
       {
         timeoutMs: request.timeoutMs ?? DEFAULT_SUMMARY_TIMEOUT_MS,
