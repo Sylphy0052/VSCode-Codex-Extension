@@ -2617,7 +2617,7 @@ MCP越しに受け渡し4ツールが実際に呼べるか、そして実ファ�
 - 期待: カンバンの上部に`ToDo: N`/`InProgress: N`/`Done: N`の件数バッジが出て、タスクが進むにつれて件数が移る。`要対応: N`は失敗・停止・スキップが1件以上のときだけ追加で出る
 - 期待: 各タスクのカードのidが`T1（実装）`のように役割つきで出ている。**役割を書いていない従来のワークフローを開くと括弧ごと出ず、`T1`のままである**（見た目が変わらないこと）
 - 操作: 役割セッションのタブを開き、設定欄の1行サマリでモデルとeffortを見る
-- 期待: `implementer`/`reviewer`/`tester`は軽い段（Codex: `gpt-6-luna`、Claude Code: `sonnet`）、`writer`/`researcher`は中の段（Codex: `gpt-6.1-sol`、Claude Code: `sonnet`）、`architect`/`manager`/`em`/`designer`は重い段（Codex: `gpt-6.1-sol`、Claude Code: `opus`）で起動している。タスクが`model`/`effort`を明示していればそちらが優先される
+- 期待: `implementer`/`reviewer`/`tester`は軽い段（Codex: 最新の`luna`、Claude Code: `sonnet`）、`writer`/`researcher`は中の段（Codex: 最新の`sol`、Claude Code: `sonnet`）、`architect`/`manager`/`em`/`designer`は重い段（Codex: 最新の`sol`、Claude Code: `opus`）で起動している。タスクが`model`/`effort`を明示していればそちらが優先される
 - 操作: 役割セッションのどれかに「`write_handoff`で設計メモを書いて」と指示する
 - 期待: ツールが呼べて成功する。ワークスペースに`.agents/handoff/runs/<runId>/<taskId>-<slug>.md`が実際に作られている
 - 操作: オーケストレーター欄で「`list_handoffs`と`read_handoff`で今のメモを読んで」と指示する
@@ -3590,7 +3590,7 @@ Claude Code CLI 2.1.235 での実測。design.md §14.61 / §14.62）。CLIが�
 依頼先の変更:
 
 - 操作: `agent.secondOpinion.candidates` を未設定のまま押す
-- 期待: 依頼先のQuickPickが出ず、`gpt-6.1-sol` / `high` で走る（出力チャンネルの `start provider=codex model=... effort=...` で確認する）
+- 期待: 依頼先のQuickPickが出ず、会話と同じCLIの既定（`sonnet`か最新の`luna`）/ `high` で走る（出力チャンネルの `start provider=codex model=... effort=...` で確認する）
 - 操作: `agent.secondOpinion.candidates` へ別のモデルを1件だけ書いて押す
 - 期待: QuickPickは出ないまま、書いたモデル・effortで走る
 

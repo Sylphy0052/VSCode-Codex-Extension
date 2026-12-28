@@ -229,7 +229,6 @@ import {
 } from '../reflex/skillSelect';
 import { chooseChatSkills } from './chatSkillSelection';
 import type { Logger } from '../log';
-import type { SummaryRolloutDeps } from '../secondOpinion/summaryRollout';
 import type { FileSystemPort } from '../session/ports';
 import type { AccountAutoSwitcher, LimitHit } from '../claude/accountAutoSwitch';
 import { ClaudeUsageProbe, type ProbedSlots } from '../claude/usageProbe';
@@ -408,6 +407,7 @@ import {
 } from './loopAdvisorFactory';
 import { buildGoalDraftReply, planGoalDraft } from './goalDraftFactory';
 import { claudeDefaultEffort, CLAUDE_EFFORTS, CLAUDE_PERMISSION_MODES } from '../claude/types';
+import { removeClaudeTranscript } from '../claude/summaryTranscript';
 import { SessionModelSettingsStore, type SessionModelSettings } from '../sessionModelSettings';
 import {
   APPROVAL_LEVEL_CYCLE,
@@ -923,15 +923,11 @@ export class ClaudeChatViewManager
    */
   private readonly handoffDrafts = new Map<string, HandoffDraft | undefined>();
   /**
-   * セカンドオピニオンの依頼先となるCodex側のホスト（`ChatViewManager`）。
+   * セカンドオピニオンの依頼先となるホスト。会話と同じCLI（Claude Code。Issue #2923）。
    *
-   * Claude Code画面から押しても**Codexのセッション**を開く（Issue #894 の決定3。
-   * この機能の値打ちはモデルの多様性ではなくコンテキストの分離にあるため、
-   * プロバイダの選択は導入しない）。Claude側の管理クラスはCodexのホストを持たないので、
-   * `extension.ts` が組み立て時に注入する。
+   * 統合テストから差し替えられるよう、`extension.ts` が組み立て時に注入する。
    */
   private secondOpinionHost: TaskSessionHost | undefined;
-  private summaryRollout: SummaryRolloutDeps | undefined;
 
   constructor(
     private readonly claudePath: () => string,
@@ -4991,20 +4987,11 @@ export class ClaudeChatViewManager
     this.secondOpinionHost = host;
   }
 
-  /**
-   * 要約セッション（Codex側）のrolloutを消すための口を`extension.ts`から注入する（Issue #942）。
-   *
-   * この画面はCodexのホーム（`CODEX_HOME`）を持たないため、自前では組み立てられない。
-   */
-  setSummaryRollout(deps: SummaryRolloutDeps): void {
-    this.summaryRollout = deps;
-  }
-
   /** 場面の台帳で再考する（Issue #2065）。台帳が埋まっていなければ、作業中のAIへ差し込む。 */
   private async startReconsiderationFor(entry: ClaudePanel): Promise<void> {
     const host = this.secondOpinionHost;
     if (host === undefined) {
-      void vscode.window.showErrorMessage('再考の依頼先（Codex）を利用できません');
+      void vscode.window.showErrorMessage('再考の依頼先（Claude Code）を利用できません');
       return;
     }
     await startSecondOpinion(
@@ -5013,7 +5000,7 @@ export class ClaudeChatViewManager
       this.secondOpinionRegistry,
       this.log,
       undefined,
-      undefined,
+      (model) => effortsFor(this.modelsFor(entry), model, CLAUDE_EFFORTS),
       this.advisorStore,
       { ledgers: this.ledgerStore },
     );
@@ -5022,14 +5009,16 @@ export class ClaudeChatViewManager
   /**
    * セカンドオピニオン（Issue #894）を起動する。
    *
-   * 脇道の質問（`startSideQuestion`）と違い、この会話は一切渡さない。独立したCodex
-   * セッションが起動時点の成果物と依頼文だけを見て評価し、その結果をこの会話へ表示する
+   * 脇道の質問（`startSideQuestion`）と違い、この会話は一切渡さない。独立したClaude Code
+   * セッション（Issue #2923）が起動時点の成果物と依頼文だけを見て評価し、その結果をこの会話へ表示する
    * （この会話へ発言として送り返すことはしない）。
    */
   private async startSecondOpinionFor(entry: ClaudePanel): Promise<void> {
     const host = this.secondOpinionHost;
     if (host === undefined) {
-      void vscode.window.showErrorMessage('セカンドオピニオンの依頼先（Codex）を利用できません');
+      void vscode.window.showErrorMessage(
+        'セカンドオピニオンの依頼先（Claude Code）を利用できません',
+      );
       return;
     }
     await startSecondOpinion(
@@ -5038,7 +5027,7 @@ export class ClaudeChatViewManager
       this.secondOpinionRegistry,
       this.log,
       undefined,
-      undefined,
+      (model) => effortsFor(this.modelsFor(entry), model, CLAUDE_EFFORTS),
       this.advisorStore,
     );
   }
@@ -5487,6 +5476,7 @@ export class ClaudeChatViewManager
     return {
       // 親のターンが走っている間は、セッションを開く直前で待たせる（Issue #949）
       ...secondOpinionParentPortFor(entry),
+      provider: 'claude',
       parentSessionId: entry.secondOpinionKey,
       cwd: entry.cwd,
       reviewEvidenceStore: this.completionEvidenceStore,
@@ -5533,7 +5523,9 @@ export class ClaudeChatViewManager
           hasDraft: draft !== undefined,
         });
       },
-      summaryRollout: this.summaryRollout,
+      // 要約の会話記録は親の会話の写しを含むので、終わったら消す（Issue #2923）
+      discardClaudeRecord: (sessionId) =>
+        removeClaudeTranscript((id) => this.store.resolveTranscriptPathOrThrow(id), sessionId),
     };
   }
 

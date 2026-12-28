@@ -1,4 +1,5 @@
 import { existsSync, readdirSync } from 'node:fs';
+import type { SecondOpinionCandidate } from '../../src/secondOpinion/candidates';
 import { describe, expect, it } from 'vitest';
 import { initialChatState, type ChatState } from '../../src/appserver/chatState';
 import type { LoopPlan, LoopStopReason } from '../../src/loop/loopController';
@@ -90,7 +91,12 @@ class FakeHost implements TaskSessionHost {
   }
 }
 
-const CANDIDATE = { name: 'Sol (high)', model: 'gpt-6.1-sol', effort: 'high' };
+const CANDIDATE: SecondOpinionCandidate = {
+  name: 'Sol (high)',
+  model: 'gpt-6.1-sol',
+  effort: 'high',
+  provider: 'codex',
+};
 const CONVERSATION = '## 依頼\n\nテストを直して\n\n---\n\n## Codex\n\n直しました';
 const SNAPSHOT_CONTEXT = {
   kind: 'workspaceChanges' as const,
@@ -301,20 +307,20 @@ describe('要約の結末に応じた会話の注記（Issue #903）', () => {
 describe('normalizeSecondOpinionSummary（Issue #903）', () => {
   it('未指定なら既定（有効・Luna・low）を使う', () => {
     expect(normalizeSecondOpinionSummary(undefined)).toEqual({
-      summary: { enabled: true, model: 'gpt-6-luna', effort: 'low' },
+      summary: { enabled: true, model: 'luna', effort: 'low' },
       warnings: [],
     });
   });
 
   it('オブジェクトでなければ丸ごと既定へ戻し、理由を返す', () => {
     const result = normalizeSecondOpinionSummary('yes');
-    expect(result.summary).toEqual({ enabled: true, model: 'gpt-6-luna', effort: 'low' });
+    expect(result.summary).toEqual({ enabled: true, model: 'luna', effort: 'low' });
     expect(result.warnings[0]).toContain('agent.secondOpinion.summary');
   });
 
   it('項目単位で落とす（modelだけ壊れていてもenabledの指定は生きる）', () => {
     const result = normalizeSecondOpinionSummary({ enabled: false, model: 'bad model' });
-    expect(result.summary).toEqual({ enabled: false, model: 'gpt-6-luna', effort: 'low' });
+    expect(result.summary).toEqual({ enabled: false, model: 'luna', effort: 'low' });
     expect(result.warnings[0]).toContain('model');
   });
 

@@ -60,13 +60,23 @@ export function buildSecondOpinionSessionInput(
   cwd: string,
   candidate: SecondOpinionCandidate,
 ): TaskSessionInput {
+  const config = { model: candidate.model, effort: candidate.effort };
+  if (candidate.provider === 'claude') {
+    // Claudeは`disableMcpServers`と`disableSkills`を見ないので、調べるだけの会話にして
+    // 設定・MCPを読ませず、承認要求は`runSingleTurnTask`がすべて断る（Issue #2923）
+    return {
+      cwd,
+      config: { ...config, approvalMode: 'manual' },
+      sandbox: SANDBOX_MODES[0],
+      researchOnly: true,
+      disableAutoHandoff: true,
+      suppressSkillRetro: true,
+      reflex: false,
+    };
+  }
   return {
     cwd,
-    config: {
-      model: candidate.model,
-      effort: candidate.effort,
-      approvalMode: SECOND_OPINION_APPROVAL_MODE,
-    },
+    config: { ...config, approvalMode: SECOND_OPINION_APPROVAL_MODE },
     sandbox: SANDBOX_MODES[0],
     // 材料を読んで答えるだけのターンでMCPのツールは要らない。既定のまま開くと
     // 利用者のサーバと組み込みの `codex_apps` が接続され、その分だけ遅くなる（Issue #944）
@@ -216,7 +226,7 @@ export async function runSecondOpinion(
   // 依頼文・差分の中身は出さない（credential・顧客情報・proprietary codeが入りうる。
   // 受入基準14）。出すのは実行条件と分量だけ
   log?.info(
-    `${SECOND_OPINION_LOG_PREFIX} start provider=codex model=${request.candidate.model} ` +
+    `${SECOND_OPINION_LOG_PREFIX} start provider=${request.candidate.provider} model=${request.candidate.model} ` +
       `effort=${request.candidate.effort} headless=${String(request.headless)} ` +
       `artifact=${request.artifact.kind} ` +
       `summary=${describeBackgroundForLog(request)} ` +
@@ -239,7 +249,7 @@ export async function runSecondOpinion(
   try {
     const response = await runSingleTurnTask(
       host,
-      'codex',
+      request.candidate.provider,
       buildSecondOpinionSessionInput(request.cwd, request.candidate),
       redaction.text,
       {

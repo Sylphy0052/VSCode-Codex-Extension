@@ -208,7 +208,7 @@ describe('advisorへ実際に送る本文（受入基準2・4）', () => {
     };
     const result = await runSecondOpinion(host, {
       cwd: '/repo',
-      candidate: { name: 'Sol', model: 'gpt-6.1-sol', effort: 'high' },
+      candidate: { name: 'Sol', model: 'gpt-6.1-sol', effort: 'high', provider: 'codex' },
       request,
       artifact: { kind: 'none' },
       executionRecords,

@@ -58,15 +58,15 @@
 
 既定の担当は、欠陥を仕込んだ文書を候補のAIにレビューさせ、見逃し・的外れな指摘・費用を比べて決めた。方法と結果は[doc-review-eval.md](doc-review-eval.md)にある。すべてCodexの担当なので、レビュー1回分の利用量はCodexの枠から引かれる。分けたいときは、この設定で一部の観点をClaude CodeかAntigravityへ変える。Antigravityは既定に入れていない。1文書だけの試しでは費用が今の担当と同じくらいで、指摘の質はまだ比べていない（[試しの結果](doc-review-eval.md#antigravityの試し)）。
 
-| 観点             | プロバイダー | モデル        | effort   |
-| ---------------- | ------------ | ------------- | -------- |
-| 筆者             | Codex        | `gpt-6.1-sol` | `medium` |
-| 読者             | Codex        | `gpt-6.1-sol` | `medium` |
-| 編集者           | Codex        | `gpt-6.1-sol` | `medium` |
-| マネージャー     | Codex        | `gpt-6.1-sol` | `medium` |
-| エンジニア       | Codex        | `gpt-6.1-sol` | `high`   |
-| 前提知識のない人 | Codex        | `gpt-6.1-sol` | `medium` |
-| AIらしい言い回し | Codex        | `gpt-6-luna`  | `medium` |
+| 観点             | プロバイダー | モデル | effort   |
+| ---------------- | ------------ | ------ | -------- |
+| 筆者             | Codex        | `sol`  | `medium` |
+| 読者             | Codex        | `sol`  | `medium` |
+| 編集者           | Codex        | `sol`  | `medium` |
+| マネージャー     | Codex        | `sol`  | `medium` |
+| エンジニア       | Codex        | `sol`  | `high`   |
+| 前提知識のない人 | Codex        | `sol`  | `medium` |
+| AIらしい言い回し | Codex        | `luna` | `medium` |
 
 使えない担当の観点は、別のプロバイダーへ置き換える。Claude CodeとCodexはCLIが見つからないときに互いへ、Antigravityは[使える条件](#antigravityに任せるとき)を満たさないときにCodexへ、CodexのCLIも無ければClaude Codeへ移す。Antigravityへ置き換えることはない。モデルは役割ごとの対応表（`src/orchestrator/rolePresets.ts`）の`deep`の段の値にする。effortは、置き換え先で使える値ならそのまま、使えない値（Codexだけにある`ultra`など）なら`high`にする。
 

@@ -20,6 +20,7 @@ import { SANDBOX_MODES } from '../codex/types';
 import type { ApprovalMode } from '../codex/types';
 import { runSingleTurnTask, SingleTurnCancelledError } from '../orchestrator/planner';
 import type { TaskSessionHost, TaskSessionInput } from '../orchestrator/taskSession';
+import type { SecondOpinionProvider } from './candidates';
 import { removeSummaryRollout, type SummaryRolloutDeps } from './summaryRollout';
 import { describeRedaction, redactCredentials } from './redact';
 
@@ -141,7 +142,19 @@ export function buildSummarySessionInput(
   cwd: string,
   model: string,
   effort: string,
+  provider: SecondOpinionProvider = 'codex',
 ): TaskSessionInput {
+  if (provider === 'claude') {
+    return {
+      cwd,
+      config: { model, effort, approvalMode: 'manual' },
+      sandbox: SANDBOX_MODES[0],
+      researchOnly: true,
+      disableAutoHandoff: true,
+      suppressSkillRetro: true,
+      reflex: false,
+    };
+  }
   return {
     cwd,
     config: { model, effort, approvalMode: SUMMARY_APPROVAL_MODE },
@@ -199,6 +212,10 @@ export interface ConversationSummaryRequest {
    * `CodexPaths`にも依存しないよう、走査と削除はview層から渡す。
    */
   rollout?: SummaryRolloutDeps | undefined;
+  /** 要約に使うCLI。会話のCLIと同じにする（Issue #2923）。省略時は`codex`。 */
+  provider?: SecondOpinionProvider | undefined;
+  /** Claudeの要約セッションの会話記録を消す口。消せたら`true`。 */
+  discardClaudeRecord?: ((sessionId: string) => Promise<boolean>) | undefined;
 }
 
 export type ConversationSummaryResult =
@@ -227,6 +244,7 @@ export async function summarizeConversation(
   request: ConversationSummaryRequest,
   log?: Logger,
 ): Promise<ConversationSummaryResult> {
+  const provider = request.provider ?? 'codex';
   const conversation = capConversationForSummary(request.conversation);
   if (conversation.trim() === '') {
     return { ok: false, reason: '要約できる会話がまだありません' };
@@ -240,7 +258,7 @@ export async function summarizeConversation(
   }
   // 会話の中身は出さない（Issue #894 受入基準14と同じ。credential・顧客情報が入りうる）
   log?.info(
-    `${SUMMARY_LOG_PREFIX} start model=${request.model} effort=${request.effort} ` +
+    `${SUMMARY_LOG_PREFIX} start provider=${provider} model=${request.model} effort=${request.effort} ` +
       `promptChars=${redaction.text.length}`,
   );
   // 既に止められていれば、一時ディレクトリも作らずに返す（Issue #940）
@@ -257,8 +275,8 @@ export async function summarizeConversation(
   try {
     const response = await runSingleTurnTask(
       host,
-      'codex',
-      buildSummarySessionInput(isolatedDir, request.model, request.effort),
+      provider,
+      buildSummarySessionInput(isolatedDir, request.model, request.effort, provider),
       redaction.text,
       {
         timeoutMs: request.timeoutMs ?? DEFAULT_SUMMARY_TIMEOUT_MS,
@@ -297,7 +315,35 @@ export async function summarizeConversation(
     // 一時ディレクトリと同じく、成功・失敗・打ち切りのいずれでも消す（Issue #942）。
     // 消すのは`runSingleTurnTask`が`dispose()`を終えたあと——CLIが書き終える前に消しに
     // 行くと、消したつもりで残る
-    await discardSummaryRollout(summarySessionId, request.rollout, log);
+    if (provider === 'claude') {
+      await discardClaudeSummary(summarySessionId, request.discardClaudeRecord, log);
+    } else {
+      await discardSummaryRollout(summarySessionId, request.rollout, log);
+    }
+  }
+}
+
+/** Claudeの要約セッションの会話記録を消す（Issue #2923）。失敗はログに残すだけにする。 */
+async function discardClaudeSummary(
+  sessionId: string | undefined,
+  discard: ((sessionId: string) => Promise<boolean>) | undefined,
+  log?: Logger,
+): Promise<void> {
+  if (discard === undefined || sessionId === undefined) {
+    return;
+  }
+  const removed = await discard(sessionId).catch((e: unknown) => {
+    log?.warn(
+      `${SUMMARY_LOG_PREFIX} 要約の会話記録の削除で例外が出ました: ${
+        e instanceof Error ? e.message : String(e)
+      }`,
+    );
+    return false;
+  });
+  if (!removed) {
+    log?.warn(
+      `${SUMMARY_LOG_PREFIX} 要約の会話記録が残っている可能性があります。~/.claude/projects を確認してください`,
+    );
   }
 }
 

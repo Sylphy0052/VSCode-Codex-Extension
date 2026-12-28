@@ -1308,10 +1308,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // 判定に使う設定を統合テストから差し替えるためのもの。`taskSessionHostOverrides` と同じく
   // 空のままなら常に実物へ委譲するので、本番の経路は差し替え口が無かったときと変わらない。
   const forgeOverrides: ForgeOverrides = {};
-  // セカンドオピニオン（Issue #894）はClaude Code画面から押してもCodexのセッションを開く。
-  // Claude側の管理クラスはCodexのホストを持たないため、ここで注入する（統合テストからの
-  // 差し替えも効くよう`overridableHost`を通す）
-  claudeChat.setSecondOpinionHost(overridableHost('codex', chat));
+  // セカンドオピニオン（Issue #894）は会話と同じCLIのセッションを開く（Issue #2923）。
+  // 統合テストからの差し替えも効くよう`overridableHost`を通して注入する
+  claudeChat.setSecondOpinionHost(overridableHost('claude', claudeChat));
   // 新しい会話2つの議論（Issue #2622）。どちらの画面から始めても両方のCLIの会話を開くため、
   // ウィンドウに1つだけ作って両方へ渡す
   const debate = new DebateService({
@@ -1369,8 +1368,6 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   chat.setDocReviewService(docReview);
   claudeChat.setDocReviewService(docReview);
   context.subscriptions.push(docReview);
-  // 要約セッションのrolloutもCodex側に書かれるため、後始末の口も同じくここで渡す（Issue #942）
-  claudeChat.setSummaryRollout(chat.summaryRolloutDeps());
   // オーケストレータモードのタブは、ウィンドウを開き直したら閉じずに表示専用で預かる。
   // runの再開で同じ工程・Orchestratorを開き直すときに引き取らせる（Issue #1775）
   // 新しい世代のOrchestratorが開いている間は、前の世代のタブを預からずに閉じる（Issue #2225）

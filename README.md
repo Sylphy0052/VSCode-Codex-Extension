@@ -147,7 +147,7 @@ Claude CodeかCodexの会話で、入力欄の下の天秤のボタンを押し�
 
 - 参加者はファイルを変更できない。作業フォルダーの読み取りとWeb検索は使える。
 - 参加者は元の会話を読めないので、議題に前提も書く。
-- 既定の組はClaude Codeの`fable`とCodexの`gpt-6.3-astra`。`agent.debate.participants`で変えられる。片方のCLIが使えないときは、もう片方のCLIの会話2つで続ける。
+- 既定の組はClaude Codeの`fable`とCodexのCodexの最新の`astra`。`agent.debate.participants`で変えられる。片方のCLIが使えないときは、もう片方のCLIの会話2つで続ける。
 - 既定では最大3周、9回送信する。
 
 詳しくは[docs/debate.md](docs/debate.md)を参照。
@@ -347,7 +347,7 @@ CodexとClaude Codeは、どちらか一方だけでも使える。**入れて�
 | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | ステータスバーの `Codex --`                           | 常時出る。拡張機能の設定では消せないが、ステータスバーを右クリック →「Codex 使用量」のチェックを外せば隠せる（VSCodeの標準機能） |
 | 履歴ビューの `+`（Codex）とタイトル案内               | 残る。押さなければよい。押してもCodexが見つからない旨のエラーが出るだけ                                                          |
-| [セカンドオピニオン](#セカンドオピニオン)             | **相談先がCodex固定のため使えない。** 使わないなら `agent.chat.composerButtons` から `secondOpinion` を外す                      |
+| [セカンドオピニオン](#セカンドオピニオン)             | 会話と同じCLIで開くので、そのままでよい                                                                                          |
 | [ループのAdvisor](#ループのadvisor)                   | 既定 `agent.chat.loopAdvisor.provider` が `inherit`（会話と同じCLI）なのでそのままでよい                                         |
 | [ゴール駆動ループ](#ゴール駆動ループ)                 | 評価役・準備役とも既定 `inherit`（会話と同じCLI）なのでそのままでよい                                                            |
 | [ワークフロー](#ワークフロー並列オーケストレーション) | YAMLの `defaults.provider` を `claude` にする（省略時は `codex`）                                                                |
@@ -896,7 +896,7 @@ Codexがサブエージェントを起動したとき、その活動を会話の
 
 ### Reflexモード
 
-会話しているCLIの軽量モデル（Claude Codeは`sonnet`、Codexは`gpt-6-luna`）に、会話の節目で短い判定をさせるモード。入力欄の「…」メニューの「Reflexモードを有効にする」か、設定`agent.chat.reflex.enabled`で切り替える。設定として保存され、Codex画面・Claude Code画面のすべての会話に効く。既定は無効。
+会話しているCLIの軽量モデル（Claude Codeは`sonnet`、Codexは最新の`luna`）に、会話の節目で短い判定をさせるモード。入力欄の「…」メニューの「Reflexモードを有効にする」か、設定`agent.chat.reflex.enabled`で切り替える。設定として保存され、Codex画面・Claude Code画面のすべての会話に効く。既定は無効。
 
 有効にすると、次の3つを判定する。一部だけ止めたいときは、それぞれの設定を`false`にする。
 
@@ -1002,13 +1002,13 @@ Advisorが落ちてもループは止まらない。応答が読めない・タ�
 
 Advisorは毎ターンは呼ばない。Evaluatorの判定を受けてから、**行き詰まりが見えた周だけ**呼ぶ。具体的には、同じ受入条件が3周続けて未達・応答が2周変わらない・証拠不足で判定できない周が2周続く、のいずれかである。達成した周と人へ渡す周では呼ばない。一度呼んだら3ターンは間隔を空ける（その助言を試す周を与えるため）。呼んでよい間隔の上限は `agent.chat.loopAdvisor.everyNTurns` で変えられる。
 
-相談先は既定で会話と同じCLIである（Codexなら`gpt-6-luna`、Claude Codeなら`sonnet`）。別のCLIにするには `agent.chat.loopAdvisor.provider` を指定する。その場合、会話の抜粋はそちらへ渡る。
+相談先は既定で会話と同じCLIである（Codexなら最新の`luna`、Claude Codeなら`sonnet`）。別のCLIにするには `agent.chat.loopAdvisor.provider` を指定する。その場合、会話の抜粋はそちらへ渡る。
 
 ゴール（目的と受入基準）を入力していないループでは動かない。有効のまま目的なしでループを始めたときは、その旨を会話へ1回だけ残す。
 
 ### セカンドオピニオン
 
-進行中の作業について、**作業を担当しているAIとは独立した別セッション**へ判断・助言・レビューを求める導線。入力欄の「…」メニューの「セカンドオピニオン」から起動する。Codex画面・Claude Code画面のどちらから押しても、開くのは独立したCodexのセッション（既定は `gpt-6.1-sol` / effort `high`）。
+進行中の作業について、**作業を担当しているAIとは独立した別セッション**へ判断・助言・レビューを求める導線。入力欄の「…」メニューの「セカンドオピニオン」から起動する。開くのは会話と同じCLIの独立したセッションで、既定はClaude Codeなら `sonnet`、Codexなら最新の `luna`（どちらもeffort `high`、背景要約は`low`）。もう一方のCLIは無くてもよい。
 
 置き換えたいのは「Claude Codeの回答をChatGPTへ貼り、意見をClaude Codeへ貼り戻す」という手作業の往復である。用途はコードレビューに限らず、「この実装で続けてよいか」「A / B / C ならどれを採るか」「次に何を検証すべきか」も同じ導線で扱う。
 
@@ -1016,7 +1016,7 @@ Advisorは毎ターンは呼ばない。Evaluatorの判定を受けてから、*
 - **[脇道の質問](#脇道の質問btwclaude-code)との違い**: 脇道の質問は本流の会話を踏まえる。セカンドオピニオンは親セッションの状態を継承しない。会話の項目種別も分けてあり、返ってきた意見の重みを取り違えないようにしている
 - **相談は続けられる**（`agent.secondOpinion.advisor.enabled`、既定で有効）。回答後も相談相手のセッションを保持し、「その前提は違う」「ならC案は？」と聞き直せる。相談の結論は、作業中のAIへの指示として組み立て直してから渡せる（この経路は利用者が読み、直し、承認したときだけ送る）
 - **回答そのものは既定で作業中のAIへも全文が渡る**（`agent.secondOpinion.autoSend`）。渡るときは「別セッションの意見であり人はまだ確認していない」という前置きが付き、採否は作業中のAIが判断する。`false` にすると自動では送らず、上の「指示を作って承認してから送る」手順だけになる
-- 依頼文は `agent.secondOpinion.template` を既定値として実行のたびに編集できる（既定は「この変更をレビューしてください。特に設計上の欠陥、見落とし、より単純な代替案を挙げてください。」）。相談先は `agent.secondOpinion.candidates` で変える
+- 依頼文は `agent.secondOpinion.template` を既定値として実行のたびに編集できる（既定は「この変更をレビューしてください。特に設計上の欠陥、見落とし、より単純な代替案を挙げてください。」）。相談先は `agent.secondOpinion.candidates` で変える（`provider`が会話のCLIと同じ候補だけを使う。省略は`codex`）
 - 既定ではタブを開かずに走る（`agent.secondOpinion.headless`）。実行中は外周の枠が黄色になり、同じ会話からの二重起動はできない。実行中でも止められる
 - 待ち時間の上限は1ターンあたり `agent.secondOpinion.timeoutMs`（既定15分）。背景要約の生成にも同じ上限が別に効く
 
@@ -1193,11 +1193,11 @@ providerは `defaults.provider` に従う。cwdはworktreeではなくメイン�
 
 役割は10種類。それぞれ「どれくらい考えさせるか」が決まっていて、そこからモデルとeffortの既定値が引かれる。
 
-| 役割                                                         | 重さ | effort   | Codex         | Claude Code |
-| ------------------------------------------------------------ | ---- | -------- | ------------- | ----------- |
-| `implementer` / `reviewer` / `tester`                        | 軽い | `low`    | `gpt-6-luna`  | `sonnet`    |
-| `writer` / `researcher`                                      | 中   | `medium` | `gpt-6.1-sol` | `sonnet`    |
-| `orchestrator` / `manager` / `em` / `architect` / `designer` | 重い | `high`   | `gpt-6.1-sol` | `opus`      |
+| 役割                                                         | 重さ | effort   | Codex        | Claude Code |
+| ------------------------------------------------------------ | ---- | -------- | ------------ | ----------- |
+| `implementer` / `reviewer` / `tester`                        | 軽い | `low`    | 最新の`luna` | `sonnet`    |
+| `writer` / `researcher`                                      | 中   | `medium` | 最新の`sol`  | `sonnet`    |
+| `orchestrator` / `manager` / `em` / `architect` / `designer` | 重い | `high`   | 最新の`sol`  | `opus`      |
 
 **役割が決めるのは `model` と `effort` の既定値だけで、権限には一切触れない。** `approvalMode` / `sandbox` / `autoApprove` は従来どおり、YAMLと拡張機能の設定から組み立てて安全側にだけ丸める（役割名を書き換えるだけで実効権限が動く、という経路を作らないため）。タスクが `model` / `effort` を自分で書いていればそちらが勝つ。知らない役割名を書いた場合は「役割なし」として扱い、警告に指定できる値の一覧を添えて残す。
 
@@ -1348,11 +1348,11 @@ tasks:
 | `agent.chat.skin`                                | `cyber`                                                                                           | window      | [チャット画面の外装](#会話画面の見やすさ)。`cyber`はネオン色の枠・左のバー・背景の方眼で描き、`plain`は装飾を足す前の見た目に戻す（Codex/Claude Code両画面に共通）。本文の文字色・行間・行長は外装によらず同じ。高コントラストテーマでは装飾を自動で無効にする。反映には該当タブを開き直す                                       |
 | `agent.chat.sendOn`                              | `ctrlEnter`                                                                                       | window      | [入力欄の送信キー](#送信キーの切り替え)。`ctrlEnter` / `enter`（Codex/Claude Code両画面共通）                                                                                                                                                                                                                                    |
 | `agent.chat.composerButtons`                     | `[attach,loopToggle,compact,recap,planToggle,handoffToNewSession,secondOpinion,debate,docReview]` | window      | 入力欄アイコン列の表に直接出すボタン。残りは「…」メニューへ畳む（[後述](#入力欄アイコン列の整理)）。未知のIDや重複を含む場合は既定へ丸める                                                                                                                                                                                       |
-| `agent.debate.participants`                      | `fable`（`high`）と`gpt-6.3-astra`（`high`）                                                      | application | [2つの会話での議論](#2つの会話での議論)の参加者（`provider` / `model` / `effort`）。必ず2件で、1件目が進行役を兼ねる                                                                                                                                                                                                             |
+| `agent.debate.participants`                      | `fable`（`high`）と`astra`（`high`）                                                              | application | [2つの会話での議論](#2つの会話での議論)の参加者（`provider` / `model` / `effort`）。必ず2件で、1件目が進行役を兼ねる                                                                                                                                                                                                             |
 | `agent.debate.maxRounds`                         | `3`                                                                                               | application | 議論の周回の上限（2〜5）。1周につき3回送る                                                                                                                                                                                                                                                                                       |
 | `agent.debate.turnTimeoutSeconds`                | `600`                                                                                             | application | 議論で、会話を開く処理と1回の発言をそれぞれ待つ秒数（60〜1800）。発言が超えるとその参加者は離脱として扱い、開く処理が超えるともう片方のCLIへ置き換える                                                                                                                                                                           |
-| `agent.secondOpinion.candidates`                 | `[{"name":"Sol (high)","model":"gpt-6.1-sol","effort":"high"}]`                                   | window      | [セカンドオピニオン](#セカンドオピニオン)の依頼先候補（`name` / `model` / `effort` の配列）。1件だけなら選択UIを出さずにその候補で起動する。壊れた値・空配列は既定へ丸める。起動先はCodex固定で、sandbox（read-only）と承認の扱い（全て拒否）は変えられない                                                                      |
-| `agent.secondOpinion.summary`                    | `{"enabled":true,"model":"gpt-6-luna","effort":"low"}`                                            | window      | 依頼へ添える会話の背景要約。要約を作るのは会話を進めているAIではなく別の独立したセッション。`enabled: false` で添えない                                                                                                                                                                                                          |
+| `agent.secondOpinion.candidates`                 | `[{"name":"Luna (high)","model":"luna","effort":"high"}]`                                         | window      | [セカンドオピニオン](#セカンドオピニオン)の依頼先候補（`name` / `model` / `effort` の配列）。1件だけなら選択UIを出さずにその候補で起動する。壊れた値・空配列は既定へ丸める。起動先はCodex固定で、sandbox（read-only）と承認の扱い（全て拒否）は変えられない                                                                      |
+| `agent.secondOpinion.summary`                    | `{"enabled":true,"model":"luna","effort":"low"}`                                                  | window      | 依頼へ添える会話の背景要約。要約を作るのは会話を進めているAIではなく別の独立したセッション。`enabled: false` で添えない                                                                                                                                                                                                          |
 | `agent.secondOpinion.headless`                   | `true`                                                                                            | window      | 相談先のセッションをタブを開かずに走らせる。`false` にすると進行の見えるタブを開く                                                                                                                                                                                                                                               |
 | `agent.secondOpinion.timeoutMs`                  | `900000`                                                                                          | window      | 1ターンを待つ上限（ミリ秒）。最初の相談と追加の相談のどちらにも同じ上限が効く                                                                                                                                                                                                                                                    |
 | `agent.secondOpinion.template`                   | [既定文](#セカンドオピニオン)                                                                     | window      | 依頼文の既定値。実行のたびに編集できる                                                                                                                                                                                                                                                                                           |
@@ -1383,9 +1383,9 @@ tasks:
 | `agent.chat.loop.autoGoal.provider`              | `inherit`                                                                                         | window      | 準備ターンを動かすCLI。準備役にはツールを渡さないため、このターンでファイルは書き換わらない                                                                                                                                                                                                                                      |
 | `agent.chat.loop.autoGoal.model`                 | `auto`                                                                                            | window      | 準備ターンのモデル。`auto` は軽量なモデルに任せる                                                                                                                                                                                                                                                                                |
 | `agent.chat.loop.autoGoal.timeoutSeconds`        | `120`                                                                                             | window      | 準備ターンの応答を待つ上限（秒）。超えたら3つの欄を空のまま残し、ループは始めない                                                                                                                                                                                                                                                |
-| `agent.chat.loopAdvisor.enabled`                 | `false`                                                                                           | window      | ゴール駆動ループの各ターンのあとに、別のAI（[Advisor](#ループのadvisor)）へ進め方の妥当性を見せる。既定の相談先は会話と同じCLI（Codexなら`gpt-6-luna`、Claude Codeなら`sonnet`）                                                                                                                                                 |
+| `agent.chat.loopAdvisor.enabled`                 | `false`                                                                                           | window      | ゴール駆動ループの各ターンのあとに、別のAI（[Advisor](#ループのadvisor)）へ進め方の妥当性を見せる。既定の相談先は会話と同じCLI（Codexなら最新の`luna`、Claude Codeなら`sonnet`）                                                                                                                                                 |
 | `agent.chat.loopAdvisor.provider`                | `inherit`                                                                                         | window      | Advisorを動かすCLI。既定は `inherit` で、会話しているのと同じCLIで確認する                                                                                                                                                                                                                                                       |
-| `agent.chat.loopAdvisor.model`                   | `auto`                                                                                            | window      | Advisorのモデル。`auto` は動かすプロバイダに合わせて解決する（codexは `gpt-6-luna`、claudeは `sonnet`）                                                                                                                                                                                                                          |
+| `agent.chat.loopAdvisor.model`                   | `auto`                                                                                            | window      | Advisorのモデル。`auto` は動かすプロバイダに合わせて解決する（codexは 最新の`luna`、claudeは `sonnet`）                                                                                                                                                                                                                          |
 | `agent.chat.loopAdvisor.timeoutSeconds`          | `120`                                                                                             | window      | Advisorの応答を待つ上限（秒）。超えたら評価できなかった周として会話へ残し、ループは止めない。10未満を書いても10として扱う                                                                                                                                                                                                        |
 | `agent.chat.loopAdvisor.everyNTurns`             | `1`                                                                                               | window      | Advisorを呼んでよい間隔（ターン数）。既定の `1` は毎ターン呼んでよいという意味で、毎ターン呼ぶという意味ではない。増やすと待ち時間と費用はさらに減るが、方向のずれに気づくのが遅くなる                                                                                                                                           |
 | `agent.notifications.approvalPending`            | `true`                                                                                            | window      | 承認要求が出た直後、そのタブが見えていなければ通知を出す（Codex/Claude Code両画面共通）。同じ要求での重複通知はしない                                                                                                                                                                                                            |

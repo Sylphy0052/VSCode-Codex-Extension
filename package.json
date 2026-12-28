@@ -892,7 +892,7 @@
                 "この会話を新しいセッションへ引き継ぐ",
                 "自動引き継ぎ（コンテキスト逼迫時に自動で新セッションへ引き継ぐ）を切り替える",
                 "自動引き継ぎ先のmodel/effortのコスト方針（低・中・高）を選ぶ",
-                "独立したCodexセッションへ意見を求める（セカンドオピニオン）",
+                "独立したセッションへ意見を求める（セカンドオピニオン）",
                 "Claude CodeとCodexの新しい会話を開いて議論させ、結論を受け取る",
                 "文書を観点別（筆者・読者・編集者・マネージャー・エンジニア・前提知識のない人・AIらしい言い回し）にレビューする。観点ごとに新しい会話を開き、報告を文書として開く",
                 "場面の台帳で再考する（別文脈のadvisorが場面を列挙し、未確認の場面を実測させる）"
@@ -2595,24 +2595,33 @@
                 },
                 "model": {
                   "type": "string",
-                  "description": "Codexのモデルslug（例: gpt-6.1-sol）"
+                  "description": "モデル名。Codexは系統名（luna・terra・sol・astra）なら起動時の最新版（版まで書くと固定）。Claude Codeは別名（sonnetなど）"
                 },
                 "effort": {
                   "type": "string",
                   "description": "reasoning effort（例: high）"
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "codex",
+                    "claude"
+                  ],
+                  "default": "codex",
+                  "description": "この候補を使う会話のCLI。会話と同じCLIの候補だけが選べる"
                 }
               },
               "additionalProperties": false
             },
             "default": [
               {
-                "name": "Sol (high)",
-                "model": "sol",
+                "name": "Luna (high)",
+                "model": "luna",
                 "effort": "high"
               }
             ],
             "scope": "window",
-            "markdownDescription": "セカンドオピニオン（独立したCodexセッションへ意見を求める機能）の依頼先候補。候補が1件だけなら選択UIを出さずにその候補で起動する。壊れた値・空配列を指定した場合は既定へ丸める。起動先はCodex固定で、`sandbox`（read-only）と承認の扱い（全て拒否）は設定できない。"
+            "markdownDescription": "セカンドオピニオン（独立したセッションへ意見を求める機能）の依頼先候補。会話しているのと同じCLI（`provider`）の候補だけを使い、1件も無ければClaude Codeは`sonnet`、Codexは最新の`luna`を使う。候補が1件だけなら選択UIを出さずにその候補で起動する。壊れた値・空配列を指定した場合は既定へ丸める。書き込みは行えず、承認要求はすべて断る。"
           },
           "agent.secondOpinion.summary": {
             "type": "object",
@@ -2623,7 +2632,7 @@
               },
               "model": {
                 "type": "string",
-                "description": "要約を作るセッションのモデルslug"
+                "description": "要約を作るセッションのモデル名。会話と違うCLIのモデルなら、会話のCLIの軽量モデル（sonnet・luna）を使う"
               },
               "effort": {
                 "type": "string",
@@ -2637,7 +2646,7 @@
               "effort": "low"
             },
             "scope": "window",
-            "markdownDescription": "セカンドオピニオンへ添える会話の要約。要約を作るのは**この会話を進めているエージェントではなく、別の独立したセッション**で、会話の記録を読んで事実だけを圧縮する（作業した本人に要約させると、その仮説や見落としがそのまま渡り、独立した意見としての値打ちが落ちるため）。`enabled` を `false` にすると要約セッションを開かず、渡すのは依頼文と、選んだ追加資料（選ばないこともできる）だけになる。要約セッションも `read-only` / 承認は全て拒否で、タブは開かない。要約に失敗してもセカンドオピニオン自体は要約なしで続行する。"
+            "markdownDescription": "セカンドオピニオンへ添える会話の要約。要約を作るのは**この会話を進めているエージェントではなく、別の独立したセッション**で、会話の記録を読んで事実だけを圧縮する（作業した本人に要約させると、その仮説や見落としがそのまま渡り、独立した意見としての値打ちが落ちるため）。`enabled` を `false` にすると要約セッションを開かず、渡すのは依頼文と、選んだ追加資料（選ばないこともできる）だけになる。要約も会話と同じCLIで開く。要約セッションは書き込めず、承認は全て拒否で、タブは開かない。要約に失敗してもセカンドオピニオン自体は要約なしで続行する。"
           },
           "agent.secondOpinion.headless": {
             "type": "boolean",

@@ -6307,7 +6307,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * セカンドオピニオン（Issue #894）を起動する。
    *
    * 脇道の質問（`startSideQuestion`）と違い、この会話は一切渡さない。独立したCodex
-   * セッションを開き、起動時点の成果物と依頼文だけを見て評価させ、その結果をこの会話へ
+   * セッションを開き（Issue #2923）、起動時点の成果物と依頼文だけを見て評価させ、その結果をこの会話へ
    * 表示するだけに留める（親セッションへ発言として送り返すことはしない）。
    */
   private async startSecondOpinionFor(entry: ChatPanel): Promise<void> {
@@ -6334,6 +6334,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     return {
       // 親のターンが走っている間は、セッションを開く直前で待たせる（Issue #949）
       ...secondOpinionParentPortFor(entry),
+      provider: 'codex',
       parentSessionId: entry.secondOpinionKey,
       cwd: entry.cwd,
       reviewEvidenceStore: this.completionEvidenceStore,
