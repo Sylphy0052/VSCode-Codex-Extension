@@ -4000,7 +4000,7 @@ describe('handoffプロンプトの決定論検知で自動引き継ぎする（
     /** 自動引き継ぎが起きるターンを1回完了させ、引き継ぎ元のセッションと休止の呼び出しを返す。 */
     async function finishHandoffTurn(
       resolveTranscriptPath: () => Promise<string | undefined>,
-    ): Promise<{ sessions: ClaudeStreamSession[]; suspendedSource: () => boolean }> {
+    ): Promise<{ sessions: ClaudeStreamSession[]; isSourceSuspended: () => boolean }> {
       const { sessions } = stubStartCapturing();
       vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
       vi.spyOn(ClaudeStreamSession.prototype, 'idleForSuspend', 'get').mockReturnValue(true);
@@ -4013,12 +4013,12 @@ describe('handoffプロンプトの決定論検知で自動引き継ぎする（
       source.receive(assistantTextLine('u1', HANDOFF_PROMPT));
       source.receive(resultLine());
       await flush();
-      return { sessions, suspendedSource: () => suspend.mock.contexts.includes(source) };
+      return { sessions, isSourceSuspended: () => suspend.mock.contexts.includes(source) };
     }
 
     it('引き継ぎ先を開いた後に残ったタブは、使わなければ休止する', async () => {
       __mock.setConfig('agent', { 'autoHandoff.router': false });
-      const { sessions, suspendedSource } = await finishHandoffTurn(
+      const { sessions, isSourceSuspended } = await finishHandoffTurn(
         async () => '/home/user/.claude/projects/repo/session-2904.jsonl',
       );
       await vi.waitFor(() => {
@@ -4027,13 +4027,13 @@ describe('handoffプロンプトの決定論検知で自動引き継ぎする（
 
       await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
 
-      expect(suspendedSource()).toBe(true);
+      expect(isSourceSuspended()).toBe(true);
     });
 
     it('引き継ぎの準備中は休止せず、準備が終われば状態の変化が無くても休止する', async () => {
       let finishResolve: (path: string | undefined) => void = () => undefined;
       __mock.setConfig('agent', { 'autoHandoff.router': false });
-      const { suspendedSource } = await finishHandoffTurn(
+      const { isSourceSuspended } = await finishHandoffTurn(
         () =>
           new Promise((resolve) => {
             finishResolve = resolve;
@@ -4041,16 +4041,17 @@ describe('handoffプロンプトの決定論検知で自動引き継ぎする（
       );
 
       await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
-      expect(suspendedSource()).toBe(false);
+      expect(isSourceSuspended()).toBe(false);
 
-      // 見つからないまま終える。再試行の分も空で返す
+      // 見つからないまま終える。transcriptの解決は間隔を空けて再試行されるので、
+      // 回数と間隔に余裕を持たせて毎回空で返す
       for (let i = 0; i < 10; i += 1) {
         finishResolve(undefined);
         await vi.advanceTimersByTimeAsync(1000);
       }
       await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
 
-      expect(suspendedSource()).toBe(true);
+      expect(isSourceSuspended()).toBe(true);
     });
   });
 });

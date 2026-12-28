@@ -6543,6 +6543,7 @@ export class ClaudeChatViewManager
       loopRunning: entry.loop.running,
       // `autoHandoffStarted`は見ない。二重の引き継ぎを防ぐ印で、引き継ぎが済んだ後も
       // 立ったままなので、残ったタブが休止しなくなる（Issue #2904）
+      // 引き継ぎ先の応答を待つ間は休止してよい。元のタブは次の送信で再開できる
       handoffInProgress: this.handoffPreparing.has(entry) || entry.pendingHandoff?.active === true,
       autoReplyInFlight: entry.autoReplyTurnToken !== undefined,
       limitAutoResumePending: entry.limitAutoResume.pending,
