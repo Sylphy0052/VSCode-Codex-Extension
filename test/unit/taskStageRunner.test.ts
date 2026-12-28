@@ -3421,22 +3421,30 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
   });
 
   it('保存の後の通知だけが失敗しても、止めた後の起票として知らせない', async () => {
-    let thrown = false;
-    const t = build([createRun()], {
-      deps: {
-        onRunChanged: (run) => {
-          if (!thrown && run.tasks['T1']?.stages.issueCreate.status === 'done') {
-            thrown = true;
-            throw new Error('通知の失敗');
-          }
+    for (const { title, status } of [
+      { title: '題', status: 'done' },
+      { title: '別の題', status: 'halted' },
+    ]) {
+      let thrown = false;
+      const t = build([createRun()], {
+        deps: {
+          onRunChanged: (run) => {
+            if (!thrown && run.tasks['T1']?.stages.issueCreate.status === status) {
+              thrown = true;
+              throw new Error('通知の失敗');
+            }
+          },
         },
-      },
-    });
-    await pumped(t);
-    await flush();
-    expect(thrown).toBe(true);
-    expect(t.task().stages.issueCreate.status).toBe('done');
-    expect(t.warnings.some((w) => w.includes('工程を止めた後に'))).toBe(false);
+      });
+      t.observation.fetchIssueTitle.mockResolvedValue(title);
+      await pumped(t);
+      await flush();
+      expect(thrown).toBe(true);
+      expect(t.task().stages.issueCreate.status).toBe(status);
+      expect(t.warnings.some((w) => w.includes('通知の失敗'))).toBe(true);
+      expect(t.warnings.some((w) => w.includes('工程を止めた後に'))).toBe(false);
+      expect(t.issueFiling.wait).not.toHaveBeenCalled();
+    }
   });
 
   it('保存し直すのを待つ間も人が止められ、止めた後は書き換えない', async () => {

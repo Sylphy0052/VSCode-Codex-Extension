@@ -1300,10 +1300,7 @@ export class TaskStageRunner {
         finishTaskRunIfDone(completeStage(r, ref, observed.output, this.now()), this.now()),
       );
     });
-    const latest = this.deps.store.find(runId);
-    const recorded = latest === undefined ? undefined : getTask(latest, taskId)?.issueNumber;
-    // 保存の後の通知だけが失敗したときは、番号が残っているので知らせない
-    if (!saved && recorded !== result.issueNumber) {
+    if (!saved) {
       this.warn(
         runId,
         taskId,
@@ -1328,7 +1325,15 @@ export class TaskStageRunner {
           if (!this.isFilingWanted(runId, ref)) {
             return false;
           }
-          await save();
+          try {
+            await save();
+          } catch (e) {
+            if (this.isFilingWanted(runId, ref)) {
+              throw e;
+            }
+            // 工程は進んでいるので保存は済んでおり、その後の通知だけが失敗した
+            this.warn(runId, ref.taskId, `起票の結果の通知に失敗しました: ${errorMessage(e)}`);
+          }
           return true;
         });
       } catch (e) {
