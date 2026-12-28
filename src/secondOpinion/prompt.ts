@@ -554,15 +554,16 @@ function notSentList(paths: readonly string[]): string[] {
   return lines;
 }
 
-/** 利用者が送る対象に選ばなかったファイルの一覧（Issue #2341）。無ければ区画を置かない。 */
+/** 送っていないファイルの一覧（Issue #2341）。無ければ区画を置かない。 */
 function notSentSection(paths: readonly string[] | undefined): string | undefined {
   if (paths === undefined || paths.length === 0) {
     return undefined;
   }
   return [
-    '### 利用者が送る対象に選ばなかったファイル',
+    '### 送っていないファイル',
     '',
     '変更されていますが、差分も内容も渡していません。**変更が無いとは読まないでください。**',
+    '利用者が送る対象から外したファイルに加えて、選んだ後に増えたファイルと、差分に入れられなかったファイルが入ります。',
     '判断に必要なら「この部分は確認できていない」と明記してください。',
     '材料を更新したときも、渡すのは利用者が選んだファイルだけです。',
     '',
@@ -876,7 +877,7 @@ export function buildMaterialUpdatePrompt(
   revision: number,
   materialPath: string,
   afterTreeDir?: string | undefined,
-  /** 変更されているが、利用者が送る対象に選ばなかったファイル（Issue #2341）。 */
+  /** 変更されているが、送っていないファイル（Issue #2341）。 */
   notSentPaths?: readonly string[] | undefined,
 ): string {
   const token = materialUpdateAckToken(revision);
@@ -900,7 +901,7 @@ export function buildMaterialUpdatePrompt(
       ? []
       : [
           '',
-          '次のファイルは変更されていますが、利用者が送る対象に選んでいないため、差分も内容も渡していません。変更が無いとは読まないでください。',
+          '次のファイルは変更されていますが、差分も内容も渡していません（利用者が送る対象から外したファイルなど）。変更が無いとは読まないでください。',
           ...notSentList(notSentPaths),
         ]),
     '',

@@ -345,7 +345,7 @@ export function finishedMaterialUpdateDisplay(
   revision: number,
   response: string,
   partialReason?: string,
-  /** 変更されているが、送る対象に選ばれていないファイル（Issue #2341）。 */
+  /** 変更されているが、送っていないファイル（Issue #2341）。 */
   notSentPaths?: readonly string[],
 ): SecondOpinionDisplay {
   const notSent =

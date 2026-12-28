@@ -84,7 +84,7 @@ export type AdvisorMaterialUpdateResult =
       revision: number;
       response: string;
       partialReason?: string | undefined;
-      /** 変更されているが、送る対象に選ばれていないファイル（Issue #2341）。無ければ持たない。 */
+      /** 変更されているが、送っていないファイル（Issue #2341）。無ければ持たない。 */
       notSentPaths?: readonly string[] | undefined;
     }
   | {

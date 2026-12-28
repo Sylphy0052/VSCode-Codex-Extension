@@ -124,31 +124,24 @@ const MAX_PATHSPEC_CHARS = 16_000;
  * 選んだファイルだけを指すpathspecを、1回の`git`へ渡せる大きさの組に分ける（Issue #2341）。
  *
  * `:(top,literal)a`は`a/`の配下にも一致する。選んだ後で`a`がディレクトリに変わると、選んで
- * いない配下のファイルが載るので、配下に変更があるパスには`a/`の配下を外す指定を対にする。
- * 外す指定は同じ組のほかのパスにも効くため、親子の関係にあるパス（`a`と`a/b`）は別の組へ分ける。
+ * いない配下のファイルが載るので、`a/`の配下を外す指定を対にする。外す指定は同じ組の
+ * ほかのパスにも効くため、親子の関係にあるパス（`a`と`a/b`）は別の組へ分ける。
  *
- * 配下に変更が無いパスには、外す指定を付けない。`a/`を外す指定はサブモジュール`a`自体にも
+ * `submodules`のパスにだけは、外す指定を付けない。`a/`を外す指定はサブモジュール`a`自体にも
  * 当たり、選んだサブモジュールの変更が何も知らせずに差分から落ちるため。
  *
- * @param changedPaths 変更されたファイル全部の名前。配下に変更があるパスを決めるのに使う
+ * @param submodules 配下を外す指定を付けないパス（{@link bareSubmodules}が返すもの）
  */
 export function selectionPathspecGroups(
   include: readonly string[],
-  changedPaths: readonly string[],
+  submodules: ReadonlySet<string>,
   maxChars: number = MAX_PATHSPEC_CHARS,
 ): string[][] {
-  // 配下に変更があるパス（`a/b/c`が変わっていれば`a`と`a/b`）
-  const parents = new Set<string>();
-  for (const changed of changedPaths) {
-    for (let at = changed.indexOf('/'); at >= 0; at = changed.indexOf('/', at + 1)) {
-      parents.add(changed.slice(0, at));
-    }
-  }
   const groups: { paths: string[]; specs: string[]; chars: number }[] = [];
   for (const path of [...new Set(include)].sort()) {
     const specs = [
       `:(top,literal)${path}`,
-      ...(parents.has(path) ? [`:(top,exclude,literal)${path}/`] : []),
+      ...(submodules.has(path) ? [] : [`:(top,exclude,literal)${path}/`]),
     ];
     const chars = specs.reduce((total, spec) => total + spec.length, 0);
     const isNested = (other: string): boolean =>
@@ -197,19 +190,30 @@ async function resolvePrefix(cwd: string, git: GitCommandRunner): Promise<string
   return prefix.code === 0 ? prefix.stdout.replace(/\r?\n$/u, '') : undefined;
 }
 
+/** `git diff --raw`の1件の先頭の欄が、変更前か変更後にサブモジュール（mode 160000）を指す。 */
+const GITLINK_RAW_FIELD = /^:(?:160000 [0-7]{6}|[0-7]{6} 160000) /u;
+
+/** 変更された追跡ファイルの1件。 */
+interface ChangedEntry {
+  /** リポジトリの最上位からのパス。 */
+  path: string;
+  /** 変更前か変更後がサブモジュール。 */
+  isSubmodule: boolean;
+}
+
 /**
- * 変更された追跡ファイル全部の名前（リポジトリの最上位からのパス）。取れなければ`undefined`。
+ * 変更された追跡ファイル全部（Issue #2341）。取れなければ`undefined`。
  * 一覧の表示と取得で同じ引数を使う（食い違うと、選んだ名前が当たらない）。
  */
-async function listChangedPaths(
+async function listChangedEntries(
   cwd: string,
   git: GitCommandRunner,
   baseCommit: string,
-): Promise<string[] | undefined> {
-  const named = await git.run(
+): Promise<ChangedEntry[] | undefined> {
+  const raw = await git.run(
     [
       'diff',
-      '--name-only',
+      '--raw',
       '-z',
       '--no-ext-diff',
       '--no-textconv',
@@ -219,7 +223,44 @@ async function listChangedPaths(
     ],
     cwd,
   );
-  return named.code === 0 ? parseUntrackedList(named.stdout) : undefined;
+  if (raw.code !== 0) {
+    return undefined;
+  }
+  // `-z`の出力は「:変更前のmode 変更後のmode …」の欄とパスが交互に並ぶ（`--no-renames`なので、
+  // 1件にパスは1つ）。同じパスが2回出ても1件にまとめる
+  const fields = raw.stdout.split('\0');
+  const entries = new Map<string, boolean>();
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const meta = fields[index];
+    const path = fields[index + 1];
+    if (meta === undefined || path === undefined) {
+      break;
+    }
+    entries.set(path, entries.get(path) === true || GITLINK_RAW_FIELD.test(meta));
+  }
+  return [...entries].map(([path, isSubmodule]) => ({ path, isSubmodule }));
+}
+
+/**
+ * 配下に変更が無いサブモジュールのパス（Issue #2341）。配下を外す指定を付けずに選ぶのは、これだけ。
+ *
+ * 配下にも変更があるのは、サブモジュールを通常のディレクトリへ置き換えたときなど。そのときは
+ * 外す指定を付ける（付けないと、配下の選んでいないファイルが載る）。サブモジュール自体の変更は
+ * 差分から落ちるので、{@link captureWorkspaceSnapshot}が送っていないファイルとして名前を返す。
+ */
+function bareSubmodules(entries: readonly ChangedEntry[]): Set<string> {
+  // 配下に変更があるパス（`a/b/c`が変わっていれば`a`と`a/b`）
+  const parents = new Set<string>();
+  for (const { path } of entries) {
+    for (let at = path.indexOf('/'); at >= 0; at = path.indexOf('/', at + 1)) {
+      parents.add(path.slice(0, at));
+    }
+  }
+  return new Set(
+    entries
+      .filter((entry) => entry.isSubmodule && !parents.has(entry.path))
+      .map((entry) => entry.path),
+  );
 }
 
 /**
@@ -240,7 +281,7 @@ export async function listSnapshotTargets(
   if (!baseCommit.ok) {
     return baseCommit;
   }
-  const tracked = await listChangedPaths(cwd, git, baseCommit.commit);
+  const tracked = await listChangedEntries(cwd, git, baseCommit.commit);
   const untracked = await git.run([...UNTRACKED_LIST_ARGS], cwd);
   const prefix = await resolvePrefix(cwd, git);
   if (tracked === undefined || untracked.code !== 0 || prefix === undefined) {
@@ -249,7 +290,7 @@ export async function listSnapshotTargets(
   return {
     ok: true,
     baseCommit: baseCommit.commit,
-    tracked,
+    tracked: tracked.map((entry) => entry.path),
     untracked: parseUntrackedList(untracked.stdout).map((path) => `${prefix}${path}`),
   };
 }
@@ -352,15 +393,17 @@ export async function captureWorkspaceSnapshot(
       reason: '作業ディレクトリの、リポジトリの中での位置を取得できませんでした',
     };
   }
-  // 絞るときは、変更されたファイル全部の名前を先に取る。配下を外す指定を付けるパスを決める
-  // のと、送らないファイルの名前を返すのに使う（Issue #2341）
+  // 絞るときは、変更されたファイル全部を先に取る。選んだサブモジュールを見分けるのと、
+  // 送らないファイルの名前を返すのに使う（Issue #2341）
   const allChanged =
-    include === undefined ? [] : await listChangedPaths(cwd, git, baseCommit.commit);
+    include === undefined ? [] : await listChangedEntries(cwd, git, baseCommit.commit);
   if (allChanged === undefined) {
     return { ok: false, reason: '変更されたファイルの一覧を取得できませんでした' };
   }
   const groups =
-    include === undefined ? undefined : selectionPathspecGroups([...include], allChanged);
+    include === undefined
+      ? undefined
+      : selectionPathspecGroups([...include], bareSubmodules(allChanged));
 
   // `HEAD` ではなく解決済みのハッシュを渡す。`git diff HEAD` は `HEAD` を解決し直すため、
   // `rev-parse` との間にコミットが入ると `baseCommit` と差分が別の地点を指す（#926 A）。
@@ -452,7 +495,12 @@ export async function captureWorkspaceSnapshot(
   const notSentPaths =
     include === undefined
       ? []
-      : [...new Set([...allChanged.filter((p) => !inDiff.has(p)), ...untracked.notSelected])];
+      : [
+          ...new Set([
+            ...allChanged.map((entry) => entry.path).filter((p) => !inDiff.has(p)),
+            ...untracked.notSelected,
+          ]),
+        ];
 
   if (diff.trim() === '' && untracked.files.length === 0 && untracked.omissions.length === 0) {
     return {
@@ -513,11 +561,7 @@ async function hasCompleteReviewScope(
   );
   return (
     raw.code === 0 &&
-    !raw.stdout
-      .split('\0')
-      .some(
-        (field, index) => index % 2 === 0 && /^:(?:160000 [0-7]{6}|[0-7]{6} 160000) /u.test(field),
-      )
+    !raw.stdout.split('\0').some((field, index) => index % 2 === 0 && GITLINK_RAW_FIELD.test(field))
   );
 }
 
