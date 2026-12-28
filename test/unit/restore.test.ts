@@ -211,9 +211,11 @@ describe('会話とファイルをまとめて戻す（Issue #2429）', () => {
     const s = setup();
     s.say('u1');
     s.edit('a.txt', '1');
-    await s.restore('u1', { delivered: () => true });
+    const lateFailure = vi.fn();
+    await s.restore('u1', { delivered: () => true, lateFailure });
     s.open.mock.calls[0]?.[0]('起動できない');
     expect(s.notify).toHaveBeenCalledTimes(1);
+    expect(lateFailure).toHaveBeenCalledWith(s.notify.mock.calls[0]?.[0]);
   });
 
   it('開いた後で起動の失敗が届いても、ファイルを元へ返して知らせる', async () => {

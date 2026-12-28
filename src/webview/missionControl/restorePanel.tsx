@@ -26,7 +26,12 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: Res
   const section = useRef<HTMLElement>(null);
   const openButton = useRef<HTMLButtonElement>(null);
   const resultArea = useRef<HTMLDivElement>(null);
-  const focusNext = useRef<'result' | 'open'>();
+  const focusNext = useRef<'result' | 'open' | undefined>(undefined);
+
+  useLayoutEffect(
+    () => bridge.onRestoreFailed(session, (text) => setOutcome({ text, failed: true })),
+    [bridge, session.provider, session.threadId],
+  );
 
   // 押したボタンが描き直しで消えると現在位置を失うので、結果か開くボタンへ移す（Issue #2338）
   useLayoutEffect(() => {

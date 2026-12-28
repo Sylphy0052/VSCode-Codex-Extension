@@ -385,6 +385,8 @@ export interface Bridge {
   takeover(target: TakeoverTarget, request: TakeoverRequest): Promise<ReplyResult>;
   /** 会話とファイルの復元（Issue #2429）。 */
   restore(target: RestoreTarget, request: RestoreRequest): Promise<ReplyResult>;
+  /** 応答の後に届く復元の失敗を受ける（Issue #2338）。戻り値で解除する。 */
+  onRestoreFailed(target: RestoreTarget, listener: (message: string) => void): () => void;
   /** 成果物ごとの更新状態（editorRefで引く）。会話画面を閉じても残す。 */
   artifactStates: ArtifactStates;
   gitChange(
@@ -559,6 +561,9 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
   const liveListeners = new Set<(live: LiveTurns) => void>();
   const roundtableListeners = new Set<(update: RoundtableUpdate) => void>();
   const openLineageListeners = new Set<(target: McLineageTarget) => void>();
+  const restoreFailureListeners = new Set<
+    (provider: string, threadId: string, text: string) => void
+  >();
   const call = (
     message: Record<string, unknown>,
     timeoutMs = REPLY_TIMEOUT_MS,
@@ -593,6 +598,12 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     if (message.type === 'openLineage') {
       for (const listener of openLineageListeners) {
         listener({ ref: message.ref, focus: message.focus });
+      }
+      return;
+    }
+    if (message.type === 'restoreFailed') {
+      for (const listener of restoreFailureListeners) {
+        listener(message.provider, message.threadId, message.message);
       }
       return;
     }
@@ -815,6 +826,15 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     candidates: (request) => call({ type: 'candidates', request }),
     takeover: ({ windowId, provider, threadId }, request) =>
       call({ type: 'takeover', windowId, provider, threadId, request }),
+    onRestoreFailed(target, listener) {
+      const receive = (provider: string, threadId: string, text: string) => {
+        if (provider === target.provider && threadId === target.threadId) listener(text);
+      };
+      restoreFailureListeners.add(receive);
+      return () => {
+        restoreFailureListeners.delete(receive);
+      };
+    },
     restore: ({ windowId, provider, threadId }, request) =>
       call({ type: 'restore', windowId, provider, threadId, request }),
     artifactStates,

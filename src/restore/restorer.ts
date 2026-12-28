@@ -111,6 +111,8 @@ function signatureOf({ targets, files, untracked, blocked }: RestorePlan): strin
 export interface RestoreReport {
   /** `apply`が返す失敗を、呼び出し側の画面が今表示できるか。表示できれば通知を重ねない。 */
   delivered?(): boolean;
+  /** `apply`が返った後に起動の失敗が届いたとき。画面の成功の文を置き換えるのに使う。 */
+  lateFailure?(message: string): void;
 }
 
 export class Restorer {
@@ -215,7 +217,11 @@ export class Restorer {
 
     try {
       // 開いた後に届く失敗は`apply`の返事に載らないので、必ず通知する
-      await branch.open((reason) => this.deps.notify(giveBack(reason)));
+      await branch.open((reason) => {
+        const message = giveBack(reason);
+        this.deps.notify(message);
+        report.lateFailure?.(message);
+      });
     } catch (error) {
       throw fail(error);
     }

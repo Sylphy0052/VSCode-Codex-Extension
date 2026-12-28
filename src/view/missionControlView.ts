@@ -2248,6 +2248,16 @@ export class MissionControlViewManager implements vscode.Disposable {
     }
     void runRestoreRequest(restorer, opened.ref, message.request, {
       delivered: () => this.panel === panel && panel?.visible === true,
+      lateFailure: (text) => {
+        const { provider, threadId } = message;
+        if (this.panel !== panel) return;
+        void panel?.webview.postMessage({
+          type: 'restoreFailed',
+          provider,
+          threadId,
+          message: text,
+        });
+      },
     }).then(
       (restore) => reply({ ok: true, restore }),
       (error: unknown) =>

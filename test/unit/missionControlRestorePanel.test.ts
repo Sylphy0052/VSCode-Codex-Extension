@@ -47,8 +47,13 @@ function mount(applyReply: object) {
     if (request.op === 'preview') return { ok: true, restore: { kind: 'preview', preview } };
     return applyReply;
   });
+  const late: { fail?: (message: string) => void } = {};
+  const onRestoreFailed = (_target: unknown, listener: (message: string) => void) => {
+    late.fail = listener;
+    return () => undefined;
+  };
   dom.window.eval(bundle ?? '');
-  (dom.window as unknown as { mount(bridge: object): void }).mount({ restore });
+  (dom.window as unknown as { mount(bridge: object): void }).mount({ restore, onRestoreFailed });
   const doc = dom.window.document;
   const text = (role: string) => doc.querySelector(`[role="${role}"]`)?.textContent;
   const press = async (label: string) => {
@@ -67,7 +72,7 @@ function mount(applyReply: object) {
     await press('影響を確かめる');
     await press('この内容で会話とファイルを戻す');
   };
-  return { doc, text, press, run };
+  return { doc, text, press, run, late };
 }
 
 /** フォーカスが移った結果の欄の文。 */
@@ -86,6 +91,15 @@ describe('復元パネル', () => {
     await panel.run();
     await vi.waitFor(() => expect(focusedText(panel.doc)).toBe('戻せませんでした。'));
     expect([panel.text('status'), panel.text('alert')]).toEqual(['', '戻せませんでした。']);
+  });
+
+  it('後から届いた起動の失敗は、成功の文を置き換える', async () => {
+    const panel = mount({ ok: true, restore: { kind: 'done', message: '戻しました。' } });
+    await panel.run();
+    await vi.waitFor(() => expect(panel.text('status')).toBe('戻しました。'));
+    panel.late.fail?.('起動できませんでした。');
+    await vi.waitFor(() => expect(panel.text('alert')).toBe('起動できませんでした。'));
+    expect(panel.text('status')).toBe('');
   });
 
   it('閉じたら開くボタンへフォーカスを戻す', async () => {
