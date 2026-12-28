@@ -1047,7 +1047,7 @@ Advisorは毎ターンは呼ばない。Evaluatorの判定を受けてから、*
 
 **`autoApprove: true` を書いたタスクは、承認要求を拡張機能が自動で許可しながら走る。読み飛ばさずに次を理解してから使うこと。**
 
-- **既定では、危険な操作も確認なしで実行される。** `agent.workflows.fullAutoApprove`（machineスコープ、既定 `true`）が有効な間は、危険判定を通さず承認要求を許可する。`rm -rf` 相当・force push・外部への送信・作業ディレクトリ外への操作も含む。人へ回すのはPRのmergeと、ブランチ・タグの削除（ローカルを含む）だけである。そのうちタスク自身のPRのmergeと元ブランチのリモート削除は、回答者判定でオーケストレーターが決めてよいとされたときは許可する。`AskUserQuestion` は拒否する
+- **既定では、危険な操作も確認なしで実行される。** `agent.workflows.fullAutoApprove`（machineスコープ、既定 `true`）が有効な間は、危険判定を通さず承認要求を許可する。`rm -rf` 相当・force push・外部への送信・作業ディレクトリ外への操作も含む。人へ回すのはPRのmergeと、ブランチ・タグの削除（ローカルを含む）だけである。そのうちタスク自身のPRのmergeと元ブランチのリモート削除は、回答者判定でオーケストレーターが決めてよいとされたときは許可する（番号でPRを指定したmergeは人へ回る）。mergeと削除の見分けはコマンドの文字列との照合なので、書き方によっては当たらず、確認なしで実行される。`AskUserQuestion` は拒否する
 - **`agent.workflows.fullAutoApprove` を `false` にすると、危険と判定した操作は自動で通さず、そのタスクを止めて人へ回す。** 判定はパターン照合による補助でしかなく、一次防御ではない（後述）
 - **一次防御はサンドボックスであり、既定で有効。** `sandbox`（Codex）/ `approvalMode` / `permissionMode` はYAMLから拡張機能の設定より**緩める方向へは動かせない**。緩める指定は無視され警告が出る
 - **Claude Codeの `bypassPermissions` はワークフローでは使われない**（`agent.workflows.allowClaudeBypassPermissions` で明示的に許可した場合を除く）**。** この設定では承認要求そのものが発行されず、上の危険判定が丸ごと働かない。`claude.permissionMode` を `bypassPermissions` にしている場合、ワークフローのタスクは `acceptEdits` へ読み替えて実行し、その旨を警告に出す（チャットの設定はそのまま。ワークフロー実行時だけの読み替え）。**確認を挟まずに走らせたい場合は、`bypassPermissions` ではなく `autoApprove` を使う**（[後述](#確認を挟まずに走らせたい場合)）
@@ -1279,13 +1279,13 @@ tasks:
 - 外部へ到達しうるコマンド、`curl` / `wget` / `nc` 系（`external-egress`）
 - `base64` / `xxd` によるデコード（`decode`）
 
-**`&&` や `|` を含むコマンドは `shell-metacharacters` に当たるため止まる。** ここも自動で通したいなら、そのタスクの `allow` に上のidを書いて個別に解除する。ただし `allow` を書いた分だけそのタスクの危険判定は働かなくなるので、タスクを分けてコマンドを単純にするほうが安全である（`.git` 配下への書き込みなど、`allow` でも解除できないものもある）。
+**`fullAutoApprove` が `false` のとき、`&&` や `|` を含むコマンドは `shell-metacharacters` に当たるため止まる。** ここも自動で通したいなら、そのタスクの `allow` に上のidを書いて個別に解除する。ただし `allow` を書いた分だけそのタスクの危険判定は働かなくなるので、タスクを分けてコマンドを単純にするほうが安全である（`.git` 配下への書き込みなど、`allow` でも解除できないものもある）。
 
 #### 承認要求そのものを出さずに走らせる（非推奨）
 
 `autoApprove` でも承認カードが出るのが困る場合の最後の手段として、`bypassPermissions` の読み替えを止める設定がある。User settings へ `"agent.workflows.allowClaudeBypassPermissions": true` を書き、`claude.permissionMode` を `bypassPermissions` にすると、ワークフローのClaudeタスクもその設定のまま走る。
 
-**この設定を有効にすると、上に挙げた12の停止条件は全て無効になる。** Claude Code CLIがツール実行の可否を一切問い合わせなくなるため、この拡張機能側に判定の機会が無い。`rm -rf` 相当・force push・外部への送信・作業ディレクトリ外への操作を含め、ワークフローが生成したコマンドは内容にかかわらず実行される。使う場合は、失っても構わない環境（使い捨てのコンテナやVM）に限ること。
+**この設定を有効にすると、上に挙げた12の停止条件は全て無効になり、`fullAutoApprove` が `true` でも人へ回るPRのmergeとブランチ・タグの削除の確認もなくなる。** Claude Code CLIがツール実行の可否を一切問い合わせなくなるため、この拡張機能側に判定の機会が無い。`rm -rf` 相当・force push・外部への送信・作業ディレクトリ外への操作を含め、ワークフローが生成したコマンドは内容にかかわらず実行される。使う場合は、失っても構わない環境（使い捨てのコンテナやVM）に限ること。
 
 `agent.workflows.allowAutoApprove` と同じくmachineスコープで、リポジトリ側の設定からは有効にできない。
 
