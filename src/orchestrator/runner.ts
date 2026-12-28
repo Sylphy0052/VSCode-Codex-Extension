@@ -5140,16 +5140,19 @@ export class WorkflowRunner {
     } else if (task === undefined) {
       failures.push('レビューを担当するproviderを決定できませんでした');
     } else {
+      // 受入条件（無ければゴール）は「完了条件」の欄に入るので、指示の側へは写さない（Issue #2340）
+      const done = (live.def.acceptance ?? []).join('\n') || live.def.goal || live.def.name;
       const contract = [
         `ワークフロー: ${live.def.name}`,
-        ...(live.def.goal === undefined ? [] : [`全体ゴール: ${live.def.goal}`]),
-        ...(live.def.acceptance ?? []).map((value) => `受入条件: ${value}`),
+        ...(live.def.goal === undefined || live.def.goal === done
+          ? []
+          : [`全体ゴール: ${live.def.goal}`]),
         ...(live.def.nonGoals ?? []).map((value) => `対象外: ${value}`),
-        '全タスクの成果が統合された差分全体を確認し、ゴール未達・受入条件漏れ・回帰・巻き込みだけを指摘してください。',
+        '全タスクの成果が統合された差分全体を確認し、ゴール未達・完了条件の漏れ・回帰・巻き込みだけを指摘してください。',
       ].join('\n');
       const reviewed = await reviewTaskPullRequest({
         prompt: contract,
-        done: (live.def.acceptance ?? []).join('\n') || live.def.goal || live.def.name,
+        done,
         diff: diff.stdout,
         provider: task.provider,
         host: this.deps.hosts[task.provider],
@@ -6712,7 +6715,7 @@ export class WorkflowRunner {
       const verificationContract = [
         task.prompt,
         '',
-        `完了条件: ${task.done}`,
+        // 完了条件は`done`の欄に入るので、ここへは写さない（Issue #2340）
         ...(verify?.commands ?? []).map((command) => `${commandLabel}: ${command}`),
         ...(verify?.files ?? []).map((file) => `存在必須: ${file}`),
         ...(verify?.diff ?? []).map((file) => `変更必須: ${file}`),
