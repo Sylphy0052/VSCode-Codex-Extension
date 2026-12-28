@@ -75,6 +75,7 @@ import {
 } from './messaging';
 import { nodeHandoffFileSystem } from './nodeHandoffFileSystem';
 import { reviewTaskPullRequest } from './planner';
+import { buildIntegrationReviewContract, buildSemanticReviewContract } from './reviewContracts';
 import {
   countContractsInSessionRecord,
   formatPromptMetricsLine,
@@ -5140,19 +5141,8 @@ export class WorkflowRunner {
     } else if (task === undefined) {
       failures.push('レビューを担当するproviderを決定できませんでした');
     } else {
-      // 受入条件（無ければゴール）は「完了条件」の欄に入るので、指示の側へは写さない（Issue #2340）
-      const done = (live.def.acceptance ?? []).join('\n') || live.def.goal || live.def.name;
-      const contract = [
-        `ワークフロー: ${live.def.name}`,
-        ...(live.def.goal === undefined || live.def.goal === done
-          ? []
-          : [`全体ゴール: ${live.def.goal}`]),
-        ...(live.def.nonGoals ?? []).map((value) => `対象外: ${value}`),
-        '全タスクの成果が統合された差分全体を確認し、ゴール未達・完了条件の漏れ・回帰・巻き込みだけを指摘してください。',
-      ].join('\n');
       const reviewed = await reviewTaskPullRequest({
-        prompt: contract,
-        done,
+        ...buildIntegrationReviewContract(live.def),
         diff: diff.stdout,
         provider: task.provider,
         host: this.deps.hosts[task.provider],
@@ -6709,20 +6699,8 @@ export class WorkflowRunner {
     if (abortVerification()) return;
 
     if (verify?.semantic === true) {
-      const commandLabel = commandRun.executed
-        ? '検証コマンド（拡張機能が実行済み。結果は別途判定する）'
-        : '検証コマンド（実行して確認）';
-      const verificationContract = [
-        task.prompt,
-        '',
-        // 完了条件は`done`の欄に入るので、ここへは写さない（Issue #2340）
-        ...(verify?.commands ?? []).map((command) => `${commandLabel}: ${command}`),
-        ...(verify?.files ?? []).map((file) => `存在必須: ${file}`),
-        ...(verify?.diff ?? []).map((file) => `変更必須: ${file}`),
-      ].join('\n');
       const reviewed = await reviewTaskPullRequest({
-        prompt: verificationContract,
-        done: task.done,
+        ...buildSemanticReviewContract(task, commandRun.executed),
         diff: diffResult.code === 0 ? diffResult.stdout : '',
         provider: task.provider,
         host: this.deps.hosts[task.provider],

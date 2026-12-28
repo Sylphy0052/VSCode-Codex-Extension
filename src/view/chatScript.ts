@@ -4206,24 +4206,28 @@ export function chatScript(
     button.querySelector('.composerOverflowLabel').textContent = 'メリデメ説明を' + action;
   }
 
-  // 任意指示の依頼単位の指定（issue #2340）。文言はホストが組み立てる
-  el('requestProsCons').addEventListener('click', () =>
-    vscode.postMessage({ type: 'toggleRequestInstruction', key: 'prosCons' }),
-  );
-  el('requestTurnSummary').addEventListener('click', () =>
-    vscode.postMessage({ type: 'toggleRequestInstruction', key: 'turnSummary' }),
-  );
+  // 任意指示の依頼単位の指定（issue #2340）。文言と、押したときに置く値はホストが組み立てる
+  const requestInstructionButtons = { prosCons: 'requestProsCons', turnSummary: 'requestTurnSummary' };
+  let requestInstructions;
+  for (const key of Object.keys(requestInstructionButtons)) {
+    el(requestInstructionButtons[key]).addEventListener('click', () => {
+      if (!requestInstructions) return;
+      const value = requestInstructions.actions[key].value;
+      vscode.postMessage({ type: 'setRequestInstruction', key, value });
+    });
+  }
 
   function applyRequestInstructions(view) {
     if (!view) return;
+    requestInstructions = view;
     const hint = el('requestInstructionsHint');
     hint.textContent = view.hint;
     hint.hidden = view.hint === '';
-    const buttons = { prosCons: 'requestProsCons', turnSummary: 'requestTurnSummary' };
-    for (const key of Object.keys(buttons)) {
-      const button = el(buttons[key]);
-      button.setAttribute('aria-label', view.actions[key]);
-      button.querySelector('.composerOverflowLabel').textContent = view.actions[key];
+    for (const key of Object.keys(requestInstructionButtons)) {
+      const button = el(requestInstructionButtons[key]);
+      const label = view.actions[key].label;
+      button.setAttribute('aria-label', label);
+      button.querySelector('.composerOverflowLabel').textContent = label;
     }
   }
 

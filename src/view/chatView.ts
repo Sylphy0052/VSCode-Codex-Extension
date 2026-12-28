@@ -5534,7 +5534,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         }
         // 手動の発言にだけメリデメ説明・要約の指示を足す（issue #1474・#709）。擬似コマンドより
         // 後に置いてあるので、CLIへ送らない入力には付かない。ループの自動送信（`sendFromLoop`）も対象外
-        const composed = this.composeRequest(entry, text);
+        const composed = this.composeRequest(entry, text, m['fromUser'] === undefined);
         const sent = composed.sent;
         const skillSelect = this.skillSelectFor(entry);
         const select =
@@ -5549,11 +5549,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             text,
             skillSelect.enabled,
             select,
-            (attachments, skill) =>
+            async (attachments, skill) => {
               // 次の1件だけ待たずに送る（Issue #2400）。選択は会話の既定へ残さない
-              m['interrupt'] === true
+              const route = await (m['interrupt'] === true
                 ? entry.session.sendInterrupting(sent, this.configFor(entry), attachments, skill)
-                : entry.session.sendOrQueue(sent, this.configFor(entry), attachments, skill),
+                : entry.session.sendOrQueue(sent, this.configFor(entry), attachments, skill));
+              if (route === 'queued') composed.noteQueued(sent, text);
+              return route;
+            },
             () => this.postState(entry),
           );
         } finally {
@@ -5919,7 +5922,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         // 常に拡張側の最新stateから取り出す（UI側の古いスナップショット由来のズレを防ぐ）
         const popped = entry.session.popLastQueuedForInput();
         if (popped !== undefined) {
-          this.restoreQueuedText(entry, popped.text);
+          this.restorePoppedRequest(entry, popped.text);
         }
         return;
       }
@@ -6144,14 +6147,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         const enabled = !readChatTurnSummaryConfig().enabled;
         await setChatTurnSummaryEnabled(enabled);
         void entry.panel?.webview.postMessage({ type: 'turnSummary', enabled });
-        this.postRequestInstructions(entry);
         return;
       }
       if (type === 'toggleProsCons') {
         const enabled = !readChatProsConsConfig().enabled;
         await setChatProsConsEnabled(enabled);
         void entry.panel?.webview.postMessage({ type: 'prosCons', enabled });
-        this.postRequestInstructions(entry);
         return;
       }
       if (type === 'toggleEndSummary') {

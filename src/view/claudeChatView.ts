@@ -7554,7 +7554,7 @@ export class ClaudeChatViewManager
         // 手動の発言にだけメリデメ説明・要約の指示を足す（issue #1474・#709）。擬似コマンド・
         // 入力モードより後に置いてあるので、CLIへ送らない入力には付かない。ループの自動送信も対象外。
         // 作業記録には元の文面を残す（`logText`。テンプレート展開前を記録する§16.12と同じ扱い）
-        const composed = this.composeRequest(entry, text);
+        const composed = this.composeRequest(entry, text, m['fromUser'] === undefined);
         const sent = composed.sent;
         const skillSelect = readSkillSelectConfig(
           this.reflexEnabledFor(entry) && !this.isLowResourceChat(entry),
@@ -7572,9 +7572,17 @@ export class ClaudeChatViewManager
           async (attachments, skill) => {
             const prompt = skill === undefined ? sent : buildClaudeSkillPrompt(skill, sent);
             // 次の1件だけ待たずに送る（Issue #2400）。選択は会話の既定へ残さない
-            return m['interrupt'] === true
-              ? entry.session.sendInterrupting(prompt, attachments)
-              : entry.session.sendOrQueue(prompt, attachments);
+            const route =
+              m['interrupt'] === true
+                ? entry.session.sendInterrupting(prompt, attachments)
+                : entry.session.sendOrQueue(prompt, attachments);
+            if (route === 'queued') {
+              composed.noteQueued(
+                prompt,
+                skill === undefined ? text : buildClaudeSkillPrompt(skill, text),
+              );
+            }
+            return route;
           },
           () => this.postState(entry),
         )
@@ -7961,7 +7969,7 @@ export class ClaudeChatViewManager
         // 常に拡張側の最新stateから取り出す（UI側の古いスナップショット由来のズレを防ぐ）
         const popped = entry.session.popLastQueuedForInput();
         if (popped !== undefined) {
-          this.restoreQueuedText(entry, popped.text);
+          this.restorePoppedRequest(entry, popped.text);
         }
         return;
       }
@@ -8068,20 +8076,14 @@ export class ClaudeChatViewManager
       if (type === 'toggleTurnSummary') {
         const enabled = !readChatTurnSummaryConfig().enabled;
         void setChatTurnSummaryEnabled(enabled)
-          .then(() => {
-            void entry.panel?.webview.postMessage({ type: 'turnSummary', enabled });
-            this.postRequestInstructions(entry);
-          })
+          .then(() => entry.panel?.webview.postMessage({ type: 'turnSummary', enabled }))
           .catch((e: unknown) => this.reportError(e));
         return;
       }
       if (type === 'toggleProsCons') {
         const enabled = !readChatProsConsConfig().enabled;
         void setChatProsConsEnabled(enabled)
-          .then(() => {
-            void entry.panel?.webview.postMessage({ type: 'prosCons', enabled });
-            this.postRequestInstructions(entry);
-          })
+          .then(() => entry.panel?.webview.postMessage({ type: 'prosCons', enabled }))
           .catch((e: unknown) => this.reportError(e));
         return;
       }

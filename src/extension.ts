@@ -4718,6 +4718,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       if (e.affectsConfiguration('claude.accounts.autoSwitch.enabled')) {
         claudeChat.refreshAutoSwitch();
       }
+      if (
+        e.affectsConfiguration('agent.chat.prosCons') ||
+        e.affectsConfiguration('agent.chat.turnSummary')
+      ) {
+        chat.refreshRequestInstructions();
+        claudeChat.refreshRequestInstructions();
+      }
       if (e.affectsConfiguration('agent.chat.taskProfile.enabled')) {
         chat.refreshTaskProfile();
         claudeChat.refreshTaskProfile();

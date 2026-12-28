@@ -4191,3 +4191,78 @@ describe('自動引き継ぎ: 区切り待ちの契機（Reflex・分類器）',
     expect(requestHandoff).not.toHaveBeenCalled();
   });
 });
+
+describe('任意指示を次の送信だけ切り替える（Issue #2340）', () => {
+  const open = async () => {
+    __mock.setConfig('agent', { 'chat.turnSummary.instruction': '要約の指示' });
+    stubStartCapturing();
+    const route = vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
+    const pop = vi.spyOn(ClaudeStreamSession.prototype, 'popLastQueuedForInput');
+    const manager = createManager();
+    const id = await openSession(manager);
+    const post = (message: Record<string, unknown>) => manager.simulateWebviewMessage(id, message);
+    const panel = __mock.lastCreatedPanel();
+    return {
+      panel,
+      route,
+      // 会話の種類によらない操作なので、画面の受け口から届ける
+      choose: (message: Record<string, unknown>) =>
+        panel?.webview.simulateMessage({ type: 'setRequestInstruction', ...message }),
+      pop,
+      post,
+      sent: () => route.mock.calls.map(([text]) => text),
+      send: async (message: Record<string, unknown>) => {
+        await post({ type: 'send', ...message });
+        await flush();
+      },
+    };
+  };
+
+  it('付ける指定は1回だけ効き、次の送信は設定に戻る', async () => {
+    const { choose, send, sent } = await open();
+    choose({ key: 'turnSummary', value: true });
+    await send({ text: '1通目' });
+    await send({ text: '2通目' });
+    expect(sent()).toEqual(['1通目\n\n要約の指示', '2通目']);
+  });
+
+  it('一覧からの送信とCLIのコマンドは指定を使わず、入力欄の次の依頼まで残す', async () => {
+    const { choose, send, sent } = await open();
+    choose({ key: 'turnSummary', value: true });
+    await send({ text: '一覧から', fromUser: true });
+    await send({ text: '/compact' });
+    await send({ text: '依頼' });
+    expect(sent()).toEqual(['一覧から', '/compact', '依頼\n\n要約の指示']);
+  });
+
+  it('送信に失敗したら指定も戻り、送り直しに付く', async () => {
+    const { choose, send, sent, route } = await open();
+    choose({ key: 'turnSummary', value: true });
+    route.mockImplementationOnce(() => {
+      throw new Error('切断');
+    });
+    await send({ text: '依頼' });
+    await send({ text: '依頼' });
+    expect(sent()).toEqual(['依頼\n\n要約の指示', '依頼\n\n要約の指示']);
+  });
+
+  it('待ち行列から戻すと、連結前の本文と指定に戻る', async () => {
+    const { choose, post, send, sent, route, pop, panel } = await open();
+    choose({ key: 'turnSummary', value: true });
+    route.mockReturnValueOnce('queued');
+    await send({ text: '待つ依頼' });
+    pop.mockReturnValueOnce({ text: sent()[0]!, attachments: [] });
+    await post({ type: 'popLastQueuedForInput' });
+    expect(sentOfType(panel, 'restoreQueuedText').at(-1)?.['text']).toBe('待つ依頼');
+    await send({ text: '待つ依頼' });
+    expect(sent()).toEqual(['待つ依頼\n\n要約の指示', '待つ依頼\n\n要約の指示']);
+  });
+
+  it('形の合わない指定は受け付けない', async () => {
+    const { choose, send, sent } = await open();
+    choose({ key: '__proto__', value: true });
+    choose({ key: 'turnSummary', value: 'true' });
+    await send({ text: '依頼' });
+    expect(sent()).toEqual(['依頼']);
+  });
+});

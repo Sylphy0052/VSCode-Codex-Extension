@@ -20,15 +20,24 @@ export interface RequestInstructionConfigs {
   turnSummary: TurnSummaryConfig;
 }
 
+export interface RequestInstructionAction {
+  label: string;
+  /** `setRequestInstruction`へ渡す値。 */
+  value: boolean | null;
+}
+
 export interface RequestInstructionView {
   /** 次の送信に付く指示の説明。付くものも指定も無ければ空。 */
   hint: string;
-  /** 切り替える操作の名前。 */
-  actions: Record<RequestInstructionKey, string>;
+  /** 切り替える操作。表示した名前のとおりに働くよう、置く値も一緒に渡す。 */
+  actions: Record<RequestInstructionKey, RequestInstructionAction>;
 }
 
 /** 本文へ連結する順。 */
-const KEYS: readonly RequestInstructionKey[] = ['prosCons', 'turnSummary'];
+export const REQUEST_INSTRUCTION_KEYS: readonly RequestInstructionKey[] = [
+  'prosCons',
+  'turnSummary',
+];
 
 const NAMES: Record<RequestInstructionKey, string> = {
   prosCons: 'メリデメ説明',
@@ -39,19 +48,27 @@ export function isRequestInstructionKey(value: unknown): value is RequestInstruc
   return value === 'prosCons' || value === 'turnSummary';
 }
 
-/** 指定があれば取り消し、無ければ設定と逆の指定を置く。 */
-export function toggleRequestInstruction(
+/** 次の送信だけの指定を置く。`null`は指定の取り消しで、設定に従う状態へ戻す。 */
+export function setRequestInstruction(
   overrides: RequestInstructionOverrides,
   key: RequestInstructionKey,
-  configs: RequestInstructionConfigs,
+  value: boolean | null,
 ): RequestInstructionOverrides {
   const next: Partial<Record<RequestInstructionKey, boolean>> = { ...overrides };
-  if (next[key] === undefined) {
-    next[key] = !configs[key].enabled;
-  } else {
+  if (value === null) {
     delete next[key];
+  } else {
+    next[key] = value;
   }
   return next;
+}
+
+/** 使わずに済んだ指定を戻す。待つ間に置かれた新しい指定を優先する。 */
+export function restoreRequestInstructions(
+  current: RequestInstructionOverrides,
+  taken: RequestInstructionOverrides,
+): RequestInstructionOverrides {
+  return { ...taken, ...current };
 }
 
 export function appendRequestInstructions(
@@ -59,7 +76,7 @@ export function appendRequestInstructions(
   overrides: RequestInstructionOverrides,
   configs: RequestInstructionConfigs,
 ): string {
-  const effective = (key: RequestInstructionKey): TurnSummaryConfig => ({
+  const effective = <K extends RequestInstructionKey>(key: K): RequestInstructionConfigs[K] => ({
     ...configs[key],
     enabled: overrides[key] ?? configs[key].enabled,
   });
@@ -70,15 +87,18 @@ export function describeRequestInstructions(
   overrides: RequestInstructionOverrides,
   configs: RequestInstructionConfigs,
 ): RequestInstructionView {
-  const attached = KEYS.filter(
+  const attached = REQUEST_INSTRUCTION_KEYS.filter(
     (key) => (overrides[key] ?? configs[key].enabled) && configs[key].instruction.trim() !== '',
   ).map((key) => (overrides[key] === true ? `${NAMES[key]}（今回だけ）` : NAMES[key]));
-  const skipped = KEYS.filter((key) => overrides[key] === false && configs[key].enabled).map(
-    (key) => NAMES[key],
-  );
-  const action = (key: RequestInstructionKey): string => {
-    if (overrides[key] !== undefined) return `${NAMES[key]}の今回の指定を取り消す`;
-    return `次の送信だけ${NAMES[key]}を${configs[key].enabled ? '外す' : '付ける'}`;
+  const skipped = REQUEST_INSTRUCTION_KEYS.filter(
+    (key) => overrides[key] === false && configs[key].enabled,
+  ).map((key) => NAMES[key]);
+  const action = (key: RequestInstructionKey): RequestInstructionAction => {
+    if (overrides[key] !== undefined) {
+      return { label: `${NAMES[key]}の今回の指定を取り消す`, value: null };
+    }
+    const { enabled } = configs[key];
+    return { label: `次の送信だけ${NAMES[key]}を${enabled ? '外す' : '付ける'}`, value: !enabled };
   };
   return {
     hint: [
