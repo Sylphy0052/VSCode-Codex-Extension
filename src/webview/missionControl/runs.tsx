@@ -179,6 +179,8 @@ export function RunsPane(props: {
               {String(run.maxParallel)}（実行中{String(run.activeSessions)}）· 完了{' '}
               {String(run.taskDone)}/{String(run.taskTotal)}
             </p>
+            {/* 表示名の短縮IDと照合できるよう、完全なIDを出す（Issue #2345） */}
+            <p class="notice">ID {run.runId}</p>
             <RunProgress run={run} />
             {/* 切替・中断・再開・終了はVS Code側に結果や確認が出るので、ブラウザーでは出さない（Issue #2518） */}
             <div class="actions">

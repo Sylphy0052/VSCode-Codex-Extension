@@ -4,7 +4,8 @@ import { makeRun, makeTask } from '../helpers/taskRunFixture';
 
 /**
  * `startRoadmapRunFromChat`（Issue #2070）の分岐。外部のforge・CLIは差し替え、
- * 返す`accepted`と`reason`、Controllerへ渡す値を確かめる。
+ * 返す`accepted`と`reason`、Controllerへ渡す値を確かめる。同じ差し替えで、コマンドからの開始
+ * （`startRoadmapRunCommand`）が題をどう渡すかも確かめる（Issue #2345）。
  */
 
 const h = vi.hoisted(() => ({
@@ -26,8 +27,10 @@ vi.mock('../../src/orchestrator/roadmap', () => ({
   createCliIssueListPort: () => ({ listIssues: h.listIssues }),
 }));
 
+import { validateTaskRunTitleInput } from '../../src/orchestrator/taskRunState';
 import {
   START_CONDITIONS_DEFERRED_NOTE,
+  startRoadmapRunCommand,
   startRoadmapRunFromChat,
 } from '../../src/view/taskRunRoadmapStart';
 
@@ -85,6 +88,17 @@ describe('startRoadmapRunFromChat', () => {
       expect.objectContaining({ roadmapIssueNumber: 7, maxParallel: 2, engine: 'codex' }),
     );
     expect(raw.showRun).toHaveBeenCalledWith('r1');
+  });
+
+  it('ロードマップの題の認証情報は、長さで切る前に伏せて保存する（Issue #2345）', async () => {
+    const credential = `ghp_${'a1B2'.repeat(9)}`;
+    const title = `${'長'.repeat(60)} ${credential}`;
+    h.listIssues.mockResolvedValue([{ number: 7, title, labels: ['Roadmap'] }]);
+    const { deps, controller } = makeDeps();
+    await startRoadmapRunFromChat(deps, input);
+    const passed = JSON.stringify(controller.startRoadmapRun.mock.calls[0]);
+    expect(passed).toContain('<MASKED>');
+    expect(passed).not.toContain('ghp_');
   });
 
   it('計画区画が不正ならrunを作らず検証エラーを返す（Issue #2221）', async () => {
@@ -572,5 +586,44 @@ describe('startRoadmapRunFromChat', () => {
       expect(r).toMatchObject({ accepted: true, goalApplied: false });
       expect(r.reason).toContain('専有権なし');
     });
+  });
+});
+
+describe('startRoadmapRunCommand（Issue #2345）', () => {
+  /** 名前の入力欄を、初期値のまま確定したことにする。 */
+  const confirmDefaultTitle = (defaultTitle: string) =>
+    Promise.resolve({ engine: 'codex' as const, maxParallel: 2, title: defaultTitle });
+
+  it('ロードマップの題の認証情報は、長さで切る前に伏せて、名前の初期値と保存する題に使う', async () => {
+    const credential = `ghp_${'a1B2'.repeat(9)}`;
+    const title = `${'長'.repeat(60)} ${credential}`;
+    h.listIssues.mockResolvedValue([{ number: 7, title, labels: ['Roadmap'] }]);
+    const { deps, controller, raw } = makeDeps();
+    raw.askSettings.mockImplementation(confirmDefaultTitle);
+
+    await startRoadmapRunCommand(deps, '/w', 7);
+
+    const defaultTitle = raw.askSettings.mock.calls[0]?.[0] as string;
+    expect(defaultTitle).toContain('<MASKED>');
+    expect(defaultTitle).not.toContain('ghp_');
+    const passed = JSON.stringify(controller.startRoadmapRun.mock.calls[0]);
+    expect(passed).toContain('<MASKED>');
+    expect(passed).not.toContain('ghp_');
+  });
+
+  it('伏せ字で上限を超えた題でも、名前の初期値はそのまま確定できる', async () => {
+    // 元は79文字。URLのパスワードを伏せると85文字になる
+    const title = `${'長'.repeat(54)} https://u:pw@example.com`;
+    h.listIssues.mockResolvedValue([{ number: 7, title, labels: ['Roadmap'] }]);
+    const { deps, controller, raw } = makeDeps();
+    raw.askSettings.mockImplementation(confirmDefaultTitle);
+
+    await startRoadmapRunCommand(deps, '/w', 7);
+
+    const defaultTitle = raw.askSettings.mock.calls[0]?.[0] as string;
+    expect(defaultTitle).toContain('<MASKED>');
+    expect(defaultTitle).not.toContain(':pw@');
+    expect(validateTaskRunTitleInput(defaultTitle)).toBeUndefined();
+    expect(controller.startRoadmapRun).toHaveBeenCalledTimes(1);
   });
 });
