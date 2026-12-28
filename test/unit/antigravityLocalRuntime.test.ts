@@ -315,6 +315,7 @@ describe('pinVerifiedAgy', () => {
           await pinVerifiedAgy(user, binDir, deps);
           expect(readdirSync(binDir).sort()).toEqual(['1.6.1', '1.6.3', '1.6.4']);
           expect(child.exitCode).toBeNull();
+          expect(child.signalCode).toBeNull();
         } finally {
           child.kill('SIGKILL');
           await exited;
