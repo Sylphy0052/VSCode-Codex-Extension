@@ -1551,14 +1551,14 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
   describe('restore: 失敗の通知（Issue #2338）', () => {
     const target = { windowId: here, provider: 'codex', threadId: 't' };
     let late: ((message: string) => void) | undefined;
-    const start = async (hide = false) => {
+    const start = async (hide = false, reason = '戻せない') => {
       vi.useFakeTimers();
       const restorer = {
         list: vi.fn(),
         preview: vi.fn(),
         apply: vi.fn(async (_ref, _id, report?: { lateFailure?(message: string): void }) => {
           late = report?.lateFailure;
-          throw new Error('戻せない');
+          throw new Error(reason);
         }),
       };
       const view = new MissionControlViewManager(
@@ -1621,6 +1621,9 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
 
     it('失敗した瞬間だけ裏に回り、すぐ戻って表示したなら通知しない', async () => {
       const { view, panel, errors } = await start(true);
+      // 答えと再表示が少し遅れても待つ
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(errors).not.toHaveBeenCalled();
       panel.webview.simulateMessage({ type: 'restoreShown', previewId: 'p1' });
       panel.simulateVisibilityChange(true);
       await vi.advanceTimersByTimeAsync(10_000);
@@ -1633,6 +1636,24 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
       panel.dispose();
       await vi.advanceTimersByTimeAsync(10_000);
       expect(errors.mock.calls).toEqual([['戻せない']]);
+      view.dispose();
+    });
+
+    it('表示したと答えた画面を閉じて開き直したら通知する', async () => {
+      const { view, panel, errors } = await start();
+      panel.webview.simulateMessage({ type: 'restoreShown', previewId: 'p1' });
+      panel.dispose();
+      view.show();
+      expect(__mock.lastCreatedPanel()).not.toBe(panel);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(errors.mock.calls).toEqual([['戻せない']]);
+      view.dispose();
+    });
+
+    it('失敗の文に入ったコマンドのリンクは、通知で押せない形にする', async () => {
+      const { view, errors } = await start(false, '内容が変わりました: [a](command:x).txt');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(errors.mock.calls).toEqual([['内容が変わりました: [a] (command:x).txt']]);
       view.dispose();
     });
 

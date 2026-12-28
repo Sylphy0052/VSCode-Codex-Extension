@@ -2872,8 +2872,9 @@ export function chatScript(
       restoreHadFocus = false;
       const active = document.activeElement;
       if (active === document.body || active === loadDeferredRestore) {
-        // 下書きがあるときに入力欄へ移すと、続けて押したEnterで送ってしまう
-        const loaded = el('input').value === '' ? el('input') : log;
+        // 下書きか添付があるときに入力欄へ移すと、続けて押したEnterで送ってしまう
+        const hasDraft = el('input').value !== '' || (state.attachments || []).length > 0;
+        const loaded = hasDraft ? log : el('input');
         (restoreVisible ? loadDeferredRestore : loaded).focus();
       }
     }

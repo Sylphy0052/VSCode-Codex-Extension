@@ -66,7 +66,7 @@ describe('会話の状態の読み上げ', () => {
     view.window.close();
   });
 
-  it('読み込み中に他へ移ったら奪わず、下書きがあれば入力欄へは移さない', () => {
+  it('読み込み中に他へ移ったら奪わず、下書きか添付があれば入力欄へは移さない', () => {
     const view = boot();
     const button = view.byId('loadDeferredRestore');
     const input = view.byId('input') as HTMLTextAreaElement;
@@ -84,6 +84,10 @@ describe('会話の状態の読み上げ', () => {
     input.value = '下書き';
     load();
     view.show();
+    expect(active()).toBe('log');
+    input.value = '';
+    load();
+    view.show({ attachments: [{ id: 'a1', name: '図.png' }] });
     expect(active()).toBe('log');
     view.window.close();
   });

@@ -83,6 +83,7 @@ import {
 } from './missionControlGroups';
 import { collectLineage, type LineageSources, MAX_LINEAGE_NODES } from './conversationLineage';
 import { isLineageFocus } from './lineageBanner';
+import { showRestoreFailure } from './restoreFailureNotice';
 import { isValidSessionId } from './sessionLinks';
 import { type LineageEntrySources, readLineageDetail, readLineageEntries } from './lineageEntries';
 import {
@@ -2243,11 +2244,14 @@ export class MissionControlViewManager implements vscode.Disposable {
    * 裏へ回るので、見えているかは少し待ってから判断する。
    */
   private reportRestoreFailure(previewId: string, text: string): void {
+    const { panel } = this;
     this.restoreFailures.set(previewId, false);
     setTimeout(() => {
       const wasShown = this.restoreFailures.get(previewId) === true;
       this.restoreFailures.delete(previewId);
-      if (!wasShown || this.panel?.visible !== true) void vscode.window.showErrorMessage(text);
+      // 開き直した画面には失敗の文が残っていないので、答えた画面と同じかも見る
+      const isStillShown = wasShown && this.panel === panel && panel?.visible === true;
+      if (!isStillShown) showRestoreFailure(text);
     }, RESTORE_SHOWN_WAIT_MS);
   }
 

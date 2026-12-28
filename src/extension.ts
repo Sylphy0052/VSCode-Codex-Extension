@@ -308,6 +308,7 @@ import { initNotificationSounds } from './view/notificationSound';
 import { ConversationViewManager } from './view/conversationView';
 import { ProgressViewManager } from './view/progressView';
 import { formatRelativeTime } from './view/relativeTime';
+import { showRestoreFailure } from './view/restoreFailureNotice';
 import type { SessionControlAction, SessionControlResult } from './view/chatManagerBase';
 import { registerMissionControlWeb, type WebMissionControlOpen } from './view/missionControlWeb';
 import { WebMissionControlPanel } from './view/missionControlWebPanel';
@@ -3301,7 +3302,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         .map((doc) => vscode.workspace.asRelativePath(doc.uri));
     },
     backupRoot: path.join(context.globalStorageUri.fsPath, 'restore-backups'),
-    notify: (message) => void vscode.window.showErrorMessage(message),
+    notify: showRestoreFailure,
     log,
   });
   const missionControlHost = createMissionControlHost({

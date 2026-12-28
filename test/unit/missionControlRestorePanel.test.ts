@@ -70,7 +70,12 @@ function mount(applyReply: object) {
         }),
       );
   };
-  Object.assign(window, { receive });
+  // 時間切れは10分後なので、画面のタイマーを控えて手で進める
+  const timers: Array<() => void> = [];
+  const setTimer = window.setTimeout.bind(window);
+  const setTimeoutOrHold = (run: () => void, ms = 0) =>
+    ms < 60_000 ? setTimer(run, ms) : timers.push(run);
+  Object.assign(window, { receive, setTimeout: setTimeoutOrHold });
   window.eval(bundle ?? '');
   const show = (window as unknown as { show(threadId: string): void }).show;
   show('t1');
@@ -101,6 +106,7 @@ function mount(applyReply: object) {
       await vi.waitFor(() => expect(held.answer).toBeDefined());
     },
     answer: () => held.answer?.(),
+    expire: () => timers.forEach((run) => run()),
   };
 }
 
@@ -132,6 +138,14 @@ describe('復元パネル', () => {
     panel.answer();
     await settle();
     expect(panel.text('alert')).toBe('');
+    expect(panel.shown()).toEqual([]);
+  });
+
+  it('返事が来ないまま時間切れになったら、表示したと答えない', async () => {
+    const panel = mount(FAILED);
+    await panel.apply();
+    panel.expire();
+    await vi.waitFor(() => expect(panel.text('alert')).toBe('拡張機能から応答がありませんでした'));
     expect(panel.shown()).toEqual([]);
   });
 
