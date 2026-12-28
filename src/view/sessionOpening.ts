@@ -1,5 +1,4 @@
 import { constants } from 'node:fs';
-import { detachSubstring } from '../appserver/chatState';
 import { access } from 'node:fs/promises';
 import type { SessionProvider } from '../orchestrator/sessionBridge';
 import type {
@@ -52,7 +51,12 @@ export const JOINED_SCOPE = '共通画面で開いた後の発言だけを検索
 export type HistoryReader = (item: McHistoryItem, whole?: boolean) => Promise<HistoryBody>;
 
 function recentHistory(text: string): string {
-  return text.length > 64000 ? RECENT_MARK + detachSubstring(text.slice(-64000)) : text;
+  return text.length > 64000 ? RECENT_MARK + text.slice(-64000) : text;
+}
+
+/** 切り出した文字列は元の全文を参照し続けるため、控えには写しを持つ。単独サロゲートも保つ。 */
+function detachHistory(text: string): string {
+  return Buffer.from(text, 'utf16le').toString('utf16le');
 }
 
 /** 通常タブに発話が残らない共通画面の接続用。履歴から指示は送らない。 */
@@ -135,7 +139,7 @@ export class SessionOpenings {
       threadId,
       cwd,
       title,
-      text: recentHistory(endpoint.history()),
+      text: detachHistory(recentHistory(endpoint.history())),
       scope: endpoint.historyScope?.(),
       updatedAt: Date.now(),
     };

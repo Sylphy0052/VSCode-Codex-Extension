@@ -285,6 +285,17 @@ describe('forView（ブラウザーのタブ。Issue #2517）', () => {
     expect(parent.list([])[0]!.opening!.status).toBe('ended');
   });
 
+  it('切れ目が絵文字の途中でも、終了の控えの末尾を書き換えない', async () => {
+    const live = endpoint('claude');
+    const history = `${'a'.repeat(10)}😀${'b'.repeat(63999)}`;
+    const openings = new SessionOpenings('w', () => [], vi.fn(), vi.fn());
+    openings.ended({ ...live, process: undefined, history: () => history });
+    const row = openings.list([])[0]!.opening!;
+    expect(await openings.openSession('w', 'same', row.generation, 'history')).toMatchObject({
+      text: `…（直近の発話を表示）\n${history.slice(-64000)}`,
+    });
+  });
+
   it('画面に渡した履歴の読み方を使い、VS Code版の読み方を使わない（Issue #2518）', async () => {
     const live = endpoint('claude');
     const read = vi.fn(async () => recorded('VS Code版の履歴'));
