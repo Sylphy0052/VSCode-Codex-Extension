@@ -2921,6 +2921,7 @@ export function chatScript(
       }
     }
     composerSend = state.composerSend;
+    applyRequestInstructions(state.requestInstructions);
     renderComposerSend();
     applyLoop(state.loop);
     renderStatus(state);
@@ -4205,6 +4206,27 @@ export function chatScript(
     button.querySelector('.composerOverflowLabel').textContent = 'メリデメ説明を' + action;
   }
 
+  // 任意指示の依頼単位の指定（issue #2340）。文言はホストが組み立てる
+  el('requestProsCons').addEventListener('click', () =>
+    vscode.postMessage({ type: 'toggleRequestInstruction', key: 'prosCons' }),
+  );
+  el('requestTurnSummary').addEventListener('click', () =>
+    vscode.postMessage({ type: 'toggleRequestInstruction', key: 'turnSummary' }),
+  );
+
+  function applyRequestInstructions(view) {
+    if (!view) return;
+    const hint = el('requestInstructionsHint');
+    hint.textContent = view.hint;
+    hint.hidden = view.hint === '';
+    const buttons = { prosCons: 'requestProsCons', turnSummary: 'requestTurnSummary' };
+    for (const key of Object.keys(buttons)) {
+      const button = el(buttons[key]);
+      button.setAttribute('aria-label', view.actions[key]);
+      button.querySelector('.composerOverflowLabel').textContent = view.actions[key];
+    }
+  }
+
   el('endSummaryToggle').addEventListener('click', () =>
     vscode.postMessage({ type: 'toggleEndSummary' }),
   );
@@ -4848,6 +4870,10 @@ export function chatScript(
       if (REVIEW.mode === 'command') {
         el('review').hidden = !commands.some((c) => c.name === REVIEW.commandName);
       }
+    }
+    if (data.type === 'requestInstructions') {
+      applyRequestInstructions(data.view);
+      return;
     }
     if (data.type === 'turnSummary' && typeof data.enabled === 'boolean') {
       applyTurnSummaryEnabled(data.enabled);

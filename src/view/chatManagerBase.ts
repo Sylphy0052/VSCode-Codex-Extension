@@ -1,4 +1,14 @@
 import { SendOnceRegistry } from './sendOnce';
+import {
+  appendRequestInstructions,
+  describeRequestInstructions,
+  isRequestInstructionKey,
+  toggleRequestInstruction,
+  type RequestInstructionConfigs,
+  type RequestInstructionOverrides,
+  type RequestInstructionView,
+} from './requestInstructions';
+import { readChatProsConsConfig, readChatTurnSummaryConfig } from '../config';
 import { trackWebviewInputFocus } from './chatInputFocus';
 import type { SessionEndpoint } from './sessionOpening';
 import { turnUsageRefFor } from '../provider/turnUsage';
@@ -164,6 +174,10 @@ import {
   sanitizeForNotification,
   type SessionActivityState,
 } from './sessionActivity';
+
+function requestInstructionConfigs(): RequestInstructionConfigs {
+  return { prosCons: readChatProsConsConfig(), turnSummary: readChatTurnSummaryConfig() };
+}
 
 /**
  * `ChatSession`（chatView.ts）と`ClaudeStreamSession`（claudeChatView.ts）が
@@ -356,6 +370,8 @@ export interface BaseChatPanel {
    */
   profileByCommand?:
     { settings: SessionModelSettings; value: Partial<SessionModelSettings> } | undefined;
+  /** 次の送信だけの任意指示の指定（Issue #2340）。保存しない。 */
+  requestInstructions?: RequestInstructionOverrides;
   composerSend?: {
     phase: 'checkingSkill' | 'choosingModel' | 'sending' | 'sent' | 'cancelled' | 'failed';
     attachmentCount: number;
@@ -2071,6 +2087,15 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           );
         return;
       }
+      if (type === 'toggleRequestInstruction' && isRequestInstructionKey(data['key'])) {
+        entry.requestInstructions = toggleRequestInstruction(
+          entry.requestInstructions ?? {},
+          data['key'],
+          requestInstructionConfigs(),
+        );
+        this.postRequestInstructions(entry);
+        return;
+      }
       if (type === 'setLowResource' && typeof data['enabled'] === 'boolean') {
         this.setLowResource(entry, data['enabled']);
         return;
@@ -2289,6 +2314,43 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /** 省リソースを切り替え、ONなら動いている任意の補助処理も止める。 */
+  /** 次の送信に付く任意指示の表示（Issue #2340）。 */
+  protected requestInstructionView(entry: TPanel): RequestInstructionView {
+    return describeRequestInstructions(
+      entry.requestInstructions ?? {},
+      requestInstructionConfigs(),
+    );
+  }
+
+  protected postRequestInstructions(entry: TPanel): void {
+    void entry.panel?.webview.postMessage({
+      type: 'requestInstructions',
+      view: this.requestInstructionView(entry),
+    });
+  }
+
+  /**
+   * 手動の発言へ任意指示を連結し、依頼単位の指定を使い切る（Issue #2340）。送れずに本文を
+   * 入力欄へ戻すときは`restore`で指定も戻す。待つ間に置かれた新しい指定が優先する。
+   */
+  protected composeRequest(entry: TPanel, text: string): { sent: string; restore: () => void } {
+    // 画像だけの送信には指示が付かないので、指定も使わない
+    const taken = text.trim() === '' ? undefined : entry.requestInstructions;
+    const sent = appendRequestInstructions(text, taken ?? {}, requestInstructionConfigs());
+    if (taken !== undefined) {
+      delete entry.requestInstructions;
+      this.postRequestInstructions(entry);
+    }
+    return {
+      sent,
+      restore: () => {
+        if (taken === undefined || entry.disposed) return;
+        entry.requestInstructions = { ...taken, ...entry.requestInstructions };
+        this.postRequestInstructions(entry);
+      },
+    };
+  }
+
   protected setLowResource(entry: TPanel, enabled: boolean): void {
     entry.isLowResource = enabled;
     entry.lowResourceSavedKey = undefined;

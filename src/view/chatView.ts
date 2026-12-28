@@ -5534,29 +5534,31 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         }
         // 手動の発言にだけメリデメ説明・要約の指示を足す（issue #1474・#709）。擬似コマンドより
         // 後に置いてあるので、CLIへ送らない入力には付かない。ループの自動送信（`sendFromLoop`）も対象外
-        const sent = appendManualSendInstructions(
-          text,
-          readChatProsConsConfig(),
-          readChatTurnSummaryConfig(),
-        );
+        const composed = this.composeRequest(entry, text);
+        const sent = composed.sent;
         const skillSelect = this.skillSelectFor(entry);
         const select =
           skillSelect.enabled &&
           shouldSelectSkill(text, entry.attachments.list.length > 0, skillSelect.confirmBeforeSend)
             ? (signal: AbortSignal) => this.chooseCodexSkill(entry, text, skillSelect, signal)
             : undefined;
-        const delivered = await this.runComposerSend(
-          entry,
-          text,
-          skillSelect.enabled,
-          select,
-          (attachments, skill) =>
-            // 次の1件だけ待たずに送る（Issue #2400）。選択は会話の既定へ残さない
-            m['interrupt'] === true
-              ? entry.session.sendInterrupting(sent, this.configFor(entry), attachments, skill)
-              : entry.session.sendOrQueue(sent, this.configFor(entry), attachments, skill),
-          () => this.postState(entry),
-        );
+        let delivered = false;
+        try {
+          delivered = await this.runComposerSend(
+            entry,
+            text,
+            skillSelect.enabled,
+            select,
+            (attachments, skill) =>
+              // 次の1件だけ待たずに送る（Issue #2400）。選択は会話の既定へ残さない
+              m['interrupt'] === true
+                ? entry.session.sendInterrupting(sent, this.configFor(entry), attachments, skill)
+                : entry.session.sendOrQueue(sent, this.configFor(entry), attachments, skill),
+            () => this.postState(entry),
+          );
+        } finally {
+          if (!delivered) composed.restore();
+        }
         if (delivered) this.reportActivity(entry, text);
         return;
       }
@@ -6142,12 +6144,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         const enabled = !readChatTurnSummaryConfig().enabled;
         await setChatTurnSummaryEnabled(enabled);
         void entry.panel?.webview.postMessage({ type: 'turnSummary', enabled });
+        this.postRequestInstructions(entry);
         return;
       }
       if (type === 'toggleProsCons') {
         const enabled = !readChatProsConsConfig().enabled;
         await setChatProsConsEnabled(enabled);
         void entry.panel?.webview.postMessage({ type: 'prosCons', enabled });
+        this.postRequestInstructions(entry);
         return;
       }
       if (type === 'toggleEndSummary') {
@@ -6635,6 +6639,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         loop: entry.loop.getStatus(),
         attachments: entry.attachments.snapshot(),
         composerSend: entry.composerSend,
+        requestInstructions: this.requestInstructionView(entry),
         limitAutoResumeStatus: this.limitAutoResumeStatus(entry),
         // 差分の見出し行の操作（issue #291）をWebview側でも出し分けるための一覧。
         // 権威ある判定はホスト側（handleOpenDiffFile等）が行うため、ここは

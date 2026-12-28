@@ -1860,6 +1860,7 @@ export class ClaudeChatViewManager
         loop: entry.loop.getStatus(),
         attachments: entry.attachments.snapshot(),
         composerSend: entry.composerSend,
+        requestInstructions: this.requestInstructionView(entry),
         limitAutoResumeStatus: this.limitAutoResumeStatus(entry),
         // 差分の見出し行の操作（issue #291）をWebview側でも出し分けるための一覧。
         // 権威ある判定はホスト側（handleOpenDiffFile等）が行うため、ここは
@@ -1944,6 +1945,7 @@ export class ClaudeChatViewManager
         loop: entry.loop.getStatus(),
         attachments: entry.attachments.snapshot(),
         composerSend: entry.composerSend,
+        requestInstructions: this.requestInstructionView(entry),
         limitAutoResumeStatus: this.limitAutoResumeStatus(entry),
         workspaceRoots: workspaceFolderPaths(),
         settings: this.buildSettingsPayload(entry),
@@ -7552,11 +7554,8 @@ export class ClaudeChatViewManager
         // 手動の発言にだけメリデメ説明・要約の指示を足す（issue #1474・#709）。擬似コマンド・
         // 入力モードより後に置いてあるので、CLIへ送らない入力には付かない。ループの自動送信も対象外。
         // 作業記録には元の文面を残す（`logText`。テンプレート展開前を記録する§16.12と同じ扱い）
-        const sent = appendManualSendInstructions(
-          text,
-          readChatProsConsConfig(),
-          readChatTurnSummaryConfig(),
-        );
+        const composed = this.composeRequest(entry, text);
+        const sent = composed.sent;
         const skillSelect = readSkillSelectConfig(
           this.reflexEnabledFor(entry) && !this.isLowResourceChat(entry),
         );
@@ -7583,9 +7582,14 @@ export class ClaudeChatViewManager
             if (delivered) {
               this.reportPromptActivity(entry, text);
               this.refreshSettings(entry);
+            } else {
+              composed.restore();
             }
           })
-          .catch((error) => this.reportError(error));
+          .catch((error) => {
+            composed.restore();
+            this.reportError(error);
+          });
         return;
       }
       if (type === 'requestFiles') {
@@ -8064,14 +8068,20 @@ export class ClaudeChatViewManager
       if (type === 'toggleTurnSummary') {
         const enabled = !readChatTurnSummaryConfig().enabled;
         void setChatTurnSummaryEnabled(enabled)
-          .then(() => entry.panel?.webview.postMessage({ type: 'turnSummary', enabled }))
+          .then(() => {
+            void entry.panel?.webview.postMessage({ type: 'turnSummary', enabled });
+            this.postRequestInstructions(entry);
+          })
           .catch((e: unknown) => this.reportError(e));
         return;
       }
       if (type === 'toggleProsCons') {
         const enabled = !readChatProsConsConfig().enabled;
         void setChatProsConsEnabled(enabled)
-          .then(() => entry.panel?.webview.postMessage({ type: 'prosCons', enabled }))
+          .then(() => {
+            void entry.panel?.webview.postMessage({ type: 'prosCons', enabled });
+            this.postRequestInstructions(entry);
+          })
           .catch((e: unknown) => this.reportError(e));
         return;
       }
