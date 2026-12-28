@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
 import type {
   RestoreFileAction,
@@ -22,15 +22,31 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: Res
   const [points, setPoints] = useState<RestorePoint[]>();
   const [preview, setPreview] = useState<RestorePreview>();
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [outcome, setOutcome] = useState({ text: '', failed: false });
+  const section = useRef<HTMLElement>(null);
+  const openButton = useRef<HTMLButtonElement>(null);
+  const resultArea = useRef<HTMLDivElement>(null);
+  const focusNext = useRef<'result' | 'open'>();
+
+  // 押したボタンが描き直しで消えると現在位置を失うので、結果か開くボタンへ移す（Issue #2338）
+  useLayoutEffect(() => {
+    const next = focusNext.current;
+    if (!next) return;
+    focusNext.current = undefined;
+    const active = document.activeElement;
+    // 待つ間に他の場所へ移っていれば、奪わない
+    if (active && active !== document.body && !section.current?.contains(active)) return;
+    (next === 'result' ? resultArea : openButton).current?.focus();
+  });
 
   const send = async (request: RestoreRequest) => {
     setBusy(true);
-    setMessage('');
+    setOutcome({ text: '', failed: false });
     // 戻した後や失敗した後は、確かめた内容が古くなる
     setPreview(undefined);
     const reply = await bridge.restore(session, request);
     setBusy(false);
+    if (request.op === 'apply') focusNext.current = 'result';
     const result = reply.ok ? reply.restore : undefined;
     switch (result?.kind) {
       case 'list':
@@ -41,22 +57,32 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: Res
         return;
       case 'done':
         setPoints(undefined);
-        setMessage(result.message);
+        setOutcome({ text: result.message, failed: false });
         return;
       default:
-        setMessage(result?.reason ?? reply.error ?? '復元の結果を確認できませんでした。');
+        setOutcome({
+          text: result?.reason ?? reply.error ?? '復元の結果を確認できませんでした。',
+          failed: true,
+        });
     }
   };
   const close = () => {
     setPoints(undefined);
     setPreview(undefined);
-    setMessage('');
+    setOutcome({ text: '', failed: false });
+    focusNext.current = 'open';
   };
 
   return (
-    <section class="restore" aria-label="会話とファイルの復元">
+    <section class="restore" aria-label="会話とファイルの復元" ref={section}>
       <div class="toolbar">
-        <button type="button" class="btn" disabled={busy} onClick={() => void send({ op: 'list' })}>
+        <button
+          ref={openButton}
+          type="button"
+          class="btn"
+          disabled={busy}
+          onClick={() => void send({ op: 'list' })}
+        >
           {points ? '発言の一覧を更新' : '会話とファイルを戻す'}
         </button>
         {points && (
@@ -65,7 +91,10 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: Res
           </button>
         )}
       </div>
-      <div role="status">{busy ? '処理中…' : message}</div>
+      <div ref={resultArea} tabIndex={-1}>
+        <div role="status">{busy ? '処理中…' : outcome.failed ? '' : outcome.text}</div>
+        <div role="alert">{outcome.failed ? outcome.text : ''}</div>
+      </div>
       {points && (
         <div class="artifact-list">
           <div>
