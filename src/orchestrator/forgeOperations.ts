@@ -21,7 +21,11 @@ export interface ForgeOperations {
 const MAX_NESTING = 3;
 
 /** gitのグローバルオプションのうち、次の語を値に取るもの。 */
-const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set([...GIT_OPTIONS_WITH_VALUE, '--config-env']);
+const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  ...GIT_OPTIONS_WITH_VALUE,
+  '--config-env',
+  '--attr-source',
+]);
 
 const MERGE_MUTATIONS =
   /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|mergeRequestAccept|mergeRequestSetAutoMerge)\b/i;
@@ -39,7 +43,7 @@ function programName(word: string): string {
 
 /** 長いオプション、またはgitが受け付けるその省略形（`--del`など）。 */
 function isLongOption(arg: string, full: string): boolean {
-  return arg.length >= 4 && full.startsWith(arg);
+  return arg.length >= 3 && full.startsWith(arg);
 }
 
 /** 短いフラグのまとまり（`-qd`など）が、指定の文字を含む。 */
@@ -51,28 +55,46 @@ function isDeleteFlag(arg: string, letters = 'd'): boolean {
   return hasShortFlag(arg, letters) || isLongOption(arg, '--delete');
 }
 
+/** `-c remote.<name>.push=:<ref>`のように、設定でpushを削除にする書き方。 */
+const DELETING_PUSH_CONFIG = /^remote\..+\.(?:mirror=true|push=\+?:)/i;
+
+/** `update-ref <ref> <新しい値>`で、新しい値が空か全て0なら削除になる。 */
+function isZeroUpdate(args: readonly string[]): boolean {
+  const positional = args.filter((a, i) => !a.startsWith('-') && args[i - 1] !== '-m');
+  return positional.length >= 2 && /^0*$/.test(positional[1] as string);
+}
+
 function isGitRefDelete(words: readonly string[]): boolean {
   let i = 0;
+  let deletingConfig = false;
   while (words[i]?.startsWith('-') === true) {
+    deletingConfig ||= words[i] === '-c' && DELETING_PUSH_CONFIG.test(words[i + 1] ?? '');
     i += GIT_VALUE_OPTIONS.has(words[i] as string) ? 2 : 1;
   }
   const args = words.slice(i + 1);
   switch (words[i]?.toLowerCase()) {
     case 'push':
     case 'send-pack':
-      return args.some(
-        (a) =>
-          isDeleteFlag(a) ||
-          isLongOption(a, '--mirror') ||
-          isLongOption(a, '--prune') ||
-          /^\+?:./.test(a),
+      return (
+        deletingConfig ||
+        args.some(
+          (a) =>
+            isDeleteFlag(a) ||
+            isLongOption(a, '--mirror') ||
+            isLongOption(a, '--prune') ||
+            /^\+?:./.test(a),
+        )
       );
     case 'branch':
       return args.some((a) => isDeleteFlag(a, 'dD'));
     case 'tag':
+    case 'symbolic-ref':
       return args.some((a) => isDeleteFlag(a));
     case 'update-ref':
-      return args.some((a) => isDeleteFlag(a) || a === '--stdin');
+      return args.some((a) => isDeleteFlag(a) || a === '--stdin') || isZeroUpdate(args);
+    case 'fetch':
+    case 'pull':
+      return args.some((a) => hasShortFlag(a, 'P') || isLongOption(a, '--prune-tags'));
     default:
       return false;
   }
@@ -81,24 +103,30 @@ function isGitRefDelete(words: readonly string[]): boolean {
 function isDeleteMethod(args: readonly string[]): boolean {
   return args.some(
     (a, i) =>
-      /^(?:-X|--method=)=?delete$/i.test(a) ||
-      ((a === '-X' || a === '--method') && args[i + 1]?.toLowerCase() === 'delete'),
+      /^(?:-[A-Za-z]*X=?|--method=)delete$/i.test(a) ||
+      ((/^-[A-Za-z]*X$/.test(a) || a === '--method') && args[i + 1]?.toLowerCase() === 'delete'),
   );
 }
 
+/** GraphQLの問い合わせを、ファイル・置換・変数から読み込む指定。 */
+const UNREADABLE_QUERY = /query=(?:@|`|\$[({A-Za-z_])/;
+
 function inspectApi(args: readonly string[], found: ForgeOperations): void {
-  if (args.some((a) => a.toLowerCase() === 'graphql')) {
+  // 本文などの値を除き、呼び出し先になりうる語だけを見る
+  const endpoints = args
+    .map((a) => a.split('?')[0] as string)
+    .filter((a) => !a.startsWith('-') && !a.includes('=') && !/\s/.test(a));
+  if (endpoints.some((a) => /(?:^|\/)graphql$/i.test(a))) {
     const text = args.join(' ');
     found.merge ||= MERGE_MUTATIONS.test(text);
     found.deleteRef ||= DELETE_MUTATIONS.test(text);
-    found.opaque ||= args.some((a) => a.startsWith('--input') || /(?:^|=)@/.test(a));
+    found.opaque ||= args.some((a) => a.startsWith('--input') || UNREADABLE_QUERY.test(a));
     return;
   }
-  found.merge ||= args.some((a) => MERGE_PATH.test(a));
-  found.deleteRef ||= isDeleteMethod(args) && args.some((a) => REF_PATH.test(a));
+  found.merge ||= endpoints.some((a) => MERGE_PATH.test(a));
+  found.deleteRef ||= isDeleteMethod(args) && endpoints.some((a) => REF_PATH.test(a));
 }
 
-/** `gh` / `glab`の引数を見る。 */
 function inspectForgeCli(words: readonly string[], found: ForgeOperations): void {
   const args = words.filter(
     (w, i) => !['-R', '--repo'].includes(w) && !['-R', '--repo'].includes(words[i - 1] ?? ''),
@@ -116,17 +144,39 @@ function inspectForgeCli(words: readonly string[], found: ForgeOperations): void
   }
 }
 
+/** 引用符の中の語が、シェルに実行される文字列か（`sh -c`・`eval`・コマンド置換）。 */
+function isExecutedString(command: string, words: readonly string[], i: number): boolean {
+  const word = words[i] as string;
+  return (
+    /\s/.test(word) &&
+    (/^-[A-Za-z]*c$/.test(words[i - 1] ?? '') ||
+      words.slice(0, i).includes('eval') ||
+      // 単一引用符の中の置換は実行されない（本文に書いたコマンドの引用など）
+      (/\$\(|`/.test(word) && !command.includes(`'${word}'`)))
+  );
+}
+
+/** リダイレクトの語を除く。`git 2>&1 push`のように間に書かれると、サブコマンドがずれるため。 */
+function withoutRedirects(words: readonly string[]): string[] {
+  // 空白を含む語は、引用符の中の実行文字列（`bash -c '>log git ...'`）かもしれないので残す
+  return words.filter(
+    (w, i) =>
+      /\s/.test(w) || (!/^\d*[<>]/.test(w) && !/^\d*(?:<<?<?|>>?)$/.test(words[i - 1] ?? '')),
+  );
+}
+
 function inspect(command: string, depth: number, found: ForgeOperations): void {
-  for (const { words } of splitShellCommands(command)) {
+  // `$'...'`の`$`は、語の中身に含めない
+  for (const parsed of splitShellCommands(command.replace(/\$(?=')/g, ''))) {
+    const words = withoutRedirects(parsed.words);
     words.forEach((word, i) => {
-      const rest = words.slice(i + 1);
       const program = programName(word);
       if (program === 'git') {
-        found.deleteRef ||= isGitRefDelete(rest);
+        found.deleteRef ||= isGitRefDelete(words.slice(i + 1));
       } else if (program === 'gh' || program === 'glab') {
-        inspectForgeCli(rest, found);
+        inspectForgeCli(words.slice(i + 1), found);
       }
-      if (depth < MAX_NESTING && /\s/.test(word)) {
+      if (depth < MAX_NESTING && isExecutedString(command, words, i)) {
         inspect(word, depth + 1, found);
       }
     });
