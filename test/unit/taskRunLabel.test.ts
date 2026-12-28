@@ -117,7 +117,10 @@ describe('taskRunLabel', () => {
     );
     const titled = taskRunLabel(roadmapRun(undefined, { title: text }));
 
-    for (const label of [approved, titled]) {
+    // 開始時は、ロードマップの題がrunの題にも入る
+    const automatic = taskRunLabel(roadmapRun(text, { title: text }));
+
+    for (const label of [approved, titled, automatic]) {
       expect(label).toContain('<MASKED>');
       expect(label).not.toContain('ghp_');
     }

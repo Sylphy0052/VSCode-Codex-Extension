@@ -21,6 +21,7 @@ import {
   type TaskRunGoal,
 } from '../orchestrator/taskRunState';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import { redactCredentials } from '../secondOpinion/redact';
 import type { GitCommandRunner } from '../orchestrator/worktree';
 
 /**
@@ -99,7 +100,7 @@ export async function startRoadmapRunCommand(
     );
     return;
   }
-  const roadmapTitle = roadmap.title ?? `ロードマップIssue #${String(roadmap.issueNumber)}`;
+  const roadmapTitle = roadmapRunTitle(roadmap);
   const settings = await deps.askSettings(
     sanitizeInlineText(roadmapTitle, TASK_RUN_TITLE_MAX_LENGTH),
   );
@@ -312,7 +313,7 @@ export async function startRoadmapRunFromChat(
         `（${formatPlanErrors(imported.plan.errors)}）`,
     };
   }
-  const roadmapTitle = picked.title ?? `ロードマップIssue #${String(picked.issueNumber)}`;
+  const roadmapTitle = roadmapRunTitle(picked);
   const outcome = await deps.controller.startRoadmapRun({
     workspaceRoot: folder,
     engine: input.engine,
@@ -717,6 +718,13 @@ async function askRoadmapIssueNumber(
       /^[1-9][0-9]{0,8}$/.test(value.trim()) ? undefined : '1以上の整数で入力してください',
   });
   return input === undefined ? undefined : { issueNumber: Number(input.trim()), title: undefined };
+}
+
+/** runに保存するロードマップの題。保存時に長さで切るため、その前に認証情報を伏せる（Issue #2345）。 */
+function roadmapRunTitle(roadmap: PickedRoadmap): string {
+  return roadmap.title === undefined
+    ? `ロードマップIssue #${String(roadmap.issueNumber)}`
+    : redactCredentials(roadmap.title).text;
 }
 
 function showError(message: string): void {

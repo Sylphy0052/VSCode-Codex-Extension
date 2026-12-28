@@ -87,6 +87,17 @@ describe('startRoadmapRunFromChat', () => {
     expect(raw.showRun).toHaveBeenCalledWith('r1');
   });
 
+  it('ロードマップの題の認証情報は、長さで切る前に伏せて保存する（Issue #2345）', async () => {
+    const credential = `ghp_${'a1B2'.repeat(9)}`;
+    const title = `${'長'.repeat(60)} ${credential}`;
+    h.listIssues.mockResolvedValue([{ number: 7, title, labels: ['Roadmap'] }]);
+    const { deps, controller } = makeDeps();
+    await startRoadmapRunFromChat(deps, input);
+    const passed = JSON.stringify(controller.startRoadmapRun.mock.calls[0]);
+    expect(passed).toContain('<MASKED>');
+    expect(passed).not.toContain('ghp_');
+  });
+
   it('計画区画が不正ならrunを作らず検証エラーを返す（Issue #2221）', async () => {
     h.importRoadmap.mockResolvedValue({
       ...validImport,
