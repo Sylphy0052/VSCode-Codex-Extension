@@ -16,6 +16,7 @@ const bridge = vi.hoisted(() => ({
   disconnected: vi.fn<(reason: string) => void>(),
   link: vi.fn(),
   report: vi.fn(),
+  pick: vi.fn(),
   receive: vi.fn<(message: unknown) => void>(),
   postMessage: vi.fn(),
   request: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock('vscode', () => ({
   Uri: { joinPath: () => ({ fsPath: '' }) },
   window: {
     showErrorMessage: bridge.error,
+    showQuickPick: bridge.pick,
     showWarningMessage: bridge.warning,
     showInformationMessage: async () => '引き継ぐ',
     registerWebviewPanelSerializer: vi.fn(),
@@ -66,7 +68,7 @@ vi.mock('vscode', () => ({
 vi.mock('../../src/config', () => ({
   readSessionMessagingEnabled: () => true,
   readWorkflowsConfig: () => ({ stallRepeatCount: 4 }),
-  readChatLoopEngineeringConfig: () => undefined,
+  readChatLoopEngineeringConfig: () => ({ enabled: false }),
   readChatSendOnConfig: () => 'enter',
   readChatRenderMarkdownConfig: () => true,
   readChatProsConsConfig: () => ({ enabled: true, instruction: '比較' }),
@@ -917,5 +919,111 @@ describe('レビュー指摘の送り先（Issue #2718）', () => {
       released: ['b'],
       uncertain: [],
     });
+  });
+});
+
+describe('任意指示を次の送信だけ切り替える（Issue #2340）', () => {
+  const FULL = '\n\n比較\n\n要約';
+  const choose = async (label: string): Promise<void> => {
+    bridge.pick.mockImplementationOnce(async (items: { label: string }[]) =>
+      items.find((item) => item.label === label),
+    );
+    bridge.receive({ type: 'options' });
+    await vi.waitFor(() => expect(bridge.pick).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    bridge.pick.mockClear();
+  };
+  const prompts = (): string[] =>
+    bridge.request.mock.calls
+      .filter(([method]) => method === 'session/prompt')
+      .map(([, params]) => (params as { prompt: { text: string }[] }).prompt[0]!.text);
+  const receive = (type: 'send' | 'queue', text: string): void =>
+    bridge.receive({ type, text, model: 'm', mode: '' });
+  /** 1件目の応答を止めておき、待ち行列へ積める状態にする。 */
+  const hold = (): ((value: unknown) => void) => {
+    let finish: (value: unknown) => void = () => undefined;
+    bridge.request.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    receive('send', '応答中');
+    return finish;
+  };
+
+  it('待たせた発言は、積んだときの指定で送る', async () => {
+    const finish = hold();
+    receive('queue', '先');
+    await choose('次の送信だけターン要約を外す');
+    receive('queue', '後');
+    // 応答の本文が無いと、続きを送らずに入力欄へ戻す
+    startAnswer();
+    bridge.request.mockImplementation(async () => {
+      startAnswer();
+      return { stopReason: 'end_turn' };
+    });
+    finish({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(prompts()).toHaveLength(3));
+    expect(prompts()).toEqual([`応答中${FULL}`, `先${FULL}`, '後\n\n比較']);
+  });
+
+  it('待ち行列から戻した発言と失敗した発言は、指定も戻る', async () => {
+    const finish = hold();
+    await choose('次の送信だけターン要約を外す');
+    receive('queue', '戻す');
+    bridge.receive({ type: 'unqueue', index: 1 });
+    finish({ stopReason: 'end_turn' });
+    await vi.waitFor(() =>
+      expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'insert', text: '戻す' }),
+    );
+    await vi.waitFor(() => expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'end' }));
+
+    bridge.request.mockRejectedValueOnce(new Error('上限'));
+    receive('send', '失敗');
+    await vi.waitFor(() =>
+      expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'insert', text: '失敗' }),
+    );
+    receive('send', '送り直し');
+    await vi.waitFor(() => expect(prompts()).toHaveLength(3));
+    expect(prompts().slice(1)).toEqual(['失敗\n\n比較', '送り直し\n\n比較']);
+  });
+
+  it('別々の指定をした発言をまとめて戻すと、どちらの指定も次の送信に効く', async () => {
+    const finish = hold();
+    await choose('次の送信だけターン要約を外す');
+    receive('queue', '先');
+    await choose('次の送信だけメリデメ説明を外す');
+    receive('queue', '後');
+    finish({ stopReason: 'cancelled' });
+    await vi.waitFor(() =>
+      expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'insert', text: '後' }),
+    );
+    receive('send', 'まとめて');
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+    expect(prompts()[1]).toBe('まとめて');
+  });
+
+  it('待ち行列から戻した案内を、指定の表示の更新で消さない', async () => {
+    const finish = hold();
+    await choose('次の送信だけターン要約を外す');
+    receive('queue', '戻す');
+    bridge.postMessage.mockClear();
+    finish({ stopReason: 'cancelled' });
+    await vi.waitFor(() =>
+      expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'insert', text: '戻す' }),
+    );
+    const events = bridge.postMessage.mock.calls.map(([event]) => event);
+    const notice = events.findIndex(({ text }) => /入力欄に戻しました/u.test(text ?? ''));
+    expect(notice).toBeGreaterThanOrEqual(0);
+    // 画面は`state`を受けると、出ている案内を消す
+    expect(events.slice(notice).map(({ type }) => type)).not.toContain('state');
+    expect(events).toContainEqual({
+      type: 'instructionHint',
+      text: '次の送信に追加: メリデメ説明　今回は外す: ターン要約',
+    });
+  });
+
+  it('コマンドは指定を使わない', async () => {
+    await choose('次の送信だけターン要約を外す');
+    receive('send', '/compact');
+    await vi.waitFor(() => expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'end' }));
+    receive('send', '依頼');
+    await vi.waitFor(() => expect(prompts()).toEqual(['/compact', '依頼\n\n比較']));
   });
 });

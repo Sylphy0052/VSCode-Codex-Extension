@@ -75,6 +75,7 @@ import {
 } from './messaging';
 import { nodeHandoffFileSystem } from './nodeHandoffFileSystem';
 import { reviewTaskPullRequest } from './planner';
+import { buildIntegrationReviewContract, buildSemanticReviewContract } from './reviewContracts';
 import {
   countContractsInSessionRecord,
   formatPromptMetricsLine,
@@ -5140,16 +5141,8 @@ export class WorkflowRunner {
     } else if (task === undefined) {
       failures.push('レビューを担当するproviderを決定できませんでした');
     } else {
-      const contract = [
-        `ワークフロー: ${live.def.name}`,
-        ...(live.def.goal === undefined ? [] : [`全体ゴール: ${live.def.goal}`]),
-        ...(live.def.acceptance ?? []).map((value) => `受入条件: ${value}`),
-        ...(live.def.nonGoals ?? []).map((value) => `対象外: ${value}`),
-        '全タスクの成果が統合された差分全体を確認し、ゴール未達・受入条件漏れ・回帰・巻き込みだけを指摘してください。',
-      ].join('\n');
       const reviewed = await reviewTaskPullRequest({
-        prompt: contract,
-        done: (live.def.acceptance ?? []).join('\n') || live.def.goal || live.def.name,
+        ...buildIntegrationReviewContract(live.def),
         diff: diff.stdout,
         provider: task.provider,
         host: this.deps.hosts[task.provider],
@@ -6706,20 +6699,8 @@ export class WorkflowRunner {
     if (abortVerification()) return;
 
     if (verify?.semantic === true) {
-      const commandLabel = commandRun.executed
-        ? '検証コマンド（拡張機能が実行済み。結果は別途判定する）'
-        : '検証コマンド（実行して確認）';
-      const verificationContract = [
-        task.prompt,
-        '',
-        `完了条件: ${task.done}`,
-        ...(verify?.commands ?? []).map((command) => `${commandLabel}: ${command}`),
-        ...(verify?.files ?? []).map((file) => `存在必須: ${file}`),
-        ...(verify?.diff ?? []).map((file) => `変更必須: ${file}`),
-      ].join('\n');
       const reviewed = await reviewTaskPullRequest({
-        prompt: verificationContract,
-        done: task.done,
+        ...buildSemanticReviewContract(task, commandRun.executed),
         diff: diffResult.code === 0 ? diffResult.stdout : '',
         provider: task.provider,
         host: this.deps.hosts[task.provider],

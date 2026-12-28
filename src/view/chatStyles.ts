@@ -699,6 +699,11 @@ ${completionEvidenceStyles()}
     font-family: var(--vscode-editor-font-family);
     font-size: 0.9em;
   }
+  #requestInstructionsHint {
+    margin: 0 16px 4px;
+    color: var(--vscode-descriptionForeground);
+    font-size: 0.9em;
+  }
   #queue {
     margin: 0 16px 8px;
     padding: 8px 10px;

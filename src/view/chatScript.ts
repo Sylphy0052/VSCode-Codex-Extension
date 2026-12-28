@@ -2921,6 +2921,7 @@ export function chatScript(
       }
     }
     composerSend = state.composerSend;
+    applyRequestInstructions(state.requestInstructions);
     renderComposerSend();
     applyLoop(state.loop);
     renderStatus(state);
@@ -4131,7 +4132,8 @@ export function chatScript(
 
   el('review').addEventListener('click', () => {
     if (REVIEW.mode === 'command') {
-      vscode.postMessage({ type: 'send', text: '/' + REVIEW.commandName });
+      // 書きかけの依頼のために置いた指定（issue #2340）を、ボタンの送信で使わない
+      vscode.postMessage({ type: 'send', text: '/' + REVIEW.commandName, fromButton: true });
       return;
     }
     vscode.postMessage({ type: 'review' });
@@ -4203,6 +4205,31 @@ export function chatScript(
     button.setAttribute('aria-pressed', String(enabled));
     button.setAttribute('aria-label', 'メリデメ説明を' + action);
     button.querySelector('.composerOverflowLabel').textContent = 'メリデメ説明を' + action;
+  }
+
+  // 任意指示の依頼単位の指定（issue #2340）。文言と、押したときに置く値はホストが組み立てる
+  const requestInstructionButtons = { prosCons: 'requestProsCons', turnSummary: 'requestTurnSummary' };
+  let requestInstructions;
+  for (const key of Object.keys(requestInstructionButtons)) {
+    el(requestInstructionButtons[key]).addEventListener('click', () => {
+      if (!requestInstructions) return;
+      const value = requestInstructions.actions[key].value;
+      vscode.postMessage({ type: 'setRequestInstruction', key, value });
+    });
+  }
+
+  function applyRequestInstructions(view) {
+    if (!view) return;
+    requestInstructions = view;
+    const hint = el('requestInstructionsHint');
+    hint.textContent = view.hint;
+    hint.hidden = view.hint === '';
+    for (const key of Object.keys(requestInstructionButtons)) {
+      const button = el(requestInstructionButtons[key]);
+      const label = view.actions[key].label;
+      button.setAttribute('aria-label', label);
+      button.querySelector('.composerOverflowLabel').textContent = label;
+    }
   }
 
   el('endSummaryToggle').addEventListener('click', () =>
@@ -4848,6 +4875,10 @@ export function chatScript(
       if (REVIEW.mode === 'command') {
         el('review').hidden = !commands.some((c) => c.name === REVIEW.commandName);
       }
+    }
+    if (data.type === 'requestInstructions') {
+      applyRequestInstructions(data.view);
+      return;
     }
     if (data.type === 'turnSummary' && typeof data.enabled === 'boolean') {
       applyTurnSummaryEnabled(data.enabled);

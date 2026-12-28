@@ -1,4 +1,14 @@
 import { SendOnceRegistry } from './sendOnce';
+import {
+  appendRequestInstructions,
+  describeRequestInstructions,
+  isRequestInstructionKey,
+  restoreRequestInstructions,
+  setRequestInstruction,
+  type RequestInstructionOverrides,
+  type RequestInstructionView,
+} from './requestInstructions';
+import { readRequestInstructionConfigs } from './requestInstructionConfigs';
 import { trackWebviewInputFocus } from './chatInputFocus';
 import type { SessionEndpoint } from './sessionOpening';
 import { turnUsageRefFor } from '../provider/turnUsage';
@@ -11,6 +21,7 @@ import {
   type ChatItem,
   type ChatState,
   type PendingApproval,
+  type QueuedMessage,
 } from '../appserver/chatState';
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
 import type { AskUserQuestionSelections } from '../claude/askUserQuestion';
@@ -205,6 +216,24 @@ type SecondOpinionViewMessage =
   | { type: 'secondOpinionAdvisor'; itemId: string | undefined; canUpdateMaterial: boolean }
   | { type: 'secondOpinionHandoff'; hasDraft: boolean };
 
+/** 待ち行列へ積んだ発言の控えの上限。同時に待つ件数より十分に大きくし、古い順に捨てる。 */
+const MAX_QUEUED_REQUESTS = 200;
+
+interface QueuedRequest {
+  /** 待ち行列の項目のid。 */
+  id: string;
+  original: string;
+  overrides: RequestInstructionOverrides;
+}
+
+interface ComposedRequest {
+  sent: string;
+  /** 送れずに本文を入力欄へ戻すとき、使った指定も戻す。 */
+  restore: () => void;
+  /** 待ち行列へ積んだとき、取り出して戻すための元の本文を控える。 */
+  noteQueued: (prompt: string, original: string) => void;
+}
+
 /**
  * `ChatViewManager`（chatView.ts）と`ClaudeChatViewManager`（claudeChatView.ts）が
  * 共に持つパネルエントリの最小集合（issue #410）。両ファイルの`ChatPanel`/`ClaudePanel`は
@@ -356,6 +385,10 @@ export interface BaseChatPanel {
    */
   profileByCommand?:
     { settings: SessionModelSettings; value: Partial<SessionModelSettings> } | undefined;
+  /** 次の送信だけの任意指示の指定（Issue #2340）。保存しない。 */
+  requestInstructions?: RequestInstructionOverrides;
+  /** 待ち行列へ積んだ発言の、任意指示を連結する前の形（Issue #2340）。 */
+  queuedRequests?: readonly QueuedRequest[];
   composerSend?: {
     phase: 'checkingSkill' | 'choosingModel' | 'sending' | 'sent' | 'cancelled' | 'failed';
     attachmentCount: number;
@@ -2071,6 +2104,19 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           );
         return;
       }
+      if (
+        type === 'setRequestInstruction' &&
+        isRequestInstructionKey(data['key']) &&
+        (typeof data['value'] === 'boolean' || data['value'] === null)
+      ) {
+        entry.requestInstructions = setRequestInstruction(
+          entry.requestInstructions ?? {},
+          data['key'],
+          data['value'],
+        );
+        this.postRequestInstructions(entry);
+        return;
+      }
       if (type === 'setLowResource' && typeof data['enabled'] === 'boolean') {
         this.setLowResource(entry, data['enabled']);
         return;
@@ -2288,6 +2334,63 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     return id === undefined ? undefined : pinKeyFor({ provider: this.favoriteProvider, id });
   }
 
+  /** 次の送信に付く任意指示の表示（Issue #2340）。 */
+  protected requestInstructionView(entry: TPanel): RequestInstructionView {
+    return describeRequestInstructions(
+      entry.requestInstructions ?? {},
+      readRequestInstructionConfigs(),
+    );
+  }
+
+  private postRequestInstructions(entry: TPanel): void {
+    void entry.panel?.webview.postMessage({
+      type: 'requestInstructions',
+      view: this.requestInstructionView(entry),
+    });
+  }
+
+  /**
+   * 手動の発言へ任意指示を連結する（Issue #2340）。依頼単位の指定は入力欄からの発言だけが使い切り、
+   * 一覧など外からの送信は設定に従う。
+   */
+  protected composeRequest(entry: TPanel, text: string, isFromComposer: boolean): ComposedRequest {
+    // 画像だけの送信と`/compact`などは依頼ではないので、指定を次の依頼まで残す
+    const usesOverrides = isFromComposer && text.trim() !== '' && !isCliCommand(text);
+    const taken = (usesOverrides ? entry.requestInstructions : undefined) ?? {};
+    const sent = appendRequestInstructions(text, taken, readRequestInstructionConfigs());
+    if (usesOverrides) {
+      delete entry.requestInstructions;
+      this.postRequestInstructions(entry);
+    }
+    return {
+      sent,
+      restore: () => this.restoreRequest(entry, taken),
+      noteQueued: (prompt, original) => {
+        const { queued } = entry.session.getState();
+        const id = queued.filter((item) => item.text === prompt).at(-1)?.id;
+        if (id === undefined) return;
+        // 送信中の項目は、失敗すると同じidで待ち行列へ戻る。今の行列に無くても控えは残す
+        entry.queuedRequests = [
+          ...(entry.queuedRequests ?? []),
+          { id, original, overrides: taken },
+        ].slice(-MAX_QUEUED_REQUESTS);
+      },
+    };
+  }
+
+  private restoreRequest(entry: TPanel, taken: RequestInstructionOverrides): void {
+    if (entry.disposed) return;
+    entry.requestInstructions = restoreRequestInstructions(entry.requestInstructions ?? {}, taken);
+    this.postRequestInstructions(entry);
+  }
+
+  /** 待ち行列から取り出した発言を、指示を連結する前の本文と指定に分けて入力欄へ戻す。 */
+  protected restorePoppedRequest(entry: TPanel, popped: QueuedMessage): void {
+    const request = entry.queuedRequests?.find(({ id }) => id === popped.id);
+    this.restoreQueuedText(entry, request?.original ?? popped.text);
+    if (request !== undefined) this.restoreRequest(entry, request.overrides);
+  }
+
   /** 省リソースを切り替え、ONなら動いている任意の補助処理も止める。 */
   protected setLowResource(entry: TPanel, enabled: boolean): void {
     entry.isLowResource = enabled;
@@ -2378,6 +2481,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   /** 補助処理の設定が変わったときに、省リソースの会話の状態行を描き直す。 */
   refreshLowResource(): void {
     for (const entry of this.allPanels()) this.postLowResource(entry);
+  }
+
+  /** 任意指示の設定が変わったときに、次の送信に付く指示の表示を直す（Issue #2340）。 */
+  refreshRequestInstructions(): void {
+    for (const entry of this.allPanels()) this.postRequestInstructions(entry);
   }
 
   refreshTaskProfile(): void {

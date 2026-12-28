@@ -1820,6 +1820,7 @@ ${chatStyles()}
   <div id="attachments" hidden></div>
   <div id="argumentHint" hidden></div>
   <div id="inputModeHint" hidden></div>
+  <div id="requestInstructionsHint" hidden></div>
   ${options.inputLock === true ? LOCKED_TAB_BAR : ''}
   <div id="composer">
     <div id="commands" hidden></div>
@@ -1846,6 +1847,8 @@ ${chatStyles()}
             .join('\n          ')}
           <button id="turnSummaryToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.turnSummaryEnabled === true}" aria-label="ターン要約を${options.turnSummaryEnabled === true ? '無効にする' : '有効にする'}" title="手動で送る発言の末尾へ要約指示を毎回付けるか切り替えます">${COMPOSER_ICONS.recap}<span class="composerOverflowLabel">ターン要約を${options.turnSummaryEnabled === true ? '無効にする' : '有効にする'}</span></button>
           <button id="prosConsToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.prosConsEnabled === true}" aria-label="メリデメ説明を${options.prosConsEnabled === true ? '無効にする' : '有効にする'}" title="手動で送る発言の末尾へ、案ごとのメリット・デメリットを添えさせる指示を毎回付けるか切り替えます">${COMPOSER_ICONS.prosCons}<span class="composerOverflowLabel">メリデメ説明を${options.prosConsEnabled === true ? '無効にする' : '有効にする'}</span></button>
+          <button id="requestProsCons" type="button" class="secondary" role="menuitem" title="設定を変えずに、次の送信1回だけ切り替えます">${COMPOSER_ICONS.prosCons}<span class="composerOverflowLabel">次の送信だけメリデメ説明を切り替える</span></button>
+          <button id="requestTurnSummary" type="button" class="secondary" role="menuitem" title="設定を変えずに、次の送信1回だけ切り替えます">${COMPOSER_ICONS.recap}<span class="composerOverflowLabel">次の送信だけターン要約を切り替える</span></button>
           <button id="endSummaryToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.endSummaryEnabled === true}" aria-label="要約エージェントを${options.endSummaryEnabled === true ? '無効にする' : '有効にする'}" title="ターンが終わるたびに、そのターンでやったことを別のAIに要約させて会話へ表示するか切り替えます（作業中のAIには送りません）">${COMPOSER_ICONS.endSummary}<span class="composerOverflowLabel">要約エージェントを${options.endSummaryEnabled === true ? '無効にする' : '有効にする'}</span></button>
           <button id="loopEngineeringToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.loopEngineeringEnabled === true}" aria-label="ループエンジニアリングを${options.loopEngineeringEnabled === true ? '無効にする' : '有効にする'}" title="ループが送る指示の末尾へ、機械的な検証・方針変更・撤退の申告の方針を毎回付けるか切り替えます">${COMPOSER_ICONS.loop}<span class="composerOverflowLabel">ループエンジニアリングを${options.loopEngineeringEnabled === true ? '無効にする' : '有効にする'}</span></button>
           <button id="loopAdvisorToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.loopAdvisorEnabled === true}" aria-label="ループAdvisorを${options.loopAdvisorEnabled === true ? '無効にする' : '有効にする'}" title="ゴール駆動ループの各ターンのあとに、独立したAdvisorセッション（既定ではCodexのgpt-6.1-sol）へ進め方の妥当性を確認させるか切り替えます。目的と受入基準を入れたループでのみ動きます。毎ターンCLIの呼び出しが1本増え、Claude Codeの会話でも抜粋はCodexへ送られます。相談先を変えるにはsettings.jsonのagent.chat.loopAdvisor.provider / .modelを指定します">${COMPOSER_ICONS.secondOpinion}<span class="composerOverflowLabel">ループAdvisorを${options.loopAdvisorEnabled === true ? '無効にする' : '有効にする'}</span></button>

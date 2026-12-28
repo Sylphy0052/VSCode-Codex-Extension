@@ -211,3 +211,40 @@ it('保存先の空きの警告は、別のエラーや応答の終わりでは�
     window.close();
   }
 });
+
+it('次の送信に付く指示の表示だけを変え、出ている案内は残す（Issue #2340）', async () => {
+  const bundle = buildSync({
+    entryPoints: ['src/webview/antigravity/main.tsx'],
+    bundle: true,
+    write: false,
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  });
+  const { window } = new JSDOM('<body></body>', {
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  try {
+    const postMessage = vi.fn();
+    window.acquireVsCodeApi = () => ({ postMessage, setState: vi.fn() });
+    window.eval(bundle.outputFiles[0]!.text);
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith({ type: 'ready' }));
+    const receive = (data: object) =>
+      window.dispatchEvent(new window.MessageEvent('message', { data }));
+    const shown = () => window.document.body.textContent;
+    receive({
+      type: 'state',
+      state: { models: [], modes: [], cliOnly: [], instructionHint: '古い指示の表示' },
+    });
+    receive({ type: 'status', text: '入力欄に戻しました' });
+    await vi.waitFor(() => expect(shown()).toContain('入力欄に戻しました'));
+    expect(shown()).toContain('古い指示の表示');
+
+    receive({ type: 'instructionHint', text: '新しい指示の表示' });
+    await vi.waitFor(() => expect(shown()).toContain('新しい指示の表示'));
+    expect(shown()).not.toContain('古い指示の表示');
+    expect(shown()).toContain('入力欄に戻しました');
+  } finally {
+    window.close();
+  }
+});
