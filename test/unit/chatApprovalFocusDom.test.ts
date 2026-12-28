@@ -59,6 +59,49 @@ describe('承認欄のフォーカス', () => {
     view.window.close();
   });
 
+  it('番号が同じでも中身が変わった承認のボタンへは戻さない', () => {
+    const view = boot();
+    view.show([command(1)]);
+    view.buttons(1)[0]!.focus();
+    view.show([{ ...command(1), detail: 'rm -r build' }]);
+    expect(view.window.document.activeElement?.id).toBe('approvals');
+    view.window.close();
+  });
+
+  it('描き直しても使い回す質問カードでは、同じ要素に残る', () => {
+    const view = boot();
+    const question = {
+      requestId: 3,
+      kind: 'askUserQuestion',
+      questions: [
+        {
+          question: 'どちら',
+          header: '選択',
+          multiSelect: false,
+          options: [{ label: 'A' }, { label: 'B' }],
+        },
+      ],
+    };
+    view.show([question]);
+    const option = view.window.document.querySelector<HTMLElement>('#approvals input')!;
+    option.focus();
+    view.show([question]);
+    expect(view.window.document.activeElement).toBe(option);
+    view.window.close();
+  });
+
+  it('キーで答えると、ボタンが無効になる前に承認欄へ移る', () => {
+    const view = boot();
+    view.show([command(1), command(2)]);
+    const button = view.buttons(1)[2]!;
+    button.focus();
+    // キーで押したclickはdetailが0になる
+    button.click();
+    expect(button.disabled).toBe(true);
+    expect(view.window.document.activeElement?.id).toBe('approvals');
+    view.window.close();
+  });
+
   it('操作中の承認が消えたら、別の承認のボタンではなく承認欄へ移す', () => {
     const view = boot();
     view.show([command(1), command(2)]);

@@ -439,32 +439,40 @@ describe('setupTaskRun: 組み立てと破棄', () => {
     expect(log.warnings).toContain('[task run] r1のOrchestratorを再読み込み後に開けませんでした');
   });
 
-  it('復元中に開けなかったOrchestratorの通知は1件にまとめ、後からの分は都度出す（Issue #2338）', async () => {
-    fakes.orchestrator.openAfterReload.mockResolvedValue(false);
-    const warn = vi.spyOn(vscode.window, 'showWarningMessage');
-    let finish: () => void = () => undefined;
-    let resumed: (runId: string) => void = () => undefined;
-    fakes.controller.restore.mockImplementation((options: { onResumed: typeof resumed }) => {
-      resumed = options.onResumed;
-      options.onResumed('r1');
-      options.onResumed('r2');
-      return new Promise<void>((resolve) => (finish = resolve));
-    });
-    setup();
-    await flush();
-    expect(warn).not.toHaveBeenCalled();
+  it('続けて開けなかったOrchestratorの通知は、復元の完了を待たず1件にまとめる（Issue #2338）', async () => {
+    vi.useFakeTimers();
+    try {
+      fakes.orchestrator.openAfterReload.mockResolvedValue(false);
+      const warn = vi.spyOn(vscode.window, 'showWarningMessage');
+      let resumed: (runId: string) => void = () => undefined;
+      // 復元は終わらない
+      fakes.controller.restore.mockImplementation((options: { onResumed: typeof resumed }) => {
+        resumed = options.onResumed;
+        return new Promise<void>(() => undefined);
+      });
+      const disposables = setup();
+      resumed('r1');
+      await vi.advanceTimersByTimeAsync(1_000);
+      resumed('r2');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(warn.mock.calls).toEqual([
+        ['再読み込み後に2件のOrchestratorを開けませんでした。Kanbanから開き直してください。'],
+      ]);
 
-    finish();
-    await flush();
-    expect(warn.mock.calls).toEqual([
-      ['再読み込み後に2件のOrchestratorを開けませんでした。Kanbanから開き直してください。'],
-    ]);
+      resumed('r3');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(warn.mock.calls[1]).toEqual([
+        '再読み込み後にOrchestratorを開けませんでした。Kanbanから開き直してください。',
+      ]);
 
-    resumed('r3');
-    await flush();
-    expect(warn.mock.calls[1]).toEqual([
-      '再読み込み後にOrchestratorを開けませんでした。Kanbanから開き直してください。',
-    ]);
+      resumed('r4');
+      await vi.advanceTimersByTimeAsync(0);
+      for (const d of disposables) d.dispose();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('復元に失敗したら警告を残し、monitorは更新しない', async () => {

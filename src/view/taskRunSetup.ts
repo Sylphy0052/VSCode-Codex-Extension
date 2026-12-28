@@ -215,6 +215,9 @@ export interface TaskRunSetupDeps {
 /** 振り返り（Issue #2086）の状態・予算・記録の置き場。`<globalStorage>`の下。 */
 const SELF_IMPROVE_DIR_NAME = 'self-improve';
 
+/** 開けなかったOrchestratorを1件の通知にまとめる長さ。 */
+const REOPEN_NOTICE_WAIT_MS = 3_000;
+
 /**
  * オーケストレータモード（Issue #1505）の組み立てとコマンド登録。`extension.ts`はここを
  * 呼ぶだけにする。返したDisposableは呼び出し側が`context.subscriptions`へ積む。
@@ -840,48 +843,41 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     deps.supersededSessions.isSuperseded = (id) => orchestrator.isSupersededSessionRef(id);
   }
   // 自動再開したrunのOrchestratorを開き直す（Issue #2225）。開けなくてもrunは止めない
-  const reopenOrchestrator = async (runId: string): Promise<boolean> => {
-    const opened = await orchestrator.openAfterReload(runId).catch((e: unknown) => {
-      warn(`${runId}のOrchestratorの開き直しに失敗: ${String(e)}`);
-      return false;
-    });
-    if (!opened) warn(`${runId}のOrchestratorを再読み込み後に開けませんでした`);
-    return opened;
-  };
-  const notifyNotReopened = async (attempts: Promise<boolean>[]): Promise<void> => {
-    const count = (await Promise.all(attempts)).filter((opened) => !opened).length;
-    if (count === 0) return;
-    const subject = count === 1 ? 'Orchestrator' : `${count}件のOrchestrator`;
+  // 失敗はrunごとに出さず、最初の失敗から短い間に続いた分を1件にまとめる（Issue #2338）。復元全体の
+  // 完了は待たない。後片付けや他のrunが終わらないと、確定した失敗まで知らせられなくなるため
+  let failedReopens = 0;
+  let reopenNotice: ReturnType<typeof setTimeout> | undefined;
+  const notifyNotReopened = (): void => {
+    const subject = failedReopens === 1 ? 'Orchestrator' : `${failedReopens}件のOrchestrator`;
+    failedReopens = 0;
+    reopenNotice = undefined;
     void vscode.window.showWarningMessage(
       `再読み込み後に${subject}を開けませんでした。Kanbanから開き直してください。`,
     );
   };
+  const reopenOrchestrator = async (runId: string): Promise<void> => {
+    const opened = await orchestrator.openAfterReload(runId).catch((e: unknown) => {
+      warn(`${runId}のOrchestratorの開き直しに失敗: ${String(e)}`);
+      return false;
+    });
+    if (opened) return;
+    warn(`${runId}のOrchestratorを再読み込み後に開けませんでした`);
+    failedReopens += 1;
+    reopenNotice ??= setTimeout(notifyNotReopened, REOPEN_NOTICE_WAIT_MS);
+  };
 
-  // 復元中の失敗はrunごとに出さず、まとめて1件にする（Issue #2338）。専有権の空きを待って
-  // 復元の後に再開したrunは、その都度知らせる
-  let reopening: Promise<boolean>[] | undefined = [];
   void controller
-    .restore({
-      onResumed: (runId) => {
-        const attempt = reopenOrchestrator(runId);
-        if (reopening) reopening.push(attempt);
-        else void notifyNotReopened([attempt]);
-      },
-    })
+    .restore({ onResumed: (runId) => void reopenOrchestrator(runId) })
     .then(() => monitor.refresh())
     .catch((e: unknown) => {
       warn(`再読み込み後の復元に失敗: ${String(e)}`);
-    })
-    .finally(() => {
-      const attempts = reopening ?? [];
-      reopening = undefined;
-      return notifyNotReopened(attempts);
     });
 
   return [
     transitions,
     chatRetrospective,
     { dispose: () => monitor.dispose() },
+    { dispose: () => clearTimeout(reopenNotice) },
     // 専有権の空きを待つ試し直しは、専有権を手放す前に止める
     { dispose: () => controller.dispose() },
     { dispose: () => lease.dispose() },

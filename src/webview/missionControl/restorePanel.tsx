@@ -26,14 +26,21 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: Res
   const section = useRef<HTMLElement>(null);
   const openButton = useRef<HTMLButtonElement>(null);
   const resultArea = useRef<HTMLDivElement>(null);
-  const focusNext = useRef<'result' | 'open' | undefined>(undefined);
+  const focusNext = useRef<HTMLElement | 'result' | 'open' | undefined>(undefined);
+  const isMounted = useRef(true);
+  useLayoutEffect(
+    () => () => {
+      isMounted.current = false;
+    },
+    [],
+  );
 
   useLayoutEffect(
     () => bridge.onRestoreFailed(session, (text) => setOutcome({ text, failed: true })),
     [bridge, session.provider, session.threadId],
   );
 
-  // 押したボタンが描き直しで消えると現在位置を失うので、結果か開くボタンへ移す（Issue #2338）
+  // 押したボタンは待つ間に無効になるか消えて現在位置を失うので、元のボタンか結果へ戻す（Issue #2338）
   useLayoutEffect(() => {
     const next = focusNext.current;
     if (!next) return;
@@ -41,17 +48,22 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: Res
     const active = document.activeElement;
     // 待つ間に他の場所へ移っていれば、奪わない
     if (active && active !== document.body && !section.current?.contains(active)) return;
-    (next === 'result' ? resultArea : openButton).current?.focus();
+    const target = next === 'open' ? openButton.current : next === 'result' ? null : next;
+    (target?.isConnected ? target : resultArea.current)?.focus();
   });
 
-  const send = async (request: RestoreRequest) => {
+  const send = async (request: RestoreRequest, pressed: HTMLElement) => {
     setBusy(true);
     setOutcome({ text: '', failed: false });
     // 戻した後や失敗した後は、確かめた内容が古くなる
     setPreview(undefined);
     const reply = await bridge.restore(session, request);
+    // 会話を切り替えて欄が無くなっていれば表示できない。表示したと答えず、拡張の通知に任せる
+    if (!isMounted.current) return;
+    if (request.op === 'apply' && !reply.ok && reply.timedOut !== true)
+      bridge.restoreShown(request.previewId);
     setBusy(false);
-    if (request.op === 'apply') focusNext.current = 'result';
+    focusNext.current = request.op === 'apply' ? 'result' : pressed;
     const result = reply.ok ? reply.restore : undefined;
     switch (result?.kind) {
       case 'list':
@@ -86,7 +98,7 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: Res
           type="button"
           class="btn"
           disabled={busy}
-          onClick={() => void send({ op: 'list' })}
+          onClick={(event) => void send({ op: 'list' }, event.currentTarget)}
         >
           {points ? '発言の一覧を更新' : '会話とファイルを戻す'}
         </button>
@@ -114,7 +126,9 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: Res
                   class="btn"
                   disabled={busy}
                   aria-pressed={preview?.messageId === point.messageId}
-                  onClick={() => void send({ op: 'preview', messageId: point.messageId })}
+                  onClick={(event) =>
+                    void send({ op: 'preview', messageId: point.messageId }, event.currentTarget)
+                  }
                 >
                   影響を確かめる
                 </button>{' '}
@@ -158,7 +172,9 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: Res
                   type="button"
                   class="btn"
                   disabled={busy}
-                  onClick={() => void send({ op: 'apply', previewId: preview.previewId })}
+                  onClick={(event) =>
+                    void send({ op: 'apply', previewId: preview.previewId }, event.currentTarget)
+                  }
                 >
                   この内容で会話とファイルを戻す
                 </button>

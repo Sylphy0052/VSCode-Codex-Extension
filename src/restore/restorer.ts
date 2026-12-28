@@ -107,10 +107,7 @@ function signatureOf({ targets, files, untracked, blocked }: RestorePlan): strin
   ]);
 }
 
-/** 結果の受け取り先。何も渡さなければ、失敗は通知で知らせる。 */
 export interface RestoreReport {
-  /** `apply`が返す失敗を、呼び出し側の画面が今表示できるか。表示できれば通知を重ねない。 */
-  delivered?(): boolean;
   /** `apply`が返った後に起動の失敗が届いたとき。画面の成功の文を置き換えるのに使う。 */
   lateFailure?(message: string): void;
 }
@@ -147,7 +144,7 @@ export class Restorer {
     };
   }
 
-  /** 確かめた内容で戻す。結果の文を返す。 */
+  /** 確かめた内容で戻す。結果の文を返す。失敗は投げるだけで通知しないので、呼び出し側が必ず知らせる。 */
   async apply(ref: RestoreRef, previewId: string, report: RestoreReport = {}): Promise<string> {
     if (this.running) throw new Error('別の復元を進めています。終わってからやり直してください。');
     const pending = this.pending;
@@ -199,12 +196,8 @@ export class Restorer {
       const kept = fs.existsSync(directory) ? directory : undefined;
       return `会話とファイルを戻せませんでした: ${asSentence(reason)} ${undoNote(undo.undo(), kept)}`;
     };
-    // 待っている間にMission Controlを閉じると返事が届かないので、そのときは通知に出す
-    const fail = (error: unknown): Error => {
-      const message = giveBack(reasonOf(error));
-      if (report.delivered?.() !== true) this.deps.notify(message);
-      return new Error(`${message}${unused}`, { cause: error });
-    };
+    const fail = (error: unknown): Error =>
+      new Error(`${giveBack(reasonOf(error))}${unused}`, { cause: error });
     try {
       const changed = undo.changedSince(targets);
       if (changed.length > 0)

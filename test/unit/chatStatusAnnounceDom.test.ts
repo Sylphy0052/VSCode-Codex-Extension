@@ -51,6 +51,43 @@ describe('会話の状態の読み上げ', () => {
     view.window.close();
   });
 
+  it('質問の待ちも数え、減ったら残りを伝え、無くなったら消す', () => {
+    const view = boot();
+    const approvals = [{ requestId: 1, kind: 'command', command: 'ls' }];
+    const prompts = [{ requestId: 1, kind: 'userInput', questions: [] }];
+    view.show({ busy: true, prompts });
+    expect(view.status()).toBe('承認または回答の待ちが1件あります');
+    view.show({ busy: true, prompts, approvals });
+    expect(view.status()).toBe('承認または回答の待ちが2件あります');
+    view.show({ busy: true, approvals });
+    expect(view.status()).toBe('承認または回答の待ちは残り1件です');
+    view.show({ busy: true });
+    expect(view.status()).toBe('');
+    view.window.close();
+  });
+
+  it('読み込み中に他へ移ったら奪わず、下書きがあれば入力欄へは移さない', () => {
+    const view = boot();
+    const button = view.byId('loadDeferredRestore');
+    const input = view.byId('input') as HTMLTextAreaElement;
+    const active = () => view.window.document.activeElement?.id;
+    const load = () => {
+      view.show({ restore: { state: 'deferred' } });
+      button.focus();
+      view.show({ restore: { state: 'loading' } });
+      button.blur();
+    };
+    load();
+    view.byId('approvalLevel').focus();
+    view.show();
+    expect(active()).toBe('approvalLevel');
+    input.value = '下書き';
+    load();
+    view.show();
+    expect(active()).toBe('log');
+    view.window.close();
+  });
+
   it('読み込みの失敗は再試行と分かり、押したボタンへ戻る。成功は入力欄へ移る', () => {
     const view = boot();
     const button = view.byId('loadDeferredRestore') as HTMLButtonElement;

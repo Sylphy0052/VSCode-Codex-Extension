@@ -3,18 +3,23 @@ import { JSDOM } from 'jsdom';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
-/** 復元パネルの結果の読み上げとフォーカス（Issue #2338）。部品だけをbundleしてJSDOMで動かす。 */
+/** 復元パネルの結果の読み上げとフォーカス（Issue #2338）。拡張とのやりとりは実物のbridgeを通す。 */
 const bundle = buildSync({
   stdin: {
     contents: `
       import { h, render } from 'preact';
+      import { createBridge } from './bridge';
       import { RestorePanel } from './restorePanel';
-      window.mount = (bridge) =>
-        render(h(RestorePanel, { bridge, session: ${JSON.stringify({
-          windowId: 'w1',
-          provider: 'codex',
-          threadId: 't1',
-        })} }), document.body);
+      const bridge = createBridge(
+        { postMessage: (m) => window.receive(m), getState() {}, setState() {} },
+        window,
+      );
+      window.show = (threadId) =>
+        render(
+          h('div', null, h('input', { id: 'other' }),
+            h(RestorePanel, { key: threadId, bridge, session: { windowId: 'w1', provider: 'codex', threadId } })),
+          document.body,
+        );
     `,
     resolveDir: path.resolve(__dirname, '../../src/webview/missionControl'),
     loader: 'ts',
@@ -35,27 +40,40 @@ const preview = {
   untracked: 0,
   blocked: [],
 };
+const LIST = '会話とファイルを戻す';
+const PREVIEW = '影響を確かめる';
+const APPLY = 'この内容で会話とファイルを戻す';
+const FAILED = { ok: false, error: '戻せませんでした。' };
+const DONE = { ok: true, restore: { kind: 'done', message: '戻しました。' } };
 
 function mount(applyReply: object) {
-  const dom = new JSDOM('<body></body>', { runScripts: 'outside-only' });
-  const restore = vi.fn(async (_target: unknown, request: { op: string }) => {
-    if (request.op === 'list')
-      return {
-        ok: true,
-        restore: { kind: 'list', points: [{ messageId: 'm1', text: '発言', edits: 0 }] },
-      };
-    if (request.op === 'preview') return { ok: true, restore: { kind: 'preview', preview } };
-    return applyReply;
-  });
-  const late: { fail?: (message: string) => void } = {};
-  const onRestoreFailed = (_target: unknown, listener: (message: string) => void) => {
-    late.fail = listener;
-    return () => undefined;
+  const { window } = new JSDOM('<body></body>', { runScripts: 'outside-only' });
+  const doc = window.document;
+  const posted: Array<Record<string, unknown>> = [];
+  const deliver = (data: object) =>
+    window.dispatchEvent(new window.MessageEvent('message', { data }));
+  const held: { answer?: () => void } = {};
+  const receive = (message: Record<string, unknown>) => {
+    posted.push(message);
+    if (message.type !== 'restore') return;
+    const { op } = message.request as { op: string };
+    const reply = (body: object) => deliver({ type: 'reply', seq: message.seq, ...body });
+    if (op === 'apply') held.answer = () => reply(applyReply);
+    else
+      setTimeout(() =>
+        reply({
+          ok: true,
+          restore:
+            op === 'list'
+              ? { kind: 'list', points: [{ messageId: 'm1', text: '発言', edits: 0 }] }
+              : { kind: 'preview', preview },
+        }),
+      );
   };
-  dom.window.eval(bundle ?? '');
-  (dom.window as unknown as { mount(bridge: object): void }).mount({ restore, onRestoreFailed });
-  const doc = dom.window.document;
-  const text = (role: string) => doc.querySelector(`[role="${role}"]`)?.textContent;
+  Object.assign(window, { receive });
+  window.eval(bundle ?? '');
+  const show = (window as unknown as { show(threadId: string): void }).show;
+  show('t1');
   const press = async (label: string) => {
     const button = await vi.waitFor(() => {
       const found = [...doc.querySelectorAll('button')].find(
@@ -67,45 +85,93 @@ function mount(applyReply: object) {
     button.focus();
     button.click();
   };
-  const run = async () => {
-    await press('会話とファイルを戻す');
-    await press('影響を確かめる');
-    await press('この内容で会話とファイルを戻す');
+  return {
+    doc,
+    deliver,
+    show,
+    press,
+    text: (role: string) => doc.querySelector(`[role="${role}"]`)?.textContent,
+    focused: () => doc.activeElement?.textContent,
+    shown: () => posted.filter((m) => m.type === 'restoreShown'),
+    /** 「戻す」を押し、返事を待たせる。`answer`で返す。 */
+    apply: async () => {
+      await press(LIST);
+      await press(PREVIEW);
+      await press(APPLY);
+      await vi.waitFor(() => expect(held.answer).toBeDefined());
+    },
+    answer: () => held.answer?.(),
   };
-  return { doc, text, press, run, late };
 }
 
-/** フォーカスが移った結果の欄の文。 */
-const focusedText = (doc: Document) => doc.activeElement?.textContent;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
 describe('復元パネル', () => {
   it('成功はstatusで伝え、消えたボタンの代わりに結果へフォーカスを移す', async () => {
-    const panel = mount({ ok: true, restore: { kind: 'done', message: '戻しました。' } });
-    await panel.run();
-    await vi.waitFor(() => expect(focusedText(panel.doc)).toBe('戻しました。'));
+    const panel = mount(DONE);
+    await panel.apply();
+    panel.answer();
+    await vi.waitFor(() => expect(panel.focused()).toBe('戻しました。'));
     expect([panel.text('status'), panel.text('alert')]).toEqual(['戻しました。', '']);
+    expect(panel.shown()).toEqual([]);
   });
 
-  it('失敗はalertで伝える', async () => {
-    const panel = mount({ ok: false, error: '戻せませんでした。' });
-    await panel.run();
-    await vi.waitFor(() => expect(focusedText(panel.doc)).toBe('戻せませんでした。'));
+  it('失敗はalertで伝え、表示したと拡張へ答える', async () => {
+    const panel = mount(FAILED);
+    await panel.apply();
+    panel.answer();
+    await vi.waitFor(() => expect(panel.focused()).toBe('戻せませんでした。'));
     expect([panel.text('status'), panel.text('alert')]).toEqual(['', '戻せませんでした。']);
+    expect(panel.shown()).toEqual([{ type: 'restoreShown', previewId: 'p1' }]);
   });
 
-  it('後から届いた起動の失敗は、成功の文を置き換える', async () => {
-    const panel = mount({ ok: true, restore: { kind: 'done', message: '戻しました。' } });
-    await panel.run();
+  it('待つ間に別の会話へ切り替えたら、表示したと答えない', async () => {
+    const panel = mount(FAILED);
+    await panel.apply();
+    panel.show('t2');
+    panel.answer();
+    await settle();
+    expect(panel.text('alert')).toBe('');
+    expect(panel.shown()).toEqual([]);
+  });
+
+  it('待つ間に他の場所へ移っていれば、フォーカスを奪わない', async () => {
+    const panel = mount(FAILED);
+    await panel.apply();
+    panel.doc.getElementById('other')?.focus();
+    panel.answer();
+    await vi.waitFor(() => expect(panel.text('alert')).toBe('戻せませんでした。'));
+    expect(panel.doc.activeElement?.id).toBe('other');
+  });
+
+  it('影響を確かめた後は、押したボタンに残る', async () => {
+    const panel = mount(DONE);
+    await panel.press(LIST);
+    await panel.press(PREVIEW);
+    // 実際の画面では、無効になったボタンからフォーカスが外れる
+    (panel.doc.activeElement as HTMLElement).blur();
+    await vi.waitFor(() => expect(panel.focused()).toBe(PREVIEW));
+  });
+
+  it('後から届いた起動の失敗は、同じ会話のものだけが成功の文を置き換える', async () => {
+    const panel = mount(DONE);
+    await panel.apply();
+    panel.answer();
     await vi.waitFor(() => expect(panel.text('status')).toBe('戻しました。'));
-    panel.late.fail?.('起動できませんでした。');
+    const failure = { type: 'restoreFailed', provider: 'codex', message: '起動できませんでした。' };
+    panel.deliver({ ...failure, threadId: 't2' });
+    panel.deliver({ ...failure, provider: 'claude', threadId: 't1' });
+    await settle();
+    expect(panel.text('status')).toBe('戻しました。');
+    panel.deliver({ ...failure, threadId: 't1' });
     await vi.waitFor(() => expect(panel.text('alert')).toBe('起動できませんでした。'));
     expect(panel.text('status')).toBe('');
   });
 
   it('閉じたら開くボタンへフォーカスを戻す', async () => {
-    const panel = mount({ ok: true });
-    await panel.press('会話とファイルを戻す');
+    const panel = mount(DONE);
+    await panel.press(LIST);
     await panel.press('閉じる');
-    await vi.waitFor(() => expect(focusedText(panel.doc)).toBe('会話とファイルを戻す'));
+    await vi.waitFor(() => expect(panel.focused()).toBe(LIST));
   });
 });

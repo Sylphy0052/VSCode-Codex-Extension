@@ -1649,26 +1649,32 @@ export function chatScript(
 
   // 読み上げ用の欄は、状態が変わったときだけ書き換える（Issue #2338）
   let restoreHadFocus = false;
-  let announced = { restore: undefined, approvals: new Set(), busy: false };
+  let announced = { restore: undefined, waiting: new Set(), busy: false };
 
   function announceState(state) {
     const restore = state.restore && state.restore.state;
-    const approvals = new Set(state.approvals.map((a) => String(a.requestId)));
+    const waiting = new Set([
+      ...state.approvals.map((a) => 'approval:' + a.requestId),
+      ...(state.prompts || []).map((p) => 'prompt:' + p.requestId),
+    ]);
     const busy = !!state.busy;
+    // nullは書き換えない。空文字は前の文を消し、次に同じ文を書いたときも読み上げさせる
     let text = null;
     if (restore !== announced.restore) {
       if (restore === 'loading') text = '会話を読み込んでいます';
       else if (restore === 'failed') text = el('deferredRestoreMessage').textContent;
       else if (restore === undefined) text = '会話を読み込みました';
     }
-    if ([...approvals].some((id) => !announced.approvals.has(id))) {
-      text = '承認または回答の待ちが' + approvals.size + '件あります';
+    if ([...waiting].some((id) => !announced.waiting.has(id))) {
+      text = '承認または回答の待ちが' + waiting.size + '件あります';
     } else if (announced.busy && !busy) {
       text = '応答が終了しました';
+    } else if (waiting.size < announced.waiting.size) {
+      text = waiting.size === 0 ? '' : '承認または回答の待ちは残り' + waiting.size + '件です';
     } else if (!announced.busy && busy && text === null) {
       text = '';
     }
-    announced = { restore, approvals, busy };
+    announced = { restore, waiting, busy };
     if (text !== null) el('chatStatus').textContent = text;
   }
 
@@ -1680,7 +1686,7 @@ export function chatScript(
     const card = node && node.closest('[data-request-id]');
     if (!card || !approvals.contains(card)) return null;
     const index = Array.from(card.querySelectorAll(APPROVAL_FOCUSABLE)).indexOf(node);
-    return { node, requestId: card.dataset.requestId, index, label: node.textContent };
+    return { node, requestId: card.dataset.requestId, index, content: card.textContent };
   }
 
   function restoreApprovalFocus(approvals, focused) {
@@ -1692,15 +1698,30 @@ export function chatScript(
     const card = Array.from(approvals.children).find(
       (child) => child.dataset.requestId === focused.requestId,
     );
-    const next = card && card.querySelectorAll(APPROVAL_FOCUSABLE)[focused.index];
-    if (next && next.textContent === focused.label) {
+    // 番号が同じでも中身が変わっていれば別の承認かもしれないので、ボタンへは戻さない
+    const next =
+      card &&
+      card.textContent === focused.content &&
+      card.querySelectorAll(APPROVAL_FOCUSABLE)[focused.index];
+    if (next) {
       next.focus();
       return;
     }
-    // 操作中のカードが消えた。続けてEnterを押しても別の承認にならないよう、欄そのものへ移す
+    // 操作中のカードが消えたか変わった。続けてEnterを押しても別の承認にならないよう、欄そのものへ移す
+    focusApprovals();
+  }
+
+  function focusApprovals() {
+    const approvals = el('approvals');
     approvals.tabIndex = -1;
     approvals.focus();
   }
+
+  // 答えたボタンは二重に押せないよう無効になり、フォーカスが外れる。キーで押したとき（detailが0）は
+  // 承認欄へ移し、続きをTabでたどれるようにする
+  el('approvals').addEventListener('click', (event) => {
+    if (event.detail === 0 && event.target.disabled) focusApprovals();
+  });
 
   function renderApproval(approval, items) {
     // AskUserQuestion（issue #685）は選択UIが要る特殊な承認カードなので、通常の
@@ -2851,7 +2872,9 @@ export function chatScript(
       restoreHadFocus = false;
       const active = document.activeElement;
       if (active === document.body || active === loadDeferredRestore) {
-        (restoreVisible ? loadDeferredRestore : el('input')).focus();
+        // 下書きがあるときに入力欄へ移すと、続けて押したEnterで送ってしまう
+        const loaded = el('input').value === '' ? el('input') : log;
+        (restoreVisible ? loadDeferredRestore : loaded).focus();
       }
     }
     announceState(state);

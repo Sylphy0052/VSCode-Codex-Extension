@@ -1269,12 +1269,12 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     }
     setSelected(next);
     setPaneFocus('list');
-    announceRow(next, rowIds, next);
+    announceRow(next, rowIds);
   };
   /** キーで移った行は選択の見た目しか変わらないので、何番目の何かを読み上げる（Issue #2338）。 */
-  const announceRow = (rowKey: string, ids: readonly string[], id: string): void => {
+  const announceRow = (id: string, ids: readonly string[], domKey = id): void => {
     const row = [...document.querySelectorAll<HTMLElement>('[data-row]')].find(
-      (node) => node.dataset.row === rowKey,
+      (node) => node.dataset.row === domKey,
     );
     const region = selectionAnnouncer.current;
     if (!row || !region) return;
@@ -1440,12 +1440,12 @@ export function App(props: { bridge: Bridge }): JSX.Element {
             command.kind === 'next' ? 1 : -1,
           );
           setSelectedRun(nextRun);
-          if (nextRun !== undefined) announceRow(`run:${nextRun}`, runIds, nextRun);
+          if (nextRun !== undefined) announceRow(nextRun, runIds, `run:${nextRun}`);
           return;
         }
         const next = moveSelection(rowIds, selected, command.kind === 'next' ? 1 : -1);
         setSelected(next);
-        if (next !== undefined) announceRow(next, rowIds, next);
+        if (next !== undefined) announceRow(next, rowIds);
         return;
       }
       case 'detail': {
