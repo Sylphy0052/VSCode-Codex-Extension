@@ -302,17 +302,21 @@ describe('pinVerifiedAgy', () => {
       async () => {
         const { dir, binDir } = withCopies(VERSIONS);
         const copy = join(binDir, '1.6.1', 'agy');
-        copyFileSync('/bin/sleep', copy);
+        // 名前を変えて写しても動くシェルを使い、標準入力を待たせて動かし続ける。
+        // coreutilsがRust版の環境では、`sleep`の写しは実行名が違うと終了する。
+        copyFileSync('/bin/sh', copy);
         chmodSync(copy, 0o700);
-        const child = spawn(copy, ['60']);
+        const child = spawn(copy);
+        const exited = once(child, 'exit');
         const deps = { verified, platform: PLATFORM };
         const user = userAgy(dir, 'unknown');
         try {
           await once(child, 'spawn');
           await pinVerifiedAgy(user, binDir, deps);
           expect(readdirSync(binDir).sort()).toEqual(['1.6.1', '1.6.3', '1.6.4']);
+          expect(child.exitCode).toBeNull();
+          expect(child.signalCode).toBeNull();
         } finally {
-          const exited = once(child, 'exit');
           child.kill('SIGKILL');
           await exited;
         }
