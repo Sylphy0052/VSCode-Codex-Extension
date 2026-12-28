@@ -4132,7 +4132,8 @@ export function chatScript(
 
   el('review').addEventListener('click', () => {
     if (REVIEW.mode === 'command') {
-      vscode.postMessage({ type: 'send', text: '/' + REVIEW.commandName });
+      // 書きかけの依頼のために置いた指定（issue #2340）を、ボタンの送信で使わない
+      vscode.postMessage({ type: 'send', text: '/' + REVIEW.commandName, fromButton: true });
       return;
     }
     vscode.postMessage({ type: 'review' });

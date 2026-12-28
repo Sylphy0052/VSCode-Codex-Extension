@@ -4247,13 +4247,14 @@ describe('任意指示を次の送信だけ切り替える（Issue #2340）', ()
     expect(sent()).toEqual(['1通目\n\n要約の指示', '2通目']);
   });
 
-  it('一覧からの送信とCLIのコマンドは指定を使わず、入力欄の次の依頼まで残す', async () => {
+  it('一覧とボタンからの送信、CLIのコマンドは指定を使わず、入力欄の次の依頼まで残す', async () => {
     const { choose, send, sent } = await open();
     choose({ key: 'turnSummary', value: true });
     await send({ text: '一覧から', fromUser: true });
+    await send({ text: '/code-review', fromButton: true });
     await send({ text: '/compact' });
     await send({ text: '依頼' });
-    expect(sent()).toEqual(['一覧から', '/compact', '依頼\n\n要約の指示']);
+    expect(sent()).toEqual(['一覧から', '/code-review', '/compact', '依頼\n\n要約の指示']);
   });
 
   it('送信に失敗したら指定も戻り、送り直しに付く', async () => {

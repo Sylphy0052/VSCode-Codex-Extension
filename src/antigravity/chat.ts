@@ -3669,7 +3669,7 @@ class Chat implements ActiveComposerTarget {
     if (!isOrdinaryRequest(text)) return {};
     const taken = this.requestInstructions;
     this.requestInstructions = {};
-    this.postSettings();
+    this.postInstructionHint();
     return taken;
   }
 
@@ -3677,7 +3677,13 @@ class Chat implements ActiveComposerTarget {
   private giveBackInstructions(taken: RequestInstructionOverrides | undefined): void {
     if (taken === undefined) return;
     this.requestInstructions = restoreRequestInstructions(this.requestInstructions, taken);
-    this.postSettings();
+    this.postInstructionHint();
+  }
+
+  private postInstructionHint(): void {
+    if (!this.state) return;
+    this.state.instructionHint = this.requestInstructionView().hint;
+    if (this.live) this.post({ type: 'instructionHint', text: this.state.instructionHint });
   }
 
   postSettings() {
@@ -3966,7 +3972,6 @@ class Chat implements ActiveComposerTarget {
     return true;
   }
 
-  /** 送れない状態なら、理由の文で例外にする。 */
   /** 送れるかを確かめる。送れないときは、呼び出し元が戻す本文に合わせて依頼単位の指定も戻す。 */
   private checkSend(state: State, m: Extract<Action, { type: 'send' }>): void {
     try {
@@ -3977,6 +3982,7 @@ class Chat implements ActiveComposerTarget {
     }
   }
 
+  /** 送れない状態なら、理由の文で例外にする。 */
   private assertSendable(state: State, m: Extract<Action, { type: 'send' }>): void {
     check(this.cwd);
     const refusal = this.takeoverRefusal() ?? this.manager.rootsRefusal(this.sessionId, this.roots);

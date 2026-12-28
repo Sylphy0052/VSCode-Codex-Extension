@@ -999,6 +999,26 @@ describe('任意指示を次の送信だけ切り替える（Issue #2340）', ()
     expect(prompts()[1]).toBe('まとめて');
   });
 
+  it('待ち行列から戻した案内を、指定の表示の更新で消さない', async () => {
+    const finish = hold();
+    await choose('次の送信だけターン要約を外す');
+    receive('queue', '戻す');
+    bridge.postMessage.mockClear();
+    finish({ stopReason: 'cancelled' });
+    await vi.waitFor(() =>
+      expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'insert', text: '戻す' }),
+    );
+    const events = bridge.postMessage.mock.calls.map(([event]) => event);
+    const notice = events.findIndex(({ text }) => /入力欄に戻しました/u.test(text ?? ''));
+    expect(notice).toBeGreaterThanOrEqual(0);
+    // 画面は`state`を受けると、出ている案内を消す
+    expect(events.slice(notice).map(({ type }) => type)).not.toContain('state');
+    expect(events).toContainEqual({
+      type: 'instructionHint',
+      text: '次の送信に追加: メリデメ説明　今回は外す: ターン要約',
+    });
+  });
+
   it('コマンドは指定を使わない', async () => {
     await choose('次の送信だけターン要約を外す');
     receive('send', '/compact');

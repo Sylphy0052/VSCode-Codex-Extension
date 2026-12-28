@@ -417,6 +417,9 @@ function App() {
           api.setState(saved);
           setStatus('');
           break;
+        case 'instructionHint':
+          setState((current) => current && { ...current, instructionHint: m.text });
+          break;
         case 'forkNoted':
           saved = { ...saved, branchedFrom: undefined };
           api.setState(saved);

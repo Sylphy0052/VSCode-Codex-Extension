@@ -7554,7 +7554,11 @@ export class ClaudeChatViewManager
         // 手動の発言にだけメリデメ説明・要約の指示を足す（issue #1474・#709）。擬似コマンド・
         // 入力モードより後に置いてあるので、CLIへ送らない入力には付かない。ループの自動送信も対象外。
         // 作業記録には元の文面を残す（`logText`。テンプレート展開前を記録する§16.12と同じ扱い）
-        const composed = this.composeRequest(entry, text, m['fromUser'] === undefined);
+        const composed = this.composeRequest(
+          entry,
+          text,
+          m['fromUser'] === undefined && m['fromButton'] !== true,
+        );
         const sent = composed.sent;
         const skillSelect = readSkillSelectConfig(
           this.reflexEnabledFor(entry) && !this.isLowResourceChat(entry),

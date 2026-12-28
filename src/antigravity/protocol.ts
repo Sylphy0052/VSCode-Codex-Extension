@@ -79,6 +79,8 @@ export type Event =
    * 送信や応答の終わりで消え、別の知らせとも上書きし合うので分ける。
    */
   | { type: 'storage'; text: string }
+  /** 次の送信に付く任意指示の説明（Issue #2340）。`state`は出ている知らせを消すので分ける。 */
+  | { type: 'instructionHint'; text: string }
   | { type: 'attachments'; items: AttachmentView[] }
   | { type: 'commands'; items: Choice[] }
   | { type: 'queue'; items: { id: number; text: string }[] }

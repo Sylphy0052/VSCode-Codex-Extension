@@ -5534,7 +5534,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         }
         // 手動の発言にだけメリデメ説明・要約の指示を足す（issue #1474・#709）。擬似コマンドより
         // 後に置いてあるので、CLIへ送らない入力には付かない。ループの自動送信（`sendFromLoop`）も対象外
-        const composed = this.composeRequest(entry, text, m['fromUser'] === undefined);
+        const composed = this.composeRequest(
+          entry,
+          text,
+          m['fromUser'] === undefined && m['fromButton'] !== true,
+        );
         const sent = composed.sent;
         const skillSelect = this.skillSelectFor(entry);
         const select =
