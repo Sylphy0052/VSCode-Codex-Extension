@@ -23,7 +23,11 @@ export type IssueState = 'open' | 'closed' | 'unknown';
 
 /** 観測に使う外部の口。`undefined`は「確かめられなかった」を表す。 */
 export interface StageObservationPorts {
-  fetchIssueTitle(repoRoot: string, issueNumber: number): Promise<string | undefined>;
+  fetchIssueTitle(
+    repoRoot: string,
+    issueNumber: number,
+    repository?: MergeRepository,
+  ): Promise<string | undefined>;
   fetchIssueState(
     repoRoot: string,
     issueNumber: number,
@@ -106,7 +110,11 @@ export async function observeStageCompletion(
       return { ok: true, output: reported };
     }
     case 'issueCreate': {
-      const title = await ports.fetchIssueTitle(repoRoot, reported.issueNumber);
+      const title = await ports.fetchIssueTitle(
+        repoRoot,
+        reported.issueNumber,
+        task.issueDraft?.repository,
+      );
       if (title === undefined) {
         return fail(`Issue #${String(reported.issueNumber)}がforgeに見つからない`);
       }
@@ -301,8 +309,8 @@ async function viewIssue(
 /** `git`と`gh`／`glab`で観測の口を作る。 */
 export function createStageObservationPorts(ports: RoadmapRunForgePorts): StageObservationPorts {
   return {
-    async fetchIssueTitle(repoRoot, issueNumber) {
-      const title = (await viewIssue(ports, repoRoot, issueNumber))?.title;
+    async fetchIssueTitle(repoRoot, issueNumber, repository) {
+      const title = (await viewIssue(ports, repoRoot, issueNumber, repository))?.title;
       return typeof title === 'string' ? title : undefined;
     },
     async fetchIssueState(repoRoot, issueNumber, repository) {

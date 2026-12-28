@@ -32,7 +32,7 @@ import {
 } from '../config';
 import { htmlReportEnabled, reportRun } from '../htmlReport';
 import type { Logger } from '../log';
-import type { CliCommandRunner } from '../orchestrator/forge';
+import { nodeForgeFileSystem, type CliCommandRunner } from '../orchestrator/forge';
 import { parseIssueNumbersInput } from '../orchestrator/messaging';
 import { DEFAULT_PLAN_APPROVE_THRESHOLD } from '../orchestrator/planReflexReview';
 import {
@@ -99,6 +99,7 @@ import {
 import type { TaskRunStore } from '../orchestrator/taskRunStore';
 import type { TaskSessionConfig, TaskSessionHost } from '../orchestrator/taskSession';
 import { checkSelfImproveMerge } from '../orchestrator/selfImproveMergeCheck';
+import { createIssueFilingPorts } from '../orchestrator/taskStageIssueCreate';
 import { createStageObservationPorts } from '../orchestrator/taskStageObservation';
 import { TaskStageRunner } from '../orchestrator/taskStageRunner';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
@@ -531,6 +532,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     git: deps.git,
     fs: nodeWorktreeFileSystem,
     observation,
+    issueFiling: createIssueFilingPorts(ports, nodeForgeFileSystem),
     // implement・reviewの工程へIssueのコメントを添える（Issue #2673）
     readIssue: createIssueReader(ports),
     resolveBaseCommit: (root) => resolveRoadmapBaseCommit(ports, root),

@@ -13,6 +13,7 @@ import {
   WORKFLOW_PROMOTED_GUIDANCE,
 } from './workflowPrompts';
 import {
+  isCodeStage,
   TASK_STAGES,
   type OrchestratedTask,
   type StageReportRef,
@@ -240,7 +241,8 @@ export function stagePromptHashInput(): string {
     const {
       task,
       goal,
-      stages = TASK_STAGES,
+      // コードで行う工程は指示を作らない
+      stages = TASK_STAGES.filter((stage) => !isCodeStage(stage)),
       retainMergeArtifacts = false,
       issueComments,
     } = variant;

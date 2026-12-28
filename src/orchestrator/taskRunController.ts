@@ -100,6 +100,7 @@ import {
   closeTaskWithoutMerge,
   createTaskRun,
   currentStage,
+  isCodeStage,
   finishTaskRun,
   finishTaskRunIfDone,
   getTask,
@@ -2105,7 +2106,17 @@ export class TaskRunController {
     if (rejection !== undefined) {
       return { ok: false, message: `${taskId}をやり直せない: ${rejection}` };
     }
-    return { ok: true, message: `${taskId}をやり直せる状態へ戻した。Orchestratorが設定を決め直す` };
+    // コードで行う工程は設定の判断を待たないので、ここで始める
+    this.pumpLater(runId);
+    const retried = getTask(next, taskId);
+    const stage = retried === undefined ? undefined : currentStage(retried);
+    return {
+      ok: true,
+      message:
+        stage !== undefined && isCodeStage(stage)
+          ? `${taskId}の起票をやり直す`
+          : `${taskId}をやり直せる状態へ戻した。Orchestratorが設定を決め直す`,
+    };
   }
 
   /** Kanbanのネイティブ確認で選択したPRに保持承認を保存する。 */
@@ -3091,7 +3102,7 @@ export class TaskRunController {
       title: task.title,
       detail: gate.detail,
       awaitingOrchestrator: gate.status === 'awaitingOrchestrator',
-      humanOnly: isHumanOnlyGate(gate.kind),
+      humanOnly: isHumanOnlyGate(gate),
     };
   }
 
@@ -3122,7 +3133,7 @@ export class TaskRunController {
     // 差し戻しの上限に達した関門の差し戻しはユーザーだけが選べる（Issue #1771）。審査せず人へ回す
     if (
       config === undefined ||
-      isHumanOnlyGate(gate.kind) ||
+      isHumanOnlyGate(gate) ||
       !isGateChoiceAllowed(gate.kind, choice) ||
       (choice === 'sendBack' && isReviewRoundsExhausted(task))
     ) {
@@ -3196,7 +3207,7 @@ export class TaskRunController {
         rejection = '決着待ちの関門ではない（既に決着済み、または存在しない）';
         return r;
       }
-      if (isHumanOnlyGate(gate.kind) && by !== 'user') {
+      if (isHumanOnlyGate(gate) && by !== 'user') {
         rejection = HUMAN_ONLY_GATE_MESSAGE;
         return r;
       }

@@ -131,7 +131,7 @@ export interface CliCommandRunner {
   ): Promise<CliCommandResult>;
 }
 
-const CLI_TIMEOUT_MS = 30_000;
+export const CLI_TIMEOUT_MS = 30_000;
 const CLI_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 
 export const nodeCliCommandRunner: CliCommandRunner = {
@@ -825,12 +825,15 @@ function buildCreateIssueArgs(
     assignees?: string;
     assigneeIds?: readonly number[];
     milestone?: string;
+    repository?: { host: string; path: string };
   },
 ): { command: 'gh' | 'glab'; args: string[] } {
+  const { repository } = params;
   if (host === 'github') {
     const args = [
       'issue',
       'create',
+      ...(repository === undefined ? [] : [`--repo=${repository.host}/${repository.path}`]),
       `--title=${params.title}`,
       `--body-file=${params.bodyFilePath}`,
     ];
@@ -846,7 +849,8 @@ function buildCreateIssueArgs(
   }
   const args = [
     'api',
-    'projects/:id/issues',
+    ...(repository === undefined ? [] : ['--hostname', repository.host]),
+    `projects/${repository === undefined ? ':id' : encodeURIComponent(repository.path)}/issues`,
     `--raw-field=title=${params.title}`,
     `--field=description=@${params.bodyFilePath}`,
   ];
@@ -871,6 +875,8 @@ export interface CreateIssueRequest {
   labels?: string;
   assignees?: string;
   milestone?: string;
+  /** 起票先を固定する。無ければ`cwd`のremoteからCLIが決める。 */
+  repository?: { host: string; path: string };
 }
 
 /**
@@ -915,6 +921,7 @@ export async function createIssue(
         ? {}
         : { assignees: stripControlChars(request.assignees) }),
       ...(assigneeIds === undefined ? {} : { assigneeIds }),
+      ...(request.repository === undefined ? {} : { repository: request.repository }),
       ...(request.milestone === undefined
         ? {}
         : { milestone: stripControlChars(request.milestone) }),
