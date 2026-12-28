@@ -2273,6 +2273,8 @@ export class ClaudeChatViewManager
       }
     } finally {
       this.handoffPreparing.delete(entry);
+      // 準備中は休止の予約が消える。この後に状態が変わらなくても休止できるよう、付け直す
+      this.scheduleIdleShutdown(entry);
     }
     if (!manual && outcome === 'failed') {
       entry.autoHandoffStarted = false;
@@ -6539,10 +6541,10 @@ export class ClaudeChatViewManager
       disposed: entry.disposed,
       taskManaged: entry.taskManaged,
       loopRunning: entry.loop.running,
-      handoffInProgress:
-        entry.autoHandoffStarted ||
-        this.handoffPreparing.has(entry) ||
-        entry.pendingHandoff?.active === true,
+      // `autoHandoffStarted`は見ない。二重の引き継ぎを防ぐ印で、引き継ぎが済んだ後も
+      // 立ったままなので、残ったタブが休止しなくなる（Issue #2904）
+      // 引き継ぎ先の応答を待つ間は休止してよい。元のタブは次の送信で再開できる
+      handoffInProgress: this.handoffPreparing.has(entry) || entry.pendingHandoff?.active === true,
       autoReplyInFlight: entry.autoReplyTurnToken !== undefined,
       limitAutoResumePending: entry.limitAutoResume.pending,
       sessionIdle: entry.session.idleForSuspend,
