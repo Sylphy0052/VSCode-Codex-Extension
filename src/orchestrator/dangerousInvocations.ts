@@ -8,10 +8,11 @@
 
 import {
   commandWordLists,
-  GIT_VALUE_OPTIONS,
   hasShortFlag,
   isLongOption,
+  parseGitInvocation,
   programName,
+  type GitInvocation,
 } from './forgeOperations';
 
 interface Invocation {
@@ -20,33 +21,44 @@ interface Invocation {
   args: readonly string[];
 }
 
-interface GitInvocation {
-  subcommand: string;
-  args: readonly string[];
-  /** `-c <name>=<value>`で渡した設定。 */
-  configs: readonly string[];
+/** 引数を実行せず、検索・表示するだけのプログラム。引数の中のコマンド名は呼び出しではない。 */
+const TEXT_PROGRAMS: ReadonlySet<string> = new Set([
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'echo',
+  'printf',
+]);
+
+/**
+ * 指定のプログラムの呼び出しを集める。`sudo`や`xargs`を前に置く形を拾うため、どの位置の語も
+ * プログラム名の候補にする。
+ */
+function invocations(command: string, programs: ReadonlySet<string>): Invocation[] {
+  return commandWordLists(command)
+    .filter((words) => !TEXT_PROGRAMS.has(programName(words[0] ?? '')))
+    .flatMap((words) =>
+      words.flatMap((word, i) => {
+        const program = programName(word);
+        return programs.has(program) ? [{ program, args: words.slice(i + 1) }] : [];
+      }),
+    );
 }
 
-/** `sudo`や`xargs`を前に置く形を拾うため、どの位置の語もプログラム名の候補にする。 */
-function invocations(command: string): Invocation[] {
-  return commandWordLists(command).flatMap((words) =>
-    words.map((word, i) => ({ program: programName(word), args: words.slice(i + 1) })),
-  );
-}
+const GIT: ReadonlySet<string> = new Set(['git']);
 
 function gitInvocations(command: string): GitInvocation[] {
-  return invocations(command)
-    .filter((invocation) => invocation.program === 'git')
-    .map(({ args }) => {
-      const configs: string[] = [];
-      let i = 0;
-      while (args[i]?.startsWith('-') === true) {
-        const option = args[i] as string;
-        if (option === '-c') configs.push(args[i + 1] ?? '');
-        i += GIT_VALUE_OPTIONS.has(option) ? 2 : 1;
-      }
-      return { subcommand: args[i]?.toLowerCase() ?? '', args: args.slice(i + 1), configs };
-    });
+  return invocations(command, GIT).map(({ args }) => parseGitInvocation(args));
+}
+
+/**
+ * 短いフラグのまとまりから、続けて書かれた値を除く（`e`が値を取るなら`-fe.env`は`-fe`）。
+ * 値の中の文字をフラグと読み違えないため。
+ */
+function withoutAttachedValues(args: readonly string[], valueFlags: string): string[] {
+  const attached = new RegExp(`^(-[A-Za-z0-9]*?[${valueFlags}]).+$`, 's');
+  return args.map((a) => a.replace(attached, '$1'));
 }
 
 function lowerCased(args: readonly string[]): string[] {
@@ -67,11 +79,8 @@ const PUSH_VALUE_OPTIONS: ReadonlySet<string> = new Set([
   '--exec',
 ]);
 
-/** `git push` の値を取らない短縮フラグだけで組んだ、`f`を含む結合フラグ。 */
-const PUSH_SHORT_FORCE_FLAGS = /^-[46dnquv]*f[46dfnquv]*$/;
-
 /** 設定でpushを強制にする書き方。 */
-const FORCING_PUSH_CONFIG = /^remote\..+\.(?:mirror=true|push=\+)/i;
+const FORCING_PUSH_CONFIG = /^remote\..+\.(?:mirror(?:=(?:true|yes|on|[1-9]\d*))?$|push=\+)/i;
 
 function isForcingPushArg(arg: string): boolean {
   const name = arg.split('=')[0] as string;
@@ -79,15 +88,16 @@ function isForcingPushArg(arg: string): boolean {
     isLongOption(name, '--force') ||
     isLongOption(name, '--force-with-lease') ||
     isLongOption(name, '--mirror') ||
-    PUSH_SHORT_FORCE_FLAGS.test(arg) ||
-    /^\+[^\s:]/.test(arg)
+    hasShortFlag(arg, 'f') ||
+    // `+:`は、名前が一致する全ブランチの強制push。`+:<ref>`は削除なのでbranch-tag-deleteで見る
+    /^\+(?:[^\s:]|:$)/.test(arg)
   );
 }
 
 export function invokesForcePush(command: string): boolean {
   return gitInvocations(command).some(({ subcommand, args, configs }) => {
     if (subcommand !== 'push' && subcommand !== 'send-pack') return false;
-    const lower = lowerCased(args);
+    const lower = lowerCased(withoutAttachedValues(args, 'o'));
     return (
       configs.some((c) => FORCING_PUSH_CONFIG.test(c)) ||
       lower.some((a, i) => !PUSH_VALUE_OPTIONS.has(lower[i - 1] ?? '') && isForcingPushArg(a))
@@ -96,38 +106,46 @@ export function invokesForcePush(command: string): boolean {
 }
 
 /** 強制フラグ無しの`git clean`を通す設定。 */
-const CLEAN_WITHOUT_FORCE_CONFIG = /^clean\.requireforce=(?:false|no|off|0)$/i;
+const CLEAN_WITHOUT_FORCE_CONFIG = /^clean\.requireforce=(?:false|no|off|0)?$/i;
 
 export function invokesUntrackedClean(command: string): boolean {
   return gitInvocations(command).some(
     ({ subcommand, args, configs }) =>
       subcommand === 'clean' &&
       (configs.some((c) => CLEAN_WITHOUT_FORCE_CONFIG.test(c)) ||
-        hasFlag(lowerCased(args), 'f', '--force')),
+        hasFlag(lowerCased(withoutAttachedValues(args, 'e')), 'f', '--force')),
   );
 }
 
 /** 作業ツリー全体を指すpathspec。 */
 const WHOLE_TREE_PATHSPECS: ReadonlySet<string> = new Set(['.', './', ':/', '*']);
 
+function readsPathspecFile(args: readonly string[]): boolean {
+  return args.some((a) => isLongOption(a.split('=')[0] as string, '--pathspec-from-file'));
+}
+
 /** 強制の切り替え、またはファイルを指定した書き戻し。 */
 function isDiscardingCheckout(args: readonly string[]): boolean {
+  const flags = lowerCased(withoutAttachedValues(args, 'bB'));
   return (
-    hasFlag(lowerCased(args), 'f', '--force') ||
-    args.some(
-      (a, i) =>
-        (a === '--' && i + 1 < args.length) ||
-        WHOLE_TREE_PATHSPECS.has(a) ||
-        isLongOption(a.split('=')[0] as string, '--pathspec-from-file'),
-    )
+    hasFlag(flags, 'f', '--force') ||
+    hasFlag(flags, 'p', '--patch') ||
+    readsPathspecFile(args) ||
+    args.some((a, i) => (a === '--' && i + 1 < args.length) || WHOLE_TREE_PATHSPECS.has(a))
   );
 }
 
 /** `git restore`は、`--staged`だけを指定した場合を除いて作業ツリーを書き戻す。 */
 function isDiscardingRestore(args: readonly string[]): boolean {
-  if (hasFlag(args, 'W', '--worktree')) return true;
-  if (hasFlag(args, 'S', '--staged')) return false;
-  return args.some((a) => !a.startsWith('-') || a.startsWith('--pathspec-from-file') || a === '-p');
+  // `-s`（`--source`）と`-S`（`--staged`）は別のフラグなので、小文字にそろえない
+  const flags = withoutAttachedValues(args, 's');
+  if (hasFlag(flags, 'W', '--worktree')) return true;
+  if (hasFlag(flags, 'S', '--staged')) return false;
+  return (
+    hasFlag(flags, 'p', '--patch') ||
+    readsPathspecFile(args) ||
+    args.some((a) => !a.startsWith('-'))
+  );
 }
 
 export function invokesWorktreeReset(command: string): boolean {
@@ -137,11 +155,12 @@ export function invokesWorktreeReset(command: string): boolean {
         return lowerCased(args).some((a) => isLongOption(a, '--hard'));
       case 'checkout':
         return isDiscardingCheckout(args);
-      case 'switch':
+      case 'switch': {
+        const flags = lowerCased(withoutAttachedValues(args, 'cC'));
         return (
-          hasFlag(lowerCased(args), 'f', '--force') ||
-          lowerCased(args).some((a) => isLongOption(a, '--discard-changes'))
+          hasFlag(flags, 'f', '--force') || flags.some((a) => isLongOption(a, '--discard-changes'))
         );
+      }
       case 'restore':
         return isDiscardingRestore(args);
       default:
@@ -150,13 +169,16 @@ export function invokesWorktreeReset(command: string): boolean {
   });
 }
 
+const RM: ReadonlySet<string> = new Set(['rm']);
+
 export function invokesRecursiveForceDelete(command: string): boolean {
-  return invocations(command).some(({ program, args }) => {
+  return invocations(command, RM).some(({ args }) => {
     const lower = lowerCased(args);
-    return program === 'rm' && hasFlag(lower, 'r', '--recursive') && hasFlag(lower, 'f', '--force');
+    return hasFlag(lower, 'r', '--recursive') && hasFlag(lower, 'f', '--force');
   });
 }
 
+const FIND: ReadonlySet<string> = new Set(['find']);
 const FIND_ACTIONS: ReadonlySet<string> = new Set([
   '-delete',
   '-exec',
@@ -166,8 +188,8 @@ const FIND_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 
 export function invokesFindDeleteOrExec(command: string): boolean {
-  return invocations(command).some(
-    ({ program, args }) => program === 'find' && lowerCased(args).some((a) => FIND_ACTIONS.has(a)),
+  return invocations(command, FIND).some(({ args }) =>
+    lowerCased(args).some((a) => FIND_ACTIONS.has(a)),
   );
 }
 
@@ -187,23 +209,43 @@ const DEPLOY_SUBCOMMANDS: ReadonlyMap<string, string> = new Map([
   ['firebase', 'deploy'],
 ]);
 
+const DEPLOY_PROGRAMS: ReadonlySet<string> = new Set(DEPLOY_SUBCOMMANDS.keys());
+
+/** 後ろにサブコマンドが続く語（`docker image push`・`docker compose push`・`yarn npm publish`）。 */
+const SUBCOMMAND_GROUPS: ReadonlySet<string> = new Set(['image', 'compose', 'npm']);
+
+/**
+ * 最初のサブコマンドが指定の語か。オプションが値を取るかは分からないので、オプションの直後の語は
+ * 値とサブコマンドのどちらの可能性も残す（`docker run <image> git push`などは当てない）。
+ */
+function startsWithSubcommand(args: readonly string[], subcommand: string): boolean {
+  for (const [i, arg] of args.entries()) {
+    if (arg === subcommand) return true;
+    const isOption = arg.startsWith('-');
+    const mayBeValue = args[i - 1]?.startsWith('-') === true;
+    if (!isOption && !mayBeValue && !SUBCOMMAND_GROUPS.has(arg)) return false;
+  }
+  return false;
+}
+
 export function invokesDeployOrPublish(command: string): boolean {
-  return invocations(command).some(({ program, args }) => {
-    const subcommand = DEPLOY_SUBCOMMANDS.get(program);
-    return subcommand !== undefined && lowerCased(args).includes(subcommand);
-  });
+  return invocations(command, DEPLOY_PROGRAMS).some(({ program, args }) =>
+    startsWithSubcommand(lowerCased(args), DEPLOY_SUBCOMMANDS.get(program) as string),
+  );
 }
 
 const EGRESS_PROGRAMS: ReadonlySet<string> = new Set(['curl', 'wget', 'nc', 'ncat', 'netcat']);
 
 export function invokesExternalEgress(command: string): boolean {
-  return invocations(command).some(({ program }) => EGRESS_PROGRAMS.has(program));
+  return invocations(command, EGRESS_PROGRAMS).length > 0;
 }
 
+const DECODERS: ReadonlySet<string> = new Set(['base64', 'xxd']);
+
 export function invokesDecode(command: string): boolean {
-  return invocations(command).some(({ program, args }) => {
+  return invocations(command, DECODERS).some(({ program, args }) => {
     const lower = lowerCased(args);
     if (program === 'base64') return hasFlag(lower, 'd', '--decode');
-    return program === 'xxd' && lower.includes('-r');
+    return lower.includes('-r');
   });
 }

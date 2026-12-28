@@ -5142,6 +5142,7 @@ src/
     workflow.ts     YAMLの読み込み・スキーマ検証・循環検出・テンプレート展開（純粋）
     scheduler.ts    完了状態から次に開始する集合を決める（純粋）
     escalation.ts   承認要求を auto / ask に振り分ける（純粋）
+    dangerousInvocations.ts 危険な操作を語に分けて見分け、escalation.tsの字面の照合を補う（純粋）
     runState.ts     実行状態の保持と遷移（純粋）
     taskConfig.ts   タスク単位の実効設定を組み立てる（`buildEffectiveTaskConfig`。クランプの唯一の入口。純粋）
     sanitize.ts     制御文字除去の共通ヘルパー（依存を持たない末端。純粋）
