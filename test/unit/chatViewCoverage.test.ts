@@ -651,6 +651,40 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(attachmentsOf()).toHaveLength(0);
     });
 
+    it('selectAttachment で中身が差し替わり、resetAttachment で戻る（Issue #2341）', async () => {
+      const chat = await openChat();
+      chat.panel.webview.simulateMessage({ type: 'ready' });
+      const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+      const selected = 'data:image/png;base64,iVBORw==';
+      const region = {
+        sourceWidth: 100,
+        sourceHeight: 100,
+        cropWidth: 50,
+        cropHeight: 100,
+        scale: 1,
+      };
+      await chat.post({ type: 'attach', name: 'a.png', dataUrl });
+      await flushStatePosts();
+      const attachmentOf = (): { id: string; dataUrl: string; note?: string } => {
+        const states = sentOfType(chat, 'state');
+        const last = states[states.length - 1]?.['state'] as {
+          attachments: { id: string; dataUrl: string; note?: string }[];
+        };
+        return last.attachments[0]!;
+      };
+      const id = attachmentOf().id;
+
+      await chat.post({ type: 'selectAttachment', id, dataUrl: selected, region });
+      await flushStatePosts();
+      expect(attachmentOf()).toMatchObject({ dataUrl: selected });
+      expect(attachmentOf().note).toContain('範囲外の50%は送らない');
+
+      await chat.post({ type: 'resetAttachment', id });
+      await flushStatePosts();
+      expect(attachmentOf()).toMatchObject({ dataUrl });
+      expect(attachmentOf().note).toBeUndefined();
+    });
+
     it('添付だけでも send は通り、dropRejected は例外なく終わる', async () => {
       const chat = await openChat();
       await chat.post({

@@ -263,6 +263,7 @@ import {
 } from '../orchestrator/taskSession';
 import {
   addAttachment,
+  handleAttachmentSelection,
   confirmClaudeImport,
   confirmCompact,
   confirmDebugCommand,
@@ -7698,6 +7699,10 @@ export class ClaudeChatViewManager
       }
       if (type === 'dropRejected') {
         noteDropRejected(m['kind']);
+        return;
+      }
+      if (handleAttachmentSelection(entry.attachments, m)) {
+        this.refreshSettings(entry);
         return;
       }
       if (type === 'removeAttachment' && typeof m['id'] === 'string') {

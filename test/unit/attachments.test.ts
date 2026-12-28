@@ -10,6 +10,9 @@ import {
   parseDataUrl,
   toDataUrl,
   type Attachment,
+  describeAttachmentRegion,
+  parseAttachmentRegion,
+  MAX_ATTACHMENT_BYTES,
 } from '../../src/provider/attachments';
 
 /** base64は4文字で3バイト。長さから大きさを作る。 */
@@ -196,5 +199,102 @@ describe('dropRejectionReason', () => {
     expect(dropRejectionReason('other')).toBeUndefined();
     expect(dropRejectionReason(undefined)).toBeUndefined();
     expect(dropRejectionReason(42)).toBeUndefined();
+  });
+});
+
+describe('AttachmentBox の範囲の選択（Issue #2341）', () => {
+  const full = 'data:image/png;base64,iVBORw0KGgo=';
+  const part = 'data:image/png;base64,iVBORw==';
+  const region = {
+    sourceWidth: 1920,
+    sourceHeight: 1080,
+    cropWidth: 640,
+    cropHeight: 300,
+    scale: 1,
+  } as const;
+  const png = (bytes: number) => `data:image/png;base64,${Buffer.alloc(bytes).toString('base64')}`;
+  const boxWith = (dataUrl: string): AttachmentBox => {
+    const box = new AttachmentBox();
+    box.add('a.png', dataUrl);
+    return box;
+  };
+
+  it('選んだ中身だけを送り、元の中身は画面へも送信内容へも出さない', () => {
+    const box = boxWith(full);
+
+    expect(box.select('att-1', part, region)).toBeUndefined();
+
+    expect(box.snapshot()).toEqual([
+      {
+        id: 'att-1',
+        name: 'a.png',
+        size: '4B',
+        dataUrl: part,
+        note: '切り抜き 640×300を送る（元は1920×1080、範囲外の91%は送らない）',
+      },
+    ]);
+    const sent = JSON.stringify([
+      buildClaudeContent('t', box.list),
+      buildCodexInput('t', box.list),
+    ]);
+    expect(sent).toContain('iVBORw==');
+    expect(sent).not.toContain('iVBORw0KGgo=');
+  });
+
+  it('選び直しても、戻す先は最初の中身', () => {
+    const box = boxWith(full);
+    box.select('att-1', part, region);
+    box.select('att-1', part, { ...region, cropWidth: 10 });
+
+    box.reset('att-1');
+
+    expect(box.snapshot()).toEqual([{ id: 'att-1', name: 'a.png', size: '8B', dataUrl: full }]);
+  });
+
+  it('送信に失敗して戻した添付も、元へ戻せる', () => {
+    const box = boxWith(full);
+    box.select('att-1', part, region);
+    box.restore(box.take());
+
+    box.reset('att-1');
+
+    expect(box.snapshot()[0]?.dataUrl).toBe(full);
+  });
+
+  it('選んだ後の大きさが上限を超えるなら変えない', () => {
+    const box = boxWith(full);
+
+    expect(box.select('att-1', png(MAX_ATTACHMENT_BYTES + 1), region)).toHaveProperty('reason');
+    expect(box.snapshot()[0]?.dataUrl).toBe(full);
+  });
+
+  it('戻すと合計の上限を超えるなら戻さない', () => {
+    const box = boxWith(png(MAX_ATTACHMENT_BYTES));
+    box.select('att-1', part, region);
+    box.add('b.png', png(MAX_ATTACHMENT_BYTES));
+    box.add('c.png', full);
+
+    expect(box.reset('att-1')).toHaveProperty('reason');
+    expect(box.snapshot()[0]?.dataUrl).toBe(part);
+  });
+
+  it('無いidは理由を返す', () => {
+    expect(boxWith(full).select('att-9', part, region)).toHaveProperty('reason');
+  });
+
+  it.each([
+    ['範囲が元より大きい', { ...region, cropWidth: 1921 }],
+    ['0の辺', { ...region, cropHeight: 0 }],
+    ['整数でない', { ...region, sourceWidth: 1.5 }],
+    ['倍率が別の値', { ...region, scale: 2 }],
+    ['形が違う', 'region'],
+  ])('画面から届いた範囲が%sなら受け取らない', (_name, value) => {
+    expect(parseAttachmentRegion(value)).toBeUndefined();
+  });
+
+  it('縮小だけのときは、送らない範囲を書かない', () => {
+    expect(
+      describeAttachmentRegion({ ...region, cropWidth: 1920, cropHeight: 1080, scale: 0.5 }),
+    ).toBe('縮小 960×540を送る（元は1920×1080）');
   });
 });

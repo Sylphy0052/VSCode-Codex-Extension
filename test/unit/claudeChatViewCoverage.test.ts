@@ -734,6 +734,46 @@ describe('webviewメッセージの振り分け: 添付・ファイル・URL', (
     expect(attachmentsOf()).toHaveLength(0);
   });
 
+  it('selectAttachmentで中身が差し替わり、resetAttachmentで戻る（Issue #2341）', async () => {
+    stubStartCapturing();
+    const manager = createManager();
+    const id = await openSession(manager);
+    const panel = __mock.lastCreatedPanel();
+    panel?.webview.simulateMessage({ type: 'ready' });
+    const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+    const selected = 'data:image/png;base64,iVBORw==';
+    const region = {
+      sourceWidth: 100,
+      sourceHeight: 100,
+      cropWidth: 50,
+      cropHeight: 100,
+      scale: 1,
+    };
+
+    await manager.simulateWebviewMessage(id, { type: 'attach', name: 'a.png', dataUrl });
+    await flush();
+    const attachmentOf = (): { id: string; dataUrl: string; note?: string } => {
+      const states = sentOfType(panel, 'state') as {
+        state: { attachments: { id: string; dataUrl: string; note?: string }[] };
+      }[];
+      return states[states.length - 1]!.state.attachments[0]!;
+    };
+    const attachmentId = attachmentOf().id;
+
+    await manager.simulateWebviewMessage(id, {
+      type: 'selectAttachment',
+      id: attachmentId,
+      dataUrl: selected,
+      region,
+    });
+    expect(attachmentOf()).toMatchObject({ dataUrl: selected });
+    expect(attachmentOf().note).toContain('範囲外の50%は送らない');
+
+    await manager.simulateWebviewMessage(id, { type: 'resetAttachment', id: attachmentId });
+    expect(attachmentOf()).toMatchObject({ dataUrl });
+    expect(attachmentOf().note).toBeUndefined();
+  });
+
   it('dropRejectedは警告を出すだけでセッションへは何も送らない', async () => {
     const { sessions } = stubStartCapturing();
     const manager = createManager();
