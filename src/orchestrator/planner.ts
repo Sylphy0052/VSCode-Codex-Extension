@@ -1097,6 +1097,28 @@ export interface SingleTurnOptions {
 }
 
 /**
+ * ターンが失敗で終わった。`message`は呼び出し元共通の固定文で、CLIが伝えた理由は`detail`に
+ * 分けて持つ（人へ理由を見せる呼び出し元だけが使う。Issue #2925）。
+ */
+export class SingleTurnFailedError extends Error {
+  constructor(
+    message: string,
+    readonly detail: string | undefined,
+  ) {
+    super(message);
+  }
+}
+
+/** 失敗したターンの会話に残った理由。分からなければ`undefined`。 */
+function failureDetail(state: ChatState): string | undefined {
+  if (state.turnAuthFailed === true) {
+    return '未ログインか、認証の期限が切れています';
+  }
+  const notice = [...state.items].reverse().find((item) => item.id.startsWith('turnFailed:'));
+  return notice?.detail || undefined;
+}
+
+/**
  * 単発ターンの打ち切り（Issue #389）を表すエラー。
  *
  * 従来は素の`Error`だったため、呼び出し側は文言でしか打ち切りを判別できなかった。
@@ -1395,7 +1417,7 @@ export function awaitSingleTurn(
     session.onFinished((reason, state) => {
       settle(() => {
         if (reason === 'failed') {
-          reject(new Error(`${label}のターンが失敗しました`));
+          reject(new SingleTurnFailedError(`${label}のターンが失敗しました`, failureDetail(state)));
           return;
         }
         // 画面上のagentMessageは残っているのにturnResultTextだけ空になる主因は

@@ -935,6 +935,7 @@ export class ClaudeChatViewManager
    * 統合テストから差し替えられるよう、`extension.ts` が組み立て時に注入する。
    */
   private secondOpinionHost: TaskSessionHost | undefined;
+  private secondOpinionPeerHost: TaskSessionHost | undefined;
 
   constructor(
     private readonly claudePath: () => string,
@@ -5000,6 +5001,11 @@ export class ClaudeChatViewManager
     this.secondOpinionHost = host;
   }
 
+  /** セカンドオピニオンでもう一方のCLI（Codex）を開く口（Issue #2925）。 */
+  setSecondOpinionPeerHost(host: TaskSessionHost): void {
+    this.secondOpinionPeerHost = host;
+  }
+
   /** 場面の台帳で再考する（Issue #2065）。台帳が埋まっていなければ、作業中のAIへ差し込む。 */
   private async startReconsiderationFor(entry: ClaudePanel): Promise<void> {
     const host = this.secondOpinionHost;
@@ -5491,6 +5497,7 @@ export class ClaudeChatViewManager
       ...secondOpinionParentPortFor(entry),
       provider: 'claude',
       claudeProfileId: entry.session.profileId,
+      peerHost: this.secondOpinionPeerHost,
       parentSessionId: entry.secondOpinionKey,
       cwd: entry.cwd,
       reviewEvidenceStore: this.completionEvidenceStore,

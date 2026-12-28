@@ -15,6 +15,7 @@ import type { Logger } from '../log';
 import {
   runSingleTurnTask,
   SingleTurnCancelledError,
+  SingleTurnFailedError,
   SingleTurnTimeoutError,
 } from '../orchestrator/planner';
 import type { TaskSession, TaskSessionHost, TaskSessionInput } from '../orchestrator/taskSession';
@@ -308,6 +309,9 @@ export async function runSecondOpinion(
       }
       log?.info(`${SECOND_OPINION_LOG_PREFIX} cancelled partial=no`);
       return { ok: false, reason: e.message, cancelledByUser: true };
+    }
+    if (e instanceof SingleTurnFailedError && e.detail !== undefined) {
+      return { ok: false, reason: `${e.message}: ${e.detail}` };
     }
     return { ok: false, reason: e instanceof Error ? e.message : String(e) };
   } finally {

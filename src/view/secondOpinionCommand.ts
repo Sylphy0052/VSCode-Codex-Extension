@@ -83,6 +83,14 @@ import {
   type SecondOpinionResult,
 } from '../secondOpinion/run';
 import {
+  buildCombinedAutoSendText,
+  otherSecondOpinionProvider,
+  PEER_CLI_EFFORTS,
+  peerDestinationNote,
+  PEER_ITEM_SUFFIX,
+  pickSecondOpinionCandidates,
+} from './secondOpinionTargets';
+import {
   appendReviewBundleRevision,
   createEmptyReviewBundle,
   createReviewBundle,
@@ -111,6 +119,11 @@ import type { VerificationStore } from '../verification/store';
 export interface SecondOpinionPanelPort extends SecondOpinionParentPort {
   /** この会話のCLI。相談と要約も同じCLIで開く（Issue #2923）。 */
   provider: SecondOpinionProvider;
+  /**
+   * もう一方のCLIのセッションを開く口（Issue #2925）。省略すると依頼先の選択に
+   * もう一方のCLIと「両方に聞く」が出ない。
+   */
+  peerHost?: TaskSessionHost | undefined;
   /** この会話のClaudeプロファイル。既定のアカウントなら未指定。 */
   claudeProfileId?: string | undefined;
   /** 重複起動の判定キー（親セッションのid）。 */
@@ -201,25 +214,6 @@ const ARTIFACT_KIND_DETAILS: Record<SecondOpinionArtifactKind, string> = {
   lastAssistantResponse: 'この会話の直近の応答を渡します（そのAIのフレーミングが混じります）',
   none: '資料は渡しません（設計の相談・方針の判断などに使います）',
 };
-
-async function pickCandidate(
-  candidates: readonly SecondOpinionCandidate[],
-): Promise<SecondOpinionCandidate | undefined> {
-  const first = candidates[0];
-  if (first !== undefined && candidates.length === 1) {
-    // 候補が1件だけなら選ばせない（毎回同じ選択を押させない。受入基準2）
-    return first;
-  }
-  const picked = await vscode.window.showQuickPick(
-    candidates.map((candidate) => ({
-      label: candidate.name,
-      description: `${candidate.model} / ${candidate.effort}`,
-      candidate,
-    })),
-    { title: 'セカンドオピニオンの依頼先', placeHolder: '独立したセッションのモデル' },
-  );
-  return picked?.candidate;
-}
 
 /**
  * 今回だけのeffortを選ばせる（Issue #944）。
@@ -504,20 +498,35 @@ export async function startSecondOpinion(
   }
 
   const previousLedger = reconsider?.ledgers.get(port.parentSessionId);
-  // 相談先は会話しているのと同じCLIの候補だけにする（Issue #2923）
-  const candidates = secondOpinionCandidatesFor(port.provider, config.candidates);
-  const chosen = reconsider === undefined ? await pickCandidate(candidates) : candidates[0];
+  // 既定の相談先は会話しているのと同じCLI（Issue #2923）。もう一方のCLIと両方は
+  // 利用者が選んだときだけ使う（Issue #2925）。台帳の再考は同じCLIのままにする
+  const own = secondOpinionCandidatesFor(port.provider, config.candidates);
+  const peer =
+    port.peerHost === undefined
+      ? []
+      : secondOpinionCandidatesFor(otherSecondOpinionProvider(port.provider), config.candidates);
+  const chosen =
+    reconsider === undefined ? await pickSecondOpinionCandidates(own, peer) : own.slice(0, 1);
   if (chosen === undefined) {
     return;
   }
   // 画面とeffortの選択肢には、系統名を解決した後の名前を使う
-  const picked = { ...chosen, model: await concreteModel(chosen.provider, chosen.model) };
-  const effort = reconsider === undefined ? await pickEffort(picked, listEfforts) : picked.effort;
-  if (effort === undefined) {
-    return;
+  let candidates: SecondOpinionCandidate[] = await Promise.all(
+    chosen.map(async (c) => ({ ...c, model: await concreteModel(c.provider, c.model) })),
+  );
+  const single = candidates.length === 1 ? candidates[0] : undefined;
+  // 両方に聞くときは思考の深さを聞かず、各候補の設定値を使う
+  if (single !== undefined && reconsider === undefined) {
+    const effort = await pickEffort(
+      single,
+      single.provider === port.provider ? listEfforts : () => PEER_CLI_EFFORTS,
+    );
+    if (effort === undefined) {
+      return;
+    }
+    // 今回だけの上書き。設定の候補（`candidates.ts`）は変えない（Issue #944）
+    candidates = [{ ...single, effort }];
   }
-  // 今回だけの上書き。設定の候補（`candidates.ts`）は変えない（Issue #944）
-  const candidate: SecondOpinionCandidate = { ...picked, effort };
   const selection =
     reconsider === undefined
       ? await pickArtifactKind(config.summary.enabled, port.reviewEvidenceStore !== undefined)
@@ -539,11 +548,13 @@ export async function startSecondOpinion(
           title: directReview ? '独立して確認したい未解決点' : 'セカンドオピニオンへの依頼',
           // 要約を添える設定では「会話の内容は渡らない」は事実と食い違う。何が渡るかを正しく出す。
           // 用途はレビューに限らないため、聞けることの幅も文面に出す（Issue #926 P0）
-          prompt: directReview
-            ? '判断が残っている点を入力してください'
-            : config.summary.enabled
-              ? 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話そのものは渡らず、別セッションが作った背景要約だけが渡ります）'
-              : 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話の内容は渡りません）',
+          prompt:
+            peerDestinationNote(port.provider, candidates) +
+            (directReview
+              ? '判断が残っている点を入力してください'
+              : config.summary.enabled
+                ? 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（背景として会話の要約を添えます。短い会話は記録そのものを添えます）'
+                : 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話の内容は渡りません）'),
           ...(directReview ? {} : { value: config.template }),
         });
   if (request === undefined || request.trim() === '') {
@@ -572,6 +583,16 @@ export async function startSecondOpinion(
   // 会話へ残す項目のidを、この実行の識別子（`runId`）としても使う（Issue #940）。停止操作は
   // 項目から押されるので、押された項目のidがそのまま「どの実行を止めるか」になる
   const id = `secondOpinion:${randomUUID()}`;
+  // 依頼先ごとに会話の項目を1つ持つ。先頭の項目のidが実行の識別子になる
+  const targets = candidates.map((candidate, index) => ({
+    id: index === 0 ? id : `${id}${PEER_ITEM_SUFFIX}`,
+    candidate,
+  }));
+  const noteAll = (display: (candidate: SecondOpinionCandidate) => SecondOpinionDisplay): void => {
+    for (const target of targets) {
+      port.note(target.id, display(target.candidate));
+    }
+  };
   // 止める単位は個々の `TaskSession` ではなく、この実行1回（会話の要約＋本体）である。
   // 要約中はまだ本体のセッションが無いため、セッションを登録する形では止められない
   const controller = new AbortController();
@@ -621,8 +642,7 @@ export async function startSecondOpinion(
         'セカンドオピニオン: レビュー材料を書き出せなかったため実行しません',
       );
       // 止めたわけではないので「停止しました」とは出さない。押した人に理由が届く形で残す
-      port.note(
-        id,
+      noteAll((candidate) =>
         failedSecondOpinionDisplay(
           candidate,
           artifactKind,
@@ -636,17 +656,19 @@ export async function startSecondOpinion(
     // ここまでの選択・入力・スナップショットは待たせずに済ませてあり、待たせるのは
     // この後に開く2つのセッション（会話の要約と本体）だけである
     if (!port.isParentIdle()) {
-      port.note(id, queuedSecondOpinionDisplay(candidate, artifactKind, displayRequest));
+      noteAll((candidate) => queuedSecondOpinionDisplay(candidate, artifactKind, displayRequest));
       log.info('[secondOpinion] 親セッションのターンが終わるまで待機します');
     }
     const waited = await waitForParentIdle(port, controller.signal);
     if (waited === 'cancelled') {
       // 待機中に止められた場合。セッションは1つも開いていない
       log.info('[secondOpinion] 待機中に利用者の操作で停止しました（セッションは開いていません）');
-      port.note(id, cancelledSecondOpinionDisplay(candidate, artifactKind, displayRequest));
+      noteAll((candidate) =>
+        cancelledSecondOpinionDisplay(candidate, artifactKind, displayRequest),
+      );
       return;
     }
-    port.note(id, pendingSecondOpinionDisplay(candidate, artifactKind, displayRequest));
+    noteAll((candidate) => pendingSecondOpinionDisplay(candidate, artifactKind, displayRequest));
     // 要約は本体より先に作る（本体のプロンプトへ載せるため）。失敗しても本体は続ける
     const summary =
       verification === undefined
@@ -660,7 +682,9 @@ export async function startSecondOpinion(
     // 本体を続ける理由になるため、利用者停止をその経路へ流してはならない
     if (summary?.cancelledByUser || controller.signal.aborted) {
       log.info('[secondOpinion] 利用者の操作で停止しました（本体は開始していません）');
-      port.note(id, cancelledSecondOpinionDisplay(candidate, artifactKind, displayRequest));
+      noteAll((candidate) =>
+        cancelledSecondOpinionDisplay(candidate, artifactKind, displayRequest),
+      );
       return;
     }
     // 相談を続ける設定なら、回答の後もセッションを残す（Issue #929）。残ったセッションは
@@ -671,34 +695,6 @@ export async function startSecondOpinion(
       verification === undefined &&
       config.advisor.enabled &&
       advisorStore !== undefined;
-    const result = await runSecondOpinion(
-      host,
-      {
-        // 実workspaceではなく材料だけを置いた一時ディレクトリで開く（Issue #926 E）
-        cwd: bundle.dir,
-        candidate,
-        request,
-        artifact,
-        headless: config.headless,
-        timeoutMs: config.timeoutMs,
-        claudeProfileId: port.claudeProfileId,
-        conversationSummary: summary?.text,
-        conversationBackgroundKind: summary?.kind,
-        reviewMaterials,
-        // 台帳で再考するときだけ、要約とは別に実行記録を渡す（Issue #2065）
-        executionRecords: reconsider === undefined ? undefined : port.executionRecords?.(),
-        signal: controller.signal,
-        keepSession,
-        // 写しを実体化できたときだけ渡す。渡すと固定指示が「外を読むな」から
-        // 「この写しの中でなら追加で読んでよい」へ変わる（Issue #1062）
-        afterTreeDir: created.afterTreeDir,
-        afterTreeNoticeFile: created.afterTreeNoticeFile,
-        // 差分が大きいときに本文を目次へ置き換える（Issue #1322）。設定で切っていれば
-        // `undefined` で、本文は従来どおり差分の全文になる
-        diffPresentation: config.diffPresentation,
-      },
-      log,
-    );
     const summaryStatus: SecondOpinionSummaryStatus =
       summary?.text !== undefined
         ? summary.kind === 'transcript'
@@ -707,18 +703,68 @@ export async function startSecondOpinion(
         : summary?.failure === undefined
           ? 'off'
           : 'failed';
-    port.note(id, resultDisplay(candidate, artifactKind, displayRequest, result, summaryStatus));
-    if (!result.ok && result.cancelledByUser !== true) {
-      log.warn(`[secondOpinion] 失敗しました: ${result.reason}`);
+    const runDir = bundle.dir;
+    // 2件は並行して走らせ、返った順に各項目を埋める
+    const runs = await Promise.all(
+      targets.map(async (target, index) => {
+        const isOwn = target.candidate.provider === port.provider;
+        const targetHost = isOwn ? host : port.peerHost;
+        const result: SecondOpinionResult =
+          targetHost === undefined
+            ? { ok: false, reason: 'もう一方のCLIを利用できません' }
+            : await runSecondOpinion(
+                targetHost,
+                {
+                  // 実workspaceではなく材料だけを置いた一時ディレクトリで開く（Issue #926 E）
+                  cwd: runDir,
+                  candidate: target.candidate,
+                  request,
+                  artifact,
+                  headless: config.headless,
+                  timeoutMs: config.timeoutMs,
+                  // もう一方のCLIは既定のアカウントを使う
+                  claudeProfileId: isOwn ? port.claudeProfileId : undefined,
+                  conversationSummary: summary?.text,
+                  conversationBackgroundKind: summary?.kind,
+                  reviewMaterials,
+                  // 台帳で再考するときだけ、要約とは別に実行記録を渡す（Issue #2065）
+                  executionRecords:
+                    reconsider === undefined ? undefined : port.executionRecords?.(),
+                  signal: controller.signal,
+                  // 相談を続けられるのは先頭の依頼先だけ（置き場は会話ごとに1つ）
+                  keepSession: keepSession && index === 0,
+                  // 写しを実体化できたときだけ渡す。渡すと固定指示が「外を読むな」から
+                  // 「この写しの中でなら追加で読んでよい」へ変わる（Issue #1062）
+                  afterTreeDir: created.afterTreeDir,
+                  afterTreeNoticeFile: created.afterTreeNoticeFile,
+                  // 差分が大きいときに本文を目次へ置き換える（Issue #1322）。設定で切っていれば
+                  // `undefined` で、本文は従来どおり差分の全文になる
+                  diffPresentation: config.diffPresentation,
+                },
+                log,
+              );
+        port.note(
+          target.id,
+          resultDisplay(target.candidate, artifactKind, displayRequest, result, summaryStatus),
+        );
+        if (!result.ok && result.cancelledByUser !== true) {
+          log.warn(`[secondOpinion] 失敗しました: ${result.reason}`);
+        }
+        return { id: target.id, candidate: target.candidate, result };
+      }),
+    );
+    const primary = runs[0];
+    if (primary === undefined) {
+      return;
     }
     // 回答が返ったら、その全文をそのまま作業中のAIへ渡す（Issue #1003）。表示より後に
     // 置くのは、送信で失敗しても回答が会話に残るようにするため
     if (reconsider !== undefined) {
       // 台帳で再考したときは、台帳を保存して作業中のAIへ差し込む。台帳が次の再考へ状態を
       // 運ぶので、advisorのセッションは残さない（`handOverAdvisorSession` も通さない）
-      await applyLedgerResult(port, reconsider.ledgers, id, result, log);
+      await applyLedgerResult(port, reconsider.ledgers, id, primary.result, log);
     } else if (config.autoSend) {
-      await autoSendResult(port, candidate, result, log);
+      await autoSendResults(port, runs, log);
     }
     bundleHandedOver =
       reconsider === undefined &&
@@ -726,9 +772,9 @@ export async function startSecondOpinion(
         port,
         advisorStore,
         config,
-        candidate,
-        result,
-        id,
+        primary.candidate,
+        primary.result,
+        primary.id,
         log,
         bundle,
         // 相談の途中で材料を最新へ更新する手段（Issue #975）。作業ツリーの変更を資料に
@@ -1003,7 +1049,11 @@ export function stopSecondOpinion(
   runId: string,
   log: Logger,
 ): void {
-  if (!registry.cancel(parentSessionId, runId)) {
+  // 両方に聞いたときの2件目の項目も、同じ実行を指す
+  const target = runId.endsWith(PEER_ITEM_SUFFIX)
+    ? runId.slice(0, -PEER_ITEM_SUFFIX.length)
+    : runId;
+  if (!registry.cancel(parentSessionId, target)) {
     // 既に終わっている・別の実行が走っている場合。押した側には何も起きない
     log.info(`[secondOpinion] 停止の対象が見つかりませんでした（runId=${runId}）`);
     return;
@@ -1288,11 +1338,46 @@ export async function autoSendResult(
     log.info('[secondOpinion] 回答が空のため自動送信しません');
     return;
   }
+  await sendAutomatically(
+    port,
+    `${autoSendPrefix(candidate, result.partialReason !== undefined)}${body}`,
+    log,
+  );
+}
+
+/**
+ * 両方に聞いた回答を1通にまとめて送る（Issue #2925）。返ったのが1件だけなら、
+ * その1件を片方に聞いたときと同じ形で送る。
+ */
+async function autoSendResults(
+  port: SecondOpinionPanelPort,
+  runs: ReadonlyArray<{ candidate: SecondOpinionCandidate; result: SecondOpinionResult }>,
+  log: Logger,
+): Promise<void> {
+  const answers = runs.flatMap(({ candidate, result }) =>
+    result.ok && result.response.trim() !== ''
+      ? [{ candidate, body: result.response.trim(), partial: result.partialReason !== undefined }]
+      : [],
+  );
+  if (answers.length > 1) {
+    await sendAutomatically(port, buildCombinedAutoSendText(answers), log);
+    return;
+  }
+  const only = runs.find((run) => run.result.ok && run.result.response.trim() !== '') ?? runs[0];
+  if (only !== undefined) {
+    await autoSendResult(port, only.candidate, only.result, log);
+  }
+}
+
+async function sendAutomatically(
+  port: SecondOpinionPanelPort,
+  text: string,
+  log: Logger,
+): Promise<void> {
   if (port.sendApprovedInstruction === undefined) {
     log.info('[secondOpinion] この画面からは送れないため自動送信しません');
     return;
   }
-  const text = `${autoSendPrefix(candidate, result.partialReason !== undefined)}${body}`;
   try {
     const outcome = await port.sendApprovedInstruction(text);
     log.info(`[secondOpinion] 回答を作業中のAIへ自動送信しました（${outcome}）`);
