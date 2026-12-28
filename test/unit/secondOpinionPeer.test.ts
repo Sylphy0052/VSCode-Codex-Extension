@@ -2,6 +2,10 @@
  * セカンドオピニオンの依頼先に、もう一方のCLIと両方を選ぶ（Issue #2925）。
  */
 
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { __mock } from '../mocks/vscode';
 import { initialChatState, type ChatState } from '../../src/appserver/chatState';
@@ -12,7 +16,9 @@ import type {
   TaskSessionHost,
   TaskSessionInput,
 } from '../../src/orchestrator/taskSession';
-import type { GitCommandRunner } from '../../src/orchestrator/worktree';
+import { nodeGitCommandRunner, type GitCommandRunner } from '../../src/orchestrator/worktree';
+import { AdvisorSessionStore } from '../../src/secondOpinion/advisorSession';
+import { LedgerStore } from '../../src/secondOpinion/ledger';
 import { SecondOpinionRegistry } from '../../src/secondOpinion/run';
 import type { SecondOpinionDisplay } from '../../src/secondOpinion/display';
 import {
@@ -21,10 +27,14 @@ import {
   type SecondOpinionPanelPort,
 } from '../../src/view/secondOpinionCommand';
 
+/** この回答を指定したセッションは、認証の失敗でターンが落ちる。 */
+const UNAUTHORIZED = 'unauthorized';
+
 /** `answer` が `undefined` なら返事をしないまま、停止を待つ。 */
 class FakeSession implements TaskSession {
   readonly sessionId = 'peer-session';
   private finished: ((reason: LoopStopReason, state: ChatState) => void) | undefined;
+  disposed = false;
 
   constructor(private readonly answer: string | undefined) {}
 
@@ -52,16 +62,21 @@ class FakeSession implements TaskSession {
     this.finished = handler;
   }
   runLoop(_plan: LoopPlan): void {
-    if (this.answer !== undefined) {
+    if (this.answer === UNAUTHORIZED) {
+      this.finished?.('failed', { ...initialChatState, turnFailed: true, turnAuthFailed: true });
+    } else if (this.answer !== undefined) {
       this.finished?.('maxReached', { ...initialChatState, turnResultText: this.answer });
     }
   }
   async interrupt(): Promise<void> {}
-  dispose(): void {}
+  dispose(): void {
+    this.disposed = true;
+  }
 }
 
 class FakeHost implements TaskSessionHost {
   readonly inputs: TaskSessionInput[] = [];
+  readonly sessions: FakeSession[] = [];
 
   constructor(
     private readonly answer: string | undefined,
@@ -73,7 +88,9 @@ class FakeHost implements TaskSessionHost {
     if (this.failure !== undefined) {
       throw new Error(this.failure);
     }
-    return new FakeSession(this.answer);
+    const session = new FakeSession(this.answer);
+    this.sessions.push(session);
+    return session;
   }
 }
 
@@ -89,9 +106,10 @@ class FakePort implements SecondOpinionPanelPort {
   readonly provider = 'claude';
   readonly claudeProfileId = 'work';
   readonly parentSessionId = 'parent-peer';
-  readonly cwd = '/repo';
+  cwd = '/repo';
   readonly notes = new Map<string, SecondOpinionDisplay>();
   readonly sent: string[] = [];
+  readonly advisorItems: Array<string | undefined> = [];
 
   constructor(readonly peerHost: TaskSessionHost) {}
 
@@ -105,6 +123,9 @@ class FakePort implements SecondOpinionPanelPort {
     this.notes.set(id, display);
   }
   setRunning(): void {}
+  setAdvisorItem(itemId: string | undefined): void {
+    this.advisorItems.push(itemId);
+  }
   isParentIdle(): boolean {
     return true;
   }
@@ -217,5 +238,96 @@ describe('セカンドオピニオンの依頼先（Issue #2925）', () => {
     expect(port.notes.size).toBe(2);
     expect([...port.notes.values()].every((note) => note.status !== 'inProgress')).toBe(true);
     expect(port.sent).toHaveLength(0);
+  });
+
+  it('相談を続けるのは会話と同じCLIだけで、もう一方のセッションは閉じる', async () => {
+    answerQuickPicks('両方に聞く');
+    const own = new FakeHost('同じ側');
+    const peer = new FakeHost('反対側');
+    const port = new FakePort(peer);
+    const store = new AdvisorSessionStore();
+
+    await startSecondOpinion(
+      port,
+      own,
+      new SecondOpinionRegistry(),
+      noopLog,
+      unusedGit,
+      () => ['high'],
+      store,
+    );
+
+    const ownItemId = [...port.notes.keys()].find((id) => !id.endsWith(':peer'));
+    expect(port.advisorItems).toEqual([ownItemId]);
+    expect(own.sessions[0]?.disposed).toBe(false);
+    expect(peer.sessions[0]?.disposed).toBe(true);
+    store.closeAll('replaced');
+  });
+
+  it('もう一方だけを選ぶと、そちらだけを開き、会話のアカウントは引き継がない', async () => {
+    answerQuickPicks('Luna (high)');
+    const own = new FakeHost('同じ側');
+    const peer = new FakeHost('反対側の意見');
+    const port = new FakePort(peer);
+
+    await start(port, own);
+
+    expect(own.inputs).toHaveLength(0);
+    expect(peer.inputs).toHaveLength(1);
+    expect(JSON.stringify(peer.inputs[0])).not.toContain('work');
+    expect(port.sent[0]).toContain('反対側の意見');
+  });
+
+  it('会話と同じ側が失敗したら、もう一方の回答だけを送る', async () => {
+    answerQuickPicks('両方に聞く');
+    const port = new FakePort(new FakeHost('反対側の意見'));
+
+    await start(port, new FakeHost(undefined, '起動できません'));
+
+    expect(port.sent).toHaveLength(1);
+    expect(port.sent[0]).toContain('反対側の意見');
+  });
+
+  it('未ログインで失敗した項目には理由が出る', async () => {
+    answerQuickPicks('両方に聞く');
+    const port = new FakePort(new FakeHost(UNAUTHORIZED));
+
+    await start(port, new FakeHost('同じ側の意見'));
+
+    const failed = [...port.notes.values()].find((note) => note.status === 'failed');
+    expect(JSON.stringify(failed)).toContain('未ログイン');
+  });
+
+  it('台帳の再考はもう一方へ送らない', async () => {
+    // 再考は作業ツリーの変更を資料にするので、変更のある実repoを使う
+    const repo = mkdtempSync(path.join(tmpdir(), 'second-opinion-peer-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args]);
+    try {
+      git('init', '-q');
+      git('config', 'user.email', 'test@example.com');
+      git('config', 'user.name', 'test');
+      git('commit', '-q', '--allow-empty', '-m', 'init');
+      writeFileSync(path.join(repo, 'a.txt'), '変更\n');
+      const own = new FakeHost('台帳なし');
+      const peer = new FakeHost('反対側');
+      const port = new FakePort(peer);
+      port.cwd = repo;
+
+      await startSecondOpinion(
+        port,
+        own,
+        new SecondOpinionRegistry(),
+        noopLog,
+        nodeGitCommandRunner,
+        () => ['high'],
+        undefined,
+        { ledgers: new LedgerStore() },
+      );
+
+      expect(own.inputs).toHaveLength(1);
+      expect(peer.inputs).toHaveLength(0);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });

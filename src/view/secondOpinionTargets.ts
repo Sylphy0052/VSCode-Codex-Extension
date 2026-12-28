@@ -23,6 +23,17 @@ export function otherSecondOpinionProvider(provider: SecondOpinionProvider): Sec
   return provider === 'claude' ? 'codex' : 'claude';
 }
 
+/** 会話と違うCLIが依頼先に含まれるとき、入力欄に添える送り先の説明。それ以外は空文字。 */
+export function peerDestinationNote(
+  provider: SecondOpinionProvider,
+  candidates: readonly SecondOpinionCandidate[],
+): string {
+  const peer = candidates.find((candidate) => candidate.provider !== provider);
+  return peer === undefined
+    ? ''
+    : `依頼文と背景、選んだ資料は${CLI_LABELS[peer.provider]}にも送ります。`;
+}
+
 /**
  * 依頼先を選ばせる。取り消されたら `undefined`。
  *

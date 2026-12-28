@@ -86,6 +86,7 @@ import {
   buildCombinedAutoSendText,
   otherSecondOpinionProvider,
   PEER_CLI_EFFORTS,
+  peerDestinationNote,
   PEER_ITEM_SUFFIX,
   pickSecondOpinionCandidates,
 } from './secondOpinionTargets';
@@ -547,11 +548,13 @@ export async function startSecondOpinion(
           title: directReview ? '独立して確認したい未解決点' : 'セカンドオピニオンへの依頼',
           // 要約を添える設定では「会話の内容は渡らない」は事実と食い違う。何が渡るかを正しく出す。
           // 用途はレビューに限らないため、聞けることの幅も文面に出す（Issue #926 P0）
-          prompt: directReview
-            ? '判断が残っている点を入力してください'
-            : config.summary.enabled
-              ? 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話そのものは渡らず、別セッションが作った背景要約だけが渡ります）'
-              : 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話の内容は渡りません）',
+          prompt:
+            peerDestinationNote(port.provider, candidates) +
+            (directReview
+              ? '判断が残っている点を入力してください'
+              : config.summary.enabled
+                ? 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（背景として会話の要約を添えます。短い会話は記録そのものを添えます）'
+                : 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話の内容は渡りません）'),
           ...(directReview ? {} : { value: config.template }),
         });
   if (request === undefined || request.trim() === '') {
