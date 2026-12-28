@@ -408,8 +408,8 @@ async function pickFilesToSend(
     canPickMany: true,
     ignoreFocusOut: true,
     title: '送るファイルを選ぶ',
-    placeHolder:
-      'チェックを外すと、外したファイルとこの後に増えたファイルは、差分も内容も渡しません（名前だけを伝えます）',
+    // 入力欄に収まる長さにする（全角で33字ほどから先は、選んだ件数の表示に隠れる）
+    placeHolder: '外したファイルと後から増えたファイルは、中身を渡しません',
   });
   if (picked === undefined) {
     return undefined;

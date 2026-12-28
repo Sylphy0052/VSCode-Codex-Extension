@@ -124,8 +124,16 @@ export const IMAGE_SELECT_SOURCE = `
     view.addEventListener('pointermove', (event) => {
       if (!dragStart) return;
       const to = point(event);
-      // ただのクリックや、ほぼ水平・垂直のドラッグで細い範囲にしない
-      if (Math.abs(to.x - dragStart.x) < 4 || Math.abs(to.y - dragStart.y) < 4) return;
+      const box = view.getBoundingClientRect();
+      // ただのクリックや、ほぼ水平・垂直のドラッグで細い範囲にしない。画面上の長さで数える
+      // （画像の画素で数えると、縮めて表示した大きい画像では、手のぶれでも4画素を超える）
+      const isSmall = (moved, shown, actual) => (moved * shown) / actual < 4;
+      if (
+        isSmall(Math.abs(to.x - dragStart.x), box.width, width) ||
+        isSmall(Math.abs(to.y - dragStart.y), box.height, height)
+      ) {
+        return;
+      }
       crop = clampCrop(
         {
           x: Math.min(dragStart.x, to.x),
