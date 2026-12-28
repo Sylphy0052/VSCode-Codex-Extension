@@ -14,6 +14,7 @@
  * 永続化は`taskRunStore.ts`が担う。`workspaceState`は素の`JSON`を通るため`Record`で持ち、
  * キーは`taskId`（`T1`、`T2`…）だけに限る（`__proto__`等の危険なキーが入らない）。
  */
+import type { MergeRepository } from './taskMergeEvidence';
 import {
   requirementsOf,
   sharedRevisions,
@@ -78,6 +79,30 @@ export type TaskAttention = (typeof TASK_ATTENTIONS)[number];
 
 /** 実行回の種類。最初の実行、自動引き継ぎで替わったセッション、やり直しを別の実行回にする。 */
 export type StageAttemptKind = 'initial' | 'handoff' | 'retry';
+
+/** モデルのセッションを開かず、コードで行う工程（Issue #2339）。設定の判断を待たない。 */
+export function isCodeStage(stage: TaskStage): boolean {
+  return stage === 'issueCreate';
+}
+
+/** 起票前のIssueの下書き。 */
+export interface IssueDraft {
+  title: string;
+  body: string;
+  /** 下書きを作ったときのoriginのリポジトリ。保存した古いrunには無い。 */
+  repository?: MergeRepository;
+}
+
+function codeStageDecision(decidedAt: string): StageDecision {
+  return {
+    model: 'コード',
+    effort: '-',
+    reason: '下書きをコードで起票する（モデルを使わない）',
+    instruction: undefined,
+    recommended: undefined,
+    decidedAt,
+  };
+}
 
 /** 工程を始める前にOrchestratorが決めた設定。判断の記録としてKanbanから見られるように残す。 */
 export interface StageDecision {
@@ -273,7 +298,7 @@ export interface OrchestratedTask {
    */
   reloadAttempts?: Partial<Record<TaskStage, number>> | undefined;
   /** 「Issue計画」の成果。外部由来のテキスト。 */
-  issueDraft: { title: string; body: string } | undefined;
+  issueDraft: IssueDraft | undefined;
   /** 「Issue作成」の成果、または既存のIssue番号。 */
   issueNumber: number | undefined;
   worktreePath: string | undefined;
@@ -1232,18 +1257,20 @@ export function startStageAttempt(
     return run;
   }
   const record = task.stages[stage];
+  const at = now.toISOString();
   const decision =
     attempt.kind === 'handoff'
       ? record.status === 'running'
         ? record.attempts.at(-1)?.decision
         : undefined
-      : record.status === 'notStarted'
-        ? record.pendingDecision
-        : undefined;
+      : record.status !== 'notStarted'
+        ? undefined
+        : isCodeStage(stage)
+          ? codeStageDecision(at)
+          : record.pendingDecision;
   if (decision === undefined) {
     return run;
   }
-  const at = now.toISOString();
   const closed = endCurrentAttempt(task, at);
   return withTask(run, {
     ...withStage(closed, stage, {
@@ -1313,7 +1340,7 @@ interface ChangeOutput {
 }
 
 export type StageOutput =
-  | { stage: 'issuePlan'; issueDraft: { title: string; body: string } }
+  | { stage: 'issuePlan'; issueDraft: IssueDraft }
   | { stage: 'issueCreate'; issueNumber: number }
   | ({ stage: 'implement'; pullRequest: { number: number; url: string } } & ChangeOutput)
   | ({ stage: 'review'; review: StageReviewResult } & ChangeOutput)

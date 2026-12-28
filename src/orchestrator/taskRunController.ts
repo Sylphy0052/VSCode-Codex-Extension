@@ -2105,6 +2105,8 @@ export class TaskRunController {
     if (rejection !== undefined) {
       return { ok: false, message: `${taskId}をやり直せない: ${rejection}` };
     }
+    // コードで行う工程は設定の判断を待たないので、ここで始める
+    this.pumpLater(runId);
     return { ok: true, message: `${taskId}をやり直せる状態へ戻した。Orchestratorが設定を決め直す` };
   }
 

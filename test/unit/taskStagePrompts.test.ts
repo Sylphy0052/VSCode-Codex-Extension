@@ -11,7 +11,7 @@ import { hashStagePrompts, stagePromptHashInput } from '../../src/orchestrator/r
  * 入力が通っていない（#2221の初回implementの文がこれで鍵に効かなかった）。
  */
 const EXPECTED_STAGE_PROMPT_HASH =
-  '4f90a9ae24137344f43ee927638187295bc26f281984a216cf520021a71968cb';
+  '9a32ab0ea7dd6ef2242b13a4fbecada1e5ed04ff1559d0d66fd8b5bea780b9ee';
 
 describe('hashStagePrompts', () => {
   it('雛形のハッシュが期待値と一致する', () => {

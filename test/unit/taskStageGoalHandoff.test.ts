@@ -49,13 +49,7 @@ function prompt(
 
 describe('指示文のrunの目的と完了条件', () => {
   it('全工程の指示文に、囲い付きで目的と完了条件が入る', () => {
-    for (const stage of [
-      'issuePlan',
-      'issueCreate',
-      'implement',
-      'review',
-      'mergeCleanup',
-    ] as const) {
+    for (const stage of ['issuePlan', 'implement', 'review', 'mergeCleanup'] as const) {
       const text = prompt(stage, { goal: GOAL });
 
       expect(text).toContain('目的: 起動を速くする');

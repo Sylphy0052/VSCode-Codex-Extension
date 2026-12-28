@@ -64,6 +64,8 @@ import {
   clearStagePause,
   completeStage,
   currentStage,
+  isCodeStage,
+  isTaskPlanApproved,
   finishTaskRunIfDone,
   getTask,
   haltStage,
@@ -89,6 +91,11 @@ import {
   type TaskRunEngine,
   type TaskStage,
 } from './taskRunState';
+import {
+  fileApprovedIssue,
+  type FileIssueResult,
+  type IssueFilingPorts,
+} from './taskStageIssueCreate';
 import {
   buildGateQuestion,
   isRepeatedFailure,
@@ -221,6 +228,8 @@ export interface TaskStageRunnerDeps {
   git: GitCommandRunner;
   fs: WorktreeFileSystemPort;
   observation: StageObservationPorts;
+  /** `issueCreate`の工程の起票（Issue #2339）。モデルのセッションは開かない。 */
+  issueFiling: IssueFilingPorts;
   /** タスクのブランチの分岐元のcommit。依存先のmergeを含む最新のmainを返す想定。 */
   resolveBaseCommit(repoRoot: string): Promise<string | undefined>;
   sessionConfig(engine: TaskRunEngine): { config: TaskSessionConfig; sandbox: string };
@@ -489,6 +498,8 @@ export class TaskStageRunner {
   private readonly optimizeLoops = new Map<string, LiveOptimizeLoop>();
   /** 開始処理の途中（mergeの鍵・worktree・セッション起動の`await`中）のタスク。二重起動を防ぐ。 */
   private readonly starting = new Set<string>();
+  /** 進行中の起票。タスクごとに直列にする（`startIssueFiling`）。 */
+  private readonly filing = new Map<string, Promise<void>>();
   /** 例外の1本（Issue #1807）として始める途中のタスク。設定によらず低い優先度で起動する。 */
   private readonly lowPriorityStarts = new Set<string>();
   /** タスクごとの操作（開始・報告・引き継ぎ・終了・停止）を直列にする。 */
@@ -1161,6 +1172,95 @@ export class TaskStageRunner {
     }
   }
 
+  /**
+   * `issueCreate`の工程の起票をロックの外で流す。同じタスクの起票が進行中なら、その後に始める
+   * （止めてすぐやり直しても、2件作らない）。
+   */
+  private startIssueFiling(runId: string, ref: StageReportRef): void {
+    const key = liveKey(runId, ref.taskId);
+    const next = (this.filing.get(key) ?? Promise.resolve())
+      .then(() => this.fileStageIssue(runId, ref))
+      .catch((e: unknown) =>
+        this.withTaskLock(key, () =>
+          this.haltAndOpenGate(
+            runId,
+            ref.taskId,
+            'needsAction',
+            `Issueを起票できませんでした: ${errorMessage(e)}`,
+          ),
+        ),
+      )
+      .then(() => (this.disposed ? undefined : this.pumpFolder(runId)))
+      .catch((e: unknown) => {
+        this.warn(runId, ref.taskId, `起票の後処理に失敗しました: ${errorMessage(e)}`);
+      })
+      .finally(() => {
+        if (this.filing.get(key) === next) {
+          this.filing.delete(key);
+        }
+      });
+    this.filing.set(key, next);
+  }
+
+  /** この実行回の起票をまだ続けてよいか。止めた・やり直した・専有権を失ったなら`false`。 */
+  private isFilingWanted(runId: string, ref: StageReportRef): boolean {
+    const run = this.deps.store.find(runId);
+    return (
+      !this.disposed &&
+      run !== undefined &&
+      (this.deps.drive === undefined || this.deps.drive.holds(runId)) &&
+      checkStageReport(run, ref).ok
+    );
+  }
+
+  private async fileStageIssue(runId: string, ref: StageReportRef): Promise<void> {
+    const { taskId } = ref;
+    const run = this.deps.store.find(runId);
+    const task = run === undefined ? undefined : getTask(run, taskId);
+    if (run === undefined || task === undefined || !this.isFilingWanted(runId, ref)) {
+      return;
+    }
+    const draft = task.issueDraft;
+    const result: FileIssueResult = !isTaskPlanApproved(run, task)
+      ? { kind: 'failed', message: '計画が承認されていないため起票しない' }
+      : draft === undefined
+        ? { kind: 'failed', message: 'Issueの下書きが無い' }
+        : await fileApprovedIssue(
+            this.deps.issueFiling,
+            { repoRoot: run.workspaceRoot, runId, taskId, draft },
+            () => this.isFilingWanted(runId, ref),
+          );
+    if (result.kind === 'cancelled') {
+      return;
+    }
+    await this.withTaskLock(liveKey(runId, taskId), async () => {
+      if (!this.isFilingWanted(runId, ref)) {
+        return;
+      }
+      let failure = result.kind === 'failed' ? result.message : undefined;
+      if (result.kind === 'filed' && draft !== undefined) {
+        // 起票先を引き直し、番号とタイトルが合うことを確かめてから完了にする
+        const observed = await observeStageCompletion(
+          this.deps.observation,
+          run.workspaceRoot,
+          { ...task, issueDraft: { ...draft, repository: result.repository } },
+          { stage: 'issueCreate', issueNumber: result.issueNumber },
+          runId,
+        );
+        if (observed.ok) {
+          await this.mutate(runId, (r) =>
+            finishTaskRunIfDone(completeStage(r, ref, observed.output, this.now()), this.now()),
+          );
+        } else {
+          failure = observed.reason;
+        }
+      }
+      if (failure !== undefined) {
+        await this.haltAndOpenGate(runId, taskId, 'needsAction', failure);
+      }
+    });
+  }
+
   /** 指定の工程が、今もqueued（設定を受け付けて待っている）か。 */
   private stillQueued(runId: string, target: StageRef): boolean {
     const run = this.deps.store.find(runId);
@@ -1196,6 +1296,16 @@ export class TaskStageRunner {
       return false;
     }
     if (listResumingStages(run).some(matches)) {
+      // 以前の版がモデルのセッションで始めた起票は開き直さず、やり直しでコードの起票へ移す
+      if (isCodeStage(stage)) {
+        await this.haltAndOpenGate(
+          runId,
+          taskId,
+          'needsAction',
+          '以前の版で始めた起票の工程は開き直せません。やり直してください',
+        );
+        return false;
+      }
       return this.reopenPausedStage(run, target);
     }
     // 鍵やロックを待つ間に人が止めた・設定が取り消された工程は始めない
@@ -1266,6 +1376,11 @@ export class TaskStageRunner {
     if (loopBlock !== undefined) {
       this.startOptimizeLoop(runId, ref, cwd, decision);
       return true;
+    }
+    if (isCodeStage(stage)) {
+      this.startIssueFiling(runId, ref);
+      // セッションを持たないので、mergeの鍵もliveness枠も握らせない
+      return false;
     }
     return this.openAndRunStage(started, task, ref, cwd, decision, lease, issueComments);
   }
@@ -2029,17 +2144,20 @@ export class TaskStageRunner {
           isError: true,
         };
       }
+      let output = observed.output;
+      if (output.stage === 'issuePlan') {
+        // 起票の時点でoriginが変わっていないかを照らせるよう、下書きに起票先を残す
+        const repository = await this.deps.issueFiling.resolveRepository(run.workspaceRoot);
+        output =
+          repository === undefined
+            ? output
+            : { ...output, issueDraft: { ...output.issueDraft, repository } };
+      }
       const treeMismatch = await this.checkOptimizePullRequest(run, binding.ref, observed.output);
       const gateId = this.newId();
       let mergeCompletionRecorded = false;
       const next = await this.mutate(entry.runId, (r) => {
-        const completed = completeStage(
-          r,
-          binding.ref,
-          observed.output,
-          this.now(),
-          report.summary,
-        );
+        const completed = completeStage(r, binding.ref, output, this.now(), report.summary);
         mergeCompletionRecorded = binding.ref.stage === 'mergeCleanup' && completed !== r;
         // PRのHEADの木が最良の候補と違えば、人だけが決着できる最適化の関門にする（Issue #2111 仕様6）
         const gated =

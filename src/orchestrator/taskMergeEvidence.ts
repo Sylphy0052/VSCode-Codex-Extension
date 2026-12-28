@@ -11,7 +11,7 @@ export interface MergeRepository {
 export type MergeEvidence =
   { ok: true; repository: MergeRepository } | { ok: false; reason: string };
 
-function repositoryFromRemote(remote: string): MergeRepository | undefined {
+export function repositoryFromRemote(remote: string): MergeRepository | undefined {
   const forge = detectForgeHost(remote);
   const scp = /^[^@\s]+@([^:/\s]+):([^\s]+)$/u.exec(remote);
   if (forge === undefined) {

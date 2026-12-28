@@ -19,6 +19,7 @@ import {
   isReopenedWithoutProgress,
   isTaskDone,
   isTaskOutOfScope,
+  isCodeStage,
   isTaskPlanApproved,
   listTasks,
   listTasksInScope,
@@ -125,14 +126,16 @@ export interface StageRef {
 /**
  * Orchestratorに設定（Model/Effortと指示）を決めてもらう工程。始められる状態で、まだ設定を
  * 受け付けていないものを着手順（計画の並び）に返す。run全体の停止中と、計画を承認していない
- * タスクは除く。
+ * タスクは除く。コードで行う工程（`isCodeStage`）は設定が要らないので含めない。
  */
 export function listStagesAwaitingDecision(run: TaskRun): StageRef[] {
   return listTasks(run)
     .filter((task) => isTaskAccepting(run, task) && isStageStartable(run, task))
     .flatMap((task) => {
       const stage = currentStage(task);
-      return stage !== undefined && task.stages[stage].pendingDecision === undefined
+      return stage !== undefined &&
+        !isCodeStage(stage) &&
+        task.stages[stage].pendingDecision === undefined
         ? [{ taskId: task.taskId, stage }]
         : [];
     });
@@ -156,13 +159,17 @@ export function listStagesToAnnounce(run: TaskRun): StageRef[] {
   return listStagesAwaitingDecision(run).slice(0, Math.max(0, slots));
 }
 
-/** 設定を受け付け、並列枠（とmergeの鍵）の空きを待っている工程。着手順に返す。 */
+/**
+ * 設定を受け付け（コードで行う工程は受け付けが要らない）、並列枠（とmergeの鍵）の空きを
+ * 待っている工程。着手順に返す。
+ */
 export function listQueuedStages(run: TaskRun): StageRef[] {
   return listTasks(run)
     .filter((task) => isTaskAccepting(run, task) && isStageStartable(run, task))
     .flatMap((task) => {
       const stage = currentStage(task);
-      return stage !== undefined && task.stages[stage].pendingDecision !== undefined
+      return stage !== undefined &&
+        (isCodeStage(stage) || task.stages[stage].pendingDecision !== undefined)
         ? [{ taskId: task.taskId, stage }]
         : [];
     });

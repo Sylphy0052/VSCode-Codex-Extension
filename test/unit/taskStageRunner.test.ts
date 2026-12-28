@@ -19,6 +19,7 @@ import {
   type TaskRun,
   type TaskRunEngine,
   type TaskStage,
+  resetStageForRetry,
 } from '../../src/orchestrator/taskRunState';
 import type {
   ApprovalHandler,
@@ -38,7 +39,8 @@ import {
 import type { FetchIssueOptions } from '../../src/orchestrator/forge';
 import type { IssueReader } from '../../src/orchestrator/taskRunRoadmapForge';
 import { approveMergeRetention } from '../../src/orchestrator/taskMergeRetention';
-import type { MergeEvidence } from '../../src/orchestrator/taskMergeEvidence';
+import type { MergeEvidence, MergeRepository } from '../../src/orchestrator/taskMergeEvidence';
+import type { FiledIssue } from '../../src/orchestrator/taskStageIssueCreate';
 import {
   FIXTURE_NOW,
   makeRun,
@@ -238,6 +240,26 @@ function build(initial: readonly TaskRun[], options: HarnessOptions = {}) {
     remoteBranchHead: vi.fn(async (): Promise<string | null | undefined> => 'sha1'),
     localHead: vi.fn(async (): Promise<string | undefined> => 'sha1'),
   };
+  const issueFiling = {
+    resolveRepository: vi.fn(async (_root: string): Promise<MergeRepository | undefined> => ({
+      forge: 'github',
+      host: 'github.com',
+      path: 'owner/repo',
+    })),
+    listRecentIssues: vi.fn(
+      async (_root: string, _repo: MergeRepository): Promise<FiledIssue[] | undefined> => [],
+    ),
+    createIssue: vi.fn(
+      async (
+        _root: string,
+        _repo: MergeRepository,
+        _issue: { title: string; body: string },
+      ): Promise<{ ok: true; issueNumber: number } | { ok: false; message: string }> => ({
+        ok: true,
+        issueNumber: 5,
+      }),
+    ),
+  };
   const warnings: string[] = [];
   const onWarning = vi.fn((_runId: string, _taskId: string, message: string) => {
     warnings.push(message);
@@ -253,6 +275,7 @@ function build(initial: readonly TaskRun[], options: HarnessOptions = {}) {
     git,
     fs,
     observation,
+    issueFiling,
     resolveBaseCommit: vi.fn(async (_repoRoot: string): Promise<string | undefined> => 'abc1234'),
     sessionConfig: () => ({
       config: { model: 'default-model', effort: 'default-effort', approvalMode: 'auto' },
@@ -295,6 +318,7 @@ function build(initial: readonly TaskRun[], options: HarnessOptions = {}) {
     fs,
     worktreeQueue,
     observation,
+    issueFiling,
     warnings,
     onRunChanged,
     onTaskMerged,
@@ -857,7 +881,11 @@ describe('TaskStageRunner 工程の報告', () => {
     expect(outcome).toMatchObject({ isError: false });
     expect(outcome.text).toContain('完了を受け付けました');
     expect(t.task().stages.issuePlan.status).toBe('done');
-    expect(t.task().issueDraft).toEqual({ title: '題', body: ISSUE_BODY });
+    expect(t.task().issueDraft).toEqual({
+      title: '題',
+      body: ISSUE_BODY,
+      repository: { forge: 'github', host: 'github.com', path: 'owner/repo' },
+    });
     expect(t.session().pauseLoop).toHaveBeenCalledTimes(1);
     // ターンの途中ではまだ閉じない
     t.session().emitState(true);
@@ -905,31 +933,18 @@ describe('TaskStageRunner 工程の報告', () => {
   });
 
   it('観測が例外を投げても理由として返す', async () => {
-    const t = build([makeRun([queuedTask('T1', 'issueCreate')])]);
-    await t.runner.pump('run-1');
-    t.observation.fetchIssueTitle.mockRejectedValue(new Error('forgeに届かない'));
-    const outcome = await callTool(t, REPORT_STAGE_RESULT_TOOL, {
-      ...refArgs(t),
+    const run = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])]);
+    await run.runner.pump('run-1');
+    run.observation.findPullRequest.mockRejectedValue(new Error('forgeに届かない'));
+    const outcome = await callTool(run, REPORT_STAGE_RESULT_TOOL, {
+      ...refArgs(run),
       outcome: 'done',
-      summary: '起票した',
-      issueNumber: 5,
+      summary: '実装した',
+      pullRequestNumber: 5,
+      pullRequestUrl: 'https://example.com/pull/5',
     });
     expect(outcome).toMatchObject({ isError: true });
     expect(outcome.text).toContain('観測に失敗しました: forgeに届かない');
-  });
-
-  it('観測した事実で「Issue作成」の成果を記録する', async () => {
-    const t = build([makeRun([queuedTask('T1', 'issueCreate')])]);
-    await t.runner.pump('run-1');
-    const outcome = await callTool(t, REPORT_STAGE_RESULT_TOOL, {
-      ...refArgs(t),
-      outcome: 'done',
-      summary: '起票した',
-      issueNumber: 5,
-    });
-    expect(outcome).toMatchObject({ isError: false });
-    expect(t.observation.fetchIssueTitle).toHaveBeenCalledWith('/tmp/ws', 5);
-    expect(t.task().issueNumber).toBe(5);
   });
 
   it('引数が不正な報告・担当の違う報告・未知のツールは拒否する', async () => {
@@ -2509,7 +2524,7 @@ describe('TaskStageRunner Issueのコメントを工程の指示文へ添える�
     expect(prompt).toContain('Issue #1のコメント: なし');
   });
 
-  it.each(['issuePlan', 'issueCreate', 'mergeCleanup'] as const)(
+  it.each(['issuePlan', 'mergeCleanup'] as const)(
     '添えない工程（%s）はIssueを読まず、コメントの節も出さない',
     async (stage) => {
       const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER]));
@@ -2882,5 +2897,109 @@ describe('TaskStageRunner Issueのコメントを工程の指示文へ添える�
     const prompt = t.session().plans[0]?.initialPrompt ?? '';
     expect(prompt).toContain('投稿者の権限を確かめきれなかったため');
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('issueCreateの工程はモデルを使わず起票する（Issue #2339）', () => {
+  const REPO: MergeRepository = { forge: 'github', host: 'github.com', path: 'owner/repo' };
+  const DRAFT = { title: '題', body: ISSUE_BODY, repository: REPO };
+  const MARKER = '<!-- task-run-issue: run-1/T1 -->';
+  const filedIssue = { number: 7, title: '題', body: `${ISSUE_BODY}\n\n${MARKER}\n` };
+
+  const createRun = (overrides: Partial<OrchestratedTask> = {}): TaskRun =>
+    makeRun([makeTask('T1', 'issueCreate', 'notStarted', { issueDraft: DRAFT, ...overrides })]);
+
+  const pumped = async (t: Harness): Promise<void> => {
+    await t.runner.pump('run-1');
+    await flush();
+    await flush();
+  };
+
+  it('承認済みの下書きは、セッションを開かず1回だけ起票して工程を終える', async () => {
+    const t = build([createRun()]);
+    await pumped(t);
+    expect(t.openClaude).not.toHaveBeenCalled();
+    expect(t.openCodex).not.toHaveBeenCalled();
+    expect(t.issueFiling.createIssue).toHaveBeenCalledTimes(1);
+    expect(t.issueFiling.createIssue).toHaveBeenCalledWith('/tmp/ws', REPO, {
+      title: '題',
+      body: `${ISSUE_BODY}\n\n${MARKER}\n`,
+    });
+    expect(t.observation.fetchIssueTitle).toHaveBeenCalledWith('/tmp/ws', 5, REPO);
+    expect(t.task().issueNumber).toBe(5);
+    expect(t.task().stages.issueCreate.status).toBe('done');
+    expect(t.task().stages.issueCreate.attempts).toHaveLength(1);
+  });
+
+  it('承認していない下書きは起票しない', async () => {
+    const t = build([{ ...createRun(), planStatus: 'awaitingApproval' }]);
+    await pumped(t);
+    expect(t.issueFiling.createIssue).not.toHaveBeenCalled();
+    expect(t.task().stages.issueCreate.status).toBe('notStarted');
+  });
+
+  it('下書きを作ったときとoriginが違えば起票せず止める', async () => {
+    const t = build([createRun()]);
+    t.issueFiling.resolveRepository.mockResolvedValue({ ...REPO, path: 'other/repo' });
+    await pumped(t);
+    expect(t.issueFiling.listRecentIssues).not.toHaveBeenCalled();
+    expect(t.issueFiling.createIssue).not.toHaveBeenCalled();
+    expect(t.task().stages.issueCreate.status).toBe('halted');
+    expect(t.task().failure).toContain('owner/repo');
+  });
+
+  it('起票の応答を失っても、一覧にあれば同じIssueで完了する', async () => {
+    const t = build([createRun()]);
+    t.issueFiling.createIssue.mockResolvedValue({ ok: false, message: 'timeout' });
+    t.issueFiling.listRecentIssues.mockResolvedValueOnce([]).mockResolvedValueOnce([filedIssue]);
+    await pumped(t);
+    expect(t.issueFiling.createIssue).toHaveBeenCalledTimes(1);
+    expect(t.task().issueNumber).toBe(7);
+    expect(t.task().stages.issueCreate.status).toBe('done');
+  });
+
+  it('止まった起票のやり直しは、起票済みなら作らない', async () => {
+    const t = build([createRun()]);
+    t.issueFiling.createIssue.mockResolvedValue({ ok: false, message: 'timeout' });
+    t.issueFiling.listRecentIssues.mockResolvedValueOnce([]).mockResolvedValueOnce(undefined);
+    await pumped(t);
+    expect(t.task().stages.issueCreate.status).toBe('halted');
+    expect(t.task().attention).toBe('needsAction');
+
+    t.issueFiling.listRecentIssues.mockResolvedValue([filedIssue]);
+    // 関門を「やり直し」で決着させた後の状態
+    await t.store.update('run-1', (r) => {
+      const reset = resetStageForRetry(r!, 'T1', FIXTURE_NOW);
+      return { ...reset, tasks: { T1: { ...reset.tasks['T1']!, gates: [] } } };
+    });
+    await pumped(t);
+    expect(t.issueFiling.createIssue).toHaveBeenCalledTimes(1);
+    expect(t.task().issueNumber).toBe(7);
+  });
+
+  it('一覧を読めなければ起票しない', async () => {
+    const t = build([createRun()]);
+    t.issueFiling.listRecentIssues.mockResolvedValue(undefined);
+    await pumped(t);
+    expect(t.issueFiling.createIssue).not.toHaveBeenCalled();
+    expect(t.task().stages.issueCreate.status).toBe('halted');
+  });
+
+  it('起票の前に工程を止めたら起票しない', async () => {
+    const t = build([createRun()]);
+    let release: (issues: FiledIssue[]) => void = () => undefined;
+    t.issueFiling.listRecentIssues.mockReturnValue(
+      new Promise<FiledIssue[]>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await t.runner.pump('run-1');
+    await flush();
+    await t.runner.stopStage('run-1', 'T1');
+    release([]);
+    await flush();
+    await flush();
+    expect(t.issueFiling.createIssue).not.toHaveBeenCalled();
+    expect(t.task().stages.issueCreate.status).not.toBe('done');
   });
 });

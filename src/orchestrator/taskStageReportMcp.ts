@@ -58,7 +58,6 @@ export const REPORT_STAGE_RESULT_DEFINITION: McpToolDefinition = {
       },
       issueTitle: { type: 'string', description: 'issuePlan: 作ったIssueのタイトル' },
       issueBody: { type: 'string', description: 'issuePlan: 作ったIssueの本文' },
-      issueNumber: { type: 'integer', minimum: 1, description: 'issueCreate: 起票したIssueの番号' },
       pullRequestNumber: { type: 'integer', minimum: 1, description: 'implement: 作ったPRの番号' },
       pullRequestUrl: { type: 'string', description: 'implement: 作ったPRのURL' },
       changeRef: {
@@ -180,13 +179,8 @@ function parseOutput(
       }
       return { ok: true, output: { stage, issueDraft: { title, body } } };
     }
-    case 'issueCreate': {
-      const n = a.issueNumber;
-      if (typeof n !== 'number' || !isValidIssueNumber(n)) {
-        return { ok: false, message: 'issueCreateのdoneにはissueNumber（1以上の整数）が要る' };
-      }
-      return { ok: true, output: { stage, issueNumber: n } };
-    }
+    case 'issueCreate':
+      return { ok: false, message: 'issueCreateはコードで行うため、報告を受け付けない' };
     case 'implement': {
       const n = a.pullRequestNumber;
       const url = readText(a, 'pullRequestUrl', MAX_URL_LENGTH);
