@@ -14,7 +14,7 @@ import {
   readSkillSelectConfig,
 } from '../../src/config';
 import { STATE_POST_INTERVAL_MS } from '../../src/view/chatShared';
-import type { ChatState } from '../../src/appserver/chatState';
+import type { ChatState, QueuedMessage } from '../../src/appserver/chatState';
 import * as skillSelection from '../../src/reflex/skillSelect';
 import type { ChatSession } from '../../src/appserver/chatSession';
 import type { TaskSession, TaskSessionInput } from '../../src/orchestrator/taskSession';
@@ -2997,6 +2997,7 @@ describe('任意指示を次の送信だけ切り替える（Issue #2340）', ()
     return {
       panel: chat,
       route,
+      session: chat.session(),
       // 会話の種類によらない操作なので、画面の受け口から届ける
       choose: (message: Record<string, unknown>) =>
         chat.panel.webview.simulateMessage({ type: 'setRequestInstruction', ...message }),
@@ -3038,16 +3039,41 @@ describe('任意指示を次の送信だけ切り替える（Issue #2340）', ()
     expect(sent()).toEqual(['依頼\n\n要約の指示', '依頼\n\n要約の指示']);
   });
 
-  it('待ち行列から戻すと、連結前の本文と指定に戻る', async () => {
-    const { choose, post, send, sent, route, pop, panel } = await open();
+  it('待ち行列から戻すと、連結前の本文と、その項目の指定に戻る', async () => {
+    const { choose, post, send, sent, route, pop, panel, session } = await open();
+    const queued: QueuedMessage[] = [];
+    const state = session.getState();
+    vi.spyOn(session, 'getState').mockImplementation(() => ({ ...state, queued }));
+    route.mockImplementation((text) => {
+      queued.push({ id: `q${String(queued.length)}`, text, attachments: [] });
+      return Promise.resolve('queued' as const);
+    });
+    pop.mockImplementation(() => queued.pop());
+    const restored = () => [
+      sentOfType(panel, 'restoreQueuedText').at(-1)?.['text'],
+      sentOfType(panel, 'requestInstructions').at(-1)?.['view'],
+    ];
+
     choose({ key: 'turnSummary', value: true });
-    route.mockReturnValueOnce(Promise.resolve('queued'));
-    await send({ text: '待つ依頼' });
-    pop.mockReturnValueOnce({ text: sent()[0]!, attachments: [] });
+    await send({ text: '先' });
+    // 設定がオフなので、外す指定をした発言と指定の無い発言は同じ本文になる
+    choose({ key: 'turnSummary', value: false });
+    await send({ text: '同じ' });
+    await send({ text: '同じ' });
+    expect(sent()).toEqual(['先\n\n要約の指示', '同じ', '同じ']);
+
     await post({ type: 'popLastQueuedForInput' });
-    expect(sentOfType(panel, 'restoreQueuedText').at(-1)?.['text']).toBe('待つ依頼');
-    await send({ text: '待つ依頼' });
-    expect(sent()).toEqual(['待つ依頼\n\n要約の指示', '待つ依頼\n\n要約の指示']);
+    expect(restored()).toEqual(['同じ', expect.objectContaining({ hint: '' })]);
+    expect(restored()[1]).toMatchObject({ actions: { turnSummary: { value: true } } });
+    await post({ type: 'popLastQueuedForInput' });
+    expect(restored()[1]).toMatchObject({ actions: { turnSummary: { value: null } } });
+
+    choose({ key: 'turnSummary', value: null });
+    await post({ type: 'popLastQueuedForInput' });
+    expect(restored()).toEqual([
+      '先',
+      expect.objectContaining({ hint: '次の送信に追加: ターン要約（今回だけ）' }),
+    ]);
   });
 
   it('形の合わない指定は受け付けない', async () => {

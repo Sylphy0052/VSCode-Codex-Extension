@@ -5922,7 +5922,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         // 常に拡張側の最新stateから取り出す（UI側の古いスナップショット由来のズレを防ぐ）
         const popped = entry.session.popLastQueuedForInput();
         if (popped !== undefined) {
-          this.restorePoppedRequest(entry, popped.text);
+          this.restorePoppedRequest(entry, popped);
         }
         return;
       }

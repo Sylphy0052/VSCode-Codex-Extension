@@ -1973,7 +1973,10 @@ class Chat implements ActiveComposerTarget {
       this.post({ type: 'status', text: REVIEW_RETURNED_NOTICE });
   }
 
-  /** 待ち行列から送らずに取り除いた項目を控え、本文を入力欄へ戻す。 */
+  /**
+   * 待ち行列から送らずに取り除いた項目を控え、本文を入力欄へ戻す。まとめて戻すと1つの発言になるので、
+   * 依頼単位の指定が食い違うときは先に積んだ項目のものを残す。
+   */
   private returnQueued(items: readonly PendingDelivery[]): void {
     this.noteCancelled(items);
     for (const { text, overrides } of items) {

@@ -21,6 +21,7 @@ import {
   type ChatItem,
   type ChatState,
   type PendingApproval,
+  type QueuedMessage,
 } from '../appserver/chatState';
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
 import type { AskUserQuestionSelections } from '../claude/askUserQuestion';
@@ -215,12 +216,9 @@ type SecondOpinionViewMessage =
   | { type: 'secondOpinionAdvisor'; itemId: string | undefined; canUpdateMaterial: boolean }
   | { type: 'secondOpinionHandoff'; hasDraft: boolean };
 
-/** 待ち行列に残す発言の控えの上限。送り終えた分は古い順に捨てる。 */
-const MAX_QUEUED_REQUESTS = 50;
-
 interface QueuedRequest {
-  /** CLIへ送る本文。待ち行列の項目との照合に使う。 */
-  prompt: string;
+  /** 待ち行列の項目のid。 */
+  id: string;
   original: string;
   overrides: RequestInstructionOverrides;
 }
@@ -2365,10 +2363,14 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       sent,
       restore: () => this.restoreRequest(entry, taken),
       noteQueued: (prompt, original) => {
-        entry.queuedRequests = [
-          ...(entry.queuedRequests ?? []),
-          { prompt, original, overrides: taken },
-        ].slice(-MAX_QUEUED_REQUESTS);
+        const { queued } = entry.session.getState();
+        const id = queued.filter((item) => item.text === prompt).at(-1)?.id;
+        if (id === undefined) return;
+        // 送り終えた項目の控えは、ここで一緒に捨てる
+        const waiting = (entry.queuedRequests ?? []).filter((request) =>
+          queued.some((item) => item.id === request.id),
+        );
+        entry.queuedRequests = [...waiting, { id, original, overrides: taken }];
       },
     };
   }
@@ -2380,17 +2382,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /** 待ち行列から取り出した発言を、指示を連結する前の本文と指定に分けて入力欄へ戻す。 */
-  protected restorePoppedRequest(entry: TPanel, prompt: string): void {
-    const requests = entry.queuedRequests ?? [];
-    const index = requests.map((request) => request.prompt).lastIndexOf(prompt);
-    const request = requests[index];
-    if (request === undefined) {
-      this.restoreQueuedText(entry, prompt);
-      return;
-    }
-    entry.queuedRequests = requests.filter((_, i) => i !== index);
-    this.restoreQueuedText(entry, request.original);
-    this.restoreRequest(entry, request.overrides);
+  protected restorePoppedRequest(entry: TPanel, popped: QueuedMessage): void {
+    const request = entry.queuedRequests?.find(({ id }) => id === popped.id);
+    this.restoreQueuedText(entry, request?.original ?? popped.text);
+    if (request !== undefined) this.restoreRequest(entry, request.overrides);
   }
 
   /** 省リソースを切り替え、ONなら動いている任意の補助処理も止める。 */
