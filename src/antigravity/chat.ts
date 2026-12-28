@@ -60,7 +60,15 @@ import {
 } from '../provider/attachments';
 import { nextActivePanelSequence, type ActiveComposerTarget } from '../view/activePanelSequence';
 import { RECAP_INSTRUCTION } from '../appserver/chatSession';
-import { appendManualSendInstructions } from '../view/prosCons';
+import {
+  appendRequestInstructions,
+  describeRequestInstructions,
+  toggleRequestInstruction,
+  type RequestInstructionKey,
+  type RequestInstructionConfigs,
+  type RequestInstructionOverrides,
+  type RequestInstructionView,
+} from '../view/requestInstructions';
 import { chatCsp } from '../view/chatCsp';
 import { chatStyles } from '../view/chatStyles';
 import { pickAttachmentFiles } from '../view/missionControlAttachments';
@@ -158,6 +166,10 @@ import { initialChatState, type ChatState } from '../appserver/chatState';
 import type { TakeoverOwners, TakeoverRef } from '../takeover/owners';
 import type { TakeoverSource, TakeoverSuccessor } from '../takeover/transfer';
 import { readOnlyRealPaths, type RootGrant, type SessionRoot } from '../session/rootGrants';
+
+function requestInstructionConfigs(): RequestInstructionConfigs {
+  return { prosCons: readChatProsConsConfig(), turnSummary: readChatTurnSummaryConfig() };
+}
 
 const viewType = 'antigravity.chat';
 /** 追加するリポジトリを変えて開き直すときに、前のagyの終了を待つ上限（Issue #2420）。 */
@@ -2119,6 +2131,8 @@ class Chat implements ActiveComposerTarget {
   }
   private state?: State;
   private readonly box = new AttachmentBox();
+  /** 次の送信だけの任意指示の指定（Issue #2340）。保存しない。 */
+  private requestInstructions: RequestInstructionOverrides = {};
   private readonly abort = new AbortController();
   private hasTurnOutput = false;
   private readonly content = new ConversationContent((event) => {
@@ -3177,8 +3191,7 @@ class Chat implements ActiveComposerTarget {
       messaging: !!this.registration,
       sendOn: readChatSendOnConfig(),
       markdown: readChatRenderMarkdownConfig(),
-      prosCons: readChatProsConsConfig().enabled,
-      turnSummary: readChatTurnSummaryConfig().enabled,
+      instructionHint: this.requestInstructionView().hint,
       autoHandoff: source.autoHandoff ?? readAutoHandoffEnabled(),
       autoApprove: source.autoApprove ?? readAutoHandoffAutoApprove(),
       model: str(models.currentModelId),
@@ -3566,6 +3579,10 @@ class Chat implements ActiveComposerTarget {
         },
         { label: 'ターン要約' + toggle(summary), run: () => setChatTurnSummaryEnabled(!summary) },
         { label: 'メリデメ説明' + toggle(prosCons), run: () => setChatProsConsEnabled(!prosCons) },
+        ...(['prosCons', 'turnSummary'] as const).map((key) => ({
+          label: this.requestInstructionView().actions[key],
+          run: async () => this.toggleRequestInstruction(key),
+        })),
         {
           label: this.registration
             ? 'このタブの会話間連携を切断'
@@ -3610,12 +3627,24 @@ class Chat implements ActiveComposerTarget {
     }
   }
 
+  private requestInstructionView(): RequestInstructionView {
+    return describeRequestInstructions(this.requestInstructions, requestInstructionConfigs());
+  }
+
+  private toggleRequestInstruction(key: RequestInstructionKey): void {
+    this.requestInstructions = toggleRequestInstruction(
+      this.requestInstructions,
+      key,
+      requestInstructionConfigs(),
+    );
+    this.postSettings();
+  }
+
   postSettings() {
     if (!this.state) return;
     this.state.sendOn = readChatSendOnConfig();
     this.state.markdown = readChatRenderMarkdownConfig();
-    this.state.prosCons = readChatProsConsConfig().enabled;
-    this.state.turnSummary = readChatTurnSummaryConfig().enabled;
+    this.state.instructionHint = this.requestInstructionView().hint;
     if (this.live) this.post({ type: 'state', state: this.state });
   }
 
@@ -3931,8 +3960,19 @@ class Chat implements ActiveComposerTarget {
     const sessionId = this.sessionId;
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
     const ordinary = source !== 'automatic' && !/^[/!#]/u.test(m.text.trimStart());
+    // 依頼単位の指定は入力欄と待ち行列の発言が使う。一覧からの送信は設定に従う（Issue #2340）
+    const takesOverrides =
+      ordinary &&
+      (source === 'manual' || source === 'queued') &&
+      delivery?.isReview !== true &&
+      m.text.trim() !== '';
+    const overrides = takesOverrides ? this.requestInstructions : {};
+    if (takesOverrides) {
+      this.requestInstructions = {};
+      this.postSettings();
+    }
     const text = ordinary
-      ? appendManualSendInstructions(m.text, readChatProsConsConfig(), readChatTurnSummaryConfig())
+      ? appendRequestInstructions(m.text, overrides, requestInstructionConfigs())
       : m.text;
     const previousImages = this.content.imageCount;
     const prompt: Fields[] = [
@@ -4005,6 +4045,9 @@ class Chat implements ActiveComposerTarget {
       // 届いた後のレビュー指摘は送信済みとして記録してあるので、戻すと二重の送信を招く
       const isDeliveredReview = delivery?.isReview === true && !this.deliveries.includes(delivery);
       if (!isDeliveredReview) this.post({ type: 'insert', text: m.text });
+      // 本文と一緒に指定も戻す。待つ間に置かれた新しい指定が優先する
+      this.requestInstructions = { ...overrides, ...this.requestInstructions };
+      this.postSettings();
       const notice = isDeliveredReview ? REVIEW_DELIVERED_NOTICE : '';
       this.post({ type: 'error', text: [reason(e), lost, notice].filter(Boolean).join('\n') });
     } finally {

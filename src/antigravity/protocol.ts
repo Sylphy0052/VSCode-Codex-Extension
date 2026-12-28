@@ -58,8 +58,8 @@ export interface State {
   local?: string;
   sendOn: SendOnMode;
   markdown: boolean;
-  prosCons: boolean;
-  turnSummary: boolean;
+  /** 次の送信に付く任意指示の説明（Issue #2340）。無ければ空。 */
+  instructionHint: string;
   autoHandoff: boolean;
   autoApprove: boolean;
   /** まだ系列に残していない分岐元（Issue #2721）。応答の前にタブを開き直しても失わないよう持つ。 */

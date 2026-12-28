@@ -703,14 +703,7 @@ function App() {
         )}
         {status && <div role="status">{status}</div>}
         {state?.local && <div class="muted body">{state.local}</div>}
-        {(state?.prosCons || state?.turnSummary) && (
-          <div class="muted">
-            通常の送信に追加{'\u3000'}
-            {[state.prosCons && 'メリデメ説明', state.turnSummary && 'ターン要約']
-              .filter(Boolean)
-              .join('・')}
-          </div>
-        )}
+        {state?.instructionHint && <div class="muted">{state.instructionHint}</div>}
         {storage && (
           <div class="notice" role="alert">
             {storage}
