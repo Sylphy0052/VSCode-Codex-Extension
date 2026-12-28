@@ -200,13 +200,18 @@ function precedence(words: readonly string[]): (name: string, i: number) => bool
  * `-f</dev/null`のように続けて書かれるとフラグとして読めないため。
  */
 function withoutRedirects(words: readonly string[]): string[] {
+  const inRebase = words.includes('rebase');
   // 空白を含む語は、引用符の中の実行文字列（`bash -c '>log git ...'`）かもしれないので残す
   return words
     .filter(
       (w, i) =>
         /\s/.test(w) || (!/^\d*[<>]/.test(w) && !/^\d*(?:<<?<?|>>?)$/.test(words[i - 1] ?? '')),
     )
-    .map((w) => (/^-[^\s=]*<\S*$/.test(w) ? w.slice(0, w.indexOf('<')) : w));
+    .map((w) => {
+      // `git rebase -x'<コマンド>'`の`<`は、実行文字列の一部
+      const isAttachedCommand = inRebase && /^-[A-Za-z]*x/.test(w);
+      return /^-[^\s=]*</.test(w) && !isAttachedCommand ? w.slice(0, w.indexOf('<')) : w;
+    });
 }
 
 /**

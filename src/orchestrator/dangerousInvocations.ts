@@ -31,17 +31,28 @@ const TEXT_PROGRAMS: ReadonlySet<string> = new Set([
   'printf',
 ]);
 
-/** 標準入力や引数の文字列を、コマンドとして実行するプログラム。 */
-const COMMAND_RUNNERS: ReadonlySet<string> = new Set([
-  'sh',
-  'bash',
-  'zsh',
-  'dash',
-  'ksh',
-  'fish',
-  'xargs',
-  'parallel',
-]);
+/** 標準入力の文字列を、コマンドとして実行するプログラム。 */
+const SHELLS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+
+function isTextList(words: readonly string[]): boolean {
+  return TEXT_PROGRAMS.has(programName(words[0] ?? ''));
+}
+
+/**
+ * 呼び出しを探す語の列。検索・表示するだけの列は除く。ただし`echo '<コマンド>' | sh`や
+ * `bash <<< '<コマンド>'`のようにシェルへ渡す形では残し、引用符の中の文字列も辿る。
+ */
+function invocationLists(command: string): string[][] {
+  const lists = commandWordLists(command);
+  const isShellList = (words: readonly string[]): boolean =>
+    !isTextList(words) && words.some((w) => SHELLS.has(programName(w)));
+  const feedsShell = lists.some(isShellList);
+  return lists.flatMap((words) => {
+    if (!isTextList(words) && !isShellList(words)) return [words];
+    if (!feedsShell) return [];
+    return [words, ...words.filter((w) => /\s/.test(w)).flatMap((w) => commandWordLists(w))];
+  });
+}
 
 /**
  * 条件に当たる、指定のプログラムの呼び出しがあるか。`sudo`や`xargs`を前に置く形を拾うため、
@@ -52,17 +63,12 @@ function hasInvocation(
   programs: ReadonlySet<string>,
   test: (invocation: Invocation) => boolean,
 ): boolean {
-  const lists = commandWordLists(command);
-  // `echo <コマンド> | sh`のように、表示した文字列を実行させる形は除かない
-  const runsText = lists.some((words) => words.some((w) => COMMAND_RUNNERS.has(programName(w))));
-  return lists
-    .filter((words) => runsText || !TEXT_PROGRAMS.has(programName(words[0] ?? '')))
-    .some((words) =>
-      words.some((word, i) => {
-        const program = programName(word);
-        return programs.has(program) && test({ program, args: words.slice(i + 1) });
-      }),
-    );
+  return invocationLists(command).some((words) =>
+    words.some((word, i) => {
+      const program = programName(word);
+      return programs.has(program) && test({ program, args: words.slice(i + 1) });
+    }),
+  );
 }
 
 const GIT: ReadonlySet<string> = new Set(['git']);
