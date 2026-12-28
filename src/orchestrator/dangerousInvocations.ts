@@ -10,6 +10,7 @@ import {
   commandWordLists,
   hasShortFlag,
   isLongOption,
+  MIRROR_PUSH_CONFIG,
   parseGitInvocation,
   programName,
   type GitInvocation,
@@ -32,7 +33,7 @@ const TEXT_PROGRAMS: ReadonlySet<string> = new Set([
 ]);
 
 /** 標準入力の文字列を、コマンドとして実行するプログラム。 */
-const SHELLS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+const SHELLS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'ssh']);
 
 function isTextList(words: readonly string[]): boolean {
   return TEXT_PROGRAMS.has(programName(words[0] ?? ''));
@@ -105,7 +106,17 @@ const PUSH_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 ]);
 
 /** 設定でpushを強制にする書き方。 */
-const FORCING_PUSH_CONFIG = /^remote\..+\.(?:mirror(?:=(?:true|yes|on|[1-9]\d*))?$|push=\+)/i;
+const FORCING_PUSH_CONFIG = /^remote\..+\.push=\+/i;
+
+/** 値を取るオプションの次の語（値）を除く。値がオプションと同じ形でも、値は1語だけ。 */
+function withoutOptionValues(args: readonly string[], options: ReadonlySet<string>): string[] {
+  let isValue = false;
+  return args.filter((arg) => {
+    const isKept = !isValue;
+    isValue = isKept && options.has(arg.toLowerCase());
+    return isKept;
+  });
+}
 
 function isForcingPushArg(arg: string): boolean {
   const name = arg.split('=')[0] as string;
@@ -122,19 +133,17 @@ function isForcingPushArg(arg: string): boolean {
 export function invokesForcePush(command: string): boolean {
   return hasGitInvocation(command, ({ subcommand, args, configs }) => {
     if (subcommand !== 'push' && subcommand !== 'send-pack') return false;
-    const lower = lowerCased(withoutAttachedValues(args, 'o'));
+    // 次の語が値かどうかは、続けて書かれた値を除く前に見る（`-o<値>`の次の語は値ではない）
+    const flags = withoutAttachedValues(withoutOptionValues(args, PUSH_VALUE_OPTIONS), 'o');
     return (
-      configs.some((c) => FORCING_PUSH_CONFIG.test(c)) ||
-      // 前の語が値を取るかは、続けて書かれた値を除く前の語で見る（`-o<値>`の次の語は値ではない）
-      lower.some(
-        (a, i) => !PUSH_VALUE_OPTIONS.has((args[i - 1] ?? '').toLowerCase()) && isForcingPushArg(a),
-      )
+      configs.some((c) => MIRROR_PUSH_CONFIG.test(c) || FORCING_PUSH_CONFIG.test(c)) ||
+      lowerCased(flags).some(isForcingPushArg)
     );
   });
 }
 
 /** 強制フラグ無しの`git clean`を通す設定。 */
-const CLEAN_WITHOUT_FORCE_CONFIG = /^clean\.requireforce=(?:false|no|off|0)?$/i;
+const CLEAN_WITHOUT_FORCE_CONFIG = /^clean\.requireforce=(?:false|no|off|[-+]?0[0x]*[kmg]?)?$/i;
 
 export function invokesUntrackedClean(command: string): boolean {
   return hasGitInvocation(
@@ -146,8 +155,8 @@ export function invokesUntrackedClean(command: string): boolean {
   );
 }
 
-/** 作業ツリー全体を指すpathspec。 */
-const WHOLE_TREE_PATHSPECS: ReadonlySet<string> = new Set(['.', './', ':/', '*']);
+/** ブランチ名には使えず、`--`が無くてもファイルの指定と分かる形（`.`・`../a`・`:/`・`*`など）。 */
+const PATHSPEC = /^[.:]|\*/;
 
 function readsPathspecFile(args: readonly string[]): boolean {
   return args.some((a) => isLongOption(a.split('=')[0] as string, '--pathspec-from-file'));
@@ -159,8 +168,10 @@ function isDiscardingCheckout(args: readonly string[]): boolean {
   return (
     hasFlag(flags, 'f', '--force') ||
     hasFlag(flags, 'p', '--patch') ||
+    // 片方の版を選ぶ指定は、ファイルの書き戻しにしか使えない
+    flags.some((a) => isLongOption(a, '--ours') || isLongOption(a, '--theirs')) ||
     readsPathspecFile(args) ||
-    args.some((a, i) => (a === '--' && i + 1 < args.length) || WHOLE_TREE_PATHSPECS.has(a))
+    args.some((a, i) => (a === '--' && i + 1 < args.length) || PATHSPEC.test(a))
   );
 }
 
@@ -289,6 +300,7 @@ export function invokesDecode(command: string): boolean {
   return hasInvocation(command, DECODERS, ({ program, args }) => {
     const lower = lowerCased(args);
     if (program === 'base64') return hasFlag(lower, 'd', '--decode');
-    return lower.includes('-r');
+    // `xxd`は、`-r`で始まる語をすべて`-r`として読む
+    return lower.some((a) => /^--?r/.test(a));
   });
 }

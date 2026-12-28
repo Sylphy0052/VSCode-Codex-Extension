@@ -55,8 +55,11 @@ function isDeleteFlag(arg: string, letters = 'd'): boolean {
   return hasShortFlag(arg, letters) || isLongOption(arg, '--delete');
 }
 
+/** 設定でpushを`--mirror`（強制と削除の両方）にする書き方。偽を表す値のほかは、真と見なす。 */
+export const MIRROR_PUSH_CONFIG = /^remote\..+\.mirror(?:=(?!(?:false|no|off|0)?$).*)?$/i;
+
 /** `-c remote.<name>.push=:<ref>`のように、設定でpushを削除にする書き方。 */
-const DELETING_PUSH_CONFIG = /^remote\..+\.(?:mirror(?:=(?:true|yes|on|[1-9]\d*))?$|push=\+?:)/i;
+const DELETING_PUSH_CONFIG = /^remote\..+\.push=\+?:/i;
 
 /** `update-ref <ref> <新しい値>`で、新しい値が空か全て0なら削除になる。 */
 function isZeroUpdate(args: readonly string[]): boolean {
@@ -90,7 +93,7 @@ function isGitRefDelete(words: readonly string[]): boolean {
     case 'push':
     case 'send-pack':
       return (
-        configs.some((c) => DELETING_PUSH_CONFIG.test(c)) ||
+        configs.some((c) => MIRROR_PUSH_CONFIG.test(c) || DELETING_PUSH_CONFIG.test(c)) ||
         args.some(
           (a) =>
             isDeleteFlag(a) ||
@@ -158,9 +161,12 @@ function inspectForgeCli(words: readonly string[], found: ForgeOperations): void
   }
 }
 
+/** 後ろに置いた文字列を、コマンドとして実行する語（`foreach`は`git submodule foreach`）。 */
+const STRING_RUNNERS = ['eval', 'foreach', 'ssh', 'watch', 'parallel'];
+
 /**
- * 引用符の中の語が、シェルに実行される文字列（`sh -c`・`eval`・コマンド置換・
- * `git submodule foreach`・`git rebase --exec`）なら、その文字列を返す。
+ * 引用符の中の語が、シェルに実行される文字列（`sh -c`・`eval`・`ssh`・コマンド置換・
+ * `git submodule foreach`・`git rebase --exec`など）なら、その文字列を返す。
  */
 function executedString(
   command: string,
@@ -179,8 +185,7 @@ function executedString(
   }
   const isExecuted =
     /^-[A-Za-z]*c$/.test(previous) ||
-    isAfter('eval', i) ||
-    isAfter('foreach', i) ||
+    STRING_RUNNERS.some((name) => isAfter(name, i)) ||
     // 単一引用符の中の置換は実行されない（本文に書いたコマンドの引用など）
     (/\$\(|`/.test(word) && !command.includes(`'${word}'`));
   return isExecuted ? word : undefined;

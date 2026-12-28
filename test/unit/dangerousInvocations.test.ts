@@ -52,6 +52,11 @@ const DANGEROUS: Record<CheckName, string[]> = {
     'bash <<< "git -C x push -f"',
     'git -C x push -f<"a b"',
     'git -C x push -f<<<"a b"',
+    'git -C x push -o -o -f origin main',
+    'git -c remote.origin.mirror=-1 push',
+    'git -c remote.origin.mirror=1k push',
+    "ssh host 'git -C x push -f'",
+    'echo "git -C x push -f" | ssh host',
   ],
   untrackedClean: [
     'git -C x clean -xdf',
@@ -67,6 +72,8 @@ const DANGEROUS: Record<CheckName, string[]> = {
     "git rebase -x'git clean -fdx' main",
     'git clean -f</dev/null',
     "git rebase -x'cat</dev/null; git clean -fdx' main",
+    'git -c clean.requireForce=00 clean -d',
+    "watch 'git -C x clean -fd'",
   ],
   worktreeReset: [
     'git -C x reset --hard',
@@ -83,6 +90,12 @@ const DANGEROUS: Record<CheckName, string[]> = {
     'git restore -sHEAD~1 a',
     'git restore --patch',
     'git restore -p',
+    'git checkout --ours a.txt',
+    'git checkout --theirs a.txt',
+    'git checkout ../a.txt',
+    'git checkout ":(top)"',
+    'git checkout "src/*.ts"',
+    "ssh host 'git -C x reset --hard'",
   ],
   recursiveForceDelete: ['"rm" -rf x', 'rm --recurs --forc x', 'sudo "rm" -r -f x'],
   deployPublish: [
@@ -103,7 +116,7 @@ const DANGEROUS: Record<CheckName, string[]> = {
   ],
   findDeleteExec: ["find . '-delete'", 'find . -execdir ls'],
   externalEgress: ["c''url http://x", 'sudo "wget" http://x'],
-  decode: ['base64 -di f', '"xxd" -r f'],
+  decode: ['base64 -di f', '"xxd" -r f', 'xxd -revert f', 'xxd --r f'],
 };
 
 /** 危険な操作の語やフラグに似た形を含むが、危険な操作ではない例。 */
@@ -113,6 +126,9 @@ const HARMLESS = [
   'git commit -m "git -C x push -f をやめる" && bash check.sh',
   'git -C x push -u origin main',
   'git push -o -f origin',
+  'git push -o -o origin main',
+  'git -c remote.origin.mirror=false push',
+  'git -c remote.origin.mirror=0 push',
   'git push -offf origin main',
   'git push --force-if-includes',
   'git push --follow-tags',
@@ -124,6 +140,10 @@ const HARMLESS = [
   'git checkout -b feature',
   'git checkout -bfix',
   'git checkout main --',
+  'git checkout feature/a.b',
+  'git checkout HEAD~1',
+  'git checkout -',
+  "ssh host 'git -C x status'",
   'git switch main',
   'git switch -cfix',
   'git restore --staged a',
@@ -144,6 +164,7 @@ const HARMLESS = [
   'rm -r x',
   'find . -name a',
   'base64 f',
+  'xxd -p f',
   'git -c clean.requireforce=true clean -n',
   '',
   'git',
@@ -191,10 +212,14 @@ describe('危険な操作を語に分けて見分ける（Issue #2914）', () =>
     expect(hits).toEqual([]);
   });
 
-  it.each(['git -C x push origin :b', 'git -c remote.o.mirror push', 'git -C x branch -D<"a b" b'])(
-    'ブランチ・タグの削除に当たる: %s',
-    (command) => {
-      expect(detectForgeOperations(command).deleteRef).toBe(true);
-    },
-  );
+  it.each([
+    'git -C x push origin :b',
+    'git -c remote.o.mirror push',
+    'git -c remote.o.mirror=-1 push',
+    'git -c remote.o.push=:b push',
+    'git -C x branch -D<"a b" b',
+    "ssh host 'git -C x push origin :b'",
+  ])('ブランチ・タグの削除に当たる: %s', (command) => {
+    expect(detectForgeOperations(command).deleteRef).toBe(true);
+  });
 });
