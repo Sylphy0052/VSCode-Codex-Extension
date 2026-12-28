@@ -4,7 +4,7 @@
  * 画面から受けるのは発言のidと、確かめた内容の番号だけ。戻すファイルとハッシュは拡張が持つ。
  */
 
-import type { Restorer, RestoreRef } from '../restore/restorer';
+import type { Restorer, RestoreRef, RestoreReport } from '../restore/restorer';
 import type { RestoreRequest, RestoreResult } from '../webview/missionControl/restoreProtocol';
 
 export type RestorePort = Pick<Restorer, 'list' | 'preview' | 'apply'>;
@@ -23,6 +23,7 @@ export async function runRestoreRequest(
   restorer: RestorePort,
   ref: RestoreRef,
   request: unknown,
+  report?: RestoreReport,
 ): Promise<RestoreResult> {
   const parsed = parseRequest(request);
   switch (parsed.op) {
@@ -31,6 +32,6 @@ export async function runRestoreRequest(
     case 'preview':
       return { kind: 'preview', preview: await restorer.preview(ref, parsed.messageId) };
     case 'apply':
-      return { kind: 'done', message: await restorer.apply(ref, parsed.previewId) };
+      return { kind: 'done', message: await restorer.apply(ref, parsed.previewId, report) };
   }
 }

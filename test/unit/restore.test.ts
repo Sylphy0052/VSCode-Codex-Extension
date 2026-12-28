@@ -5,7 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '../../src/appserver/chatState';
 import { WorkspaceCheckpoints } from '../../src/chat/workspaceCheckpoints';
 import { BACKUP_TTL_MS } from '../../src/restore/files';
-import { Restorer, type RestoreBranch, type RunningSession } from '../../src/restore/restorer';
+import {
+  Restorer,
+  type RestoreBranch,
+  type RestoreReport,
+  type RunningSession,
+} from '../../src/restore/restorer';
 
 const ref = { provider: 'codex', sessionId: 'a' } as const;
 
@@ -92,9 +97,9 @@ function setup() {
       write(name, text);
       put({ ...base, status: 'completed' });
     },
-    async restore(messageId: string) {
+    async restore(messageId: string, report?: RestoreReport) {
       const { previewId } = await restorer.preview(ref, messageId);
-      return restorer.apply(ref, previewId);
+      return restorer.apply(ref, previewId, report);
     },
   };
 }
@@ -187,6 +192,28 @@ describe('会話とファイルをまとめて戻す（Issue #2429）', () => {
     expect(error).toContain(kept);
     expect([read('a.txt'), read('b.txt')]).toEqual(['人の編集', '1']);
     expect(fs.readFileSync(path.join(kept, 'a.txt'), 'utf8')).toBe('1');
+  });
+
+  it('失敗を画面が表示できるときは通知を重ねず、できないときは通知する（Issue #2338）', async () => {
+    write('a.txt', '0');
+    const s = setup();
+    s.say('u1');
+    s.edit('a.txt', '1');
+    s.open.mockRejectedValue(new Error('開けない'));
+    await expect(s.restore('u1', { delivered: () => true })).rejects.toThrow('開けない');
+    expect(s.notify).not.toHaveBeenCalled();
+    await expect(s.restore('u1', { delivered: () => false })).rejects.toThrow('開けない');
+    expect(s.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('開いた後の起動の失敗は、画面があっても通知する（Issue #2338）', async () => {
+    write('a.txt', '0');
+    const s = setup();
+    s.say('u1');
+    s.edit('a.txt', '1');
+    await s.restore('u1', { delivered: () => true });
+    s.open.mock.calls[0]?.[0]('起動できない');
+    expect(s.notify).toHaveBeenCalledTimes(1);
   });
 
   it('開いた後で起動の失敗が届いても、ファイルを元へ返して知らせる', async () => {

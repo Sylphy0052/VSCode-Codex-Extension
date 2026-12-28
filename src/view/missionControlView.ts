@@ -2246,7 +2246,9 @@ export class MissionControlViewManager implements vscode.Disposable {
       reply({ ok: true, restore: { kind: 'unavailable', reason: TAB_REQUIRED } });
       return;
     }
-    void runRestoreRequest(restorer, opened.ref, message.request).then(
+    void runRestoreRequest(restorer, opened.ref, message.request, {
+      delivered: () => this.panel === panel && panel?.visible === true,
+    }).then(
       (restore) => reply({ ok: true, restore }),
       (error: unknown) =>
         reply({
