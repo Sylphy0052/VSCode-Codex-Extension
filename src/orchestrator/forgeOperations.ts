@@ -34,7 +34,7 @@ const DELETE_MUTATIONS = /\b(?:deleteRef|updateRefs|branchDelete|tagDelete)\b/i;
 const MERGE_PATH = /\/merges?\b/i;
 const REF_PATH = /\/git\/refs\/|\/(?:branches|tags|merged_branches|protected_branches)(?:[/?]|$)/i;
 
-function programName(word: string): string {
+export function programName(word: string): string {
   return word
     .slice(word.lastIndexOf('/') + 1)
     .toLowerCase()
@@ -42,12 +42,12 @@ function programName(word: string): string {
 }
 
 /** 長いオプション、またはgitが受け付けるその省略形（`--del`など）。 */
-function isLongOption(arg: string, full: string): boolean {
+export function isLongOption(arg: string, full: string): boolean {
   return arg.length >= 3 && full.startsWith(arg);
 }
 
 /** 短いフラグのまとまり（`-qd`など）が、指定の文字を含む。 */
-function hasShortFlag(arg: string, letters: string): boolean {
+export function hasShortFlag(arg: string, letters: string): boolean {
   return /^-[A-Za-z0-9]+$/.test(arg) && [...letters].some((c) => arg.includes(c));
 }
 
@@ -55,8 +55,11 @@ function isDeleteFlag(arg: string, letters = 'd'): boolean {
   return hasShortFlag(arg, letters) || isLongOption(arg, '--delete');
 }
 
+/** 設定でpushを`--mirror`（強制と削除の両方）にする書き方。偽を表す値のほかは、真と見なす。 */
+export const MIRROR_PUSH_CONFIG = /^remote\..+\.mirror(?:=(?!(?:false|no|off|0)?$).*)?$/i;
+
 /** `-c remote.<name>.push=:<ref>`のように、設定でpushを削除にする書き方。 */
-const DELETING_PUSH_CONFIG = /^remote\..+\.(?:mirror=true|push=\+?:)/i;
+const DELETING_PUSH_CONFIG = /^remote\..+\.push=\+?:/i;
 
 /** `update-ref <ref> <新しい値>`で、新しい値が空か全て0なら削除になる。 */
 function isZeroUpdate(args: readonly string[]): boolean {
@@ -64,19 +67,33 @@ function isZeroUpdate(args: readonly string[]): boolean {
   return positional.length >= 2 && /^0*$/.test(positional[1] as string);
 }
 
-function isGitRefDelete(words: readonly string[]): boolean {
+export interface GitInvocation {
+  subcommand: string;
+  /** サブコマンドより後ろの語。 */
+  args: readonly string[];
+  /** `-c <name>=<value>`で渡した設定。 */
+  configs: readonly string[];
+}
+
+/** `git`より後ろの語を、グローバルオプションを読み飛ばしてサブコマンドと引数に分ける。 */
+export function parseGitInvocation(words: readonly string[]): GitInvocation {
+  const configs: string[] = [];
   let i = 0;
-  let deletingConfig = false;
   while (words[i]?.startsWith('-') === true) {
-    deletingConfig ||= words[i] === '-c' && DELETING_PUSH_CONFIG.test(words[i + 1] ?? '');
-    i += GIT_VALUE_OPTIONS.has(words[i] as string) ? 2 : 1;
+    const option = words[i] as string;
+    if (option === '-c') configs.push(words[i + 1] ?? '');
+    i += GIT_VALUE_OPTIONS.has(option) ? 2 : 1;
   }
-  const args = words.slice(i + 1);
-  switch (words[i]?.toLowerCase()) {
+  return { subcommand: words[i]?.toLowerCase() ?? '', args: words.slice(i + 1), configs };
+}
+
+function isGitRefDelete(words: readonly string[]): boolean {
+  const { subcommand, args, configs } = parseGitInvocation(words);
+  switch (subcommand) {
     case 'push':
     case 'send-pack':
       return (
-        deletingConfig ||
+        configs.some((c) => MIRROR_PUSH_CONFIG.test(c) || DELETING_PUSH_CONFIG.test(c)) ||
         args.some(
           (a) =>
             isDeleteFlag(a) ||
@@ -144,31 +161,87 @@ function inspectForgeCli(words: readonly string[], found: ForgeOperations): void
   }
 }
 
-/** 引用符の中の語が、シェルに実行される文字列か（`sh -c`・`eval`・コマンド置換）。 */
-function isExecutedString(command: string, words: readonly string[], i: number): boolean {
+/** 後ろに置いた文字列を、コマンドとして実行する語（`foreach`は`git submodule foreach`）。 */
+const STRING_RUNNERS = ['eval', 'foreach', 'ssh', 'watch', 'parallel'];
+
+/**
+ * 引用符の中の語が、シェルに実行される文字列（`sh -c`・`eval`・`ssh`・コマンド置換・
+ * `git submodule foreach`・`git rebase --exec`など）なら、その文字列を返す。
+ */
+function executedString(
+  command: string,
+  words: readonly string[],
+  i: number,
+  isAfter: (name: string, i: number) => boolean,
+): string | undefined {
   const word = words[i] as string;
-  return (
-    /\s/.test(word) &&
-    (/^-[A-Za-z]*c$/.test(words[i - 1] ?? '') ||
-      words.slice(0, i).includes('eval') ||
-      // 単一引用符の中の置換は実行されない（本文に書いたコマンドの引用など）
-      (/\$\(|`/.test(word) && !command.includes(`'${word}'`)))
-  );
+  if (!/\s/.test(word)) return undefined;
+  const previous = words[i - 1] ?? '';
+  if (isAfter('rebase', i)) {
+    // `-x'<コマンド>'`・`--exec='<コマンド>'`のように、値を続けて書いた形
+    const attached = /^(?:-[A-Za-z]*?x|--exe?c?=)([^]*)$/.exec(word);
+    if (attached !== null) return attached[1];
+    if (/^(?:-[A-Za-z]*x|--exe?c?)$/.test(previous)) return word;
+  }
+  const isExecuted =
+    /^-[A-Za-z]*c$/.test(previous) ||
+    STRING_RUNNERS.some((name) => isAfter(name, i)) ||
+    // 単一引用符の中の置換は実行されない（本文に書いたコマンドの引用など）
+    (/\$\(|`/.test(word) && !command.includes(`'${word}'`));
+  return isExecuted ? word : undefined;
 }
 
-/** リダイレクトの語を除く。`git 2>&1 push`のように間に書かれると、サブコマンドがずれるため。 */
+/** 指定の語が、その位置より前にあるかを調べる関数を作る。長い語の列でも位置は1回だけ探す。 */
+function precedence(words: readonly string[]): (name: string, i: number) => boolean {
+  const first = new Map<string, number>();
+  words.forEach((word, i) => {
+    if (!first.has(word)) first.set(word, i);
+  });
+  return (name, i) => (first.get(name) ?? Infinity) < i;
+}
+
+/**
+ * リダイレクトを除く。`git 2>&1 push`のように間に書かれるとサブコマンドがずれ、
+ * `-f</dev/null`のように続けて書かれるとフラグとして読めないため。
+ */
 function withoutRedirects(words: readonly string[]): string[] {
+  const inRebase = words.includes('rebase');
   // 空白を含む語は、引用符の中の実行文字列（`bash -c '>log git ...'`）かもしれないので残す
-  return words.filter(
-    (w, i) =>
-      /\s/.test(w) || (!/^\d*[<>]/.test(w) && !/^\d*(?:<<?<?|>>?)$/.test(words[i - 1] ?? '')),
-  );
+  return words
+    .filter(
+      (w, i) =>
+        /\s/.test(w) || (!/^\d*[<>]/.test(w) && !/^\d*(?:<<?<?|>>?)$/.test(words[i - 1] ?? '')),
+    )
+    .map((w) => {
+      // `git rebase -x'<コマンド>'`の`<`は、実行文字列の一部
+      const isAttachedCommand = inRebase && /^-[A-Za-z]*x/.test(w);
+      return /^-[^\s=]*</.test(w) && !isAttachedCommand ? w.slice(0, w.indexOf('<')) : w;
+    });
 }
 
-function inspect(command: string, depth: number, found: ForgeOperations): void {
+/**
+ * コマンドを、連結されたコマンドごとの語の列にする。引用符の中の実行文字列（`bash -c '...'`など）も
+ * 辿って列に加える。
+ */
+export function commandWordLists(command: string, depth = 0): string[][] {
   // `$'...'`の`$`は、語の中身に含めない
-  for (const parsed of splitShellCommands(command.replace(/\$(?=')/g, ''))) {
+  return splitShellCommands(command.replace(/\$(?=')/g, '')).flatMap((parsed) => {
     const words = withoutRedirects(parsed.words);
+    const isAfter = precedence(words);
+    const nested =
+      depth < MAX_NESTING
+        ? words.flatMap((_, i) => {
+            const executed = executedString(command, words, i, isAfter);
+            return executed === undefined ? [] : commandWordLists(executed, depth + 1);
+          })
+        : [];
+    return [words, ...nested];
+  });
+}
+
+export function detectForgeOperations(command: string): ForgeOperations {
+  const found: ForgeOperations = { merge: false, deleteRef: false, opaque: false };
+  for (const words of commandWordLists(command)) {
     words.forEach((word, i) => {
       const program = programName(word);
       if (program === 'git') {
@@ -176,15 +249,7 @@ function inspect(command: string, depth: number, found: ForgeOperations): void {
       } else if (program === 'gh' || program === 'glab') {
         inspectForgeCli(words.slice(i + 1), found);
       }
-      if (depth < MAX_NESTING && isExecutedString(command, words, i)) {
-        inspect(word, depth + 1, found);
-      }
     });
   }
-}
-
-export function detectForgeOperations(command: string): ForgeOperations {
-  const found: ForgeOperations = { merge: false, deleteRef: false, opaque: false };
-  inspect(command, 0, found);
   return found;
 }

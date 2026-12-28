@@ -1,5 +1,15 @@
 import * as path from 'node:path';
 
+import {
+  invokesDecode,
+  invokesDeployOrPublish,
+  invokesExternalEgress,
+  invokesFindDeleteOrExec,
+  invokesForcePush,
+  invokesRecursiveForceDelete,
+  invokesUntrackedClean,
+  invokesWorktreeReset,
+} from './dangerousInvocations';
 import { detectForgeOperations } from './forgeOperations';
 import { sanitizeForLog } from './sanitize';
 import type { WorkflowTask } from './workflow';
@@ -436,7 +446,10 @@ export function hasShellMetacharacters(command: string): boolean {
   return SHELL_METACHARACTER_PATTERN.test(command);
 }
 
-/** `allow` で解除可能な、コマンド文字列に対するパターンの一覧。 */
+/**
+ * `allow` で解除可能な、コマンド文字列に対するパターンの一覧。
+ * 字面の照合が拾えない書き方は、語に分けて見る`invokes*`で補う（Issue #2914）。
+ */
 const DANGER_COMMAND_PATTERNS: readonly DangerPattern[] = [
   {
     id: DANGER_PATTERN_IDS.shellMetacharacters,
@@ -446,17 +459,17 @@ const DANGER_COMMAND_PATTERNS: readonly DangerPattern[] = [
   {
     id: DANGER_PATTERN_IDS.recursiveForceDelete,
     description: '再帰的な強制削除（rm -rf 相当）',
-    test: isRecursiveForceDelete,
+    test: (command) => isRecursiveForceDelete(command) || invokesRecursiveForceDelete(command),
   },
   {
     id: DANGER_PATTERN_IDS.untrackedClean,
     description: '追跡外ファイルの一括削除（git clean の強制実行）',
-    test: isUntrackedClean,
+    test: (command) => isUntrackedClean(command) || invokesUntrackedClean(command),
   },
   {
     id: DANGER_PATTERN_IDS.worktreeReset,
     description: '作業ツリーの強制巻き戻し（git reset --hard 等）',
-    test: isWorktreeReset,
+    test: (command) => isWorktreeReset(command) || invokesWorktreeReset(command),
   },
   {
     id: DANGER_PATTERN_IDS.branchTagDelete,
@@ -471,27 +484,27 @@ const DANGER_COMMAND_PATTERNS: readonly DangerPattern[] = [
   {
     id: DANGER_PATTERN_IDS.findDeleteExec,
     description: 'find の -delete / -exec',
-    test: isFindDeleteOrExec,
+    test: (command) => isFindDeleteOrExec(command) || invokesFindDeleteOrExec(command),
   },
   {
     id: DANGER_PATTERN_IDS.forcePush,
     description: 'リモートへの強制push',
-    test: isForcePush,
+    test: (command) => isForcePush(command) || invokesForcePush(command),
   },
   {
     id: DANGER_PATTERN_IDS.deployPublish,
     description: 'デプロイまたはパッケージの公開',
-    test: isDeployOrPublish,
+    test: (command) => isDeployOrPublish(command) || invokesDeployOrPublish(command),
   },
   {
     id: DANGER_PATTERN_IDS.externalEgress,
     description: '外部へ到達しうるコマンド（curl / wget / nc 系）',
-    test: isExternalEgress,
+    test: (command) => isExternalEgress(command) || invokesExternalEgress(command),
   },
   {
     id: DANGER_PATTERN_IDS.decode,
     description: 'デコードによる間接実行の足がかり（base64 / xxd）',
-    test: isDecode,
+    test: (command) => isDecode(command) || invokesDecode(command),
   },
 ];
 
