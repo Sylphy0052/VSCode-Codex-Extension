@@ -227,7 +227,7 @@ export interface TaskRunKanbanRunSummary {
   finished: boolean;
   /** 中断中（Issue #1560）。 */
   suspended: boolean;
-  /** 表示名。名前が無ければ開始時刻とエンジン（Issue #1561）。 */
+  /** 表示名。組み立ては`taskRunLabel`が決める（Issue #1561・#2345）。 */
   label: string;
   /** runの状態（計画作成中、実行中、一時停止中、中断中、終了）。 */
   status: string;

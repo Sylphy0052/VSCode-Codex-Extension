@@ -701,7 +701,10 @@ export class TaskRunKanbanViewManager implements vscode.Disposable {
     }
     const title = await vscode.window.showInputBox({
       title: 'runの名前',
-      prompt: '空にすると開始時刻とCLIで表示します',
+      prompt:
+        run.roadmap === undefined
+          ? '空にすると開始時刻とCLIで表示します'
+          : '番号と短縮IDの後に表示します。空にすると、承認した成果かロードマップの題で表示します',
       value: run.title ?? '',
       validateInput: validateTaskRunTitleInput,
     });
@@ -1048,6 +1051,8 @@ const script = `
     if (!run) { return; }
     const status = run.suspended && !run.finished ? ['中断中', 'warn'] : assessmentLabel(run.assessment);
     controls.appendChild(el('span', 'status ' + status[1], status[0] + ' / セッション' + run.activeSessions));
+    // 表示名の短縮IDと照合できるよう、完全なIDを出す（Issue #2345）
+    controls.appendChild(el('span', 'status', 'ID ' + run.runId));
     if (leaseStatus && leaseStatus.reloadText) {
       // 再読み込み後の自動再開の待機中・人へ回した理由（Issue #2225・#2231）。文はホスト側の
       // describeReloadResumeStatusが決める

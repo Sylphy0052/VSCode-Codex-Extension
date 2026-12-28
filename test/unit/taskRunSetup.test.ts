@@ -1526,6 +1526,22 @@ describe('コマンド: agent.taskRun.start', () => {
     expect(fakes.controller.startRun).not.toHaveBeenCalled();
   });
 
+  it('ロードマップから始めるときは、名前を空にすると成果で表示すると案内する', async () => {
+    __mock.setWorkspaceFolder(ROOT);
+    setup();
+    answerQuickPicks(byValue('roadmap'));
+    await command('agent.taskRun.start')('claude');
+    const deps = hoisted.startRoadmapRunCommand.mock.calls[0]?.[0] as Loose;
+    answerQuickPicks((items, index) => (index === 0 ? byValue('claude')(items) : items[0]));
+    const input = vi.spyOn(vscode.window, 'showInputBox');
+    await call(deps.askSettings, '既定名');
+    expect(input.mock.calls[0]?.[0]).toMatchObject({
+      value: '既定名',
+      prompt: expect.stringContaining('番号と短縮IDの後に表示します') as string,
+    });
+    input.mockRestore();
+  });
+
   it('不正なエンジンのヒントは無視し、codexを先頭にする', async () => {
     __mock.setWorkspaceFolder(ROOT);
     setup();

@@ -816,7 +816,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     git: deps.git,
     cli: deps.cli,
     log,
-    askSettings: (defaultTitle) => askRunSettings(engineHint, defaultTitle),
+    askSettings: (defaultTitle) => askRunSettings(engineHint, defaultTitle, ROADMAP_TITLE_PROMPT),
     resumeRun: (runId) => resumeRun(runId, { parallel: true }),
     showRun: (runId) => showRun(view, orchestrator, runId),
     ...(deps.claudeProfileExists === undefined
@@ -1221,10 +1221,15 @@ async function startRunCommand(
   showRun(view, orchestrator, outcome.runId);
 }
 
+const FREE_TITLE_PROMPT = '空のままEnterで開始時刻とCLIを名前にします。後でKanbanから変えられます';
+const ROADMAP_TITLE_PROMPT =
+  '番号と短縮IDの後に表示します。このままか空なら、成果の承認後はその成果を表示します。後でKanbanから変えられます';
+
 /** 新しいrunのCLI・並列上限・名前を尋ねる。`defaultTitle`は名前の入力欄へ入れておく。 */
 async function askRunSettings(
   engineHint: TaskRunEngine | undefined,
   defaultTitle: string | undefined,
+  titlePrompt: string = FREE_TITLE_PROMPT,
 ): Promise<RunSettings | undefined> {
   const engines: [TaskRunEngine, string][] = [
     ['codex', 'Codex'],
@@ -1245,7 +1250,7 @@ async function askRunSettings(
   }
   const title = await vscode.window.showInputBox({
     title: 'runの名前（Kanbanの一覧と通知に出します）',
-    prompt: '空のままEnterで開始時刻とCLIを名前にします。後でKanbanから変えられます',
+    prompt: titlePrompt,
     ...(defaultTitle === undefined ? {} : { value: defaultTitle }),
     validateInput: validateTaskRunTitleInput,
   });

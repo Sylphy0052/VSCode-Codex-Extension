@@ -690,11 +690,23 @@ describe('TaskRunKanbanViewManager', () => {
       expect(input).not.toHaveBeenCalled();
       send(h, { type: 'renameRun', runId: 'run-2' });
       await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(1));
-      expect(input.mock.calls[0]?.[0]).toMatchObject({ value: '' });
+      expect(input.mock.calls[0]?.[0]).toMatchObject({
+        value: '',
+        prompt: '空にすると開始時刻とCLIで表示します',
+      });
       const validate = (input.mock.calls[0]?.[0] as { validateInput: (v: string) => unknown })
         .validateInput;
       expect(validate('短い')).toBeUndefined();
       expect(validate('あ'.repeat(500))).toEqual(expect.any(String));
+    });
+
+    it('renameRun: ロードマップのrunは、空にしたときの表示を成果かロードマップの題と案内する', async () => {
+      const roadmap = { issueNumber: 7, title: 'RM' } as unknown as NonNullable<TaskRun['roadmap']>;
+      h = open({ runs: { 'run-1': storedRun('run-1', { roadmap }) } });
+      const input = vi.spyOn(vscode.window, 'showInputBox').mockResolvedValue(undefined);
+      send(h, { type: 'renameRun', runId: 'run-1' });
+      await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(1));
+      expect(input.mock.calls[0]?.[0]?.prompt).toContain('承認した成果かロードマップの題');
     });
 
     it('openPullRequest: httpsのURLだけ開く', async () => {
