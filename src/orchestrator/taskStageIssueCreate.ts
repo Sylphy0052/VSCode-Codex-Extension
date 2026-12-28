@@ -172,18 +172,18 @@ export async function fileApprovedIssue(
         issue.author?.toLowerCase() === me &&
         Date.parse(issue.createdAt) >= adoptSince.getTime() - ADOPT_MARGIN_MS));
   const since = new Date(request.runStartedAt.getTime() - CLOCK_MARGIN_MS);
-  const findFiled = async (): Promise<{ issueNumber: number | undefined } | undefined> => {
+  const findFiled = async (): Promise<{ issue: FiledIssue | undefined } | undefined> => {
     const issues = await ports.listIssuesSince(repoRoot, repository, since);
     if (issues === undefined) {
       return undefined;
     }
-    const numbers = issues.filter(isFiled).map((issue) => issue.number);
-    return { issueNumber: numbers.length === 0 ? undefined : Math.min(...numbers) };
+    const [issue] = issues.filter(isFiled).sort((a, b) => a.number - b.number);
+    return { issue };
   };
-  const filed = (issueNumber: number): FileIssueResult => ({
+  const filed = (issueNumber: number, filedTitle: string): FileIssueResult => ({
     kind: 'filed',
     issueNumber,
-    title,
+    title: filedTitle,
   });
 
   // 前の実行回（別のウィンドウのことがある）の起票が終わるのを待ってから調べる
@@ -194,8 +194,9 @@ export async function fileApprovedIssue(
   if (before === undefined) {
     return failed('起票済みのIssueが無いか確かめられないため起票しない');
   }
-  if (before.issueNumber !== undefined) {
-    return filed(before.issueNumber);
+  if (before.issue !== undefined) {
+    // 以前の版が起票した題は今の形と違うことがあるので、実際の題を返す
+    return filed(before.issue.number, before.issue.title);
   }
   if (!stillWanted()) {
     return { kind: 'cancelled' };
@@ -205,13 +206,13 @@ export async function fileApprovedIssue(
     body: `${draftBody}\n\n${marker}\n`,
   });
   if (created.ok) {
-    return filed(created.issueNumber);
+    return filed(created.issueNumber, title);
   }
   // 起票できたのに応答を失った場合を拾う
   const after = await findFiled();
-  return after?.issueNumber === undefined
+  return after?.issue === undefined
     ? failed(`Issueを起票できなかった: ${created.message}`)
-    : filed(after.issueNumber);
+    : filed(after.issue.number, after.issue.title);
 }
 
 /** 応答の利用者の名前（GitHubは`login`、GitLabは`username`）。 */

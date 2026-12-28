@@ -3309,6 +3309,34 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
     expect(t.task().stages.issueCreate.status).toBe('done');
   });
 
+  it('以前の版が@allのまま起票したIssueも引き継いで完了する', async () => {
+    const repository: MergeRepository = {
+      forge: 'gitlab',
+      host: 'gitlab.example.com',
+      path: 'group/repo',
+    };
+    const t = build([createRun({ issueDraft: { title: '@allへ', body: ISSUE_BODY, repository } })]);
+    t.issueFiling.resolveRepository.mockResolvedValue(repository);
+    t.observation.fetchIssueTitle.mockResolvedValue('@allへ');
+    t.issueFiling.listIssuesSince.mockResolvedValueOnce(undefined);
+    await pumped(t);
+    await retried(t);
+    await t.store.update('run-1', (r) => {
+      const task = r!.tasks['T1']!;
+      const record = task.stages.issueCreate;
+      const attempts = record.attempts.map((a) => ({ ...a, sessionRef: 'old-session' }));
+      const stages = { ...task.stages, issueCreate: { ...record, attempts } };
+      return { ...r!, tasks: { T1: { ...task, stages } } };
+    });
+    t.issueFiling.listIssuesSince.mockResolvedValue([
+      { ...filedIssue, number: 9, title: '@allへ', body: '別の本文', author: 'me' },
+    ]);
+    await pumped(t);
+    expect(t.issueFiling.createIssue).not.toHaveBeenCalled();
+    expect(t.task().stages.issueCreate.status).toBe('done');
+    expect(t.task().issueNumber).toBe(9);
+  });
+
   it('起票の結果を保存できなければ、保存できるまで繰り返す', async () => {
     for (const { prepare, status, failure } of [
       { prepare: () => undefined, status: 'done', failure: undefined },
@@ -3351,6 +3379,64 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
       }
       expect(t.issueFiling.createIssue.mock.calls.length).toBeLessThanOrEqual(1);
     }
+  });
+
+  it('保存し直すのを待つ間にやり直した工程・閉じたrunnerを、古い失敗で止めない', async () => {
+    for (const next of ['retry', 'dispose'] as const) {
+      const t = build([createRun()]);
+      t.issueFiling.createIssue.mockResolvedValue({ ok: false, message: '古い失敗' });
+      let resume: () => void = () => undefined;
+      t.issueFiling.wait.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resume = resolve;
+          }),
+      );
+      const { update } = t.store;
+      let broken = true;
+      t.store.update = async (runId, fn) => {
+        if (broken && t.task().stages.issueCreate.status === 'running') {
+          throw new Error('保存できない');
+        }
+        return update(runId, fn);
+      };
+      await pumped(t);
+      expect(t.issueFiling.wait).toHaveBeenCalledTimes(1);
+      broken = false;
+      if (next === 'retry') {
+        await t.runner.stopStage('run-1', 'T1');
+        await retried(t);
+        await t.runner.pump('run-1');
+        // 新しい実行回の起票は、古い起票の後で始まり、応答を待ったままにする
+        t.issueFiling.listIssuesSince.mockReturnValue(new Promise(() => undefined));
+      } else {
+        t.runner.dispose();
+      }
+      resume();
+      await flush();
+      await flush();
+      expect(t.task().stages.issueCreate.status).toBe('running');
+      expect(t.task().failure).toBeUndefined();
+    }
+  });
+
+  it('保存の後の通知だけが失敗しても、止めた後の起票として知らせない', async () => {
+    let thrown = false;
+    const t = build([createRun()], {
+      deps: {
+        onRunChanged: (run) => {
+          if (!thrown && run.tasks['T1']?.stages.issueCreate.status === 'done') {
+            thrown = true;
+            throw new Error('通知の失敗');
+          }
+        },
+      },
+    });
+    await pumped(t);
+    await flush();
+    expect(thrown).toBe(true);
+    expect(t.task().stages.issueCreate.status).toBe('done');
+    expect(t.warnings.some((w) => w.includes('工程を止めた後に'))).toBe(false);
   });
 
   it('保存し直すのを待つ間も人が止められ、止めた後は書き換えない', async () => {

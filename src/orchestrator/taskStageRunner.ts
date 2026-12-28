@@ -1300,7 +1300,10 @@ export class TaskStageRunner {
         finishTaskRunIfDone(completeStage(r, ref, observed.output, this.now()), this.now()),
       );
     });
-    if (!saved) {
+    const latest = this.deps.store.find(runId);
+    const recorded = latest === undefined ? undefined : getTask(latest, taskId)?.issueNumber;
+    // 保存の後の通知だけが失敗したときは、番号が残っているので知らせない
+    if (!saved && recorded !== result.issueNumber) {
       this.warn(
         runId,
         taskId,
