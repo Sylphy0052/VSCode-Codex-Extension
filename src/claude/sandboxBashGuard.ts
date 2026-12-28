@@ -83,7 +83,7 @@ const WRAPPERS = new Set([
 ]);
 
 /** gitのグローバルオプションのうち、次の語を値に取るもの。 */
-const GIT_OPTIONS_WITH_VALUE = new Set([
+export const GIT_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
   '-C',
   '-c',
   '--git-dir',
@@ -172,7 +172,12 @@ export function splitShellCommands(command: string): ShellCommand[] {
       }
       continue;
     }
-    if (c === '"' || c === "'") {
+    if (c === '#' && !inWord) {
+      // コメントは改行まで読み飛ばす。中の引用符を、次の行の引用符と対にしないため
+      while (i + 1 < command.length && command[i + 1] !== '\n') {
+        i++;
+      }
+    } else if (c === '"' || c === "'") {
       quote = c;
       inWord = true;
     } else if (c === '\\' && i + 1 < command.length) {
