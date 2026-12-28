@@ -97,7 +97,67 @@ export type CaptureSnapshotResult =
   | { ok: true; snapshot: WorkspaceSnapshot; material: ReviewMaterial }
   | { ok: false; reason: string };
 
+/** 送る対象から外すファイル（Issue #2341）。 */
+export interface SnapshotExclusion {
+  /** 追跡ファイル。リポジトリの最上位からのパス（{@link listSnapshotTargets}が返す形）。 */
+  tracked: readonly string[];
+  /** 未追跡ファイル。作業ディレクトリからのパス（同上）。 */
+  untracked: readonly string[];
+}
+
+export type ListSnapshotTargetsResult =
+  | { ok: true; baseCommit: string; tracked: string[]; untracked: string[] }
+  | { ok: false; reason: string };
+
+/**
+ * 選んで外すときの`git diff`の引数（Issue #2341）。
+ *
+ * `--no-renames`は、リネームを削除と追加の2件にして、片方だけを外せるようにする（1件のままだと、
+ * 新しい名前を外しても古い名前の側から中身が渡る）。`--no-relative`は、利用者の`diff.relative`で
+ * パスが作業ディレクトリ基準になると、最上位基準の除外指定が当たらなくなるのを防ぐ。
+ */
+const SELECTABLE_DIFF_ARGS = ['--no-renames', '--no-relative'] as const;
+
+/** 選べるファイルの一覧を取る。取れなかったときは「0件」にせず理由を返す。 */
+export async function listSnapshotTargets(
+  cwd: string,
+  git: GitCommandRunner,
+): Promise<ListSnapshotTargetsResult> {
+  if (!(await isGitWorkingTree(cwd, git))) {
+    return { ok: false, reason: 'gitの作業ツリーではないため、変更のスナップショットを取れません' };
+  }
+  const baseCommit = await resolveBaseCommit(cwd, git, undefined);
+  if (!baseCommit.ok) {
+    return baseCommit;
+  }
+  const tracked = await git.run(
+    [
+      'diff',
+      '--name-only',
+      '-z',
+      '--no-ext-diff',
+      '--no-textconv',
+      ...SELECTABLE_DIFF_ARGS,
+      baseCommit.commit,
+      '--',
+    ],
+    cwd,
+  );
+  const untracked = await git.run(['ls-files', '--others', '--exclude-standard', '-z'], cwd);
+  if (tracked.code !== 0 || untracked.code !== 0) {
+    return { ok: false, reason: '変更されたファイルの一覧を取得できませんでした' };
+  }
+  return {
+    ok: true,
+    baseCommit: baseCommit.commit,
+    tracked: parseUntrackedList(tracked.stdout),
+    untracked: parseUntrackedList(untracked.stdout),
+  };
+}
+
 export interface CaptureSnapshotOptions {
+  /** 材料から外すファイル（Issue #2341）。差分・未追跡の両方から内容を落とし、名前だけを伝える。 */
+  exclude?: SnapshotExclusion;
   /** 資料の充足を確認する場合に、取得漏れを `material.incomplete` で返す。 */
   reportIncomplete?: boolean;
   /** 材料全体の上限（UTF-8 byte）。既定は {@link MAX_DIFF_BYTES}。 */
@@ -176,13 +236,25 @@ export async function captureWorkspaceSnapshot(
   if (!baseCommit.ok) {
     return baseCommit;
   }
+  const excluded = [...(options.exclude?.tracked ?? []), ...(options.exclude?.untracked ?? [])];
+  const selectionArgs = excluded.length === 0 ? [] : SELECTABLE_DIFF_ARGS;
+  const pathspecs = (options.exclude?.tracked ?? []).map((p) => `:(top,exclude,literal)${p}`);
+
   // `HEAD` ではなく解決済みのハッシュを渡す。`git diff HEAD` は `HEAD` を解決し直すため、
   // `rev-parse` との間にコミットが入ると `baseCommit` と差分が別の地点を指す（#926 A）。
   // `--no-ext-diff` / `--no-textconv` は、利用者の `.gitconfig` / `.gitattributes` に
   // 設定された外部diffドライバ・textconvフィルタを走らせないため。レビュー用の写しを
   // 取るだけの経路で任意の外部コマンドを起動する理由が無い
   const result = await git.run(
-    ['diff', '--no-ext-diff', '--no-textconv', baseCommit.commit, '--'],
+    [
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      ...selectionArgs,
+      baseCommit.commit,
+      '--',
+      ...pathspecs,
+    ],
     cwd,
   );
   if (result.code !== 0) {
@@ -197,7 +269,17 @@ export async function captureWorkspaceSnapshot(
   // ファイルを触ると一覧と差分がずれうる。ずれても害は「`base/` に余分なファイルが載る」
   // か「1件載らない」までで、`base/` の中身自体は `baseCommit` から読むので変わらない
   const named = await git.run(
-    ['diff', '--name-only', '-z', '--no-ext-diff', '--no-textconv', baseCommit.commit, '--'],
+    [
+      'diff',
+      '--name-only',
+      '-z',
+      '--no-ext-diff',
+      '--no-textconv',
+      ...selectionArgs,
+      baseCommit.commit,
+      '--',
+      ...pathspecs,
+    ],
     cwd,
   );
   const changedPaths = named.code === 0 ? parseUntrackedList(named.stdout) : [];
@@ -213,8 +295,10 @@ export async function captureWorkspaceSnapshot(
       '--dst-prefix=b/',
       '--no-ext-diff',
       '--no-textconv',
+      ...selectionArgs,
       baseCommit.commit,
       '--',
+      ...pathspecs,
     ],
     cwd,
   );
@@ -222,7 +306,13 @@ export async function captureWorkspaceSnapshot(
 
   // 未追跡ファイルを先に取る（Issue #926 F）。差分の切り詰めより前に枠を確保しておかないと、
   // 巨大な差分があるときに新規ファイルが1つも載らない
-  const untracked = await captureUntracked(cwd, git, maxUntrackedBytes, options.untrackedReader);
+  const untracked = await captureUntracked(
+    cwd,
+    git,
+    maxUntrackedBytes,
+    options.untrackedReader,
+    new Set(options.exclude?.untracked),
+  );
   const untrackedBytes = untracked.files.reduce((total, file) => total + file.bytes, 0);
 
   if (diff.trim() === '' && untracked.files.length === 0 && untracked.omissions.length === 0) {
@@ -253,6 +343,7 @@ export async function captureWorkspaceSnapshot(
       baseCommit: baseCommit.commit,
       diff: budgeted.diff,
       truncated: budgeted.truncated,
+      ...(excluded.length === 0 ? {} : { excludedPaths: excluded }),
       diffOmissions: budgeted.omissions,
       diffPartials: budgeted.partials,
       untrackedFiles: untracked.files,
@@ -301,6 +392,7 @@ async function captureUntracked(
   git: GitCommandRunner,
   totalBudgetBytes: number,
   reader: UntrackedFileReader | undefined,
+  excluded: ReadonlySet<string>,
 ): Promise<{
   files: WorkspaceSnapshot['untrackedFiles'];
   omissions: WorkspaceSnapshot['untrackedOmissions'];
@@ -315,7 +407,7 @@ async function captureUntracked(
   if (listed.code !== 0) {
     return { files: [], omissions: [], failed: true };
   }
-  const paths = parseUntrackedList(listed.stdout);
+  const paths = parseUntrackedList(listed.stdout).filter((p) => !excluded.has(p));
   if (paths.length === 0) {
     return { files: [], omissions: [] };
   }

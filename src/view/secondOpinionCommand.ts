@@ -98,7 +98,12 @@ import {
   REVIEW_BUNDLE_AFTER_DIR,
   type ReviewBundle,
 } from '../secondOpinion/reviewBundle';
-import { captureWorkspaceSnapshot, type ReviewMaterial } from '../secondOpinion/snapshot';
+import {
+  captureWorkspaceSnapshot,
+  listSnapshotTargets,
+  type ReviewMaterial,
+  type SnapshotExclusion,
+} from '../secondOpinion/snapshot';
 import { summarizeConversation } from '../secondOpinion/summary';
 import type { SummaryRolloutDeps } from '../secondOpinion/summaryRollout';
 import { waitForParentIdle, type SecondOpinionParentPort } from '../secondOpinion/wait';
@@ -257,13 +262,36 @@ async function pickEffort(
 async function pickArtifactKind(
   summaryEnabled: boolean,
   canUseReviewEvidence: boolean,
-): Promise<{ artifactKind: SecondOpinionArtifactKind; directReview: boolean } | undefined> {
-  const choices = SECOND_OPINION_ARTIFACT_KINDS.map((kind) => ({
-    label: ARTIFACT_KIND_LABELS[kind],
-    detail: ARTIFACT_KIND_DETAILS[kind],
-    artifactKind: kind,
-    directReview: false,
-  }));
+): Promise<
+  | { artifactKind: SecondOpinionArtifactKind; directReview: boolean; chooseFiles?: boolean }
+  | undefined
+> {
+  const choices: {
+    label: string;
+    detail: string;
+    artifactKind: SecondOpinionArtifactKind;
+    directReview: boolean;
+    chooseFiles?: boolean;
+  }[] = SECOND_OPINION_ARTIFACT_KINDS.flatMap((kind) => {
+    const choice = {
+      label: ARTIFACT_KIND_LABELS[kind],
+      detail: ARTIFACT_KIND_DETAILS[kind],
+      artifactKind: kind,
+      directReview: false,
+    };
+    // 送るファイルを選ぶ手順は別の項目にし、そのまま送る手順は変えない（Issue #2341）
+    return kind === 'workspaceChanges'
+      ? [
+          choice,
+          {
+            ...choice,
+            label: `${choice.label}（送るファイルを選ぶ）`,
+            detail: '外したファイルがあるときは、会話の要約と作業ツリーの写しを渡しません',
+            chooseFiles: true,
+          },
+        ]
+      : [choice];
+  });
   if (canUseReviewEvidence) {
     choices.push({
       label: '差分・受入基準・検証記録でレビュー',
@@ -334,12 +362,69 @@ async function collectDirectReviewEvidence(
   return JSON.stringify({ entries: evidence.entries, omitted: evidence.omitted });
 }
 
+/**
+ * 送るファイルを選ばせる（Issue #2341）。初めは全部を選んだ状態にし、外したものを返す。
+ * 取りやめた・一覧を取れない・1件も残らないときは`undefined`（相談を始めない）。
+ */
+async function pickExcludedFiles(
+  cwd: string,
+  git: GitCommandRunner,
+): Promise<{ baseCommit: string; exclude: SnapshotExclusion | undefined } | undefined> {
+  const targets = await listSnapshotTargets(cwd, git);
+  if (!targets.ok) {
+    void vscode.window.showErrorMessage(`セカンドオピニオン: ${targets.reason}`);
+    return undefined;
+  }
+  const items = [
+    ...targets.tracked.map((path) => ({ label: path, path, isUntracked: false, picked: true })),
+    ...targets.untracked.map((path) => ({
+      label: path,
+      description: '未追跡',
+      path,
+      isUntracked: true,
+      picked: true,
+    })),
+  ];
+  if (items.length === 0) {
+    void vscode.window.showErrorMessage(
+      'セカンドオピニオン: 作業ツリーに未コミットの変更がありません',
+    );
+    return undefined;
+  }
+  const picked = await vscode.window.showQuickPick(items, {
+    canPickMany: true,
+    ignoreFocusOut: true,
+    title: '送るファイルを選ぶ',
+    placeHolder: 'チェックを外したファイルは、差分も内容も渡しません（名前だけを伝えます）',
+  });
+  if (picked === undefined) {
+    return undefined;
+  }
+  if (picked.length === 0) {
+    void vscode.window.showInformationMessage('送るファイルが選ばれていないため、相談を始めません');
+    return undefined;
+  }
+  const kept = new Set<(typeof items)[number]>(picked);
+  const dropped = items.filter((item) => !kept.has(item));
+  return {
+    baseCommit: targets.baseCommit,
+    exclude:
+      dropped.length === 0
+        ? undefined
+        : {
+            tracked: dropped.filter((item) => !item.isUntracked).map((item) => item.path),
+            untracked: dropped.filter((item) => item.isUntracked).map((item) => item.path),
+          },
+  };
+}
+
 async function captureArtifact(
   kind: SecondOpinionArtifactKind,
   cwd: string,
   port: SecondOpinionPanelPort,
   git: GitCommandRunner,
   directReview: boolean,
+  selection?: { baseCommit: string; exclude: SnapshotExclusion | undefined },
 ): Promise<CapturedArtifact | undefined> {
   if (kind === 'none') {
     return { artifact: { kind: 'none' } };
@@ -356,7 +441,13 @@ async function captureArtifact(
   }
   const captured = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Window, title: '変更のスナップショットを取得しています…' },
-    () => captureWorkspaceSnapshot(cwd, git, { reportIncomplete: directReview }),
+    () =>
+      captureWorkspaceSnapshot(cwd, git, {
+        reportIncomplete: directReview,
+        // 一覧を出した時点のコミットと比べる（選ぶ間にcommitされても対象がずれない）
+        ...(selection === undefined ? {} : { baseCommit: selection.baseCommit }),
+        ...(selection?.exclude === undefined ? {} : { exclude: selection.exclude }),
+      }),
   );
   if (!captured.ok) {
     void vscode.window.showErrorMessage(`セカンドオピニオン: ${captured.reason}`);
@@ -574,7 +665,16 @@ export async function startSecondOpinion(
   const before = reviewCriteria?.trim()
     ? await captureSourceIdentity(cwd).catch(() => undefined)
     : undefined;
-  const captured = await captureArtifact(artifactKind, cwd, port, git, directReview);
+  let fileSelection: { baseCommit: string; exclude: SnapshotExclusion | undefined } | undefined;
+  if ('chooseFiles' in selection && selection.chooseFiles === true) {
+    fileSelection = await pickExcludedFiles(cwd, git);
+    if (fileSelection === undefined) {
+      return;
+    }
+  }
+  // 外したファイルがあるときは、差分以外の経路（写し・会話の要約）でも中身を渡さない
+  const exclude = fileSelection?.exclude;
+  const captured = await captureArtifact(artifactKind, cwd, port, git, directReview, fileSelection);
   if (captured === undefined) {
     return;
   }
@@ -632,7 +732,7 @@ export async function startSecondOpinion(
       cwd,
       git,
       captured,
-      config.afterTree,
+      config.afterTree && exclude === undefined,
       config.diffPresentation !== undefined,
       log,
     );
@@ -670,8 +770,9 @@ export async function startSecondOpinion(
     }
     noteAll((candidate) => pendingSecondOpinionDisplay(candidate, artifactKind, displayRequest));
     // 要約は本体より先に作る（本体のプロンプトへ載せるため）。失敗しても本体は続ける
+    // 要約の元になる会話の記録には、AIが編集したファイルの差分の本文が入る（Issue #2341）
     const summary =
-      verification === undefined
+      verification === undefined && exclude === undefined
         ? await buildConversationSummary(port, host, config, log, controller.signal)
         : undefined;
     if (summary?.failure !== undefined) {
@@ -779,7 +880,7 @@ export async function startSecondOpinion(
         bundle,
         // 相談の途中で材料を最新へ更新する手段（Issue #975）。作業ツリーの変更を資料に
         // 選んだときだけ渡す（それ以外の資料には、更新すべき材料が無い）
-        materialWriterFor(cwd, git, captured, config.diffPresentation !== undefined, log),
+        materialWriterFor(cwd, git, captured, config.diffPresentation !== undefined, log, exclude),
         created.afterTreeDir,
       );
   } finally {
@@ -893,6 +994,8 @@ function materialWriterFor(
    */
   wantUntracked: boolean,
   log: Logger,
+  /** 1世代目で外したファイル（Issue #2341）。更新でも同じものを外す。 */
+  exclude: SnapshotExclusion | undefined,
 ): AdvisorMaterialWriter | undefined {
   if (captured.artifact.kind !== 'workspaceChanges' || captured.material === undefined) {
     return undefined;
@@ -902,7 +1005,10 @@ function materialWriterFor(
   // 修正が材料から丸ごと消える
   const baseCommit = captured.artifact.snapshot.baseCommit;
   return async (bundleDir, revision) => {
-    const next = await captureWorkspaceSnapshot(cwd, git, { baseCommit });
+    const next = await captureWorkspaceSnapshot(cwd, git, {
+      baseCommit,
+      ...(exclude === undefined ? {} : { exclude }),
+    });
     if (!next.ok) {
       throw new Error(next.reason);
     }

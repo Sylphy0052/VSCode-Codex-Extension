@@ -45,6 +45,8 @@ export interface WorkspaceSnapshot {
   diff: string;
   /** 上限を超えて何かを落としたか。 */
   truncated: boolean;
+  /** 利用者が送る対象から外したファイル（Issue #2341）。内容と差分は材料に無い。 */
+  excludedPaths?: readonly string[];
   /**
    * 差分から丸ごと落としたファイル（Issue #926 H）。
    *
@@ -539,6 +541,25 @@ function diffOmissionSection(
   return lines.join('\n');
 }
 
+/** 利用者が送る対象から外したファイルの一覧（Issue #2341）。無ければ区画を置かない。 */
+function excludedSection(paths: readonly string[] | undefined): string | undefined {
+  if (paths === undefined || paths.length === 0) {
+    return undefined;
+  }
+  const lines = [
+    '### 利用者が対象から外したファイル',
+    '',
+    '変更されていますが、差分も内容も渡していません。**変更が無いとは読まないでください。**',
+    '判断に必要なら「この部分は確認できていない」と明記してください。',
+    '',
+    ...paths.slice(0, MAX_DIFF_OMISSION_ENTRIES).map((p) => `- ${codeSpan(p)}`),
+  ];
+  if (paths.length > MAX_DIFF_OMISSION_ENTRIES) {
+    lines.push(`- ほか${String(paths.length - MAX_DIFF_OMISSION_ENTRIES)}件`);
+  }
+  return lines.join('\n');
+}
+
 /**
  * 差分の目次（Issue #1322 受入基準2）。
  *
@@ -622,7 +643,9 @@ function artifactSection(
         untrackedOmissions,
         untrackedTier(tier, untrackedFiles, thresholds),
       );
-      return untracked === undefined ? diffSection : `${diffSection}\n\n${untracked}`;
+      return [diffSection, untracked, excludedSection(artifact.snapshot.excludedPaths)]
+        .filter((section) => section !== undefined)
+        .join('\n\n');
     }
     case 'lastAssistantResponse':
       return `## 追加資料: 直近のエージェント応答\n\n${fence(artifact.response, '')}`;
