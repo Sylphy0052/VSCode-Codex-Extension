@@ -1647,6 +1647,31 @@ export function chatScript(
     }
   }
 
+  // 読み上げ用の欄は、状態が変わったときだけ書き換える（Issue #2338）
+  let restoreHadFocus = false;
+  let announced = { restore: undefined, approvals: new Set(), busy: false };
+
+  function announceState(state) {
+    const restore = state.restore && state.restore.state;
+    const approvals = new Set(state.approvals.map((a) => String(a.requestId)));
+    const busy = !!state.busy;
+    let text = null;
+    if (restore !== announced.restore) {
+      if (restore === 'loading') text = '会話を読み込んでいます';
+      else if (restore === 'failed') text = el('deferredRestoreMessage').textContent;
+      else if (restore === undefined) text = '会話を読み込みました';
+    }
+    if ([...approvals].some((id) => !announced.approvals.has(id))) {
+      text = '承認または回答の待ちが' + approvals.size + '件あります';
+    } else if (announced.busy && !busy) {
+      text = '応答が終了しました';
+    } else if (!announced.busy && busy && text === null) {
+      text = '';
+    }
+    announced = { restore, approvals, busy };
+    if (text !== null) el('chatStatus').textContent = text;
+  }
+
   // 承認欄は状態が届くたびに作り直す。キーボードの現在位置を保つ（Issue #2338）
   const APPROVAL_FOCUSABLE = 'button, input, textarea, select, summary, a[href], [tabindex]';
 
@@ -1673,6 +1698,7 @@ export function chatScript(
       return;
     }
     // 操作中のカードが消えた。続けてEnterを押しても別の承認にならないよう、欄そのものへ移す
+    approvals.tabIndex = -1;
     approvals.focus();
   }
 
@@ -2771,7 +2797,13 @@ export function chatScript(
     if (restoreVisible) {
       const loading = restore.state === 'loading';
       loadDeferredRestore.disabled = loading;
-      loadDeferredRestore.textContent = loading ? '読み込み中…' : '会話を読み込む';
+      loadDeferredRestore.textContent = loading
+        ? '読み込み中…'
+        : restore.state === 'failed'
+          ? '会話を読み込む（再試行）'
+          : '会話を読み込む';
+      // 読み込み中はボタンを押せずフォーカスが外れるので、戻す先を覚えておく（Issue #2338）
+      if (loading && document.activeElement === loadDeferredRestore) restoreHadFocus = true;
       deferredRestoreMessage.textContent =
         restore.state === 'failed'
           ? '会話を読み込めませんでした: ' + (restore.message || '不明なエラー')
@@ -2815,6 +2847,14 @@ export function chatScript(
     // 応答中でも送れる。既定では待ち行列に積むだけで応答は止まらない
     el('send').disabled = restoreVisible;
     el('input').disabled = restoreVisible;
+    if (restoreHadFocus && (!restoreVisible || restore.state === 'failed')) {
+      restoreHadFocus = false;
+      const active = document.activeElement;
+      if (active === document.body || active === loadDeferredRestore) {
+        (restoreVisible ? loadDeferredRestore : el('input')).focus();
+      }
+    }
+    announceState(state);
     // 圧縮は新しいターンを起こす。応答中に重ねると割り込みになるため止める
     el('compact').disabled = !!state.busy;
     // インポートの確認要求も新しいターンを起こす（Claude Code画面のみ、issue #200）

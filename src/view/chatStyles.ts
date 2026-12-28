@@ -639,6 +639,8 @@ ${completionEvidenceStyles()}
   }
   textarea:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
   #approvals { padding: 0 16px; }
+  /* 画面には出さず読み上げだけに使う（Issue #2338） */
+  #chatStatus { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   #commands {
     position: absolute;
     left: 16px;
