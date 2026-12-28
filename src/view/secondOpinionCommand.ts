@@ -72,6 +72,7 @@ import {
   ARTIFACT_KIND_LABELS,
   buildAdvisorFollowUpPrompt,
   buildHandoffDraftPrompt,
+  codeSpan,
   SECOND_OPINION_ARTIFACT_KINDS,
   type ConversationBackgroundKind,
   type SecondOpinionArtifact,
@@ -418,6 +419,23 @@ async function pickExcludedFiles(
   };
 }
 
+/** 会話の項目に名前を出す、外したファイルの数の上限。超えた分は件数にまとめる。 */
+const MAX_EXCLUDED_FILES_SHOWN = 10;
+
+/** 会話の項目へ出す、外したファイルの一覧（Issue #2341）。 */
+function describeExcludedFiles(exclude: SnapshotExclusion): string {
+  const paths = [...exclude.tracked, ...exclude.untracked];
+  const shown = paths
+    .slice(0, MAX_EXCLUDED_FILES_SHOWN)
+    .map((p) => codeSpan(p))
+    .join('、');
+  const rest =
+    paths.length > MAX_EXCLUDED_FILES_SHOWN
+      ? ` ほか${String(paths.length - MAX_EXCLUDED_FILES_SHOWN)}件`
+      : '';
+  return `対象から外したファイル（差分も内容も渡していません）: ${shown}${rest}`;
+}
+
 async function captureArtifact(
   kind: SecondOpinionArtifactKind,
   cwd: string,
@@ -651,7 +669,7 @@ export async function startSecondOpinion(
   if (request === undefined || request.trim() === '') {
     return;
   }
-  const displayRequest = reconsider === undefined ? request : reconsiderLabel;
+  let displayRequest = reconsider === undefined ? request : reconsiderLabel;
   let reviewCriteria: string | undefined;
   if (directReview) {
     reviewCriteria = await vscode.window.showInputBox({
@@ -674,6 +692,10 @@ export async function startSecondOpinion(
   }
   // 外したファイルがあるときは、差分以外の経路（写し・会話の要約）でも中身を渡さない
   const exclude = fileSelection?.exclude;
+  if (exclude !== undefined) {
+    // 会話に残る項目にも、何を送らなかったかを出す
+    displayRequest += `\n\n${describeExcludedFiles(exclude)}`;
+  }
   const captured = await captureArtifact(artifactKind, cwd, port, git, directReview, fileSelection);
   if (captured === undefined) {
     return;

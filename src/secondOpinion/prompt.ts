@@ -238,7 +238,7 @@ export const DEFAULT_SECOND_OPINION_TEMPLATE =
  * CommonMarkの規則により、中身の先頭か末尾がバッククォートのときは内側へ空白を1つ入れる
  * 必要がある（入れないと囲みのバッククォートと連結して数が合わなくなる）。
  */
-function codeSpan(body: string): string {
+export function codeSpan(body: string): string {
   const text = body.replace(/\r?\n/g, ' ');
   let longest = 0;
   for (const run of text.match(/`+/g) ?? []) {

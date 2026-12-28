@@ -266,21 +266,14 @@ describe('セカンドオピニオンの開始と材料の更新', () => {
     __mock.reset();
   });
 
-  const start = (registry = new SecondOpinionRegistry()) =>
-    startSecondOpinion(
-      new FakePort(repo),
-      host,
-      registry,
-      noopLog,
-      nodeGitCommandRunner,
-      () => ['high'],
-      store,
-    );
+  const start = (registry = new SecondOpinionRegistry(), port = new FakePort(repo)) =>
+    startSecondOpinion(port, host, registry, noopLog, nodeGitCommandRunner, () => ['high'], store);
 
   it('外したファイルは、依頼文にも材料にも載らず、写しと会話の背景も渡さない', async () => {
     answerPicks(onlyKeep);
+    const port = new FakePort(repo);
 
-    await start();
+    await start(undefined, port);
 
     const delivered = [...host.sent, ...host.materials].join('\n');
     expect(delivered).toContain('KEEP-AFTER');
@@ -289,15 +282,23 @@ describe('セカンドオピニオンの開始と材料の更新', () => {
     }
     expect(host.hasAfterTree).toBe(false);
     expect(host.opened).toBe(1);
+    // 会話に残る項目にも、外したファイルの名前が出る
+    const shown = [...port.notes.values()].map((note) => note.text).join('\n');
+    expect(shown).toContain('対象から外したファイル');
+    expect(shown).toContain('`sub/drop [1].txt`');
+    expect(shown).not.toContain('keep.txt');
   });
 
   it('全部を残したときは、写しと会話の背景をこれまでどおり渡す', async () => {
     answerPicks((items) => items);
+    const port = new FakePort(repo);
 
-    await start();
+    await start(undefined, port);
 
     expect(host.sent.join('\n')).toContain('TRANSCRIPT');
     expect(host.hasAfterTree).toBe(true);
+    const shown = [...port.notes.values()].map((note) => note.text).join('\n');
+    expect(shown).not.toContain('対象から外したファイル');
   });
 
   it('材料を更新しても、外したファイルは載らない', async () => {
