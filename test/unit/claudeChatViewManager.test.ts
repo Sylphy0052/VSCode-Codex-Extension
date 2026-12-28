@@ -3994,6 +3994,65 @@ describe('handoffプロンプトの決定論検知で自動引き継ぎする（
     await flush();
     expect(sessions).toHaveLength(1);
   });
+  describe('引き継ぎ元に残ったタブの休止（Issue #2904）', () => {
+    const IDLE_MS = 30 * 60_000;
+
+    /** 自動引き継ぎが起きるターンを1回完了させ、引き継ぎ元のセッションと休止の呼び出しを返す。 */
+    async function finishHandoffTurn(
+      resolveTranscriptPath: () => Promise<string | undefined>,
+    ): Promise<{ sessions: ClaudeStreamSession[]; suspendedSource: () => boolean }> {
+      const { sessions } = stubStartCapturing();
+      vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
+      vi.spyOn(ClaudeStreamSession.prototype, 'idleForSuspend', 'get').mockReturnValue(true);
+      const suspend = vi.spyOn(ClaudeStreamSession.prototype, 'suspend').mockResolvedValue(true);
+      const { manager } = createManager({ store: fakeStore({ resolveTranscriptPath }) });
+      await manager.openNew('/workspace/root');
+      const source = sessions[0]!;
+      source.receive(initLine('session-2904'));
+      source.receive(handoffSkillLine());
+      source.receive(assistantTextLine('u1', HANDOFF_PROMPT));
+      source.receive(resultLine());
+      await flush();
+      return { sessions, suspendedSource: () => suspend.mock.contexts.includes(source) };
+    }
+
+    it('引き継ぎ先を開いた後に残ったタブは、使わなければ休止する', async () => {
+      __mock.setConfig('agent', { 'autoHandoff.router': false });
+      const { sessions, suspendedSource } = await finishHandoffTurn(
+        async () => '/home/user/.claude/projects/repo/session-2904.jsonl',
+      );
+      await vi.waitFor(() => {
+        expect(sessions).toHaveLength(2);
+      });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+
+      expect(suspendedSource()).toBe(true);
+    });
+
+    it('引き継ぎの準備中は休止せず、準備が終われば状態の変化が無くても休止する', async () => {
+      let finishResolve: (path: string | undefined) => void = () => undefined;
+      __mock.setConfig('agent', { 'autoHandoff.router': false });
+      const { suspendedSource } = await finishHandoffTurn(
+        () =>
+          new Promise((resolve) => {
+            finishResolve = resolve;
+          }),
+      );
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+      expect(suspendedSource()).toBe(false);
+
+      // 見つからないまま終える。再試行の分も空で返す
+      for (let i = 0; i < 10; i += 1) {
+        finishResolve(undefined);
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+
+      expect(suspendedSource()).toBe(true);
+    });
+  });
 });
 
 describe('handoffPrecheckとrearmAutoHandoff（Issue #1580）', () => {
