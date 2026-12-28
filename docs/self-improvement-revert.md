@@ -4,7 +4,7 @@
 
 ## mergeの条件
 
-- CIのworkflowは2026-11-20から無効にしてある。CIの成功は待たず、手元で `npm run format:check`・`npm run typecheck`・`npm run lint`・変更に関わるテストが通ったらmergeする（`--admin`で迂回してよい）
+- CIの成功は待たず、手元で `npm run format:check`・`npm run typecheck`・`npm run lint`・変更に関わるテストが通ったらmergeする（`--admin`で迂回してよい）。merge後にmainのCIの結果を確かめ、失敗していれば直す
 
 ## 配布の条件
 
