@@ -1,4 +1,5 @@
 import { constants } from 'node:fs';
+import { detachSubstring } from '../appserver/chatState';
 import { access } from 'node:fs/promises';
 import type { SessionProvider } from '../orchestrator/sessionBridge';
 import type {
@@ -51,7 +52,7 @@ export const JOINED_SCOPE = '共通画面で開いた後の発言だけを検索
 export type HistoryReader = (item: McHistoryItem, whole?: boolean) => Promise<HistoryBody>;
 
 function recentHistory(text: string): string {
-  return text.length > 64000 ? RECENT_MARK + text.slice(-64000) : text;
+  return text.length > 64000 ? RECENT_MARK + detachSubstring(text.slice(-64000)) : text;
 }
 
 /** 通常タブに発話が残らない共通画面の接続用。履歴から指示は送らない。 */
