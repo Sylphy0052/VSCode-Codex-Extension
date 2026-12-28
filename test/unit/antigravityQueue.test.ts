@@ -984,6 +984,21 @@ describe('任意指示を次の送信だけ切り替える（Issue #2340）', ()
     expect(prompts().slice(1)).toEqual(['失敗\n\n比較', '送り直し\n\n比較']);
   });
 
+  it('別々の指定をした発言をまとめて戻すと、どちらの指定も次の送信に効く', async () => {
+    const finish = hold();
+    await choose('次の送信だけターン要約を外す');
+    receive('queue', '先');
+    await choose('次の送信だけメリデメ説明を外す');
+    receive('queue', '後');
+    finish({ stopReason: 'cancelled' });
+    await vi.waitFor(() =>
+      expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'insert', text: '後' }),
+    );
+    receive('send', 'まとめて');
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+    expect(prompts()[1]).toBe('まとめて');
+  });
+
   it('コマンドは指定を使わない', async () => {
     await choose('次の送信だけターン要約を外す');
     receive('send', '/compact');

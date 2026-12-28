@@ -216,6 +216,9 @@ type SecondOpinionViewMessage =
   | { type: 'secondOpinionAdvisor'; itemId: string | undefined; canUpdateMaterial: boolean }
   | { type: 'secondOpinionHandoff'; hasDraft: boolean };
 
+/** 待ち行列へ積んだ発言の控えの上限。同時に待つ件数より十分に大きくし、古い順に捨てる。 */
+const MAX_QUEUED_REQUESTS = 200;
+
 interface QueuedRequest {
   /** 待ち行列の項目のid。 */
   id: string;
@@ -2366,11 +2369,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         const { queued } = entry.session.getState();
         const id = queued.filter((item) => item.text === prompt).at(-1)?.id;
         if (id === undefined) return;
-        // 送り終えた項目の控えは、ここで一緒に捨てる
-        const waiting = (entry.queuedRequests ?? []).filter((request) =>
-          queued.some((item) => item.id === request.id),
-        );
-        entry.queuedRequests = [...waiting, { id, original, overrides: taken }];
+        // 送信中の項目は、失敗すると同じidで待ち行列へ戻る。今の行列に無くても控えは残す
+        entry.queuedRequests = [
+          ...(entry.queuedRequests ?? []),
+          { id, original, overrides: taken },
+        ].slice(-MAX_QUEUED_REQUESTS);
       },
     };
   }

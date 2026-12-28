@@ -1975,7 +1975,7 @@ class Chat implements ActiveComposerTarget {
 
   /**
    * 待ち行列から送らずに取り除いた項目を控え、本文を入力欄へ戻す。まとめて戻すと1つの発言になるので、
-   * 依頼単位の指定が食い違うときは先に積んだ項目のものを残す。
+   * 依頼単位の指定も合わせる。同じ指示の指定が食い違うときは、先に積んだ項目のものを残す。
    */
   private returnQueued(items: readonly PendingDelivery[]): void {
     this.noteCancelled(items);

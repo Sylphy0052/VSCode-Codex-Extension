@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatState, QueuedMessage } from '../../src/appserver/chatState';
+import type { RequestInstructionView } from '../../src/view/requestInstructions';
 import { claudePaths } from '../../src/claude/cliLocator';
 import { ClaudeSessionStore } from '../../src/claude/sessionStore';
 import {
@@ -4219,6 +4220,25 @@ describe('任意指示を次の送信だけ切り替える（Issue #2340）', ()
     };
   };
 
+  type Opened = Awaited<ReturnType<typeof open>>;
+  /** 応答中として、送信を待ち行列へ積ませる。 */
+  const holdQueue = (
+    session: Opened['session'],
+    route: Opened['route'],
+    pop: Opened['pop'],
+  ): QueuedMessage[] => {
+    const queued: QueuedMessage[] = [];
+    let seq = 0;
+    const state = session.getState();
+    vi.spyOn(session, 'getState').mockImplementation(() => ({ ...state, queued }));
+    route.mockImplementation((text) => {
+      queued.push({ id: `q${String((seq += 1))}`, text, attachments: [] });
+      return 'queued' as const;
+    });
+    pop.mockImplementation(() => queued.pop());
+    return queued;
+  };
+
   it('付ける指定は1回だけ効き、次の送信は設定に戻る', async () => {
     const { choose, send, sent } = await open();
     choose({ key: 'turnSummary', value: true });
@@ -4249,14 +4269,7 @@ describe('任意指示を次の送信だけ切り替える（Issue #2340）', ()
 
   it('待ち行列から戻すと、連結前の本文と、その項目の指定に戻る', async () => {
     const { choose, post, send, sent, route, pop, panel, session } = await open();
-    const queued: QueuedMessage[] = [];
-    const state = session.getState();
-    vi.spyOn(session, 'getState').mockImplementation(() => ({ ...state, queued }));
-    route.mockImplementation((text) => {
-      queued.push({ id: `q${String(queued.length)}`, text, attachments: [] });
-      return 'queued' as const;
-    });
-    pop.mockImplementation(() => queued.pop());
+    holdQueue(session, route, pop);
     const restored = () => [
       sentOfType(panel, 'restoreQueuedText').at(-1)?.['text'],
       sentOfType(panel, 'requestInstructions').at(-1)?.['view'],
@@ -4282,6 +4295,31 @@ describe('任意指示を次の送信だけ切り替える（Issue #2340）', ()
       '先',
       expect.objectContaining({ hint: '次の送信に追加: ターン要約（今回だけ）' }),
     ]);
+  });
+
+  it('ほかの項目を取り消したり、送れずに項目が戻ったりしても、指定を取り違えない', async () => {
+    const { choose, post, send, route, pop, panel, session } = await open();
+    const queued = holdQueue(session, route, pop);
+    const action = () =>
+      (sentOfType(panel, 'requestInstructions').at(-1)?.['view'] as RequestInstructionView).actions
+        .turnSummary.value;
+
+    choose({ key: 'turnSummary', value: false });
+    await send({ text: '同じ' });
+    await send({ text: '同じ' });
+    // 指定のある1件目を取り消すと、残る2件目に指定は無い
+    queued.shift();
+    await post({ type: 'popLastQueuedForInput' });
+    expect(action()).toBe(true);
+
+    choose({ key: 'turnSummary', value: true });
+    await send({ text: '送信中' });
+    const sending = queued.splice(0);
+    await send({ text: '後' });
+    queued.splice(0, 1, ...sending);
+    await post({ type: 'popLastQueuedForInput' });
+    expect(sentOfType(panel, 'restoreQueuedText').at(-1)?.['text']).toBe('送信中');
+    expect(action()).toBeNull();
   });
 
   it('形の合わない指定は受け付けない', async () => {
