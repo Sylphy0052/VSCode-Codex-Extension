@@ -11,6 +11,10 @@ vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawn: mocks.spawn,
 }));
+vi.mock('../../src/antigravity/acp', async (original) => ({
+  ...(await original<typeof import('../../src/antigravity/acp')>()),
+  executable: () => 'agy',
+}));
 vi.mock('vscode', () => ({
   workspace: { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }) },
   window: {},
