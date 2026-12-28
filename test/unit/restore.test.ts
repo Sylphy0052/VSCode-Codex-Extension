@@ -211,9 +211,14 @@ describe('会話とファイルをまとめて戻す（Issue #2429）', () => {
     s.edit('a.txt', '1');
     const lateFailure = vi.fn();
     await s.restore('u1', { lateFailure });
-    s.open.mock.calls[0]?.[0]('起動できない');
-    expect(s.notify).toHaveBeenCalledTimes(1);
-    expect(lateFailure).toHaveBeenCalledWith(s.notify.mock.calls[0]?.[0]);
+    s.open.mock.calls[0]?.[0]('起動できない: [a](command:x)');
+    // 画面には元の文を出し、通知ではコマンドのリンクにならない形へ直す
+    expect(lateFailure.mock.calls).toEqual([
+      [expect.stringContaining('起動できない: [a](command:x)')],
+    ]);
+    expect(s.notify.mock.calls).toEqual([
+      [expect.stringContaining('起動できない: [a] (command:x)')],
+    ]);
   });
 
   it('開いた後で起動の失敗が届いても、ファイルを元へ返して知らせる', async () => {

@@ -71,11 +71,24 @@ function mount(applyReply: object) {
       );
   };
   // 時間切れは10分後なので、画面のタイマーを控えて手で進める
-  const timers: Array<() => void> = [];
+  const heldTimers = new Map<number, () => void>();
   const setTimer = window.setTimeout.bind(window);
-  const setTimeoutOrHold = (run: () => void, ms = 0) =>
-    ms < 60_000 ? setTimer(run, ms) : timers.push(run);
-  Object.assign(window, { receive, setTimeout: setTimeoutOrHold });
+  const clearTimer = window.clearTimeout.bind(window);
+  const setTimeoutOrHold = (run: () => void, ms = 0) => {
+    if (ms < 60_000) return setTimer(run, ms);
+    // 本物のタイマーの番号と重ならないよう、負の番号を使う
+    const id = -1 - posted.length;
+    heldTimers.set(id, run);
+    return id;
+  };
+  const clearHeldTimeout = (id: number) => {
+    if (!heldTimers.delete(id)) clearTimer(id);
+  };
+  Object.assign(window, {
+    receive,
+    setTimeout: setTimeoutOrHold,
+    clearTimeout: clearHeldTimeout,
+  });
   window.eval(bundle ?? '');
   const show = (window as unknown as { show(threadId: string): void }).show;
   show('t1');
@@ -106,7 +119,7 @@ function mount(applyReply: object) {
       await vi.waitFor(() => expect(held.answer).toBeDefined());
     },
     answer: () => held.answer?.(),
-    expire: () => timers.forEach((run) => run()),
+    expire: () => heldTimers.forEach((run) => run()),
   };
 }
 

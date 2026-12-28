@@ -15,6 +15,7 @@ import { isPathWithinRoot } from '../orchestrator/escalation';
 import type { RestorePoint, RestorePreview } from '../webview/missionControl/restoreProtocol';
 import {
   FileUndo,
+  asNoticeText,
   asSentence,
   backupDirectory,
   hashOf,
@@ -212,7 +213,7 @@ export class Restorer {
       // 開いた後に届く失敗は`apply`の返事に載らないので、必ず通知する
       await branch.open((reason) => {
         const message = giveBack(reason);
-        this.deps.notify(message);
+        this.deps.notify(asNoticeText(message));
         report.lateFailure?.(message);
       });
     } catch (error) {
