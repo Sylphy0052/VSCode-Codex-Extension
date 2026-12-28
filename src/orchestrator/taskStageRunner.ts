@@ -612,6 +612,21 @@ export class TaskStageRunner {
     this.judgeGateLater(runId, taskId, gateId, next, reflexEnabled);
   }
 
+  /** 工程を止め、Reflexにもオーケストレーターにも渡さず、人の判断待ちで関門を開く。 */
+  private async haltForUser(runId: string, taskId: string, failure: string): Promise<void> {
+    const gateId = this.newId();
+    await this.mutate(runId, (r) => {
+      const now = this.now();
+      const halted = haltStage(r, taskId, 'needsAction', failure, now);
+      if (halted === r) {
+        return r;
+      }
+      const gate = { gateId, kind: 'stageFailed', detail: failure } as const;
+      const opened = openStageGate(halted, taskId, gate, now);
+      return escalateStageGate(opened, taskId, gateId, undefined, now);
+    });
+  }
+
   /**
    * 再読み込みで終わった工程を開き直せなかった（Issue #1670）。会話の記録が無いことが原因で
    * 自動再開が有効なら、未着手へ戻して新しい会話で始め直す（Issue #2225）。ほかは再読み込みで
@@ -1267,7 +1282,9 @@ export class TaskStageRunner {
         return;
       }
       if (result.kind === 'failed') {
-        await this.haltAndOpenGate(runId, taskId, 'needsAction', result.message);
+        await (result.humanOnly === true
+          ? this.haltForUser(runId, taskId, result.message)
+          : this.haltAndOpenGate(runId, taskId, 'needsAction', result.message));
         return;
       }
       // 起票先を引き直し、番号とタイトルが合うことを確かめてから完了にする
@@ -1315,6 +1332,7 @@ export class TaskStageRunner {
         runId,
         taskId,
         draft: { ...draft, repository: draft.repository },
+        startedAt: new Date(task.stages.issueCreate.attempts[0]?.startedAt ?? this.now()),
         ...(previous.length === 0
           ? {}
           : {
@@ -1346,6 +1364,7 @@ export class TaskStageRunner {
     await this.mutate(runId, (r) => recordIssueDraftRepository(r, taskId, repository, this.now()));
     return {
       kind: 'failed',
+      humanOnly: true,
       message: `下書きに起票先の記録が無い。${repository.host}/${repository.path}へ起票してよければやり直す`,
     };
   }

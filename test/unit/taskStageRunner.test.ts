@@ -246,11 +246,11 @@ function build(initial: readonly TaskRun[], options: HarnessOptions = {}) {
       host: 'github.com',
       path: 'owner/repo',
     })),
-    listRecentIssues: vi.fn(
+    listIssuesSince: vi.fn(
       async (
         _root: string,
         _repo: MergeRepository,
-        _limit: number,
+        _since: Date,
       ): Promise<FiledIssue[] | undefined> => [],
     ),
     createIssue: vi.fn(
@@ -2909,7 +2909,12 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
   const REPO: MergeRepository = { forge: 'github', host: 'github.com', path: 'owner/repo' };
   const DRAFT = { title: '題', body: ISSUE_BODY, repository: REPO };
   const MARKER = '<!-- task-run-issue: run-1/T1 -->';
-  const filedIssue = { number: 7, title: '題', body: `${ISSUE_BODY}\n\n${MARKER}\n` };
+  const filedIssue = {
+    number: 7,
+    title: '題',
+    body: `${ISSUE_BODY}\n\n${MARKER}\n`,
+    createdAt: FIXTURE_NOW.toISOString(),
+  };
 
   const createRun = (overrides: Partial<OrchestratedTask> = {}): TaskRun =>
     makeRun([makeTask('T1', 'issueCreate', 'notStarted', { issueDraft: DRAFT, ...overrides })]);
@@ -2947,7 +2952,7 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
     const t = build([createRun()]);
     t.issueFiling.resolveRepository.mockResolvedValue({ ...REPO, path: 'other/repo' });
     await pumped(t);
-    expect(t.issueFiling.listRecentIssues).not.toHaveBeenCalled();
+    expect(t.issueFiling.listIssuesSince).not.toHaveBeenCalled();
     expect(t.issueFiling.createIssue).not.toHaveBeenCalled();
     expect(t.task().stages.issueCreate.status).toBe('halted');
     expect(t.task().failure).toContain('owner/repo');
@@ -2956,7 +2961,7 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
   it('起票の応答を失っても、一覧にあれば同じIssueで完了する', async () => {
     const t = build([createRun()]);
     t.issueFiling.createIssue.mockResolvedValue({ ok: false, message: 'timeout' });
-    t.issueFiling.listRecentIssues.mockResolvedValueOnce([]).mockResolvedValueOnce([filedIssue]);
+    t.issueFiling.listIssuesSince.mockResolvedValueOnce([]).mockResolvedValueOnce([filedIssue]);
     await pumped(t);
     expect(t.issueFiling.createIssue).toHaveBeenCalledTimes(1);
     expect(t.task().issueNumber).toBe(7);
@@ -2966,12 +2971,12 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
   it('止まった起票のやり直しは、起票済みなら作らない', async () => {
     const t = build([createRun()]);
     t.issueFiling.createIssue.mockResolvedValue({ ok: false, message: 'timeout' });
-    t.issueFiling.listRecentIssues.mockResolvedValueOnce([]).mockResolvedValueOnce(undefined);
+    t.issueFiling.listIssuesSince.mockResolvedValueOnce([]).mockResolvedValueOnce(undefined);
     await pumped(t);
     expect(t.task().stages.issueCreate.status).toBe('halted');
     expect(t.task().attention).toBe('needsAction');
 
-    t.issueFiling.listRecentIssues.mockResolvedValue([filedIssue]);
+    t.issueFiling.listIssuesSince.mockResolvedValue([filedIssue]);
     // 関門を「やり直し」で決着させた後の状態
     await t.store.update('run-1', (r) => {
       const reset = resetStageForRetry(r!, 'T1', FIXTURE_NOW);
@@ -2984,7 +2989,7 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
 
   it('一覧を読めなければ起票しない', async () => {
     const t = build([createRun()]);
-    t.issueFiling.listRecentIssues.mockResolvedValue(undefined);
+    t.issueFiling.listIssuesSince.mockResolvedValue(undefined);
     await pumped(t);
     expect(t.issueFiling.createIssue).not.toHaveBeenCalled();
     expect(t.task().stages.issueCreate.status).toBe('halted');
@@ -2993,7 +2998,7 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
   it('起票の前に工程を止めたら起票しない', async () => {
     const t = build([createRun()]);
     let release: (issues: FiledIssue[]) => void = () => undefined;
-    t.issueFiling.listRecentIssues.mockReturnValue(
+    t.issueFiling.listIssuesSince.mockReturnValue(
       new Promise<FiledIssue[]>((resolve) => {
         release = resolve;
       }),
@@ -3039,7 +3044,7 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
     await pumped(t);
     expect(t.issueFiling.createIssue).toHaveBeenCalledTimes(1);
 
-    t.issueFiling.listRecentIssues.mockResolvedValue([filedIssue]);
+    t.issueFiling.listIssuesSince.mockResolvedValue([filedIssue]);
     create.resolve(7);
     await flush();
     await flush();
@@ -3096,15 +3101,50 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
     expect(t.task().issueNumber).toBeUndefined();
   });
 
-  it('やり直しは前の起票が終わりうる時間を待ってから、件数を広げて調べる', async () => {
-    const t = build([createRun()]);
-    t.issueFiling.listRecentIssues.mockResolvedValueOnce(undefined);
+  it.each([
+    { elapsedMs: 0, waits: [30_000] },
+    { elapsedMs: 20_000, waits: [10_000] },
+    { elapsedMs: 30_000, waits: [] },
+  ])(
+    'やり直しは、前の実行回の終了から30秒までの残り（$elapsedMsミリ秒後）を待って調べる',
+    async ({ elapsedMs, waits }) => {
+      let now = FIXTURE_NOW.getTime();
+      const t = build([createRun()], { deps: { now: () => new Date(now) } });
+      t.issueFiling.listIssuesSince.mockResolvedValueOnce(undefined);
+      await pumped(t);
+      expect(t.issueFiling.wait).not.toHaveBeenCalled();
+      await retried(t);
+      now += elapsedMs;
+      await pumped(t);
+      expect(t.issueFiling.wait.mock.calls.map((c) => c[0])).toEqual(waits);
+      // どの実行回でも、最初の実行回の1時間前からを調べる
+      expect(t.issueFiling.listIssuesSince.mock.calls.map((c) => c[2].getTime())).toEqual([
+        FIXTURE_NOW.getTime() - 3_600_000,
+        FIXTURE_NOW.getTime() - 3_600_000,
+      ]);
+    },
+  );
+
+  it('題の制御文字は、起票と照合の両方で同じ形にそろえる', async () => {
+    const t = build([createRun({ issueDraft: { ...DRAFT, title: '題\u0007A' } })]);
+    t.observation.fetchIssueTitle.mockResolvedValue('題 A');
     await pumped(t);
-    expect(t.issueFiling.wait).not.toHaveBeenCalled();
-    await retried(t);
+    expect(t.issueFiling.createIssue.mock.calls[0]?.[2].title).toBe('題 A');
+    expect(t.task().stages.issueCreate.status).toBe('done');
+  });
+
+  it.each([
+    ['認証情報', { issueDraft: { ...DRAFT, body: `${ISSUE_BODY}\n-----BEGIN PRIVATE KEY` } }],
+    ['起票先の記録が無い', { issueDraft: { title: '題', body: ISSUE_BODY } }],
+    ['originが', { issueDraft: { ...DRAFT, repository: { ...REPO, path: 'other/repo' } } }],
+  ])('人の確認が要る失敗（%s）はReflexに渡さない', async (reason, overrides) => {
+    const judgeGate = vi.fn();
+    const t = build([createRun(overrides)], { deps: { judgeGate } });
     await pumped(t);
-    expect(t.issueFiling.wait).toHaveBeenCalledWith(30_000);
-    expect(t.issueFiling.listRecentIssues.mock.calls.map((c) => c[2])).toEqual([100, 1000]);
+    expect(judgeGate).not.toHaveBeenCalled();
+    expect(t.issueFiling.createIssue).not.toHaveBeenCalled();
+    expect(t.task().failure).toContain(reason);
+    expect(t.task().gates?.at(-1)?.status).toBe('awaitingUser');
   });
 
   it('認証情報らしい文字列を含む下書きは起票せず、値を理由に出さない', async () => {
@@ -3128,14 +3168,14 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
   });
 
   it('題が同じだけのIssueは、以前の版のセッションが始めた工程でだけ引き継ぐ', async () => {
-    const sameTitle = { number: 9, title: '題', body: '別の本文' };
+    const sameTitle = { ...filedIssue, number: 9, body: '別の本文' };
     const fresh = build([createRun()]);
-    fresh.issueFiling.listRecentIssues.mockResolvedValue([sameTitle]);
+    fresh.issueFiling.listIssuesSince.mockResolvedValue([sameTitle]);
     await pumped(fresh);
     expect(fresh.issueFiling.createIssue).toHaveBeenCalledTimes(1);
 
     const legacy = build([createRun()]);
-    legacy.issueFiling.listRecentIssues.mockResolvedValueOnce(undefined);
+    legacy.issueFiling.listIssuesSince.mockResolvedValueOnce(undefined);
     await pumped(legacy);
     await retried(legacy);
     await legacy.store.update('run-1', (r) => {
@@ -3145,7 +3185,7 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
       const stages = { ...task.stages, issueCreate: { ...record, attempts } };
       return { ...r!, tasks: { T1: { ...task, stages } } };
     });
-    legacy.issueFiling.listRecentIssues.mockResolvedValue([sameTitle]);
+    legacy.issueFiling.listIssuesSince.mockResolvedValue([sameTitle]);
     await pumped(legacy);
     expect(legacy.issueFiling.createIssue).not.toHaveBeenCalled();
     expect(legacy.task().issueNumber).toBe(9);
@@ -3160,7 +3200,7 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
       }),
     );
     const t = build([createRun()], { deps: { judgeGate } });
-    t.issueFiling.listRecentIssues.mockResolvedValueOnce(undefined);
+    t.issueFiling.listIssuesSince.mockResolvedValueOnce(undefined);
     await pumped(t);
     await flush();
     await flush();

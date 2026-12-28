@@ -5,9 +5,11 @@ import {
   escapeQuickActions,
 } from '../../src/orchestrator/taskStageIssueCreate';
 
+const SINCE = new Date('2026-12-28T00:00:00.000Z');
+const CREATED = '2026-12-28T01:00:00Z';
 const ok = (stdout: string): CliCommandResult => ({ code: 0, stdout, stderr: '' });
 const fs = {
-  writeTempFile: vi.fn(async () => '/tmp/body.md'),
+  writeTempFile: vi.fn(async (_content: string) => '/tmp/body.md'),
   removeTempFile: vi.fn(async () => undefined),
 };
 
@@ -21,15 +23,25 @@ function ports(remote: string, stdout: string) {
 
 describe('createIssueFilingPorts（Issue #2339）', () => {
   it('GitHubは起票先を明示し、閉じたIssueも一覧する', async () => {
-    const t = ports('git@github.com:owner/repo.git', '[{"number":3,"title":"題","body":null}]');
+    const t = ports(
+      'git@github.com:owner/repo.git',
+      JSON.stringify([
+        { number: 3, title: '題', body: null, created_at: CREATED },
+        { number: 2, title: '前から在る', body: '', created_at: '2026-12-27T00:00:00Z' },
+        { number: 1, title: 'PR', body: '', created_at: CREATED, pull_request: {} },
+      ]),
+    );
     const repository = await t.filing.resolveRepository('/w');
     expect(repository).toEqual({ forge: 'github', host: 'github.com', path: 'owner/repo' });
-    expect(await t.filing.listRecentIssues('/w', repository!, 100)).toEqual([
-      { number: 3, title: '題', body: '' },
+    expect(await t.filing.listIssuesSince('/w', repository!, SINCE)).toEqual([
+      { number: 3, title: '題', body: '', createdAt: CREATED },
     ]);
-    expect(t.cli.run.mock.calls[0]?.[1]).toEqual(
-      expect.arrayContaining(['--repo=github.com/owner/repo', '--state=all']),
-    );
+    expect(t.cli.run.mock.calls[0]?.[1]).toEqual([
+      'api',
+      '--hostname',
+      'github.com',
+      'repos/owner/repo/issues?state=all&since=2026-12-28T00%3A00%3A00.000Z&per_page=100&page=1',
+    ]);
 
     t.cli.run.mockResolvedValueOnce(ok('https://github.com/owner/repo/issues/8\n'));
     expect(await t.filing.createIssue('/w', repository!, { title: '題', body: '本文' })).toEqual({
@@ -42,12 +54,12 @@ describe('createIssueFilingPorts（Issue #2339）', () => {
   it('GitLabはホストとprojectを明示する', async () => {
     const t = ports(
       'ssh://git@gitlab.example.com/group/repo.git',
-      '[{"iid":4,"title":"題","description":"本文"}]',
+      JSON.stringify([{ iid: 4, title: '題', description: '本文', created_at: CREATED }]),
     );
     const repository = await t.filing.resolveRepository('/w');
     expect(repository).toEqual({ forge: 'gitlab', host: 'gitlab.example.com', path: 'group/repo' });
-    expect(await t.filing.listRecentIssues('/w', repository!, 100)).toEqual([
-      { number: 4, title: '題', body: '本文' },
+    expect(await t.filing.listIssuesSince('/w', repository!, SINCE)).toEqual([
+      { number: 4, title: '題', body: '本文', createdAt: CREATED },
     ]);
     t.cli.run.mockResolvedValueOnce(
       ok('{"web_url":"https://gitlab.example.com/group/repo/-/issues/9"}'),
@@ -62,37 +74,53 @@ describe('createIssueFilingPorts（Issue #2339）', () => {
     expect(t.cli.run.mock.calls[1]?.[1]).toContain('projects/group%2Frepo/issues');
   });
 
-  it('GitLabは件数の上限まで次のページも読む', async () => {
+  it('次のページも読み、上限まで続くときは読めなかったものとして扱う', async () => {
     const page = JSON.stringify(
-      Array.from({ length: 100 }, (_, i) => ({ iid: i + 1, title: '題', description: '' })),
+      Array.from({ length: 100 }, (_, i) => ({
+        iid: i + 1,
+        title: '題',
+        description: '',
+        created_at: CREATED,
+      })),
     );
     const t = ports('git@gitlab.example.com:group/repo.git', page);
     const repository = await t.filing.resolveRepository('/w');
-    expect(await t.filing.listRecentIssues('/w', repository!, 200)).toHaveLength(200);
-    expect(t.cli.run.mock.calls.map((c) => /&page=(\d+)/u.exec(c[1][3] ?? '')?.[1])).toEqual([
-      '1',
-      '2',
-    ]);
+    t.cli.run.mockResolvedValueOnce(ok(page)).mockResolvedValueOnce(ok('[]'));
+    expect(await t.filing.listIssuesSince('/w', repository!, SINCE)).toHaveLength(100);
+    expect(t.cli.run).toHaveBeenCalledTimes(2);
+    expect(await t.filing.listIssuesSince('/w', repository!, SINCE)).toBeUndefined();
+  });
+
+  it('操作の行のエスケープはGitLabの起票にだけ掛ける', async () => {
+    for (const [remote, expected] of [
+      ['git@gitlab.example.com:group/repo.git', '\\/close'],
+      ['git@github.com:owner/repo.git', '/close'],
+    ] as const) {
+      const t = ports(remote, '{}');
+      const repository = await t.filing.resolveRepository('/w');
+      await t.filing.createIssue('/w', repository!, { title: '題', body: '/close' });
+      expect(fs.writeTempFile).toHaveBeenLastCalledWith(expected);
+    }
   });
 
   it('読めない一覧は0件にしない', async () => {
     const t = ports('git@github.com:owner/repo.git', 'not json');
     const repository = await t.filing.resolveRepository('/w');
-    expect(await t.filing.listRecentIssues('/w', repository!, 100)).toBeUndefined();
+    expect(await t.filing.listIssuesSince('/w', repository!, SINCE)).toBeUndefined();
   });
 });
 
 describe('escapeQuickActions', () => {
-  it('行頭の操作だけをエスケープし、コードブロックと文中の/は触らない', () => {
-    const body = ['/close', '  /assign @a', '```sh', '/usr/bin/x', '```', 'src/a /b', '- /c'];
+  it('行頭の操作はコードブロックの中でもエスケープし、パスと文中の/は触らない', () => {
+    const body = ['/close', '  /assign @a', '```', '/move g/p', '/usr/bin/x', '```', 'a /b'];
     expect(escapeQuickActions(body.join('\n')).split('\n')).toEqual([
       '\\/close',
       '  \\/assign @a',
-      '```sh',
+      '```',
+      '\\/move g/p',
       '/usr/bin/x',
       '```',
-      'src/a /b',
-      '- /c',
+      'a /b',
     ]);
   });
 });

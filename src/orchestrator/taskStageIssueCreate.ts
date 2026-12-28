@@ -9,27 +9,31 @@ import type { RoadmapRunForgePorts } from './roadmapRunForge';
 import { stripControlChars, stripControlCharsPreservingNewlines } from './sanitize';
 import { repositoryFromRemote, type MergeRepository } from './taskMergeEvidence';
 
-/** 起票の直後に起票済みかを調べる、新しい順のIssueの件数。 */
-const RECENT_ISSUE_LIMIT = 100;
-/** やり直しで調べる件数。前の起票から時間が空き、間に他のIssueが増えていることがある。 */
-const RETRY_ISSUE_LIMIT = 1000;
-/** GitLabのAPIが1ページで返す最大件数。 */
-const GITLAB_PAGE_SIZE = 100;
+/** 一覧の1ページの件数（GitHub・GitLabのAPIの上限）。 */
+const ISSUE_PAGE_SIZE = 100;
+/** 読むページ数の上限。超えたら起票済みかを確かめられないものとして扱う。 */
+const MAX_ISSUE_PAGES = 50;
+/** 手元の時計がforgeより進んでいても見落とさないよう、一覧の起点を早める幅。 */
+const CLOCK_MARGIN_MS = 60 * 60 * 1000;
+/** 秘密鍵の開始行。`redactCredentials`は終了行まで揃ったものだけを見るので、断片もここで止める。 */
+const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z ]*PRIVATE KEY/u;
 
 export interface FiledIssue {
   number: number;
   title: string;
   body: string;
+  /** ISO8601。 */
+  createdAt: string;
 }
 
 export interface IssueFilingPorts {
   /** originのリポジトリ。GitHub / GitLabと判別できなければ`undefined`。 */
   resolveRepository(repoRoot: string): Promise<MergeRepository | undefined>;
-  /** 閉じたものを含む直近`limit`件のIssue。読めなければ`undefined`（0件とは区別する）。 */
-  listRecentIssues(
+  /** `since`以降に作られたIssue（閉じたものを含む）。読めなければ`undefined`（0件とは区別する）。 */
+  listIssuesSince(
     repoRoot: string,
     repository: MergeRepository,
-    limit: number,
+    since: Date,
   ): Promise<readonly FiledIssue[] | undefined>;
   createIssue(
     repoRoot: string,
@@ -44,6 +48,8 @@ export interface FileIssueRequest {
   runId: string;
   taskId: string;
   draft: { title: string; body: string; repository: MergeRepository };
+  /** この工程の最初の実行回を始めた時刻。これより前のIssueは起票済みの候補にしない。 */
+  startedAt: Date;
   /** やり直しのときだけ渡す。 */
   retry?: {
     /** 前の実行回の起票がまだ終わっていない可能性がある残り時間。 */
@@ -55,7 +61,8 @@ export interface FileIssueRequest {
 
 export type FileIssueResult =
   | { kind: 'filed'; issueNumber: number; title: string }
-  | { kind: 'failed'; message: string }
+  /** `humanOnly`は、Reflexにやり直しを選ばせず人に確かめてもらう失敗。 */
+  | { kind: 'failed'; message: string; humanOnly?: true }
   /** 起票する前に、工程が止められた・やり直された。 */
   | { kind: 'cancelled' };
 
@@ -78,16 +85,22 @@ export async function fileApprovedIssue(
 ): Promise<FileIssueResult> {
   const { repoRoot, draft, retry } = request;
   const failed = (message: string): FileIssueResult => ({ kind: 'failed', message });
+  const needsHuman = (message: string): FileIssueResult => ({
+    kind: 'failed',
+    message,
+    humanOnly: true,
+  });
   const title = stripControlChars(draft.title.trim());
   const draftBody = normalizeBody(stripControlCharsPreservingNewlines(draft.body));
   if (title === '' || draftBody === '') {
     return failed('Issueの下書きのタイトルか本文が空');
   }
   // 公開repoへ出ると取り消せない。伏せて出すと承認した本文と変わるので、起票せず人へ回す
-  const credentials = redactCredentials(`${title}\n${draftBody}`);
-  if (credentials.total > 0) {
-    return failed(
-      `Issueの下書きに認証情報らしい文字列があるため起票しない（${Object.keys(credentials.counts).join('、')}）`,
+  const draftText = `${title}\n${draftBody}`;
+  const found = Object.keys(redactCredentials(draftText).counts);
+  if (found.length > 0 || PRIVATE_KEY_HEADER.test(draftText)) {
+    return needsHuman(
+      `Issueの下書きに認証情報らしい文字列があるため起票しない（${found.length > 0 ? found.join('、') : '秘密鍵'}）`,
     );
   }
   const repository = await ports.resolveRepository(repoRoot);
@@ -95,17 +108,16 @@ export async function fileApprovedIssue(
     return failed('originから起票先のリポジトリを判別できない');
   }
   if (!sameRepository(draft.repository, repository)) {
-    return failed(
+    return needsHuman(
       `originが下書きを作ったときのリポジトリ（${draft.repository.host}/${draft.repository.path}）と違うため起票しない`,
     );
   }
   const marker = `<!-- task-run-issue: ${request.runId}/${request.taskId} -->`;
   const isFiled = (issue: FiledIssue): boolean =>
     issue.title.trim() === title && (issue.body.includes(marker) || retry?.adoptByTitle === true);
-  const findFiled = async (
-    limit: number,
-  ): Promise<{ issueNumber: number | undefined } | undefined> => {
-    const issues = await ports.listRecentIssues(repoRoot, repository, limit);
+  const since = new Date(request.startedAt.getTime() - CLOCK_MARGIN_MS);
+  const findFiled = async (): Promise<{ issueNumber: number | undefined } | undefined> => {
+    const issues = await ports.listIssuesSince(repoRoot, repository, since);
     if (issues === undefined) {
       return undefined;
     }
@@ -122,7 +134,7 @@ export async function fileApprovedIssue(
   if (retry !== undefined && retry.settleMs > 0) {
     await ports.wait(retry.settleMs);
   }
-  const before = await findFiled(retry === undefined ? RECENT_ISSUE_LIMIT : RETRY_ISSUE_LIMIT);
+  const before = await findFiled();
   if (before === undefined) {
     return failed('起票済みのIssueが無いか確かめられないため起票しない');
   }
@@ -140,13 +152,17 @@ export async function fileApprovedIssue(
     return filed(created.issueNumber);
   }
   // 起票できたのに応答を失った場合を拾う
-  const after = await findFiled(RECENT_ISSUE_LIMIT);
+  const after = await findFiled();
   return after?.issueNumber === undefined
     ? failed(`Issueを起票できなかった: ${created.message}`)
     : filed(after.issueNumber);
 }
 
-function parseIssueList(stdout: string, forge: MergeRepository['forge']): FiledIssue[] | undefined {
+/** 一覧の1ページを読む。`rows`はPRを含む行数で、次のページがあるかの判断に使う。 */
+function parseIssuePage(
+  stdout: string,
+  forge: MergeRepository['forge'],
+): { rows: number; issues: FiledIssue[] } | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
@@ -156,42 +172,52 @@ function parseIssueList(stdout: string, forge: MergeRepository['forge']): FiledI
   if (!Array.isArray(parsed)) {
     return undefined;
   }
-  return parsed.flatMap((item: unknown) => {
-    if (typeof item !== 'object' || item === null) {
+  const issues = parsed.flatMap((item: unknown) => {
+    if (typeof item !== 'object' || item === null || 'pull_request' in item) {
       return [];
     }
     const row = item as Record<string, unknown>;
     const number = forge === 'github' ? row['number'] : row['iid'];
     const body = forge === 'github' ? row['body'] : row['description'];
-    return typeof number === 'number' && typeof row['title'] === 'string'
-      ? [{ number, title: row['title'], body: typeof body === 'string' ? body : '' }]
+    const { title, created_at: createdAt } = row;
+    return typeof number === 'number' && typeof title === 'string' && typeof createdAt === 'string'
+      ? [{ number, title, body: typeof body === 'string' ? body : '', createdAt }]
       : [];
   });
+  return { rows: parsed.length, issues };
+}
+
+function issuePageArgs(
+  { forge, host, path }: MergeRepository,
+  since: Date,
+  page: number,
+): { command: 'gh' | 'glab'; args: string[] } {
+  const paging = `per_page=${String(ISSUE_PAGE_SIZE)}&page=${String(page)}`;
+  const from = encodeURIComponent(since.toISOString());
+  // GitHubの`since`は更新日時で絞る。更新は作成より前にならないので、作成日時の条件を漏らさない
+  return forge === 'github'
+    ? {
+        command: 'gh',
+        args: ['api', '--hostname', host, `repos/${path}/issues?state=all&since=${from}&${paging}`],
+      }
+    : {
+        command: 'glab',
+        args: [
+          'api',
+          '--hostname',
+          host,
+          `projects/${encodeURIComponent(path)}/issues?scope=all&state=all&created_after=${from}&${paging}`,
+        ],
+      };
 }
 
 /**
  * GitLabは本文の行頭の`/assign`などを操作として実行する（quick action）。下書きはモデルの出力なので、
- * 文字として表示されるよう`/`をエスケープする。コードブロックの中は実行されないので触らない。
+ * 文字として表示されるよう`/`をエスケープする。コードブロックかどうかはGitLabの解釈と食い違いうるため
+ * 見分けず、ブロックの中の行も対象にする（`/usr/bin/x`のようなパスは操作の形でないので触らない）。
  */
 export function escapeQuickActions(body: string): string {
-  let fence: string | undefined;
-  return body
-    .split('\n')
-    .map((line) => {
-      const mark = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
-      if (fence !== undefined) {
-        if (mark?.startsWith(fence) === true && line.trim() === mark) {
-          fence = undefined;
-        }
-        return line;
-      }
-      if (mark !== undefined) {
-        fence = mark;
-        return line;
-      }
-      return line.replace(/^(\s*)\/(?=[a-z])/iu, '$1\\/');
-    })
-    .join('\n');
+  return body.replace(/^(\s*)\/(?=[a-z_]+(?:\s|$))/gimu, '$1\\/');
 }
 
 /** `git`と`gh`／`glab`で起票の口を作る。 */
@@ -204,44 +230,22 @@ export function createIssueFilingPorts(
       const remote = await ports.git.run(['remote', 'get-url', 'origin'], repoRoot);
       return remote.code === 0 ? repositoryFromRemote(remote.stdout.trim()) : undefined;
     },
-    async listRecentIssues(repoRoot, { forge, host, path }, limit) {
-      if (forge === 'github') {
-        const result = await ports.cli.run(
-          'gh',
-          [
-            'issue',
-            'list',
-            `--repo=${host}/${path}`,
-            '--state=all',
-            `--limit=${String(limit)}`,
-            '--json=number,title,body',
-          ],
-          repoRoot,
-        );
-        return result.code === 0 ? parseIssueList(result.stdout, forge) : undefined;
-      }
+    async listIssuesSince(repoRoot, repository, since) {
       const issues: FiledIssue[] = [];
-      for (let page = 1; issues.length < limit; page += 1) {
-        const result = await ports.cli.run(
-          'glab',
-          [
-            'api',
-            '--hostname',
-            host,
-            `projects/${encodeURIComponent(path)}/issues?scope=all&state=all&order_by=created_at&sort=desc&per_page=${String(GITLAB_PAGE_SIZE)}&page=${String(page)}`,
-          ],
-          repoRoot,
-        );
-        const rows = result.code === 0 ? parseIssueList(result.stdout, forge) : undefined;
-        if (rows === undefined) {
+      for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
+        const { command, args } = issuePageArgs(repository, since, page);
+        const result = await ports.cli.run(command, args, repoRoot);
+        const read =
+          result.code === 0 ? parseIssuePage(result.stdout, repository.forge) : undefined;
+        if (read === undefined) {
           return undefined;
         }
-        issues.push(...rows);
-        if (rows.length < GITLAB_PAGE_SIZE) {
-          break;
+        issues.push(...read.issues.filter((i) => Date.parse(i.createdAt) >= since.getTime()));
+        if (read.rows < ISSUE_PAGE_SIZE) {
+          return issues;
         }
       }
-      return issues;
+      return undefined;
     },
     async createIssue(repoRoot, repository, issue) {
       const outcome = await createIssue(
