@@ -1541,7 +1541,7 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
       ok: false,
       error: '確かめ直してください',
     });
-    expect(restorer.apply).toHaveBeenCalledWith(ref, 'p1');
+    expect(restorer.apply).toHaveBeenCalledWith(ref, 'p1', expect.anything());
     cwd = undefined;
     expect(await ask(7, target, list)).toMatchObject(unavailable);
     expect(restorer.list).toHaveBeenCalledTimes(1);

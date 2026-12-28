@@ -204,6 +204,7 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .help-box kbd { font-family: var(--vscode-editor-font-family, monospace); }
 .toast { position: fixed; right: 12px; bottom: 12px; padding: 6px 10px; border-radius: 4px; color: var(--vscode-notifications-foreground, var(--vscode-foreground)); background: var(--vscode-notifications-background, var(--vscode-editorWidget-background)); border: 1px solid var(--vscode-notifications-border, var(--vscode-panel-border)); }
 .toast:empty { display: none; }
+.selection-announcer { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .pill.stalled { --pill: var(--vscode-charts-purple); }
 .row-out { grid-column: 2 / 4; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; color: var(--vscode-descriptionForeground); }
 .grid .row-out { grid-column: 1 / 3; }

@@ -212,6 +212,27 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     );
   });
 
+  it('j/kで選択が移ると、何番目の何かを読み上げる（Issue #2338）', async () => {
+    const { window, deliver, key } = boot();
+    await tick();
+    deliver({
+      type: 'snapshot',
+      snapshot: snapshot([
+        item({ title: '1件目' }),
+        item({ id: 'p2', threadId: 't2', title: '2件目' }),
+      ]),
+    });
+    await tick();
+    const announced = () => window.document.querySelector('.selection-announcer')?.textContent;
+    expect(announced()).toBe('');
+    key('j');
+    await tick();
+    expect(announced()).toContain('2件目（2/2）');
+    key('k');
+    await tick();
+    expect(announced()).toContain('1件目（1/2）');
+  });
+
   it('ツール承認をキーボードだけで承認でき、外部由来の文字列はテキストとして出す', async () => {
     const { window, posted, deliver, key } = boot();
     await tick();

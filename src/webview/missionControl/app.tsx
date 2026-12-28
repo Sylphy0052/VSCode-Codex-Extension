@@ -429,6 +429,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [toast, setToast] = useState('');
   const searchRef = useRef<HTMLInputElement | null>(null);
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const selectionAnnouncer = useRef<HTMLDivElement | null>(null);
 
   const formKeys: FormKeysRef = useRef(null);
   const conversationKeys: ConversationKeysRef = useRef(null);
@@ -1268,9 +1269,21 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     }
     setSelected(next);
     setPaneFocus('list');
-    document
-      .querySelector(`[data-row="${CSS.escape(next)}"]`)
-      ?.scrollIntoView({ block: 'nearest' });
+    announceRow(next, rowIds, next);
+  };
+  /** キーで移った行は選択の見た目しか変わらないので、何番目の何かを読み上げる（Issue #2338）。 */
+  const announceRow = (rowKey: string, ids: readonly string[], id: string): void => {
+    const row = [...document.querySelectorAll<HTMLElement>('[data-row]')].find(
+      (node) => node.dataset.row === rowKey,
+    );
+    const region = selectionAnnouncer.current;
+    if (!row || !region) return;
+    const name = [
+      row.querySelector('[role="img"]')?.getAttribute('aria-label'),
+      row.querySelector('.row-title')?.textContent?.trim(),
+    ].filter(Boolean);
+    region.textContent = `${name.join(' ')}（${String(ids.indexOf(id) + 1)}/${String(ids.length)}）`;
+    row.scrollIntoView({ block: 'nearest' });
   };
   const openTab = (session: McSession | undefined): void => {
     if (session === undefined) {
@@ -1427,20 +1440,12 @@ export function App(props: { bridge: Bridge }): JSX.Element {
             command.kind === 'next' ? 1 : -1,
           );
           setSelectedRun(nextRun);
-          if (nextRun !== undefined) {
-            document
-              .querySelector(`[data-row="${CSS.escape(`run:${nextRun}`)}"]`)
-              ?.scrollIntoView({ block: 'nearest' });
-          }
+          if (nextRun !== undefined) announceRow(`run:${nextRun}`, runIds, nextRun);
           return;
         }
         const next = moveSelection(rowIds, selected, command.kind === 'next' ? 1 : -1);
         setSelected(next);
-        if (next !== undefined) {
-          document
-            .querySelector(`[data-row="${CSS.escape(next)}"]`)
-            ?.scrollIntoView({ block: 'nearest' });
-        }
+        if (next !== undefined) announceRow(next, rowIds, next);
         return;
       }
       case 'detail': {
@@ -2770,6 +2775,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           }}
         />
       ) : null}
+      <div class="selection-announcer" role="status" ref={selectionAnnouncer} />
       <div class="toast" role="status" aria-live="polite">
         {toast}
       </div>
