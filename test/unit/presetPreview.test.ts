@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildClaudeStreamArgs } from '../../src/claude/argvBuilder';
+import type { ModelInfo } from '../../src/codex/modelCatalog';
 import { parseSessionPresets } from '../../src/sessionPresets';
-import { previewPreset, type LaunchCatalog } from '../../src/view/missionControlLaunchOptions';
+import {
+  previewPreset,
+  resolveLaunchSettings,
+  type LaunchCatalog,
+} from '../../src/view/missionControlLaunchOptions';
 import { createMissionControlLauncher } from '../../src/view/missionControlLauncher';
 
 function catalog(provider: 'claude' | 'codex'): LaunchCatalog {
@@ -272,5 +277,25 @@ describe('起動前のプリセット確認（#2394）', () => {
     expect(result).toMatchObject({ ok: true, threadId: 's' });
     expect(update).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('保存できない'));
+  });
+});
+
+describe('系統名のモデル（Issue #2923）', () => {
+  it('Codexは一覧の最新の版へ置き換えてから照合する', () => {
+    const base = catalog('codex');
+    const withFamily: LaunchCatalog = {
+      ...base,
+      models: {
+        claude: [],
+        codex: [{ slug: 'gpt-6.1-sol' }, { slug: 'gpt-6.2-sol' }] as ModelInfo[],
+      },
+      presets: base.presets.map((preset) => ({ ...preset, model: 'sol' })),
+    };
+    const fromPreset = previewPreset('p', {}, 'codex', withFamily);
+    const override = previewPreset('p', { model: 'sol' }, 'codex', withFamily);
+    const direct = resolveLaunchSettings('codex', { model: 'sol' }, withFamily);
+    for (const resolved of [fromPreset, override, direct]) {
+      expect(resolved).toMatchObject({ model: 'gpt-6.2-sol' });
+    }
   });
 });

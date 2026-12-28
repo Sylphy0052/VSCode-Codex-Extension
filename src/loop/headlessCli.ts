@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isEffortToken } from '../codex/modelCatalog';
+import { isCodexModelFamily, resolveCodexModel } from '../codex/modelFamily';
 import { killWithEscalation } from '../process/childProcess';
 import { canWriteStdin, guardStdinErrors } from '../process/stdinSafety';
 import {
@@ -897,6 +898,8 @@ async function runCodex(
   const dir = await mkdtemp(join(tmpdir(), 'loop-headless-'));
   const outputFile = join(dir, `${randomUUID()}.txt`);
   try {
+    // 系統名は起動の直前に最新の版へ解決する（Issue #2923）
+    const model = isCodexModelFamily(deps.model) ? await resolveCodexModel(deps.model) : deps.model;
     // 一時ディレクトリを作る間に取り下げられたら起動しない
     if (deps.cancelBeforeLaunch?.aborted === true) {
       return SUPERSEDED_OUTCOME;
@@ -905,7 +908,7 @@ async function runCodex(
     // 渡す理由が無い以上、渡さない側へ倒す（issue #962）
     const result = await runProcess(
       deps.executable,
-      buildCodexHeadlessArgs(deps.model, outputFile, deps.effort),
+      buildCodexHeadlessArgs(model, outputFile, deps.effort),
       prompt,
       deps.timeoutMs,
       usage,

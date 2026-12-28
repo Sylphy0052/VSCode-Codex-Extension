@@ -102,6 +102,7 @@ const unusedGit: GitCommandRunner = {
 function port(transcript: string): SecondOpinionPanelPort {
   const notes: SecondOpinionDisplay[] = [];
   return {
+    provider: 'codex',
     parentSessionId: 'parent-a',
     cwd: '/repo',
     lastAssistantResponse: () => '',

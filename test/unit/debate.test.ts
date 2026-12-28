@@ -155,7 +155,7 @@ function setup(options: Setup = {}) {
     hosts: { claude: host('claude'), codex: host('codex') },
     readSettings: () => parseDebateSettings({}),
     usableProviders: () => new Set(options.usable ?? ['claude', 'codex']),
-    deepModels: { claude: 'opus', codex: 'gpt-6.1-sol' },
+    deepModels: { claude: 'opus', codex: 'sol' },
     isTrusted: () => true,
     mask: (text) => text.replaceAll('hunter2', '［伏せ字］'),
     wrapRecord: (record) => `<<記録>>${record}<<終>>`,
@@ -216,7 +216,7 @@ describe('議論の進行と結論の返却（Issue #2622）', () => {
 
     expect(sessions.map((s) => [s.provider, s.session.input.config.model])).toEqual([
       ['claude', 'fable'],
-      ['codex', 'gpt-6.3-astra'],
+      ['codex', 'astra'],
     ]);
     expect(sessions.every((s) => s.session.input.cwd === '/workspace/a')).toBe(true);
     expect(sessions.every((s) => s.session.opened?.preserveFocus === true)).toBe(true);
@@ -231,7 +231,7 @@ describe('議論の進行と結論の返却（Issue #2622）', () => {
     expect(part(record, '未決')).toContain('論点乙');
     expect(part(record, '少数意見')).toContain('費用が見合わない');
     expect(part(record, '使った組')).toContain('fable');
-    expect(part(record, '使った組')).toContain('gpt-6.3-astra');
+    expect(part(record, '使った組')).toContain('astra');
   });
 
   it('1周目に進行役が終了と答えても、論点を問う2周目まで続ける', async () => {
@@ -266,7 +266,7 @@ describe('議論の進行と結論の返却（Issue #2622）', () => {
     await settle();
     expect(sessions.map((s) => s.session.input.config)).toMatchObject([
       { model: 'opus', effort: 'high' },
-      { model: 'gpt-6.1-sol', effort: 'high' },
+      { model: 'sol', effort: 'high' },
     ]);
   });
 
@@ -357,7 +357,7 @@ describe('使えないプロバイダーの置き換え', () => {
   });
 
   const brokenCodex: [string, Setup][] = [
-    ['会話を開けない', { openFails: (input) => input.config.model === 'gpt-6.3-astra' }],
+    ['会話を開けない', { openFails: (input) => input.config.model === 'astra' }],
     ['最初の発言が失敗する', { replies: { codex: () => 'fail' } }],
   ];
   it.each(brokenCodex)(
@@ -562,7 +562,7 @@ describe('開始の確認と制限', () => {
     });
     const detail = confirm.mock.calls[0]?.[0] ?? '';
     expect(detail).not.toContain('hunter2');
-    for (const text of ['補足の文', 'fable', 'gpt-6.3-astra', '6回', '/workspace/a']) {
+    for (const text of ['補足の文', 'fable', 'astra', '6回', '/workspace/a']) {
       expect(detail).toContain(text);
     }
   });

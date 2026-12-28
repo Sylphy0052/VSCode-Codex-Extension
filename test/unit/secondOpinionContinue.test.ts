@@ -29,6 +29,7 @@ const CANDIDATE: SecondOpinionCandidate = {
   name: 'GPT-6 sol',
   model: 'gpt-6.1-sol',
   effort: 'high',
+  provider: 'codex',
 };
 
 const PARENT_ID = 'parent-1';
@@ -83,6 +84,7 @@ class FakeSession implements TaskSession {
 
 /** 会話へ差し込まれたものと、ボタンの切り替えだけを記録する。 */
 class FakePort implements SecondOpinionPanelPort {
+  readonly provider = 'codex';
   readonly parentSessionId = PARENT_ID;
   readonly cwd = undefined;
   notes: { id: string; display: SecondOpinionDisplay }[] = [];

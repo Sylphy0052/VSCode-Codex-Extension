@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildSummarySessionInput } from '../../src/secondOpinion/summary';
 import { initialChatState, type ChatState } from '../../src/appserver/chatState';
 import type { LoopPlan, LoopStopReason } from '../../src/loop/loopController';
 import type {
@@ -12,15 +13,22 @@ import {
   MAX_SECOND_OPINION_CANDIDATES,
   normalizeSecondOpinionCandidates,
   type SecondOpinionCandidate,
+  secondOpinionCandidatesFor,
+  secondOpinionSummaryFor,
 } from '../../src/secondOpinion/candidates';
 import { buildSecondOpinionPrompt, type SecondOpinionInput } from '../../src/secondOpinion/prompt';
-import { runSecondOpinion, SecondOpinionRegistry } from '../../src/secondOpinion/run';
+import {
+  buildSecondOpinionSessionInput,
+  runSecondOpinion,
+  SecondOpinionRegistry,
+} from '../../src/secondOpinion/run';
 import { captureWorkspaceSnapshot } from '../../src/secondOpinion/snapshot';
 
 const CANDIDATE: SecondOpinionCandidate = {
   name: 'Sol (high)',
   model: 'gpt-6.1-sol',
   effort: 'high',
+  provider: 'codex',
 };
 
 /** 1ターンで応答を返すフェイク。`open()` が呼ばれたかを記録する（headlessの検証用）。 */
@@ -130,7 +138,9 @@ describe('normalizeSecondOpinionCandidates（Issue #894）', () => {
       { name: 'nameだけ', model: '', effort: 'high' },
       { name: 'Sol', model: 'gpt-6-luna', effort: 'low' },
     ]);
-    expect(parsed.candidates).toEqual([{ name: 'Sol', model: 'gpt-6.1-sol', effort: 'high' }]);
+    expect(parsed.candidates).toEqual([
+      { name: 'Sol', model: 'gpt-6.1-sol', effort: 'high', provider: 'codex' },
+    ]);
     expect(parsed.warnings).toHaveLength(4);
   });
 
@@ -152,7 +162,9 @@ describe('normalizeSecondOpinionCandidates（Issue #894）', () => {
       { name: '  Sol  ', model: '  gpt-6.1-sol  ', effort: ' high ' },
       { name: 'Sol', model: 'gpt-6-luna', effort: 'low' },
     ]);
-    expect(parsed.candidates).toEqual([{ name: 'Sol', model: 'gpt-6.1-sol', effort: 'high' }]);
+    expect(parsed.candidates).toEqual([
+      { name: 'Sol', model: 'gpt-6.1-sol', effort: 'high', provider: 'codex' },
+    ]);
     expect(parsed.warnings).toHaveLength(1);
   });
 
@@ -170,7 +182,7 @@ describe('normalizeSecondOpinionCandidates（Issue #894）', () => {
       { name: 'あ'.repeat(100), model: 'gpt-6.1-sol', effort: 'high' },
     ]);
     expect(parsed.candidates).toEqual([
-      { name: 'あ'.repeat(100), model: 'gpt-6.1-sol', effort: 'high' },
+      { name: 'あ'.repeat(100), model: 'gpt-6.1-sol', effort: 'high', provider: 'codex' },
     ]);
     expect(parsed.warnings).toHaveLength(1);
   });
@@ -777,5 +789,90 @@ describe('runSecondOpinion は送信直前に資格情報を伏せる（Issue #1
     expect(prompt).not.toContain('hunter2-hunter2');
     expect(prompt).toContain('<MASKED>');
     expect(prompt).toContain('push できない理由を見て');
+  });
+});
+
+describe('セカンドオピニオンの相談先と要約のCLI（Issue #2923）', () => {
+  const codex = { name: 'Sol', model: 'sol', effort: 'high', provider: 'codex' as const };
+
+  it('providerを省いた候補はcodexとして読み、知らない値は捨てる', () => {
+    const parsed = normalizeSecondOpinionCandidates([
+      { name: 'A', model: 'sol', effort: 'high' },
+      { name: 'B', model: 'opus', effort: 'high', provider: 'claude' },
+      { name: 'C', model: 'x', effort: 'high', provider: 'gemini' },
+    ]);
+    expect(parsed.candidates.map((c) => [c.name, c.provider])).toEqual([
+      ['A', 'codex'],
+      ['B', 'claude'],
+    ]);
+  });
+
+  it('会話と同じCLIの候補だけを使う', () => {
+    const claude = { name: 'Opus', model: 'opus', effort: 'high', provider: 'claude' as const };
+    expect(secondOpinionCandidatesFor('claude', [codex, claude])).toEqual([claude]);
+    expect(secondOpinionCandidatesFor('codex', [codex, claude])).toEqual([codex]);
+  });
+
+  it('同じCLIの候補が無ければ、そのCLIの既定にする', () => {
+    expect(secondOpinionCandidatesFor('claude', [codex])).toMatchObject([
+      { model: 'sonnet', effort: 'high', provider: 'claude' },
+    ]);
+    expect(secondOpinionCandidatesFor('codex', [])).toMatchObject([
+      { model: 'luna', effort: 'high', provider: 'codex' },
+    ]);
+  });
+
+  it.each([
+    ['codex', 'haiku', 'max', 'max'],
+    ['codex', 'haiku', 'ultra', 'low'],
+    ['claude', 'luna', 'ultra', 'low'],
+  ] as const)(
+    '%sの会話で%sの要約をeffort=%sから差し替えると%sになる',
+    (provider, model, effort, expected) => {
+      const summary = secondOpinionSummaryFor(provider, { enabled: true, model, effort });
+      expect(summary.effort).toBe(expected);
+    },
+  );
+
+  it.each([
+    ['claude', 'luna', 'sonnet'],
+    ['claude', 'gpt-6.1-sol', 'sonnet'],
+    ['claude', 'opus', 'opus'],
+    ['codex', 'haiku', 'luna'],
+    ['codex', 'gpt-6.1-sol', 'gpt-6.1-sol'],
+  ] as const)('%sの会話で要約の設定が%sなら%sを使う', (provider, model, expected) => {
+    const summary = secondOpinionSummaryFor(provider, { enabled: true, model, effort: 'low' });
+    expect(summary.model).toBe(expected);
+  });
+});
+
+describe('Claude Codeの相談と要約の起動設定（Issue #2923）', () => {
+  it('親の会話のプロファイルを、相談と要約の両方へ渡す', () => {
+    const inputs = [
+      buildSecondOpinionSessionInput(
+        '/repo',
+        { name: 'Sonnet (high)', model: 'sonnet', effort: 'high', provider: 'claude' },
+        'p1',
+      ),
+      buildSummarySessionInput('/tmp/x', 'sonnet', 'low', 'claude', 'p1'),
+    ];
+    for (const input of inputs) {
+      expect(input).toMatchObject({ claudeProfileId: 'p1' });
+    }
+  });
+
+  it('調べるだけの会話・承認方式manualで開く', () => {
+    const inputs = [
+      buildSecondOpinionSessionInput('/repo', {
+        name: 'Sonnet (high)',
+        model: 'sonnet',
+        effort: 'high',
+        provider: 'claude',
+      }),
+      buildSummarySessionInput('/tmp/x', 'sonnet', 'low', 'claude'),
+    ];
+    for (const input of inputs) {
+      expect(input).toMatchObject({ researchOnly: true, config: { approvalMode: 'manual' } });
+    }
   });
 });

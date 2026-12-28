@@ -3601,7 +3601,9 @@ describe('セカンドオピニオンの経路', () => {
 
     await manager.simulateWebviewMessage(id, { type: 'secondOpinion' });
 
-    expect(__mock.messages.errors).toEqual(['セカンドオピニオンの依頼先（Codex）を利用できません']);
+    expect(__mock.messages.errors).toEqual([
+      'セカンドオピニオンの依頼先（Claude Code）を利用できません',
+    ]);
     expect(startSecondOpinion).not.toHaveBeenCalled();
   });
 

@@ -14,3 +14,12 @@ export const RESEARCH_ONLY_CLAUDE_ARGS: readonly string[] = [
   '--tools',
   'Bash,Read,Glob,Grep,WebSearch',
 ];
+
+/** `RESEARCH_ONLY_CLAUDE_ARGS`からBashを外したもの（`TaskSessionInput.noShell`。Issue #2923）。 */
+export const RESEARCH_ONLY_NO_SHELL_CLAUDE_ARGS: readonly string[] = RESEARCH_ONLY_CLAUDE_ARGS.map(
+  (arg) =>
+    arg
+      .split(',')
+      .filter((tool) => tool !== 'Bash')
+      .join(','),
+);

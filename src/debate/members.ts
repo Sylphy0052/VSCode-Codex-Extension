@@ -35,7 +35,7 @@ export const FALLBACK_EFFORT = 'high';
  */
 export const DEFAULT_DEBATE_PARTICIPANTS: readonly [DebateMember, DebateMember] = [
   { provider: 'claude', model: 'fable', effort: 'high' },
-  { provider: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+  { provider: 'codex', model: 'astra', effort: 'high' },
 ];
 
 export const PROVIDER_LABEL: Readonly<Record<Provider, string>> = {

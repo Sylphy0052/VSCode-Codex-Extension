@@ -168,7 +168,7 @@ export const DEFAULT_ADVISOR_EVERY_N_TURNS = 1;
  *
  * `inherit`（会話しているのと同じCLI）にする（Issue #1803）。Claude Codeの会話の抜粋が
  * 利用者の知らないままCodexへ渡るのを避け、モデルも会話側のCLIの軽量段（Codexは
- * `gpt-6-luna`、Claudeは`sonnet`）へ解決する。
+ * 最新のLuna、Claudeは`sonnet`）へ解決する。
  */
 export const DEFAULT_ADVISOR_PROVIDER = 'inherit';
 
@@ -188,7 +188,7 @@ export const DEFAULT_ADVISOR_PROVIDER = 'inherit';
  * 移った。この定数は`resolveAdvisorModel`を使う終了サマリと、自動返信（Codex画面、
  * `resolveAutoReplyModel`）の既定として残る。
  */
-export const DEFAULT_ADVISOR_CODEX_MODEL = 'gpt-6.1-sol';
+export const DEFAULT_ADVISOR_CODEX_MODEL = 'sol';
 
 /**
  * モデル設定の`auto`を、実際に起動するCLIに合わせて解決する（issue #994）。

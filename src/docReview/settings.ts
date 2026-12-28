@@ -54,13 +54,13 @@ const DEFAULT_TIMEOUT_SECONDS = 600;
 export const DEFAULT_DOC_REVIEW_ASSIGNMENTS: Readonly<
   Record<DocReviewAspectId, DocReviewAssignment>
 > = {
-  author: { provider: 'codex', model: 'gpt-6.1-sol', effort: 'medium' },
-  reader: { provider: 'codex', model: 'gpt-6.1-sol', effort: 'medium' },
-  editor: { provider: 'codex', model: 'gpt-6.1-sol', effort: 'medium' },
-  manager: { provider: 'codex', model: 'gpt-6.1-sol', effort: 'medium' },
-  engineer: { provider: 'codex', model: 'gpt-6.1-sol', effort: 'high' },
-  novice: { provider: 'codex', model: 'gpt-6.1-sol', effort: 'medium' },
-  aiSmell: { provider: 'codex', model: 'gpt-6-luna', effort: 'medium' },
+  author: { provider: 'codex', model: 'sol', effort: 'medium' },
+  reader: { provider: 'codex', model: 'sol', effort: 'medium' },
+  editor: { provider: 'codex', model: 'sol', effort: 'medium' },
+  manager: { provider: 'codex', model: 'sol', effort: 'medium' },
+  engineer: { provider: 'codex', model: 'sol', effort: 'high' },
+  novice: { provider: 'codex', model: 'sol', effort: 'medium' },
+  aiSmell: { provider: 'codex', model: 'luna', effort: 'medium' },
 };
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; reason: string };
