@@ -701,7 +701,10 @@ export class TaskRunKanbanViewManager implements vscode.Disposable {
     }
     const title = await vscode.window.showInputBox({
       title: 'runの名前',
-      prompt: '空にすると開始時刻とCLIで表示します',
+      prompt:
+        run.roadmap === undefined
+          ? '空にすると開始時刻とCLIで表示します'
+          : '番号と短縮IDの後に表示します。空にすると、承認した成果かロードマップの題で表示します',
       value: run.title ?? '',
       validateInput: validateTaskRunTitleInput,
     });
