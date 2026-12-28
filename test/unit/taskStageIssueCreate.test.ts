@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CliCommandResult } from '../../src/orchestrator/forge';
-import { createIssueFilingPorts } from '../../src/orchestrator/taskStageIssueCreate';
+import {
+  createIssueFilingPorts,
+  escapeQuickActions,
+} from '../../src/orchestrator/taskStageIssueCreate';
 
 const ok = (stdout: string): CliCommandResult => ({ code: 0, stdout, stderr: '' });
 const fs = {
@@ -21,7 +24,7 @@ describe('createIssueFilingPorts（Issue #2339）', () => {
     const t = ports('git@github.com:owner/repo.git', '[{"number":3,"title":"題","body":null}]');
     const repository = await t.filing.resolveRepository('/w');
     expect(repository).toEqual({ forge: 'github', host: 'github.com', path: 'owner/repo' });
-    expect(await t.filing.listRecentIssues('/w', repository!)).toEqual([
+    expect(await t.filing.listRecentIssues('/w', repository!, 100)).toEqual([
       { number: 3, title: '題', body: '' },
     ]);
     expect(t.cli.run.mock.calls[0]?.[1]).toEqual(
@@ -43,7 +46,7 @@ describe('createIssueFilingPorts（Issue #2339）', () => {
     );
     const repository = await t.filing.resolveRepository('/w');
     expect(repository).toEqual({ forge: 'gitlab', host: 'gitlab.example.com', path: 'group/repo' });
-    expect(await t.filing.listRecentIssues('/w', repository!)).toEqual([
+    expect(await t.filing.listRecentIssues('/w', repository!, 100)).toEqual([
       { number: 4, title: '題', body: '本文' },
     ]);
     t.cli.run.mockResolvedValueOnce(
@@ -59,9 +62,37 @@ describe('createIssueFilingPorts（Issue #2339）', () => {
     expect(t.cli.run.mock.calls[1]?.[1]).toContain('projects/group%2Frepo/issues');
   });
 
+  it('GitLabは件数の上限まで次のページも読む', async () => {
+    const page = JSON.stringify(
+      Array.from({ length: 100 }, (_, i) => ({ iid: i + 1, title: '題', description: '' })),
+    );
+    const t = ports('git@gitlab.example.com:group/repo.git', page);
+    const repository = await t.filing.resolveRepository('/w');
+    expect(await t.filing.listRecentIssues('/w', repository!, 200)).toHaveLength(200);
+    expect(t.cli.run.mock.calls.map((c) => /&page=(\d+)/u.exec(c[1][3] ?? '')?.[1])).toEqual([
+      '1',
+      '2',
+    ]);
+  });
+
   it('読めない一覧は0件にしない', async () => {
     const t = ports('git@github.com:owner/repo.git', 'not json');
     const repository = await t.filing.resolveRepository('/w');
-    expect(await t.filing.listRecentIssues('/w', repository!)).toBeUndefined();
+    expect(await t.filing.listRecentIssues('/w', repository!, 100)).toBeUndefined();
+  });
+});
+
+describe('escapeQuickActions', () => {
+  it('行頭の操作だけをエスケープし、コードブロックと文中の/は触らない', () => {
+    const body = ['/close', '  /assign @a', '```sh', '/usr/bin/x', '```', 'src/a /b', '- /c'];
+    expect(escapeQuickActions(body.join('\n')).split('\n')).toEqual([
+      '\\/close',
+      '  \\/assign @a',
+      '```sh',
+      '/usr/bin/x',
+      '```',
+      'src/a /b',
+      '- /c',
+    ]);
   });
 });

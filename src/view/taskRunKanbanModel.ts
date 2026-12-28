@@ -30,6 +30,7 @@ import {
   hasStarted,
   isTaskDone,
   isTaskOutOfScope,
+  isCodeStage,
   isTaskPlanApproved,
   isTaskRunActive,
   listTasksForDisplay,
@@ -396,7 +397,7 @@ function stageBadges(
   if (DEPENDENCY_GATED_STAGES.includes(stage) && unmet.length > 0) {
     return [{ label: '依存待ち', tone: '' }];
   }
-  if (record.pendingDecision !== undefined) {
+  if (isCodeStage(stage) || record.pendingDecision !== undefined) {
     return [{ label: '開始待ち', tone: '' }];
   }
   return [{ label: 'Orchestratorの判断待ち', tone: '' }];

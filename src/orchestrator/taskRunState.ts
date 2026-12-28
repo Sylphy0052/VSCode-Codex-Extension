@@ -93,6 +93,7 @@ export interface IssueDraft {
   repository?: MergeRepository;
 }
 
+/** `issueCreate`の実行回に残す設定。モデルを使わないので、modelとeffortはKanbanに出す代替の表示。 */
 function codeStageDecision(decidedAt: string): StageDecision {
   return {
     model: 'コード',
@@ -1420,6 +1421,23 @@ export function completeStage(
     haltCause: undefined,
     updatedAt: at,
   });
+}
+
+/** 起票先を記録していない下書きに、起票先を記録する（Issue #2339）。 */
+export function recordIssueDraftRepository(
+  run: TaskRun,
+  taskId: string,
+  repository: MergeRepository,
+  now: Date,
+): TaskRun {
+  const task = getTask(run, taskId);
+  return task?.issueDraft === undefined
+    ? run
+    : withTask(run, {
+        ...task,
+        issueDraft: { ...task.issueDraft, repository },
+        updatedAt: now.toISOString(),
+      });
 }
 
 /** 工程の「再読み込み後に開き直した・やり直した回数」（Issue #2225）。 */

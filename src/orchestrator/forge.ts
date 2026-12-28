@@ -131,7 +131,7 @@ export interface CliCommandRunner {
   ): Promise<CliCommandResult>;
 }
 
-const CLI_TIMEOUT_MS = 30_000;
+export const CLI_TIMEOUT_MS = 30_000;
 const CLI_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 
 export const nodeCliCommandRunner: CliCommandRunner = {
