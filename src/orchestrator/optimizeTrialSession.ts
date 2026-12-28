@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { resolveCodexModel } from '../codex/modelFamily';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -524,7 +525,8 @@ export async function runTrialStage(input: RunTrialStageInput): Promise<TrialSta
     };
     args = buildCodexTrialArgs({
       stage: input.stage,
-      model: cfg.model,
+      // 系統名は起動の直前に最新の版へ解決する（Issue #2923）
+      model: await resolveCodexModel(cfg.model),
       ...(cfg.effort === undefined ? {} : { effort: cfg.effort }),
       outputFile,
     });

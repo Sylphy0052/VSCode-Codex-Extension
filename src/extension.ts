@@ -471,6 +471,7 @@ import { parseDocReviewSettings } from './docReview/settings';
 import { DocReviewService } from './docReview/service';
 import { createDiscussionPortProvider, wrapRecordAsData } from './discussion/host';
 import { roleDefaults } from './orchestrator/rolePresets';
+import { configureCodexModelSource } from './codex/modelFamily';
 import { debateUi, readRawDebateSettings } from './view/debateUi';
 import { docReviewUi, readRawDocReviewSettings } from './view/docReviewUi';
 import { loadUsageHistory } from './view/usageHistory';
@@ -927,6 +928,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     (items) => appServer.runImport(items),
     log,
   );
+  // Codexの系統名（`luna`など）を起動の直前に最新の版へ解決する（Issue #2923）
+  configureCodexModelSource({
+    list: () => settings.codexModelCandidates(),
+    warn: (message) => log.warn(message),
+  });
+  context.subscriptions.push({ dispose: () => configureCodexModelSource(undefined) });
   // オーケストレータ（design.md §16）。`chat` / `claudeChat` は `WorkflowRunner` の
   // hostsとして要るため先に作れないが、`WorkflowRunner` は「このスレッドはタスク管理下か」を
   // `chat` / `claudeChat` へ答える口（`isTaskManagedThread`）を要求する（design.md §16.10の7）。

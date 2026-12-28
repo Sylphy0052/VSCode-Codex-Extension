@@ -7,6 +7,8 @@ import {
   buildClaudeHeadlessArgs,
   buildCodexHeadlessArgs,
 } from '../../src/loop/headlessCli';
+import { configureCodexModelSource } from '../../src/codex/modelFamily';
+import type { ModelInfo } from '../../src/codex/modelCatalog';
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
 vi.mock(import('node:child_process'), async (original) => ({
@@ -143,4 +145,33 @@ describe('runHeadlessPromptDetailed（ローカルの会話）', () => {
       expect(cacheable).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('runHeadlessPromptDetailed（系統名のモデル。Issue #2923）', () => {
+  it('codex execへは一覧の最新の版を渡す', async () => {
+    configureCodexModelSource({
+      list: async () => [{ slug: 'gpt-6-luna' }, { slug: 'gpt-6.1-luna' }] as ModelInfo[],
+      warn: () => undefined,
+    });
+    spawnMock.mockClear();
+    spawnMock.mockImplementation(() => {
+      throw new Error('fixture');
+    });
+    try {
+      await runHeadlessPromptDetailed(
+        {
+          provider: 'codex',
+          conversationInference: 'cloud',
+          executable: 'fixture',
+          model: 'luna',
+          timeoutMs: 1_000,
+        },
+        'fixture-prompt',
+      );
+    } finally {
+      configureCodexModelSource(undefined);
+    }
+    const args = spawnMock.mock.calls[0]?.[1] as string[];
+    expect(args[args.indexOf('-m') + 1]).toBe('gpt-6.1-luna');
+  });
 });

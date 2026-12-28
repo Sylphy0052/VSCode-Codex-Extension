@@ -358,6 +358,14 @@ export class SettingsProvider {
     return provider === 'codex' ? this.models : this.claudeModels;
   }
 
+  /** Codexの系統名を解決する一覧（Issue #2923）。未取得ならCodexの分だけ取りに行く。 */
+  async codexModelCandidates(): Promise<readonly ModelInfo[]> {
+    if (this.models.length === 0) {
+      this.models = await this.loadCodexModels();
+    }
+    return this.models;
+  }
+
   /** modelの候補（Mission Controlの起動オプション。Issue #2149の2）。未取得なら取りに行く。 */
   async modelCandidates(provider: 'codex' | 'claude'): Promise<readonly ModelInfo[]> {
     if ((provider === 'codex' ? this.models : this.claudeModels).length === 0) {

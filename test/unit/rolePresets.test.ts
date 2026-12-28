@@ -76,20 +76,20 @@ describe('roleDefaults（プロバイダごとのmodel/effort）', () => {
     }
   });
 
-  it('deep役割はcodexでgpt-6.1-sol、claudeでopusを返す', () => {
-    expect(roleDefaults('architect', 'codex').model).toBe('gpt-6.1-sol');
+  it('deep役割はcodexでsol、claudeでopusを返す', () => {
+    expect(roleDefaults('architect', 'codex').model).toBe('sol');
     expect(roleDefaults('architect', 'claude').model).toBe('opus');
     expect(roleDefaults('architect', 'codex').effort).toBe('high');
   });
 
-  it('light役割はcodexでgpt-6-luna、claudeでsonnetを返す', () => {
-    expect(roleDefaults('implementer', 'codex').model).toBe('gpt-6-luna');
+  it('light役割はcodexでluna、claudeでsonnetを返す', () => {
+    expect(roleDefaults('implementer', 'codex').model).toBe('luna');
     expect(roleDefaults('implementer', 'claude').model).toBe('sonnet');
     expect(roleDefaults('implementer', 'codex').effort).toBe('low');
   });
 
-  it('standard役割はcodexでgpt-6.1-sol、claudeでsonnetを返す（effortはmedium）', () => {
-    expect(roleDefaults('writer', 'codex').model).toBe('gpt-6.1-sol');
+  it('standard役割はcodexでsol、claudeでsonnetを返す（effortはmedium）', () => {
+    expect(roleDefaults('writer', 'codex').model).toBe('sol');
     expect(roleDefaults('writer', 'claude').model).toBe('sonnet');
     expect(roleDefaults('writer', 'codex').effort).toBe('medium');
   });
