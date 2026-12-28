@@ -6282,8 +6282,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   /**
    * 要約セッションのrolloutを消すための口を作る（Issue #942）。
    *
-   * Claude Code画面のセカンドオピニオンも要約だけはCodexのセッションを開くため、
-   * `extension.ts` から`ClaudeChatViewManager`へも同じものを渡す。
    */
   summaryRolloutDeps(): SummaryRolloutDeps {
     return createNodeSummaryRolloutDeps(codexPaths(this.codexHome).sessions, this.fs, this.log);

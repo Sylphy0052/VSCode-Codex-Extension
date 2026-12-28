@@ -14,7 +14,7 @@ import { isEffortToken } from '../codex/modelCatalog';
 export interface SecondOpinionCandidate {
   /** 選択UIの表示名。空文字は不可。 */
   name: string;
-  /** Codexのモデルslug。 */
+  /** モデル名。Codexは系統名か版まで書いた名前、Claude Codeは別名。 */
   model: string;
   /** `model_reasoning_effort` に渡す値。 */
   effort: string;
@@ -34,7 +34,7 @@ const DEFAULT_CLAUDE_SECOND_OPINION_CANDIDATE: SecondOpinionCandidate = {
 };
 
 /**
- * 既定の候補。Issue #894 で決めた「セカンドオピニオン本体は Sol / high」をそのまま持つ。
+ * Codexの会話の既定の候補（Luna / high。Issue #2923）。
  *
  * 候補が0件になると機能そのものが起動できなくなるため、設定が壊れているときは
  * 必ずここへ丸める（受入基準13）。
