@@ -499,6 +499,34 @@ ${completionEvidenceStyles()}
     white-space: nowrap;
     color: var(--vscode-descriptionForeground);
   }
+  .attachment .note { color: var(--vscode-descriptionForeground); }
+  /* 添付画像の範囲の選択（Issue #2341）。会話の上へ重ねる */
+  #imageSelect {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 16px;
+    overflow: auto;
+    background-color: var(--vscode-editor-background);
+  }
+  #imageSelect canvas {
+    max-width: 100%;
+    max-height: 60vh;
+    align-self: flex-start;
+    cursor: crosshair;
+    touch-action: none;
+  }
+  .image-select-fields, .image-select-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .image-select-fields label { display: flex; align-items: center; gap: 4px; }
+  .image-select-fields input { width: 6em; }
+  .image-select-fields input, .image-select-fields select {
+    background-color: var(--vscode-input-background);
+    color: var(--vscode-input-foreground);
+    border: 1px solid var(--vscode-input-border, var(--agent-border));
+  }
   /*
    * 下部を3段に固定する（issue #234）。1段目（#composerInputRow）は入力欄と送信/中断、
    * 2段目（#composerIconRow）はアイコン列、3段目は#settings（モデル・Effort等の
