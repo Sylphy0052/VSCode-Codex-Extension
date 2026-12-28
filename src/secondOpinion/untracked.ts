@@ -134,13 +134,22 @@ export function looksBinary(buffer: Buffer): boolean {
  * 指す。`fstat` は通常ファイルかとサイズしか見ないため、これだけでは気付けない。
  * 境界を確認した時点の `dev`/`ino` を控えておき、開いたfdの `fstat` と一致しなければ
  * 読まない（Issue #1123）。
+ *
+ * `refuseSymlinks`を渡すと、symlinkは解決先がworkspaceの中でも読まない（Issue #2341）。
+ * 送るファイルを名前で選んだときに使う。選んでいないファイルを指すsymlinkを読むと、名前の
+ * 照合を通ったまま、選んでいない中身が載る。
  */
-export function createNodeUntrackedFileReader(): UntrackedFileReader {
+export function createNodeUntrackedFileReader(
+  options: { refuseSymlinks?: boolean } = {},
+): UntrackedFileReader {
   return {
     async read(absPath, root, maxBytes) {
       let resolved: string;
       let verified: Stats;
       try {
+        if (options.refuseSymlinks === true && (await fs.lstat(absPath)).isSymbolicLink()) {
+          return { kind: 'skipped', reason: 'unsafe-file-type' };
+        }
         resolved = await fs.realpath(absPath);
         verified = await fs.lstat(resolved);
       } catch {

@@ -230,7 +230,7 @@ describe('AttachmentBox の範囲の選択（Issue #2341）', () => {
         name: 'a.png',
         size: '4B',
         dataUrl: part,
-        note: '切り抜き 640×300を送る（元は1920×1080、範囲外の91%は送らない）',
+        note: '640×300に切り抜いて送る（元は1920×1080、範囲外の91%は送らない）',
       },
     ]);
     const sent = JSON.stringify([
@@ -295,6 +295,21 @@ describe('AttachmentBox の範囲の選択（Issue #2341）', () => {
   it('縮小だけのときは、送らない範囲を書かない', () => {
     expect(
       describeAttachmentRegion({ ...region, cropWidth: 1920, cropHeight: 1080, scale: 0.5 }),
-    ).toBe('縮小 960×540を送る（元は1920×1080）');
+    ).toBe('960×540に縮小して送る（元は1920×1080）');
+  });
+
+  it.each([
+    [
+      '切り抜きと縮小の両方',
+      { cropWidth: 620, cropHeight: 270, scale: 0.5 as const },
+      '310×135に切り抜き、縮小して送る（元は1920×1080、範囲外の92%は送らない）',
+    ],
+    [
+      '全体を原寸',
+      { cropWidth: 1920, cropHeight: 1080, scale: 1 as const },
+      '1920×1080を送る（元は1920×1080）',
+    ],
+  ])('%sのときの文', (_name, chosen, expected) => {
+    expect(describeAttachmentRegion({ ...region, ...chosen })).toBe(expected);
   });
 });

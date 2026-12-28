@@ -154,13 +154,20 @@ export function describeAttachmentRegion(region: AttachmentRegion): string {
   const { sourceWidth, sourceHeight, cropWidth, cropHeight, scale } = region;
   const side = (n: number): string => String(Math.max(1, Math.round(n * scale)));
   const isCropped = cropWidth < sourceWidth || cropHeight < sourceHeight;
-  const kind = [isCropped ? '切り抜き' : '', scale === 1 ? '' : '縮小'].filter(Boolean).join('・');
+  const action =
+    isCropped && scale !== 1
+      ? 'に切り抜き、縮小して送る'
+      : isCropped
+        ? 'に切り抜いて送る'
+        : scale === 1
+          ? 'を送る'
+          : 'に縮小して送る';
   const outside = 1 - (cropWidth * cropHeight) / (sourceWidth * sourceHeight);
   // 少しでも落とすなら「0%」と出さない
   const excluded = isCropped
     ? `、範囲外の${String(Math.max(1, Math.round(outside * 100)))}%は送らない`
     : '';
-  return `${kind} ${side(cropWidth)}×${side(cropHeight)}を送る（元は${String(sourceWidth)}×${String(sourceHeight)}${excluded}）`;
+  return `${side(cropWidth)}×${side(cropHeight)}${action}（元は${String(sourceWidth)}×${String(sourceHeight)}${excluded}）`;
 }
 
 /**

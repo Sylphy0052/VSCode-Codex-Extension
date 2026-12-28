@@ -51,6 +51,7 @@ import {
   cancelledMaterialUpdateDisplay,
   cancelledPartialSecondOpinionDisplay,
   cancelledSecondOpinionDisplay,
+  describeNotSentFiles,
   draftedHandoffDisplay,
   failedFollowUpDisplay,
   failedHandoffDisplay,
@@ -72,7 +73,6 @@ import {
   ARTIFACT_KIND_LABELS,
   buildAdvisorFollowUpPrompt,
   buildHandoffDraftPrompt,
-  codeSpan,
   SECOND_OPINION_ARTIFACT_KINDS,
   type ConversationBackgroundKind,
   type SecondOpinionArtifact,
@@ -103,7 +103,6 @@ import {
   captureWorkspaceSnapshot,
   listSnapshotTargets,
   type ReviewMaterial,
-  type SnapshotExclusion,
 } from '../secondOpinion/snapshot';
 import { summarizeConversation } from '../secondOpinion/summary';
 import type { SummaryRolloutDeps } from '../secondOpinion/summaryRollout';
@@ -287,7 +286,7 @@ async function pickArtifactKind(
           {
             ...choice,
             label: `${choice.label}（送るファイルを選ぶ）`,
-            detail: '外したファイルがあるときは、会話の要約と作業ツリーの写しを渡しません',
+            detail: '外したファイルがあるときは、会話の要約・記録と作業ツリーの写しを渡しません',
             chooseFiles: true,
           },
         ]
@@ -363,26 +362,39 @@ async function collectDirectReviewEvidence(
   return JSON.stringify({ entries: evidence.entries, omitted: evidence.omitted });
 }
 
+/** 送るファイルの選択の結果（Issue #2341）。 */
+interface FileSelection {
+  /** 一覧を出した時点のコミット。選ぶ間にcommitされても、比べる相手を変えない。 */
+  baseCommit: string;
+  /**
+   * 送るファイル（リポジトリの最上位からのパス）。1件も外さなかったときは`undefined`で、
+   * 絞らずに送る（「作業ツリーの変更」をそのまま選んだときと同じ）。
+   */
+  include: readonly string[] | undefined;
+}
+
 /**
- * 送るファイルを選ばせる（Issue #2341）。初めは全部を選んだ状態にし、外したものを返す。
+ * 送るファイルを選ばせる（Issue #2341）。初めは全部を選んだ状態にし、残したものを返す。
  * 取りやめた・一覧を取れない・1件も残らないときは`undefined`（相談を始めない）。
+ *
+ * 外したものではなく残したものを返すのは、選んだ後に増えたファイルや改名した先を、
+ * 選んでいないものとして扱うため。
  */
-async function pickExcludedFiles(
+async function pickFilesToSend(
   cwd: string,
   git: GitCommandRunner,
-): Promise<{ baseCommit: string; exclude: SnapshotExclusion | undefined } | undefined> {
+): Promise<FileSelection | undefined> {
   const targets = await listSnapshotTargets(cwd, git);
   if (!targets.ok) {
     void vscode.window.showErrorMessage(`セカンドオピニオン: ${targets.reason}`);
     return undefined;
   }
   const items = [
-    ...targets.tracked.map((path) => ({ label: path, path, isUntracked: false, picked: true })),
+    ...targets.tracked.map((path) => ({ label: path, path, picked: true })),
     ...targets.untracked.map((path) => ({
       label: path,
       description: '未追跡',
       path,
-      isUntracked: true,
       picked: true,
     })),
   ];
@@ -396,7 +408,8 @@ async function pickExcludedFiles(
     canPickMany: true,
     ignoreFocusOut: true,
     title: '送るファイルを選ぶ',
-    placeHolder: 'チェックを外したファイルは、差分も内容も渡しません（名前だけを伝えます）',
+    placeHolder:
+      'チェックを外すと、外したファイルとこの後に増えたファイルは、差分も内容も渡しません（名前だけを伝えます）',
   });
   if (picked === undefined) {
     return undefined;
@@ -405,35 +418,10 @@ async function pickExcludedFiles(
     void vscode.window.showInformationMessage('送るファイルが選ばれていないため、相談を始めません');
     return undefined;
   }
-  const kept = new Set<(typeof items)[number]>(picked);
-  const dropped = items.filter((item) => !kept.has(item));
   return {
     baseCommit: targets.baseCommit,
-    exclude:
-      dropped.length === 0
-        ? undefined
-        : {
-            tracked: dropped.filter((item) => !item.isUntracked).map((item) => item.path),
-            untracked: dropped.filter((item) => item.isUntracked).map((item) => item.path),
-          },
+    include: picked.length === items.length ? undefined : picked.map((item) => item.path),
   };
-}
-
-/** 会話の項目に名前を出す、外したファイルの数の上限。超えた分は件数にまとめる。 */
-const MAX_EXCLUDED_FILES_SHOWN = 10;
-
-/** 会話の項目へ出す、外したファイルの一覧（Issue #2341）。 */
-function describeExcludedFiles(exclude: SnapshotExclusion): string {
-  const paths = [...exclude.tracked, ...exclude.untracked];
-  const shown = paths
-    .slice(0, MAX_EXCLUDED_FILES_SHOWN)
-    .map((p) => codeSpan(p))
-    .join('、');
-  const rest =
-    paths.length > MAX_EXCLUDED_FILES_SHOWN
-      ? ` ほか${String(paths.length - MAX_EXCLUDED_FILES_SHOWN)}件`
-      : '';
-  return `対象から外したファイル（差分も内容も渡していません）: ${shown}${rest}`;
 }
 
 async function captureArtifact(
@@ -442,7 +430,7 @@ async function captureArtifact(
   port: SecondOpinionPanelPort,
   git: GitCommandRunner,
   directReview: boolean,
-  selection?: { baseCommit: string; exclude: SnapshotExclusion | undefined },
+  fileSelection?: FileSelection,
 ): Promise<CapturedArtifact | undefined> {
   if (kind === 'none') {
     return { artifact: { kind: 'none' } };
@@ -463,8 +451,8 @@ async function captureArtifact(
       captureWorkspaceSnapshot(cwd, git, {
         reportIncomplete: directReview,
         // 一覧を出した時点のコミットと比べる（選ぶ間にcommitされても対象がずれない）
-        ...(selection === undefined ? {} : { baseCommit: selection.baseCommit }),
-        ...(selection?.exclude === undefined ? {} : { exclude: selection.exclude }),
+        ...(fileSelection === undefined ? {} : { baseCommit: fileSelection.baseCommit }),
+        ...(fileSelection?.include === undefined ? {} : { include: fileSelection.include }),
       }),
   );
   if (!captured.ok) {
@@ -662,7 +650,9 @@ export async function startSecondOpinion(
             (directReview
               ? '判断が残っている点を入力してください'
               : config.summary.enabled
-                ? 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（背景として会話の要約を添えます。短い会話は記録そのものを添えます）'
+                ? 'chooseFiles' in selection && selection.chooseFiles === true
+                  ? 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（背景として会話の要約を添えます。短い会話は記録そのものを添えます。この後でファイルを外したときは、どちらも添えません）'
+                  : 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（背景として会話の要約を添えます。短い会話は記録そのものを添えます）'
                 : 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話の内容は渡りません）'),
           ...(directReview ? {} : { value: config.template }),
         });
@@ -683,24 +673,27 @@ export async function startSecondOpinion(
   const before = reviewCriteria?.trim()
     ? await captureSourceIdentity(cwd).catch(() => undefined)
     : undefined;
-  let fileSelection: { baseCommit: string; exclude: SnapshotExclusion | undefined } | undefined;
+  let fileSelection: FileSelection | undefined;
   if ('chooseFiles' in selection && selection.chooseFiles === true) {
-    fileSelection = await pickExcludedFiles(cwd, git);
+    fileSelection = await pickFilesToSend(cwd, git);
     if (fileSelection === undefined) {
       return;
     }
   }
-  // 外したファイルがあるときは、差分以外の経路（写し・会話の要約）でも中身を渡さない
-  const exclude = fileSelection?.exclude;
-  if (exclude !== undefined) {
-    // 会話に残る項目にも、何を送らなかったかを出す
-    displayRequest += `\n\n${describeExcludedFiles(exclude)}`;
-  }
+  // 送るファイルを絞ったときは、差分以外の経路（写し・会話の要約と記録）でも中身を渡さない
+  const include = fileSelection?.include;
   const captured = await captureArtifact(artifactKind, cwd, port, git, directReview, fileSelection);
   if (captured === undefined) {
     return;
   }
   const artifact = captured.artifact;
+  // 会話に残る項目にも、何を送らなかったかを出す。取得した時点の一覧を使うので、選ぶ間に
+  // 増えたファイルも入る
+  const notSent =
+    artifact.kind === 'workspaceChanges' ? artifact.snapshot.excludedPaths : undefined;
+  if (notSent !== undefined && notSent.length > 0) {
+    displayRequest += `\n\n${describeNotSentFiles(notSent)}`;
+  }
 
   // 会話へ残す項目のidを、この実行の識別子（`runId`）としても使う（Issue #940）。停止操作は
   // 項目から押されるので、押された項目のidがそのまま「どの実行を止めるか」になる
@@ -754,7 +747,7 @@ export async function startSecondOpinion(
       cwd,
       git,
       captured,
-      config.afterTree && exclude === undefined,
+      config.afterTree && include === undefined,
       config.diffPresentation !== undefined,
       log,
     );
@@ -791,10 +784,12 @@ export async function startSecondOpinion(
       return;
     }
     noteAll((candidate) => pendingSecondOpinionDisplay(candidate, artifactKind, displayRequest));
-    // 要約は本体より先に作る（本体のプロンプトへ載せるため）。失敗しても本体は続ける
-    // 要約の元になる会話の記録には、AIが編集したファイルの差分の本文が入る（Issue #2341）
+    // 要約は本体より先に作る（本体のプロンプトへ載せるため）。失敗しても本体は続ける。
+    // 要約の元になる会話の記録には、AIが編集したファイルの差分の本文が入る。送るファイルを
+    // 絞ったときは、選んでいないファイルの中身が要約や記録から渡らないように、どちらも
+    // 作らず、渡さない（Issue #2341）
     const summary =
-      verification === undefined && exclude === undefined
+      verification === undefined && include === undefined
         ? await buildConversationSummary(port, host, config, log, controller.signal)
         : undefined;
     if (summary?.failure !== undefined) {
@@ -902,7 +897,7 @@ export async function startSecondOpinion(
         bundle,
         // 相談の途中で材料を最新へ更新する手段（Issue #975）。作業ツリーの変更を資料に
         // 選んだときだけ渡す（それ以外の資料には、更新すべき材料が無い）
-        materialWriterFor(cwd, git, captured, config.diffPresentation !== undefined, log, exclude),
+        materialWriterFor(cwd, git, captured, config.diffPresentation !== undefined, log, include),
         created.afterTreeDir,
       );
   } finally {
@@ -1016,8 +1011,8 @@ function materialWriterFor(
    */
   wantUntracked: boolean,
   log: Logger,
-  /** 1世代目で外したファイル（Issue #2341）。更新でも同じものを外す。 */
-  exclude: SnapshotExclusion | undefined,
+  /** 1世代目で選んだ、送るファイル（Issue #2341）。更新でも同じものだけを送る。 */
+  include: readonly string[] | undefined,
 ): AdvisorMaterialWriter | undefined {
   if (captured.artifact.kind !== 'workspaceChanges' || captured.material === undefined) {
     return undefined;
@@ -1029,7 +1024,7 @@ function materialWriterFor(
   return async (bundleDir, revision) => {
     const next = await captureWorkspaceSnapshot(cwd, git, {
       baseCommit,
-      ...(exclude === undefined ? {} : { exclude }),
+      ...(include === undefined ? {} : { include }),
     });
     if (!next.ok) {
       throw new Error(next.reason);
@@ -1037,7 +1032,7 @@ function materialWriterFor(
     if (next.material === undefined) {
       throw new Error('現在の作業ツリーから材料を取得できませんでした');
     }
-    return appendReviewBundleRevision(bundleDir, revision, {
+    const path = await appendReviewBundleRevision(bundleDir, revision, {
       cwd,
       git,
       // 固定したコミットから読む。`base/` の内容は全世代で同じになるが、Advisorが
@@ -1048,6 +1043,8 @@ function materialWriterFor(
       ...(wantUntracked ? { untrackedFiles: next.snapshot.untrackedFiles } : {}),
       log,
     });
+    // 送っていないファイルは更新のたびに数え直し、相談先と会話の項目の両方へ伝える
+    return { path, notSentPaths: next.snapshot.excludedPaths };
   };
 }
 
@@ -1313,6 +1310,7 @@ export async function updateSecondOpinionMaterial(
           result.revision,
           result.response,
           result.partialReason,
+          result.notSentPaths,
         ),
       );
       return;

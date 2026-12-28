@@ -190,6 +190,32 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+const SELECTION_REGION = {
+  sourceWidth: 100,
+  sourceHeight: 100,
+  cropWidth: 50,
+  cropHeight: 100,
+  scale: 1,
+};
+/** 受け付けられる差し替え。各ケースはここから1か所だけ崩す。 */
+const SELECTION = { dataUrl: 'data:image/png;base64,iVBORw==', region: SELECTION_REGION };
+const FAILING_SELECTIONS: [string, Record<string, unknown>, string][] = [
+  [
+    '1枚の上限を超える画像',
+    { dataUrl: `data:image/png;base64,${'A'.repeat(7 * 1024 * 1024)}` },
+    '1枚あたり',
+  ],
+  ['画像でない中身', { dataUrl: 'data:text/plain;base64,aGVsbG8=' }, 'text/plain は送れません'],
+  ['存在しない添付のid', { id: 'att-999' }, '添付が見つかりません'],
+];
+const MALFORMED_SELECTIONS: [string, Record<string, unknown>][] = [
+  ['regionが無い', { region: undefined }],
+  ['regionが数値でない', { region: { ...SELECTION_REGION, cropWidth: '50' } }],
+  ['regionが負の値になっている', { region: { ...SELECTION_REGION, cropHeight: -1 } }],
+  ['dataUrlが文字列でない', { dataUrl: 123 }],
+  ['idが文字列でない', { id: 1 }],
+];
+
 function createManager(options?: {
   store?: ClaudeSessionStore;
   fileSystem?: FileSystemPort;
@@ -773,6 +799,55 @@ describe('webviewメッセージの振り分け: 添付・ファイル・URL', (
     expect(attachmentOf()).toMatchObject({ dataUrl });
     expect(attachmentOf().note).toBeUndefined();
   });
+
+  /** 1枚添えて`selectAttachment`を送り、そのまま送信したときにCLIへ渡る画像を返す。 */
+  async function sendAfterSelection(overrides: Record<string, unknown>): Promise<unknown> {
+    stubStartCapturing();
+    const sendOrQueue = vi
+      .spyOn(ClaudeStreamSession.prototype, 'sendOrQueue')
+      .mockReturnValue('sent');
+    const manager = createManager();
+    const id = await openSession(manager);
+    const panel = __mock.lastCreatedPanel();
+    panel?.webview.simulateMessage({ type: 'ready' });
+    await manager.simulateWebviewMessage(id, {
+      type: 'attach',
+      name: 'a.png',
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    await flush();
+    const states = sentOfType(panel, 'state') as { state: { attachments: { id: string }[] } }[];
+    const attachmentId = states[states.length - 1]!.state.attachments[0]!.id;
+    await manager.simulateWebviewMessage(id, {
+      type: 'selectAttachment',
+      id: attachmentId,
+      ...SELECTION,
+      ...overrides,
+    });
+    await manager.simulateWebviewMessage(id, { type: 'send', text: '見て' });
+    await vi.waitFor(() => expect(sendOrQueue).toHaveBeenCalledTimes(1));
+    return sendOrQueue.mock.calls[0]?.[1];
+  }
+
+  it.each(FAILING_SELECTIONS)(
+    'selectAttachmentが%sなら警告し、元の画像を送る',
+    async (_name, overrides, reason) => {
+      expect(await sendAfterSelection(overrides)).toMatchObject([{ data: 'iVBORw0KGgo=' }]);
+      expect(__mock.messages.warnings).toEqual([
+        expect.stringContaining(`添付の範囲を変えられません: ${reason}`),
+      ]);
+    },
+  );
+
+  it.each(MALFORMED_SELECTIONS)(
+    'selectAttachmentの%sときは無視し、元の画像を送る',
+    async (_name, overrides) => {
+      expect(await sendAfterSelection(overrides)).toMatchObject([{ data: 'iVBORw0KGgo=' }]);
+      expect(__mock.messages.warnings).toEqual([]);
+      // 例外は画面のハンドラが捕まえてエラー表示にするので、エラーが出ていないことで確かめる
+      expect(__mock.messages.errors).toEqual([]);
+    },
+  );
 
   it('dropRejectedは警告を出すだけでセッションへは何も送らない', async () => {
     const { sessions } = stubStartCapturing();

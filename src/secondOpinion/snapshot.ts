@@ -14,6 +14,7 @@
 import {
   isGitWorkingTree,
   resolveHeadCommit,
+  type GitCommandResult,
   type GitCommandRunner,
 } from '../orchestrator/worktree';
 import { applyDiffBudget } from './diffBudget';
@@ -97,28 +98,96 @@ export type CaptureSnapshotResult =
   | { ok: true; snapshot: WorkspaceSnapshot; material: ReviewMaterial }
   | { ok: false; reason: string };
 
-/** 送る対象から外すファイル（Issue #2341）。 */
-export interface SnapshotExclusion {
-  /** 追跡ファイル。リポジトリの最上位からのパス（{@link listSnapshotTargets}が返す形）。 */
-  tracked: readonly string[];
-  /** 未追跡ファイル。作業ディレクトリからのパス（同上）。 */
-  untracked: readonly string[];
-}
-
 export type ListSnapshotTargetsResult =
   | { ok: true; baseCommit: string; tracked: string[]; untracked: string[] }
   | { ok: false; reason: string };
 
 /**
- * 選んで外すときの`git diff`の引数（Issue #2341）。
+ * 送るファイルを選ぶときの`git diff`の引数（Issue #2341）。
  *
- * `--no-renames`は、リネームを削除と追加の2件にして、片方だけを外せるようにする（1件のままだと、
- * 新しい名前を外しても古い名前の側から中身が渡る）。`--no-relative`は、利用者の`diff.relative`で
- * パスが作業ディレクトリ基準になると、最上位基準の除外指定が当たらなくなるのを防ぐ。
+ * `--no-renames`は、リネームを削除と追加の2件にして、片方だけを選べるようにする（1件のままだと、
+ * 新しい名前だけを選んでも古い名前の側の中身が渡る）。`--no-relative`は、利用者の`diff.relative`で
+ * パスが作業ディレクトリ基準になり、最上位基準の指定と食い違うのを防ぐ。
  */
 const SELECTABLE_DIFF_ARGS = ['--no-renames', '--no-relative'] as const;
 
-/** 選べるファイルの一覧を取る。取れなかったときは「0件」にせず理由を返す。 */
+/** 未追跡ファイルの一覧を取る引数。一覧の表示と取得で同じものを使う（食い違うと、選んだ名前が当たらない）。 */
+const UNTRACKED_LIST_ARGS = ['ls-files', '--others', '--exclude-standard', '-z'] as const;
+
+/**
+ * 1回の`git`へ渡すpathspecの文字数の上限。Windowsのコマンドラインの上限（約32,000文字）の
+ * 半分に収め、残りをほかの引数に空けておく。
+ */
+const MAX_PATHSPEC_CHARS = 16_000;
+
+/**
+ * 選んだファイルだけを指すpathspecを、1回の`git`へ渡せる大きさの組に分ける（Issue #2341）。
+ *
+ * `:(top,literal)a`は`a/`の配下にも一致する。選んだ後で`a`がディレクトリに変わると、選んで
+ * いない配下のファイルが載るので、`a/`の配下を外す指定を必ず対にする。外す指定は同じ組の
+ * ほかのパスにも効くため、親子の関係にあるパス（`a`と`a/b`）は別の組へ分ける。
+ */
+export function selectionPathspecGroups(
+  include: readonly string[],
+  maxChars: number = MAX_PATHSPEC_CHARS,
+): string[][] {
+  const groups: { paths: string[]; specs: string[]; chars: number }[] = [];
+  for (const path of [...new Set(include)].sort()) {
+    const specs = [`:(top,literal)${path}`, `:(top,exclude,literal)${path}/`];
+    const chars = specs.reduce((total, spec) => total + spec.length, 0);
+    const isNested = (other: string): boolean =>
+      path.startsWith(`${other}/`) || other.startsWith(`${path}/`);
+    let group = groups.find((g) => g.chars + chars <= maxChars && !g.paths.some(isNested));
+    if (group === undefined) {
+      group = { paths: [], specs: [], chars: 0 };
+      groups.push(group);
+    }
+    group.paths.push(path);
+    group.specs.push(...specs);
+    group.chars += chars;
+  }
+  return groups.map((group) => group.specs);
+}
+
+/**
+ * `git diff`を走らせる。`groups`を渡すと、選んだファイルの組ごとに呼んで出力をつなぐ。
+ *
+ * 組が0件のときは`git`を呼ばずに空を返す。pathspecを付けない`git diff`は全部の差分を返すため、
+ * 「1件も選んでいない」を「絞らない」と取り違えない。
+ */
+async function runDiff(
+  git: GitCommandRunner,
+  cwd: string,
+  args: readonly string[],
+  groups: readonly (readonly string[])[] | undefined,
+): Promise<GitCommandResult> {
+  if (groups === undefined) {
+    return git.run([...args, '--'], cwd);
+  }
+  let stdout = '';
+  for (const specs of groups) {
+    const result = await git.run([...args, '--', ...specs], cwd);
+    if (result.code !== 0) {
+      return result;
+    }
+    stdout += result.stdout;
+  }
+  return { code: 0, stdout, stderr: '' };
+}
+
+/** `cwd`の、リポジトリの最上位からの位置（`sub/`の形。最上位なら空）。取れなければ`undefined`。 */
+async function resolvePrefix(cwd: string, git: GitCommandRunner): Promise<string | undefined> {
+  const prefix = await git.run(['rev-parse', '--show-prefix'], cwd);
+  return prefix.code === 0 ? prefix.stdout.replace(/\r?\n$/u, '') : undefined;
+}
+
+/**
+ * 選べるファイルの一覧を取る。取れなかったときは「0件」にせず理由を返す。
+ *
+ * 追跡も未追跡も、リポジトリの最上位からのパスで返す（`git ls-files`は作業ディレクトリからの
+ * パスを返すので、位置を前に付ける）。同じファイルが追跡と未追跡を行き来しても、同じ名前で
+ * 照らせるようにするため。
+ */
 export async function listSnapshotTargets(
   cwd: string,
   git: GitCommandRunner,
@@ -143,21 +212,30 @@ export async function listSnapshotTargets(
     ],
     cwd,
   );
-  const untracked = await git.run(['ls-files', '--others', '--exclude-standard', '-z'], cwd);
-  if (tracked.code !== 0 || untracked.code !== 0) {
+  const untracked = await git.run([...UNTRACKED_LIST_ARGS], cwd);
+  const prefix = await resolvePrefix(cwd, git);
+  if (tracked.code !== 0 || untracked.code !== 0 || prefix === undefined) {
     return { ok: false, reason: '変更されたファイルの一覧を取得できませんでした' };
   }
   return {
     ok: true,
     baseCommit: baseCommit.commit,
     tracked: parseUntrackedList(tracked.stdout),
-    untracked: parseUntrackedList(untracked.stdout),
+    untracked: parseUntrackedList(untracked.stdout).map((path) => `${prefix}${path}`),
   };
 }
 
 export interface CaptureSnapshotOptions {
-  /** 材料から外すファイル（Issue #2341）。差分・未追跡の両方から内容を落とし、名前だけを伝える。 */
-  exclude?: SnapshotExclusion;
+  /**
+   * 送るファイル（Issue #2341）。リポジトリの最上位からのパスで、追跡と未追跡を区別しない
+   * （{@link listSnapshotTargets}が返す形）。渡すと、ここに無いファイルは差分も内容も載せず、
+   * 名前だけを`excludedPaths`で返す。
+   *
+   * 「外すファイル」ではなく「送るファイル」で受け取るのは、取得のたびに今の変更と照らす
+   * ため。外す側で持つと、選んだ後に増えたファイル、改名した先、追跡と未追跡が入れ替わった
+   * ファイルが、外す指定に当たらずに載る。
+   */
+  include?: readonly string[];
   /** 資料の充足を確認する場合に、取得漏れを `material.incomplete` で返す。 */
   reportIncomplete?: boolean;
   /** 材料全体の上限（UTF-8 byte）。既定は {@link MAX_DIFF_BYTES}。 */
@@ -236,26 +314,27 @@ export async function captureWorkspaceSnapshot(
   if (!baseCommit.ok) {
     return baseCommit;
   }
-  const excluded = [...(options.exclude?.tracked ?? []), ...(options.exclude?.untracked ?? [])];
-  const selectionArgs = excluded.length === 0 ? [] : SELECTABLE_DIFF_ARGS;
-  const pathspecs = (options.exclude?.tracked ?? []).map((p) => `:(top,exclude,literal)${p}`);
+  const include = options.include === undefined ? undefined : new Set(options.include);
+  const groups = include === undefined ? undefined : selectionPathspecGroups([...include]);
+  const selectionArgs = include === undefined ? [] : SELECTABLE_DIFF_ARGS;
+  const prefix = include === undefined ? '' : await resolvePrefix(cwd, git);
+  if (prefix === undefined) {
+    return {
+      ok: false,
+      reason: '作業ディレクトリの、リポジトリの中での位置を取得できませんでした',
+    };
+  }
 
   // `HEAD` ではなく解決済みのハッシュを渡す。`git diff HEAD` は `HEAD` を解決し直すため、
   // `rev-parse` との間にコミットが入ると `baseCommit` と差分が別の地点を指す（#926 A）。
   // `--no-ext-diff` / `--no-textconv` は、利用者の `.gitconfig` / `.gitattributes` に
   // 設定された外部diffドライバ・textconvフィルタを走らせないため。レビュー用の写しを
   // 取るだけの経路で任意の外部コマンドを起動する理由が無い
-  const result = await git.run(
-    [
-      'diff',
-      '--no-ext-diff',
-      '--no-textconv',
-      ...selectionArgs,
-      baseCommit.commit,
-      '--',
-      ...pathspecs,
-    ],
+  const result = await runDiff(
+    git,
     cwd,
+    ['diff', '--no-ext-diff', '--no-textconv', ...selectionArgs, baseCommit.commit],
+    groups,
   );
   if (result.code !== 0) {
     const detail = result.stderr.trim();
@@ -268,7 +347,9 @@ export async function captureWorkspaceSnapshot(
   // 変更対象のパスは差分と同じ地点から取りたいが、コマンドは別に走る。この2回の間に人が
   // ファイルを触ると一覧と差分がずれうる。ずれても害は「`base/` に余分なファイルが載る」
   // か「1件載らない」までで、`base/` の中身自体は `baseCommit` から読むので変わらない
-  const named = await git.run(
+  const named = await runDiff(
+    git,
+    cwd,
     [
       'diff',
       '--name-only',
@@ -277,16 +358,25 @@ export async function captureWorkspaceSnapshot(
       '--no-textconv',
       ...selectionArgs,
       baseCommit.commit,
-      '--',
-      ...pathspecs,
     ],
-    cwd,
+    groups,
   );
   const changedPaths = named.code === 0 ? parseUntrackedList(named.stdout) : [];
+  // pathspecで絞ったうえで、もう一度確かめる。`git`の解釈が想定と違い、選んでいないパスが
+  // 差分に入っていたら、材料を作らない（Issue #2341）
+  if (include !== undefined && (named.code !== 0 || changedPaths.some((p) => !include.has(p)))) {
+    return {
+      ok: false,
+      reason:
+        '選んでいないファイルが差分に入るおそれがあるため、材料を作りませんでした（もう一度実行してください）',
+    };
+  }
 
   // `git apply` に通せる形の差分（Issue #1047）。失敗しても全体は止めない——after-treeを
   // 組み立てられなくなるだけで、条件Aの材料（`fullDiff`）だけでレビューは成立する
-  const forApply = await git.run(
+  const forApply = await runDiff(
+    git,
+    cwd,
     [
       'diff',
       '--binary',
@@ -297,10 +387,8 @@ export async function captureWorkspaceSnapshot(
       '--no-textconv',
       ...selectionArgs,
       baseCommit.commit,
-      '--',
-      ...pathspecs,
     ],
-    cwd,
+    groups,
   );
   const applyDiff = forApply.code === 0 ? forApply.stdout : undefined;
 
@@ -311,15 +399,45 @@ export async function captureWorkspaceSnapshot(
     git,
     maxUntrackedBytes,
     options.untrackedReader,
-    new Set(options.exclude?.untracked),
+    include === undefined ? undefined : { include, prefix },
   );
   const untrackedBytes = untracked.files.reduce((total, file) => total + file.bytes, 0);
+
+  // 送らないファイルの名前。中身は取らない。取得のたびに今の変更から数え直すので、選んだ後に
+  // 増えたファイルや改名した先もここへ入る（Issue #2341）
+  let excludedPaths: string[] = [];
+  if (include !== undefined) {
+    const allNamed = await git.run(
+      [
+        'diff',
+        '--name-only',
+        '-z',
+        '--no-ext-diff',
+        '--no-textconv',
+        ...SELECTABLE_DIFF_ARGS,
+        baseCommit.commit,
+        '--',
+      ],
+      cwd,
+    );
+    if (allNamed.code !== 0) {
+      return { ok: false, reason: '変更されたファイルの一覧を取得できませんでした' };
+    }
+    excludedPaths = [
+      ...new Set([
+        ...parseUntrackedList(allNamed.stdout).filter((p) => !include.has(p)),
+        ...untracked.notSelected,
+      ]),
+    ];
+  }
 
   if (diff.trim() === '' && untracked.files.length === 0 && untracked.omissions.length === 0) {
     return {
       ok: false,
       reason:
-        '作業ツリーに未コミットの変更がありません（追加資料を「追加資料なし」に変えて実行してください）',
+        include === undefined
+          ? '作業ツリーに未コミットの変更がありません（追加資料を「追加資料なし」に変えて実行してください）'
+          : '選んだファイルに、送れる変更がありません',
     };
   }
 
@@ -343,7 +461,7 @@ export async function captureWorkspaceSnapshot(
       baseCommit: baseCommit.commit,
       diff: budgeted.diff,
       truncated: budgeted.truncated,
-      ...(excluded.length === 0 ? {} : { excludedPaths: excluded }),
+      ...(excludedPaths.length === 0 ? {} : { excludedPaths }),
       diffOmissions: budgeted.omissions,
       diffPartials: budgeted.partials,
       untrackedFiles: untracked.files,
@@ -362,8 +480,7 @@ async function hasCompleteReviewScope(
   base: string,
 ): Promise<boolean> {
   // ls-filesはcwd配下だけを列挙する。検証記録の対象はworktree全体。
-  const prefix = await git.run(['rev-parse', '--show-prefix'], cwd);
-  if (prefix.code !== 0 || prefix.stdout.replace(/\r?\n$/u, '') !== '') {
+  if ((await resolvePrefix(cwd, git)) !== '') {
     return false;
   }
   // gitlink配下の状態は親worktreeの検証対象IDでは区別できない。
@@ -392,29 +509,40 @@ async function captureUntracked(
   git: GitCommandRunner,
   totalBudgetBytes: number,
   reader: UntrackedFileReader | undefined,
-  excluded: ReadonlySet<string>,
+  /** 送るファイルを選んだときの指定。`include`は最上位からのパス、`prefix`は`cwd`の位置。 */
+  selection: { include: ReadonlySet<string>; prefix: string } | undefined,
 ): Promise<{
   files: WorkspaceSnapshot['untrackedFiles'];
   omissions: WorkspaceSnapshot['untrackedOmissions'];
+  /** 選ばれなかった未追跡ファイルの名前（最上位からのパス）。選んでいないときは空。 */
+  notSelected: string[];
   failed?: true;
 }> {
-  if (totalBudgetBytes <= 0) {
-    return { files: [], omissions: [] };
-  }
   // `--exclude-standard` で `.gitignore` は尊重される。ただしこれは秘密情報の境界では
   // ないため、通過したパスの内容は `untracked.ts` の検査を通してからでないと読まない
-  const listed = await git.run(['ls-files', '--others', '--exclude-standard', '-z'], cwd);
+  const listed = await git.run([...UNTRACKED_LIST_ARGS], cwd);
   if (listed.code !== 0) {
-    return { files: [], omissions: [], failed: true };
+    return { files: [], omissions: [], notSelected: [], failed: true };
   }
-  const paths = parseUntrackedList(listed.stdout).filter((p) => !excluded.has(p));
-  if (paths.length === 0) {
-    return { files: [], omissions: [] };
+  const all = parseUntrackedList(listed.stdout);
+  const isSelected = (path: string): boolean =>
+    selection === undefined || selection.include.has(`${selection.prefix}${path}`);
+  const paths = all.filter(isSelected);
+  const notSelected =
+    selection === undefined
+      ? []
+      : all.filter((path) => !isSelected(path)).map((path) => `${selection.prefix}${path}`);
+  // 予算が無いときも、選ばれなかった名前は返す（名前を伝えるのに中身は読まない）
+  if (paths.length === 0 || totalBudgetBytes <= 0) {
+    return { files: [], omissions: [], notSelected };
   }
-  return collectUntrackedFiles({
+  const collected = await collectUntrackedFiles({
     root: cwd,
     paths,
     totalBudgetBytes,
-    reader: reader ?? createNodeUntrackedFileReader(),
+    // 選んだときはsymlinkを読まない。選んでいないファイルを指していると、名前の照合を
+    // 通ったまま、その中身が載る（Issue #2341）
+    reader: reader ?? createNodeUntrackedFileReader({ refuseSymlinks: selection !== undefined }),
   });
+  return { ...collected, notSelected };
 }

@@ -3006,6 +3006,10 @@ export function chatScript(
    * 送信前の添付。サムネイルを並べ、送る前に個別に取り消せるようにする。
    * 上限の判定は拡張機能側が持つ（両方に書くと片方だけ直したとき食い違う）。
    */
+  /** 読み込めず範囲を選べなかった画像。状態を描き直しても理由が消えないよう控える。 */
+  const unreadableImages = new Set();
+  const UNREADABLE_IMAGE_NOTE = '読み込めないため範囲を選べません。全体を原寸で送る';
+
   function renderAttachments(list) {
     const box = el('attachments');
     const items = list || [];
@@ -3031,7 +3035,9 @@ export function chatScript(
       // 何を送り、何を送らないかを常に出す（Issue #2341）
       const note = document.createElement('span');
       note.className = 'note';
-      note.textContent = item.note || '全体を原寸で送る';
+      note.textContent = unreadableImages.has(item.dataUrl)
+        ? UNREADABLE_IMAGE_NOTE
+        : item.note || '全体を原寸で送る';
       cell.appendChild(note);
 
       const select = document.createElement('button');
@@ -3044,7 +3050,15 @@ export function chatScript(
       } else {
         select.textContent = '範囲を選ぶ';
         select.addEventListener('click', () => {
-          openImageSelector(item, (message) => vscode.postMessage(message));
+          openImageSelector(
+            item,
+            (message) => vscode.postMessage(message),
+            () => {
+              unreadableImages.add(item.dataUrl);
+              note.setAttribute('role', 'alert');
+              note.textContent = UNREADABLE_IMAGE_NOTE;
+            },
+          );
         });
       }
       cell.appendChild(select);

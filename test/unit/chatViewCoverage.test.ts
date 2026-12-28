@@ -158,6 +158,32 @@ interface OpenedChat {
   session: () => ChatSession;
 }
 
+const SELECTION_REGION = {
+  sourceWidth: 100,
+  sourceHeight: 100,
+  cropWidth: 50,
+  cropHeight: 100,
+  scale: 1,
+};
+/** 受け付けられる差し替え。各ケースはここから1か所だけ崩す。 */
+const SELECTION = { dataUrl: 'data:image/png;base64,iVBORw==', region: SELECTION_REGION };
+const FAILING_SELECTIONS: [string, Record<string, unknown>, string][] = [
+  [
+    '1枚の上限を超える画像',
+    { dataUrl: `data:image/png;base64,${'A'.repeat(7 * 1024 * 1024)}` },
+    '1枚あたり',
+  ],
+  ['画像でない中身', { dataUrl: 'data:text/plain;base64,aGVsbG8=' }, 'text/plain は送れません'],
+  ['存在しない添付のid', { id: 'att-999' }, '添付が見つかりません'],
+];
+const MALFORMED_SELECTIONS: [string, Record<string, unknown>][] = [
+  ['regionが無い', { region: undefined }],
+  ['regionが数値でない', { region: { ...SELECTION_REGION, cropWidth: '50' } }],
+  ['regionが負の値になっている', { region: { ...SELECTION_REGION, cropHeight: -1 } }],
+  ['dataUrlが文字列でない', { dataUrl: 123 }],
+  ['idが文字列でない', { id: 1 }],
+];
+
 async function openChat(
   options: ManagerOptions = {},
   threadId = 'thread-A',
@@ -684,6 +710,48 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(attachmentOf()).toMatchObject({ dataUrl });
       expect(attachmentOf().note).toBeUndefined();
     });
+
+    /** 1枚添えて`selectAttachment`を送り、そのまま送信したときにCLIへ渡る画像を返す。 */
+    async function sendAfterSelection(overrides: Record<string, unknown>): Promise<unknown[]> {
+      const chat = await openChat();
+      chat.panel.webview.simulateMessage({ type: 'ready' });
+      await chat.post({
+        type: 'attach',
+        name: 'a.png',
+        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      });
+      await flushStatePosts();
+      const states = sentOfType(chat, 'state');
+      const last = states[states.length - 1]?.['state'] as { attachments: { id: string }[] };
+      const id = last.attachments[0]!.id;
+      await chat.post({ type: 'selectAttachment', id, ...SELECTION, ...overrides });
+      await sendText(chat, '見て');
+      const params = requestsOf(chat, 'turn/start')[0]!.params as {
+        input: { type: string }[];
+      };
+      return params.input.filter((entry) => entry.type === 'image');
+    }
+    const ORIGINAL_IMAGE = { type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' };
+
+    it.each(FAILING_SELECTIONS)(
+      'selectAttachment が%sなら警告し、元の画像を送る',
+      async (_name, overrides, reason) => {
+        expect(await sendAfterSelection(overrides)).toEqual([ORIGINAL_IMAGE]);
+        expect(__mock.messages.warnings).toEqual([
+          expect.stringContaining(`添付の範囲を変えられません: ${reason}`),
+        ]);
+      },
+    );
+
+    it.each(MALFORMED_SELECTIONS)(
+      'selectAttachment の%sときは無視し、元の画像を送る',
+      async (_name, overrides) => {
+        expect(await sendAfterSelection(overrides)).toEqual([ORIGINAL_IMAGE]);
+        expect(__mock.messages.warnings).toEqual([]);
+        // 例外は画面のハンドラが捕まえてエラー表示にするので、エラーが出ていないことで確かめる
+        expect(__mock.messages.errors).toEqual([]);
+      },
+    );
 
     it('添付だけでも send は通り、dropRejected は例外なく終わる', async () => {
       const chat = await openChat();

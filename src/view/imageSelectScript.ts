@@ -2,7 +2,8 @@
  * 添付画像の、送る範囲と大きさを選ぶ画面（Issue #2341）。`chatScript.ts`へ差し込む。
  *
  * 画像の加工は画面のcanvasで行い、拡張機能側には画像処理の依存を足さない。開く関数は
- * `openImageSelector(item, post)`の1つだけで、決めた結果を`selectAttachment`として返す。
+ * `openImageSelector(item, post, onUnreadable)`の1つだけで、決めた結果を`selectAttachment`として返す。
+ * 画像を読み込めないときは画面を開かず、`onUnreadable`を呼ぶ。
  * バッククォートと逆斜線は書かない（差し込み先がテンプレートリテラルのため）。
  */
 export const IMAGE_SELECT_SOURCE = `
@@ -20,9 +21,10 @@ export const IMAGE_SELECT_SOURCE = `
     };
   }
 
-  function openImageSelector(item, post) {
+  function openImageSelector(item, post, onUnreadable) {
     const source = new Image();
     source.onload = () => showImageSelector(source, item, post);
+    source.onerror = () => onUnreadable();
     source.src = item.dataUrl;
   }
 
@@ -44,7 +46,7 @@ export const IMAGE_SELECT_SOURCE = `
     overlay.tabIndex = -1;
     overlay.setAttribute('role', 'dialog');
     overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-label', item.name + ' の送る範囲を選ぶ');
+    overlay.setAttribute('aria-label', item.name + 'の送る範囲を選ぶ');
 
     const view = make('canvas');
     view.width = width;
@@ -102,7 +104,7 @@ export const IMAGE_SELECT_SOURCE = `
       context.strokeRect(crop.x, crop.y, crop.width, crop.height);
       for (const key of Object.keys(inputs)) inputs[key].value = String(crop[key]);
       info.textContent =
-        '送る大きさ ' + scaled(crop.width) + '×' + scaled(crop.height) +
+        '送る大きさは' + scaled(crop.width) + '×' + scaled(crop.height) +
         '（元は' + width + '×' + height + '）' + (isWhole() ? '' : '。暗い部分は送りません');
     }
 
@@ -122,8 +124,8 @@ export const IMAGE_SELECT_SOURCE = `
     view.addEventListener('pointermove', (event) => {
       if (!dragStart) return;
       const to = point(event);
-      // ただのクリックで1画素の範囲にしない
-      if (Math.abs(to.x - dragStart.x) < 4 && Math.abs(to.y - dragStart.y) < 4) return;
+      // ただのクリックや、ほぼ水平・垂直のドラッグで細い範囲にしない
+      if (Math.abs(to.x - dragStart.x) < 4 || Math.abs(to.y - dragStart.y) < 4) return;
       crop = clampCrop(
         {
           x: Math.min(dragStart.x, to.x),

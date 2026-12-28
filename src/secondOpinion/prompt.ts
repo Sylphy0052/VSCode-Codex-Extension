@@ -45,7 +45,10 @@ export interface WorkspaceSnapshot {
   diff: string;
   /** 上限を超えて何かを落としたか。 */
   truncated: boolean;
-  /** 利用者が送る対象から外したファイル（Issue #2341）。内容と差分は材料に無い。 */
+  /**
+   * 変更されているが、利用者が送る対象に選ばなかったファイル（Issue #2341）。内容と差分は
+   * 材料に無い。選んだ後に増えたファイルも入る。
+   */
   excludedPaths?: readonly string[];
   /**
    * 差分から丸ごと落としたファイル（Issue #926 H）。
@@ -234,12 +237,13 @@ export const DEFAULT_SECOND_OPINION_TEMPLATE =
  * そこへ任意の文を混ぜ込まれる余地を残さない。
  *
  * 改行は空白へ潰す。インラインのコードスパンは改行を跨げず、跨いだ時点で囲みが壊れる。
+ * 単独の復帰（CR）と、行の区切りとして扱われるU+2028・U+2029も同じく潰す。
  *
  * CommonMarkの規則により、中身の先頭か末尾がバッククォートのときは内側へ空白を1つ入れる
  * 必要がある（入れないと囲みのバッククォートと連結して数が合わなくなる）。
  */
 export function codeSpan(body: string): string {
-  const text = body.replace(/\r?\n/g, ' ');
+  const text = body.replace(/[\r\n\u2028\u2029]+/g, ' ');
   let longest = 0;
   for (const run of text.match(/`+/g) ?? []) {
     longest = Math.max(longest, run.length);
@@ -541,23 +545,29 @@ function diffOmissionSection(
   return lines.join('\n');
 }
 
-/** 利用者が送る対象から外したファイルの一覧（Issue #2341）。無ければ区画を置かない。 */
+/** 送っていないファイルの名前の箇条書き（Issue #2341）。多いときは件数にまとめる。 */
+function notSentList(paths: readonly string[]): string[] {
+  const lines = paths.slice(0, MAX_DIFF_OMISSION_ENTRIES).map((p) => `- ${codeSpan(p)}`);
+  if (paths.length > MAX_DIFF_OMISSION_ENTRIES) {
+    lines.push(`- ほか${String(paths.length - MAX_DIFF_OMISSION_ENTRIES)}件`);
+  }
+  return lines;
+}
+
+/** 利用者が送る対象に選ばなかったファイルの一覧（Issue #2341）。無ければ区画を置かない。 */
 function excludedSection(paths: readonly string[] | undefined): string | undefined {
   if (paths === undefined || paths.length === 0) {
     return undefined;
   }
-  const lines = [
-    '### 利用者が対象から外したファイル',
+  return [
+    '### 利用者が送る対象に選ばなかったファイル',
     '',
     '変更されていますが、差分も内容も渡していません。**変更が無いとは読まないでください。**',
     '判断に必要なら「この部分は確認できていない」と明記してください。',
+    '材料を更新したときも、渡すのは利用者が選んだファイルだけです。',
     '',
-    ...paths.slice(0, MAX_DIFF_OMISSION_ENTRIES).map((p) => `- ${codeSpan(p)}`),
-  ];
-  if (paths.length > MAX_DIFF_OMISSION_ENTRIES) {
-    lines.push(`- ほか${String(paths.length - MAX_DIFF_OMISSION_ENTRIES)}件`);
-  }
-  return lines.join('\n');
+    ...notSentList(paths),
+  ].join('\n');
 }
 
 /**
@@ -866,6 +876,8 @@ export function buildMaterialUpdatePrompt(
   revision: number,
   materialPath: string,
   afterTreeDir?: string | undefined,
+  /** 変更されているが、利用者が送る対象に選ばなかったファイル（Issue #2341）。 */
+  notSentPaths?: readonly string[] | undefined,
 ): string {
   const token = materialUpdateAckToken(revision);
   return [
@@ -881,6 +893,15 @@ export function buildMaterialUpdatePrompt(
       ? []
       : [
           `なお \`${afterTreeDir}/\` の写しは最初の押下時点のままで、この更新には追随していません。更新後の内容は \`${materialPath}/\` を根拠にしてください。`,
+        ]),
+    // 送るファイルを選んだ相談では、更新のたびに「いま送っていないファイル」を伝え直す。
+    // 最初の一覧のままだと、後から増えた変更が無いものとして読まれる（Issue #2341）
+    ...(notSentPaths === undefined || notSentPaths.length === 0
+      ? []
+      : [
+          '',
+          '次のファイルは変更されていますが、利用者が送る対象に選んでいないため、差分も内容も渡していません。変更が無いとは読まないでください。',
+          ...notSentList(notSentPaths),
         ]),
     '',
     '**以後はこちらを正本として扱ってください。** 最初に渡した材料と、それより前の更新は、更新前の状態として残してあります（何が変わったのかを読む用途にだけ使ってください）。',
