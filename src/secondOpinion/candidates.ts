@@ -347,10 +347,9 @@ export function secondOpinionSummaryFor(
   return {
     ...summary,
     model: provider === 'claude' ? 'sonnet' : DEFAULT_SECOND_OPINION_SUMMARY.model,
-    // effortはそのCLIで通る値なら指定を残す
-    effort:
-      provider === 'codex' || (CLAUDE_EFFORTS as readonly string[]).includes(summary.effort)
-        ? summary.effort
-        : DEFAULT_SECOND_OPINION_SUMMARY.effort,
+    // 指定は両CLIで通る値（Claude Codeのeffort）のときだけ残す
+    effort: (CLAUDE_EFFORTS as readonly string[]).includes(summary.effort)
+      ? summary.effort
+      : DEFAULT_SECOND_OPINION_SUMMARY.effort,
   };
 }

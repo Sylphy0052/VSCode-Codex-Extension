@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { ModelInfo } from '../../src/codex/modelCatalog';
 import type { Logger } from '../../src/log';
 import { SettingsProvider } from '../../src/view/settingsProvider';
 
@@ -25,6 +26,7 @@ const NOT_LOADED_YET = { ok: false as const, reason: 'まだ読み込んでい�
  */
 interface CreateSettingsProviderOptions {
   listCodexMcpServers?: () => Promise<{ ok: false; reason: string }>;
+  listCodexModels?: () => Promise<ModelInfo[]>;
 }
 
 function createSettingsProvider(options: CreateSettingsProviderOptions = {}): {
@@ -63,7 +65,7 @@ function createSettingsProvider(options: CreateSettingsProviderOptions = {}): {
     '/fake/claude-settings.json',
     async () => {
       count('listCodexModels');
-      return [];
+      return options.listCodexModels ? options.listCodexModels() : [];
     },
     async () => {
       count('listClaudeModels');
@@ -287,4 +289,44 @@ describe('SettingsProviderのセクション単位の遅延取得（issue #225�
       expect(settings.loadingSections).toEqual([]);
     },
   );
+});
+
+describe('codexModelCandidates（Issue #2923）', () => {
+  const model = (slug: string): ModelInfo => ({
+    slug,
+    displayName: slug,
+    description: undefined,
+    defaultEffort: undefined,
+    supportsEffort: true,
+    efforts: [],
+  });
+
+  it('期限が切れていても応答を待たずに手元の一覧を返し、次の呼び出しで新しい一覧を返す', async () => {
+    let respond: (models: ModelInfo[]) => void = () => undefined;
+    let slow = false;
+    const { settings } = createSettingsProvider({
+      listCodexModels: () =>
+        slow
+          ? new Promise<ModelInfo[]>((resolve) => {
+              respond = resolve;
+            })
+          : Promise.resolve([model('gpt-1-sol')]),
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await settings.codexModelCandidates();
+      vi.setSystemTime(Date.now() + 2 * 60 * 60_000);
+      slow = true;
+
+      const stale = await settings.codexModelCandidates();
+      expect(stale.map((m) => m.slug)).toEqual(['gpt-1-sol']);
+
+      respond([model('gpt-2-sol')]);
+      await new Promise((resolve) => setImmediate(resolve));
+      const next = await settings.codexModelCandidates();
+      expect(next.map((m) => m.slug)).toEqual(['gpt-2-sol']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

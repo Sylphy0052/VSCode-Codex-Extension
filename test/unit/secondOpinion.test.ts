@@ -823,6 +823,18 @@ describe('セカンドオピニオンの相談先と要約のCLI（Issue #2923�
   });
 
   it.each([
+    ['codex', 'haiku', 'max', 'max'],
+    ['codex', 'haiku', 'ultra', 'low'],
+    ['claude', 'luna', 'ultra', 'low'],
+  ] as const)(
+    '%sの会話で%sの要約をeffort=%sから差し替えると%sになる',
+    (provider, model, effort, expected) => {
+      const summary = secondOpinionSummaryFor(provider, { enabled: true, model, effort });
+      expect(summary.effort).toBe(expected);
+    },
+  );
+
+  it.each([
     ['claude', 'luna', 'sonnet'],
     ['claude', 'gpt-6.1-sol', 'sonnet'],
     ['claude', 'opus', 'opus'],
@@ -835,6 +847,20 @@ describe('セカンドオピニオンの相談先と要約のCLI（Issue #2923�
 });
 
 describe('Claude Codeの相談と要約の起動設定（Issue #2923）', () => {
+  it('親の会話のプロファイルを、相談と要約の両方へ渡す', () => {
+    const inputs = [
+      buildSecondOpinionSessionInput(
+        '/repo',
+        { name: 'Sonnet (high)', model: 'sonnet', effort: 'high', provider: 'claude' },
+        'p1',
+      ),
+      buildSummarySessionInput('/tmp/x', 'sonnet', 'low', 'claude', 'p1'),
+    ];
+    for (const input of inputs) {
+      expect(input).toMatchObject({ claudeProfileId: 'p1' });
+    }
+  });
+
   it('調べるだけの会話・承認方式manualで開く', () => {
     const inputs = [
       buildSecondOpinionSessionInput('/repo', {

@@ -376,6 +376,14 @@ export class SettingsProvider {
       .finally(() => {
         this.pendingCodexModels = undefined;
       });
+    if (this.models.length > 0) {
+      // 期限切れでも手元の一覧を返し、取り直しは裏で行う。app-serverの応答が遅いと、
+      // 呼び出し側の待ち時間の上限を超えてCLIの既定モデルで起動してしまう
+      void this.pendingCodexModels.catch(() => {
+        this.log.warn('Codexのモデル一覧を更新できませんでした');
+      });
+      return this.models;
+    }
     await this.pendingCodexModels;
     return this.models;
   }

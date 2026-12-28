@@ -666,6 +666,41 @@ describe('ClaudeChatViewManager', () => {
       expect(sessions[0]?.profileId).toBe('p1');
     });
 
+    it.each([
+      [true, 'Read,Glob,Grep,WebSearch'],
+      [false, 'Bash,Read,Glob,Grep,WebSearch'],
+    ])(
+      '調べるだけの会話はプロファイルの--settingsを渡さず、noShell=%sなら使えるツールは%s（Issue #2923）',
+      async (noShell, tools) => {
+        const { calls, sessions } = stubStartCapturing();
+        const { manager } = createManager();
+        vi.spyOn(
+          manager as unknown as { resolveProfileLaunchForTask: () => Promise<unknown> },
+          'resolveProfileLaunchForTask',
+        ).mockResolvedValue({
+          id: 'p1',
+          name: '試用',
+          configDir: '/fake/profile',
+          settingsPath: '/fake/claude-home/settings.json',
+        });
+
+        await manager.openTaskSession({
+          cwd: '/workspace/root/task-a',
+          config: EMPTY_TASK_CONFIG,
+          sandbox: '',
+          claudeProfileId: 'p1',
+          researchOnly: true,
+          noShell,
+        });
+
+        const args = calls[0]?.config.additionalArgs ?? [];
+        expect(args[args.indexOf('--tools') + 1]).toBe(tools);
+        const { profile } = sessions[0] as unknown as { profile?: { settingsPath?: string } };
+        expect(profile).toMatchObject({ id: 'p1' });
+        expect(profile?.settingsPath).toBeUndefined();
+      },
+    );
+
     it('プロファイルが無ければ今までどおり開く', async () => {
       const { calls, sessions } = stubStartCapturing();
       const { manager } = createManager();
