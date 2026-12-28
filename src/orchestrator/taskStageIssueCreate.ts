@@ -26,6 +26,8 @@ export interface FiledIssue {
   body: string;
   /** ISO8601。 */
   createdAt: string;
+  /** 起票者のユーザー名。応答から読めなければ`undefined`。 */
+  author?: string | undefined;
 }
 
 export interface IssueFilingPorts {
@@ -37,6 +39,8 @@ export interface IssueFilingPorts {
     repository: MergeRepository,
     since: Date,
   ): Promise<readonly FiledIssue[] | undefined>;
+  /** CLIでログインしている利用者の名前。読めなければ`undefined`。 */
+  currentUser(repoRoot: string, repository: MergeRepository): Promise<string | undefined>;
   createIssue(
     repoRoot: string,
     repository: MergeRepository,
@@ -60,7 +64,7 @@ export interface FileIssueRequest {
     /** 前の実行回の起票がまだ終わっていない可能性がある残り時間。 */
     settleMs: number;
     /**
-     * 目印を付けない以前の版のセッションが始めた時刻。これ以降に作られたIssueは、題の一致で
+     * 目印を付けない以前の版のセッションが始めた時刻。これ以降に自分が作ったIssueは、題の一致で
      * 起票済みと扱う。以前の版の実行回が無ければ`undefined`。
      */
     adoptByTitleSince: Date | undefined;
@@ -84,6 +88,15 @@ function sameRepository(a: MergeRepository, b: MergeRepository): boolean {
     a.host.toLowerCase() === b.host.toLowerCase() &&
     a.path.toLowerCase() === b.path.toLowerCase()
   );
+}
+
+/**
+ * GitLabの`@all`はプロジェクトの全員への通知になる版がある。下書きはモデルの出力なので、`@`を全角に
+ * して通知にしない（不可視文字を挟む方法は、起票前の整形で消えるため使えない）。`@all-hands`や
+ * `@all/x`のような別の名前は触らない。
+ */
+export function disableAllMention(text: string): string {
+  return text.replace(/(?<!\w)@(?=all(?!\w|[-./]\w))/giu, '＠');
 }
 
 /** 起票する形に整える。検査もこの形に対して行う（不可視文字で分断した値を見落とさない）。 */
@@ -121,7 +134,10 @@ export async function fileApprovedIssue(
     message,
     humanOnly: true,
   });
-  const { title, body: draftBody } = cleanDraft(draft);
+  const guard = draft.repository.forge === 'gitlab' ? disableAllMention : (text: string) => text;
+  const cleaned = cleanDraft(draft);
+  const title = guard(cleaned.title);
+  const draftBody = guard(cleaned.body);
   if (title === '' || draftBody === '') {
     return failed('Issueの下書きのタイトルか本文が空');
   }
@@ -140,10 +156,20 @@ export async function fileApprovedIssue(
   }
   const marker = `<!-- task-run-issue: ${request.runId}/${request.taskId} -->`;
   const adoptSince = retry?.adoptByTitleSince;
+  // 題の一致だけでは他人の同じ題のIssueを拾いうるので、起票者が自分のものに限る
+  const me =
+    adoptSince === undefined
+      ? undefined
+      : (await ports.currentUser(repoRoot, repository))?.toLowerCase();
+  if (adoptSince !== undefined && me === undefined) {
+    return failed('以前の版が起票したIssueの起票者を確かめられないため起票しない');
+  }
   const isFiled = (issue: FiledIssue): boolean =>
-    issue.title.trim() === title &&
+    // 以前の版は`@all`をそのまま起票していたので、同じ形にそろえて比べる
+    guard(issue.title.trim()) === title &&
     (issue.body.includes(marker) ||
       (adoptSince !== undefined &&
+        issue.author?.toLowerCase() === me &&
         Date.parse(issue.createdAt) >= adoptSince.getTime() - ADOPT_MARGIN_MS));
   const since = new Date(request.runStartedAt.getTime() - CLOCK_MARGIN_MS);
   const findFiled = async (): Promise<{ issueNumber: number | undefined } | undefined> => {
@@ -188,6 +214,15 @@ export async function fileApprovedIssue(
     : filed(after.issueNumber);
 }
 
+/** 応答の利用者の名前（GitHubは`login`、GitLabは`username`）。 */
+function readUserName(user: unknown, forge: MergeRepository['forge']): string | undefined {
+  if (typeof user !== 'object' || user === null) {
+    return undefined;
+  }
+  const name = (user as Record<string, unknown>)[forge === 'github' ? 'login' : 'username'];
+  return typeof name === 'string' && name !== '' ? name : undefined;
+}
+
 /**
  * 一覧の1ページを読む。`rows`はPRを含む行数、`oldest`は最後の行の作成日時（無ければ`NaN`）で、
  * 次のページを読むかの判断に使う。
@@ -212,9 +247,10 @@ function parseIssuePage(
     const row = item as Record<string, unknown>;
     const number = forge === 'github' ? row['number'] : row['iid'];
     const body = forge === 'github' ? row['body'] : row['description'];
+    const author = readUserName(forge === 'github' ? row['user'] : row['author'], forge);
     const { title, created_at: createdAt } = row;
     return typeof number === 'number' && typeof title === 'string' && typeof createdAt === 'string'
-      ? [{ number, title, body: typeof body === 'string' ? body : '', createdAt }]
+      ? [{ number, title, body: typeof body === 'string' ? body : '', createdAt, author }]
       : [];
   });
   const last: unknown = parsed.at(-1);
@@ -287,6 +323,18 @@ export function createIssueFilingPorts(
         }
       }
       return undefined;
+    },
+    async currentUser(repoRoot, { forge, host }) {
+      const command = forge === 'github' ? 'gh' : 'glab';
+      const result = await ports.cli.run(command, ['api', '--hostname', host, 'user'], repoRoot);
+      if (result.code !== 0) {
+        return undefined;
+      }
+      try {
+        return readUserName(JSON.parse(result.stdout), forge);
+      } catch {
+        return undefined;
+      }
     },
     async createIssue(repoRoot, repository, issue) {
       const outcome = await createIssue(

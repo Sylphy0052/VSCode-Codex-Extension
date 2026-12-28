@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CliCommandResult } from '../../src/orchestrator/forge';
 import {
   createIssueFilingPorts,
+  disableAllMention,
   escapeQuickActions,
   findDraftCredentials,
 } from '../../src/orchestrator/taskStageIssueCreate';
@@ -125,6 +126,40 @@ describe('createIssueFilingPorts（Issue #2339）', () => {
     }
   });
 
+  it('起票者とログイン中の利用者を、forgeごとの項目から読む', async () => {
+    for (const [remote, command, host, row, user] of [
+      [
+        'git@github.com:owner/repo.git',
+        'gh',
+        'github.com',
+        { number: 1, user: { login: 'Me' } },
+        { login: 'Me' },
+      ],
+      [
+        'git@gitlab.example.com:group/repo.git',
+        'glab',
+        'gitlab.example.com',
+        { iid: 1, author: { username: 'Me' } },
+        { username: 'Me' },
+      ],
+    ] as const) {
+      const t = ports(remote, JSON.stringify([{ ...row, title: '題', created_at: CREATED }]));
+      const repository = await t.filing.resolveRepository('/w');
+      expect((await t.filing.listIssuesSince('/w', repository!, SINCE))?.[0]?.author).toBe('Me');
+      t.cli.run.mockResolvedValueOnce(ok(JSON.stringify(user)));
+      expect(await t.filing.currentUser('/w', repository!)).toBe('Me');
+      expect(t.cli.run).toHaveBeenLastCalledWith(
+        command,
+        ['api', '--hostname', host, 'user'],
+        '/w',
+      );
+      for (const broken of [ok('not json'), ok('{}'), { ...ok(JSON.stringify(user)), code: 1 }]) {
+        t.cli.run.mockResolvedValueOnce(broken);
+        expect(await t.filing.currentUser('/w', repository!)).toBeUndefined();
+      }
+    }
+  });
+
   it('読めない一覧は0件にしない', async () => {
     const t = ports('git@github.com:owner/repo.git', 'not json');
     const repository = await t.filing.resolveRepository('/w');
@@ -144,6 +179,18 @@ describe('escapeQuickActions', () => {
       '```',
       'a /b',
     ]);
+  });
+});
+
+describe('disableAllMention', () => {
+  it('全員への通知だけを無効にし、別の名前とメールアドレスは触らない', () => {
+    for (const text of ['@all', '全員@all へ', '(@ALL)', '@all.', '@all-', '@all/ と', '`@all`']) {
+      expect(disableAllMention(text)).toBe(text.replace('@', '＠'));
+    }
+    for (const text of ['@alice', '@all-hands', '@all/x', '@all.b', '@all_x', 'a@all', '@bob']) {
+      expect(disableAllMention(text)).toBe(text);
+    }
+    expect(disableAllMention('@all @all')).toBe('＠all ＠all');
   });
 });
 

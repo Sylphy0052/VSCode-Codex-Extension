@@ -495,6 +495,8 @@ function unreportedFinishDetail(reason: LoopStopReason, maxIterations: number): 
   );
 }
 
+/** 起票の結果を保存できなかったときに、保存し直すまでの間隔。 */
+const FILING_SAVE_RETRY_MS = 30_000;
 const ISSUE_REPOSITORY_UNKNOWN = 'originから起票先のリポジトリを判別できない';
 
 export class TaskStageRunner {
@@ -1212,17 +1214,16 @@ export class TaskStageRunner {
     const key = liveKey(runId, taskId);
     const done = (this.filing.get(key)?.done ?? Promise.resolve())
       .then(() => this.fileStageIssue(runId, ref))
-      .catch((e: unknown) =>
-        this.withTaskLock(key, async () => {
-          const message = `Issueを起票できませんでした: ${errorMessage(e)}`;
-          // 止めた後・やり直した後に届いた古い起票の失敗で、今の工程を止めない
-          if (this.isFilingWanted(runId, ref)) {
-            await this.haltAndOpenGate(runId, taskId, 'needsAction', message);
-          } else {
-            this.warn(runId, taskId, message);
-          }
-        }),
-      )
+      .catch(async (e: unknown) => {
+        const message = `Issueを起票できませんでした: ${errorMessage(e)}`;
+        // 止めた後・やり直した後に届いた古い起票の失敗で、今の工程を止めない
+        const saved = await this.saveFilingOutcome(runId, ref, () =>
+          this.haltAndOpenGate(runId, taskId, 'needsAction', message),
+        );
+        if (!saved) {
+          this.warn(runId, taskId, message);
+        }
+      })
       .then(() => {
         if (this.disposed) {
           return undefined;
@@ -1272,33 +1273,25 @@ export class TaskStageRunner {
     if (result.kind === 'cancelled') {
       return;
     }
-    await this.withTaskLock(liveKey(runId, taskId), async () => {
-      if (!this.isFilingWanted(runId, ref)) {
-        if (result.kind === 'filed') {
-          this.warn(
-            runId,
-            taskId,
-            `工程を止めた後にIssue #${String(result.issueNumber)}の起票が終わった（やり直すとこのIssueを使う）`,
-          );
-        }
-        return;
-      }
-      if (result.kind === 'failed') {
-        await (result.humanOnly === true
+    if (result.kind === 'failed') {
+      await this.saveFilingOutcome(runId, ref, () =>
+        result.humanOnly === true
           ? this.haltForUser(runId, taskId, result.message)
-          : this.haltAndOpenGate(runId, taskId, 'needsAction', result.message));
-        return;
-      }
-      // 起票先を引き直し、番号とタイトルが合うことを確かめてから完了にする
-      const observed = await observeStageCompletion(
-        this.deps.observation,
-        run.workspaceRoot,
-        task.issueDraft === undefined
-          ? task
-          : { ...task, issueDraft: { ...task.issueDraft, title: result.title } },
-        { stage: 'issueCreate', issueNumber: result.issueNumber },
-        runId,
+          : this.haltAndOpenGate(runId, taskId, 'needsAction', result.message),
       );
+      return;
+    }
+    // 起票先を引き直し、番号とタイトルが合うことを確かめてから完了にする
+    const observed = await observeStageCompletion(
+      this.deps.observation,
+      run.workspaceRoot,
+      task.issueDraft === undefined
+        ? task
+        : { ...task, issueDraft: { ...task.issueDraft, title: result.title } },
+      { stage: 'issueCreate', issueNumber: result.issueNumber },
+      runId,
+    );
+    const saved = await this.saveFilingOutcome(runId, ref, async () => {
       if (!observed.ok) {
         await this.haltAndOpenGate(runId, taskId, 'needsAction', observed.reason);
         return;
@@ -1307,6 +1300,45 @@ export class TaskStageRunner {
         finishTaskRunIfDone(completeStage(r, ref, observed.output, this.now()), this.now()),
       );
     });
+    if (!saved) {
+      this.warn(
+        runId,
+        taskId,
+        `工程を止めた後にIssue #${String(result.issueNumber)}の起票が終わった（やり直すとこのIssueを使う）`,
+      );
+    }
+  }
+
+  /**
+   * 起票の結果を保存する。セッションが無く、保存に失敗すると工程を終わらせるものが残らないので、
+   * 保存できるまで間隔を空けて繰り返す。待つ間はロックを持たず、人の停止を受け付ける。工程が
+   * 止められた・やり直されたなら保存せず`false`を返す。
+   */
+  private async saveFilingOutcome(
+    runId: string,
+    ref: StageReportRef,
+    save: () => Promise<void>,
+  ): Promise<boolean> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.withTaskLock(liveKey(runId, ref.taskId), async () => {
+          if (!this.isFilingWanted(runId, ref)) {
+            return false;
+          }
+          await save();
+          return true;
+        });
+      } catch (e) {
+        if (attempt === 1) {
+          this.warn(
+            runId,
+            ref.taskId,
+            `起票の結果を保存できませんでした。保存できるまで繰り返します: ${errorMessage(e)}`,
+          );
+        }
+      }
+      await this.deps.issueFiling.wait(FILING_SAVE_RETRY_MS);
+    }
   }
 
   private async tryFileIssue(

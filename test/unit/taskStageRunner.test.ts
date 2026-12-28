@@ -254,6 +254,7 @@ function build(initial: readonly TaskRun[], options: HarnessOptions = {}) {
         _since: Date,
       ): Promise<FiledIssue[] | undefined> => [],
     ),
+    currentUser: vi.fn(async (): Promise<string | undefined> => 'me'),
     createIssue: vi.fn(
       async (
         _root: string,
@@ -3203,7 +3204,7 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
     });
     const createdAt = new Date(FIXTURE_NOW.getTime() - 5 * 60_000 - 1000).toISOString();
     t.issueFiling.listIssuesSince.mockResolvedValue([
-      { number: 9, title: '題', body: '別の本文', createdAt },
+      { number: 9, title: '題', body: '別の本文', createdAt, author: 'me' },
     ]);
     await pumped(t);
     expect(t.issueFiling.createIssue).toHaveBeenCalledTimes(1);
@@ -3239,7 +3240,7 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
   });
 
   it('題が同じだけのIssueは、以前の版のセッションが始めた工程でだけ引き継ぐ', async () => {
-    const sameTitle = { ...filedIssue, number: 9, body: '別の本文' };
+    const sameTitle = { ...filedIssue, number: 9, body: '別の本文', author: 'Me' };
     const fresh = build([createRun()]);
     fresh.issueFiling.listIssuesSince.mockResolvedValue([sameTitle]);
     await pumped(fresh);
@@ -3260,6 +3261,125 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
     await pumped(legacy);
     expect(legacy.issueFiling.createIssue).not.toHaveBeenCalled();
     expect(legacy.task().issueNumber).toBe(9);
+  });
+
+  it('以前の版の工程でも、他人のIssueは引き継がず、自分を確かめられなければ起票しない', async () => {
+    for (const { author, me, created } of [
+      { author: 'other', me: 'me', created: 1 },
+      { author: undefined, me: 'me', created: 1 },
+      { author: 'me', me: undefined, created: 0 },
+      { author: undefined, me: undefined, created: 0 },
+    ]) {
+      const t = build([createRun()]);
+      t.issueFiling.listIssuesSince.mockResolvedValueOnce(undefined);
+      await pumped(t);
+      await retried(t);
+      await t.store.update('run-1', (r) => {
+        const task = r!.tasks['T1']!;
+        const record = task.stages.issueCreate;
+        const attempts = record.attempts.map((a) => ({ ...a, sessionRef: 'old-session' }));
+        const stages = { ...task.stages, issueCreate: { ...record, attempts } };
+        return { ...r!, tasks: { T1: { ...task, stages } } };
+      });
+      t.issueFiling.currentUser.mockResolvedValue(me);
+      t.issueFiling.listIssuesSince.mockResolvedValue([
+        { ...filedIssue, number: 9, body: '別の本文', author },
+      ]);
+      await pumped(t);
+      expect(t.issueFiling.createIssue).toHaveBeenCalledTimes(created);
+      expect(t.task().issueNumber).toBe(created === 1 ? 5 : undefined);
+    }
+  });
+
+  it('GitLabでは題と本文の@allを通知にせず起票し、完了まで進む', async () => {
+    const repository: MergeRepository = {
+      forge: 'gitlab',
+      host: 'gitlab.example.com',
+      path: 'group/repo',
+    };
+    const issueDraft = { title: '@allへ', body: `${ISSUE_BODY}\n@all`, repository };
+    const t = build([createRun({ issueDraft })]);
+    t.issueFiling.resolveRepository.mockResolvedValue(repository);
+    t.observation.fetchIssueTitle.mockResolvedValue('＠allへ');
+    await pumped(t);
+    expect(t.issueFiling.createIssue).toHaveBeenCalledWith('/tmp/ws', repository, {
+      title: '＠allへ',
+      body: `${ISSUE_BODY}\n＠all\n\n${MARKER}\n`,
+    });
+    expect(t.task().stages.issueCreate.status).toBe('done');
+  });
+
+  it('起票の結果を保存できなければ、保存できるまで繰り返す', async () => {
+    for (const { prepare, status, failure } of [
+      { prepare: () => undefined, status: 'done', failure: undefined },
+      {
+        prepare: (t: Harness) => {
+          t.issueFiling.createIssue.mockResolvedValue({ ok: false, message: 'timeout' });
+        },
+        status: 'halted',
+        failure: 'timeout',
+      },
+      {
+        prepare: (t: Harness) => {
+          t.issueFiling.resolveRepository.mockResolvedValue({ ...REPO, path: 'other/repo' });
+        },
+        status: 'halted',
+        failure: 'リポジトリ',
+      },
+    ]) {
+      const t = build([createRun()]);
+      prepare(t);
+      const { update } = t.store;
+      let failures = 0;
+      // 起票を始めた後の保存だけを2回失敗させる
+      t.store.update = async (runId, fn) => {
+        if (t.task().stages.issueCreate.status === 'running' && failures < 2) {
+          failures += 1;
+          throw new Error('保存できない');
+        }
+        return update(runId, fn);
+      };
+      await pumped(t);
+      await flush();
+      expect(failures).toBe(2);
+      expect(t.issueFiling.wait.mock.calls.map((c) => c[0])).toEqual([30_000, 30_000]);
+      expect(t.task().stages.issueCreate.status).toBe(status);
+      if (failure === undefined) {
+        expect(t.task().failure).toBeUndefined();
+      } else {
+        expect(t.task().failure).toContain(failure);
+      }
+      expect(t.issueFiling.createIssue.mock.calls.length).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('保存し直すのを待つ間も人が止められ、止めた後は書き換えない', async () => {
+    const t = build([createRun()]);
+    let resume: () => void = () => undefined;
+    t.issueFiling.wait.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resume = resolve;
+        }),
+    );
+    const { update } = t.store;
+    let broken = true;
+    t.store.update = async (runId, fn) => {
+      if (broken && t.task().stages.issueCreate.status === 'running') {
+        throw new Error('保存できない');
+      }
+      return update(runId, fn);
+    };
+    await pumped(t);
+    expect(t.issueFiling.wait).toHaveBeenCalledTimes(1);
+    broken = false;
+    expect(await t.runner.stopStage('run-1', 'T1')).toBe(true);
+    resume();
+    await flush();
+    await flush();
+    expect(t.task().stages.issueCreate.status).toBe('halted');
+    expect(t.task().issueNumber).toBeUndefined();
+    expect(t.issueFiling.wait).toHaveBeenCalledTimes(1);
   });
 
   it('Reflexが失敗の関門を「やり直し」で決着させたら、そのまま起票し直す', async () => {
