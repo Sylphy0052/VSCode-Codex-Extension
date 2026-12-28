@@ -1311,6 +1311,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // セカンドオピニオン（Issue #894）は会話と同じCLIのセッションを開く（Issue #2923）。
   // 統合テストからの差し替えも効くよう`overridableHost`を通して注入する
   claudeChat.setSecondOpinionHost(overridableHost('claude', claudeChat));
+  // もう一方のCLIへも聞けるように、互いの口を渡す（Issue #2925）
+  claudeChat.setSecondOpinionPeerHost(overridableHost('codex', chat));
+  chat.setSecondOpinionPeerHost(overridableHost('claude', claudeChat));
   // 新しい会話2つの議論（Issue #2622）。どちらの画面から始めても両方のCLIの会話を開くため、
   // ウィンドウに1つだけ作って両方へ渡す
   const debate = new DebateService({

@@ -949,6 +949,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
   /** セカンドオピニオン（Issue #894）の実行中管理。親セッションごとに1本へ絞る。 */
   private readonly secondOpinionRegistry = new SecondOpinionRegistry();
+  /** セカンドオピニオンでもう一方のCLI（Claude Code）を開く口（Issue #2925）。 */
+  private secondOpinionPeerHost: TaskSessionHost | undefined;
+
+  setSecondOpinionPeerHost(host: TaskSessionHost): void {
+    this.secondOpinionPeerHost = host;
+  }
   /**
    * 相談を続けられるAdvisorセッションの置き場（Issue #929）。
    *
@@ -6334,6 +6340,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       // 親のターンが走っている間は、セッションを開く直前で待たせる（Issue #949）
       ...secondOpinionParentPortFor(entry),
       provider: 'codex',
+      peerHost: this.secondOpinionPeerHost,
       parentSessionId: entry.secondOpinionKey,
       cwd: entry.cwd,
       reviewEvidenceStore: this.completionEvidenceStore,

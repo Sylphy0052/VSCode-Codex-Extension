@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1229.3",
+  "version": "2026.1229.4",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -2608,7 +2608,7 @@
                     "claude"
                   ],
                   "default": "codex",
-                  "description": "この候補を使う会話のCLI。会話と同じCLIの候補だけが選べる"
+                  "description": "この候補を開くCLI。起動時の選択では、会話と同じCLIの候補が先に並ぶ"
                 }
               },
               "additionalProperties": false
@@ -2621,7 +2621,7 @@
               }
             ],
             "scope": "window",
-            "markdownDescription": "セカンドオピニオン（独立したセッションへ意見を求める機能）の依頼先候補。会話しているのと同じCLI（`provider`）の候補だけを使い、1件も無ければClaude Codeは`sonnet`、Codexは最新の`luna`を使う。候補が1件だけなら選択UIを出さずにその候補で起動する。壊れた値・空配列を指定した場合は既定へ丸める。書き込みは行えず、承認要求はすべて断る。"
+            "markdownDescription": "セカンドオピニオン（独立したセッションへ意見を求める機能）の依頼先候補。起動のたびに、会話と同じCLI（`provider`）の候補（先頭）、もう一方のCLIの候補、両方に聞く、から選ぶ。あるCLIの候補が1件も無ければ、Claude Codeは`sonnet`、Codexは最新の`luna`を使う。両方を選ぶと各CLIの先頭の候補に聞く。壊れた値・空配列を指定した場合は既定へ丸める。書き込みは行えず、承認要求はすべて断る。"
           },
           "agent.secondOpinion.summary": {
             "type": "object",
