@@ -309,6 +309,18 @@ describe('AttachmentBox の範囲の選択（Issue #2341）', () => {
       { cropWidth: 1920, cropHeight: 1080, scale: 1 as const },
       '1920×1080を送る（元は1920×1080）',
     ],
+    [
+      // 範囲外は99.5%。少しでも送るので「100%は送らない」とは出さない
+      'ごく小さい範囲',
+      { cropWidth: 100, cropHeight: 100, scale: 1 as const },
+      '100×100に切り抜いて送る（元は1920×1080、範囲外の99%は送らない）',
+    ],
+    [
+      // 範囲外は0.05%。少しでも落とすので「0%は送らない」とは出さない
+      'ほぼ全体の範囲',
+      { cropWidth: 1919, cropHeight: 1080, scale: 1 as const },
+      '1919×1080に切り抜いて送る（元は1920×1080、範囲外の1%は送らない）',
+    ],
   ])('%sのときの文', (_name, chosen, expected) => {
     expect(describeAttachmentRegion({ ...region, ...chosen })).toBe(expected);
   });

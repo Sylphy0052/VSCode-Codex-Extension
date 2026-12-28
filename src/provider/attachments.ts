@@ -163,9 +163,9 @@ export function describeAttachmentRegion(region: AttachmentRegion): string {
           ? 'を送る'
           : 'に縮小して送る';
   const outside = 1 - (cropWidth * cropHeight) / (sourceWidth * sourceHeight);
-  // 少しでも落とすなら「0%」と出さない
+  // 少しでも落とすなら「0%」と出さず、少しでも送るなら「100%」と出さない
   const excluded = isCropped
-    ? `、範囲外の${String(Math.max(1, Math.round(outside * 100)))}%は送らない`
+    ? `、範囲外の${String(Math.min(99, Math.max(1, Math.round(outside * 100))))}%は送らない`
     : '';
   return `${side(cropWidth)}×${side(cropHeight)}${action}（元は${String(sourceWidth)}×${String(sourceHeight)}${excluded}）`;
 }
