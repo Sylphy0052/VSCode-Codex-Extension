@@ -1990,12 +1990,29 @@ export function validateTaskRunTitleInput(value: string): string | undefined {
 
 const ENGINE_LABELS: Record<TaskRunEngine, string> = { codex: 'Codex', claude: 'Claude' };
 
-/** runの表示名。名前が無ければ開始時刻（UTC、分まで）とエンジン。 */
+/**
+ * runの表示名。名前が無ければ開始時刻（UTC、分まで）とエンジン。
+ *
+ * ロードマップrunは題が既定でロードマップの題になり、同じロードマップのrunを区別できないため、
+ * 番号と短縮IDを先頭に置く（Issue #2345）。名前は、人が付けた題、Kanbanで承認した成果、
+ * ロードマップの題の順。
+ */
 export function taskRunLabel(run: TaskRun): string {
-  return (
-    normalizeTaskRunTitle(run.title) ??
-    `${run.startedAt.slice(0, 16).replace('T', ' ')} ${ENGINE_LABELS[run.engine]}`
-  );
+  const title = normalizeTaskRunTitle(run.title);
+  const { roadmap } = run;
+  if (roadmap === undefined) {
+    return title ?? `${run.startedAt.slice(0, 16).replace('T', ' ')} ${ENGINE_LABELS[run.engine]}`;
+  }
+  const roadmapTitle = normalizeTaskRunTitle(roadmap.title);
+  const customTitle = title === roadmapTitle ? undefined : title;
+  // 範囲（scope）が確定する前の提案は、まだ承認されていない
+  const approved =
+    roadmap.scope === undefined
+      ? undefined
+      : normalizeTaskRunTitle(roadmap.selection?.proposal?.goal.objective);
+  const name = customTitle ?? approved ?? roadmapTitle;
+  const prefix = `#${String(roadmap.issueNumber)} ${run.runId.slice(0, 8)}`;
+  return name === undefined ? prefix : `${prefix} ${name}`;
 }
 
 /** 表示名を付け替える。空なら名前を外す。 */
