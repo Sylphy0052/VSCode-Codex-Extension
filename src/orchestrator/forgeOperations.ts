@@ -162,12 +162,16 @@ function inspectForgeCli(words: readonly string[], found: ForgeOperations): void
  * 引用符の中の語が、シェルに実行される文字列（`sh -c`・`eval`・コマンド置換・
  * `git submodule foreach`・`git rebase --exec`）なら、その文字列を返す。
  */
-function executedString(command: string, words: readonly string[], i: number): string | undefined {
+function executedString(
+  command: string,
+  words: readonly string[],
+  i: number,
+  isAfter: (name: string, i: number) => boolean,
+): string | undefined {
   const word = words[i] as string;
   if (!/\s/.test(word)) return undefined;
-  const before = words.slice(0, i);
   const previous = words[i - 1] ?? '';
-  if (before.includes('rebase')) {
+  if (isAfter('rebase', i)) {
     // `-x'<コマンド>'`・`--exec='<コマンド>'`のように、値を続けて書いた形
     const attached = /^(?:-[A-Za-z]*?x|--exe?c?=)([^]*)$/.exec(word);
     if (attached !== null) return attached[1];
@@ -175,11 +179,20 @@ function executedString(command: string, words: readonly string[], i: number): s
   }
   const isExecuted =
     /^-[A-Za-z]*c$/.test(previous) ||
-    before.includes('eval') ||
-    before.includes('foreach') ||
+    isAfter('eval', i) ||
+    isAfter('foreach', i) ||
     // 単一引用符の中の置換は実行されない（本文に書いたコマンドの引用など）
     (/\$\(|`/.test(word) && !command.includes(`'${word}'`));
   return isExecuted ? word : undefined;
+}
+
+/** 指定の語が、その位置より前にあるかを調べる関数を作る。長い語の列でも位置は1回だけ探す。 */
+function precedence(words: readonly string[]): (name: string, i: number) => boolean {
+  const first = new Map<string, number>();
+  words.forEach((word, i) => {
+    if (!first.has(word)) first.set(word, i);
+  });
+  return (name, i) => (first.get(name) ?? Infinity) < i;
 }
 
 /**
@@ -193,7 +206,7 @@ function withoutRedirects(words: readonly string[]): string[] {
       (w, i) =>
         /\s/.test(w) || (!/^\d*[<>]/.test(w) && !/^\d*(?:<<?<?|>>?)$/.test(words[i - 1] ?? '')),
     )
-    .map((w) => (/^-[^\s=]*</.test(w) ? w.slice(0, w.indexOf('<')) : w));
+    .map((w) => (/^-[^\s=]*<\S*$/.test(w) ? w.slice(0, w.indexOf('<')) : w));
 }
 
 /**
@@ -204,10 +217,11 @@ export function commandWordLists(command: string, depth = 0): string[][] {
   // `$'...'`の`$`は、語の中身に含めない
   return splitShellCommands(command.replace(/\$(?=')/g, '')).flatMap((parsed) => {
     const words = withoutRedirects(parsed.words);
+    const isAfter = precedence(words);
     const nested =
       depth < MAX_NESTING
         ? words.flatMap((_, i) => {
-            const executed = executedString(command, words, i);
+            const executed = executedString(command, words, i, isAfter);
             return executed === undefined ? [] : commandWordLists(executed, depth + 1);
           })
         : [];
