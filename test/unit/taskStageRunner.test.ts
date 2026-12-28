@@ -3201,7 +3201,7 @@ describe('issueCreateの工程はモデルを使わず起票する（Issue #2339
       const stages = { ...task.stages, issueCreate: { ...record, attempts } };
       return { ...r!, tasks: { T1: { ...task, stages } } };
     });
-    const createdAt = new Date(FIXTURE_NOW.getTime() - 1000).toISOString();
+    const createdAt = new Date(FIXTURE_NOW.getTime() - 5 * 60_000 - 1000).toISOString();
     t.issueFiling.listIssuesSince.mockResolvedValue([
       { number: 9, title: '題', body: '別の本文', createdAt },
     ]);

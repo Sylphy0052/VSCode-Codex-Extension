@@ -3,6 +3,7 @@ import type { CliCommandResult } from '../../src/orchestrator/forge';
 import {
   createIssueFilingPorts,
   escapeQuickActions,
+  findDraftCredentials,
 } from '../../src/orchestrator/taskStageIssueCreate';
 
 const SINCE = new Date('2026-12-28T00:00:00.000Z');
@@ -143,5 +144,16 @@ describe('escapeQuickActions', () => {
       '```',
       'a /b',
     ]);
+  });
+});
+
+describe('findDraftCredentials', () => {
+  it('不可視文字で分断した値も、起票する形に整えてから見つける', () => {
+    const token = `ghp_${'a1B2'.repeat(3)}\u200b${'c3D4'.repeat(6)}`;
+    expect(findDraftCredentials({ title: '題', body: token })).toBeDefined();
+    expect(findDraftCredentials({ title: '題', body: '-----BEGIN PRI\u200bVATE KEY' })).toBe(
+      '秘密鍵',
+    );
+    expect(findDraftCredentials({ title: '題', body: '## 受入基準\n- 動くこと' })).toBeUndefined();
   });
 });

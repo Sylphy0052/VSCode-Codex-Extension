@@ -15,6 +15,8 @@ const ISSUE_PAGE_SIZE = 100;
 const MAX_ISSUE_PAGES = 50;
 /** 手元の時計がforgeより進んでいても見落とさないよう、一覧の起点を早める幅。 */
 const CLOCK_MARGIN_MS = 60 * 60 * 1000;
+/** 題の一致で引き継ぐときに見込む時計のずれ。無関係なIssueを拾わないよう、上より狭くする。 */
+const ADOPT_MARGIN_MS = 5 * 60 * 1000;
 /** 秘密鍵の開始行。`redactCredentials`は終了行まで揃ったものだけを見るので、断片もここで止める。 */
 const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z ]*PRIVATE KEY/u;
 
@@ -84,13 +86,22 @@ function sameRepository(a: MergeRepository, b: MergeRepository): boolean {
   );
 }
 
+/** 起票する形に整える。検査もこの形に対して行う（不可視文字で分断した値を見落とさない）。 */
+function cleanDraft(draft: { title: string; body: string }): { title: string; body: string } {
+  return {
+    title: stripControlChars(draft.title).trim(),
+    body: normalizeBody(stripControlCharsPreservingNewlines(draft.body)),
+  };
+}
+
 /**
  * 下書きに含まれる認証情報らしい文字列の種類（値は返さない）。無ければ`undefined`。公開repoへ出ると
  * 取り消せず、伏せて出すと承認した本文と変わるので、見つけたら起票しない。普通の文を誤って拾うことが
  * あるため、書き直せる`issuePlan`の報告でも確かめる。
  */
 export function findDraftCredentials(draft: { title: string; body: string }): string | undefined {
-  const text = `${draft.title}\n${draft.body}`;
+  const { title, body } = cleanDraft(draft);
+  const text = `${title}\n${body}`;
   const kinds = Object.keys(redactCredentials(text).counts);
   if (kinds.length > 0) {
     return kinds.join('、');
@@ -110,8 +121,7 @@ export async function fileApprovedIssue(
     message,
     humanOnly: true,
   });
-  const title = stripControlChars(draft.title).trim();
-  const draftBody = normalizeBody(stripControlCharsPreservingNewlines(draft.body));
+  const { title, body: draftBody } = cleanDraft(draft);
   if (title === '' || draftBody === '') {
     return failed('Issueの下書きのタイトルか本文が空');
   }
@@ -133,7 +143,8 @@ export async function fileApprovedIssue(
   const isFiled = (issue: FiledIssue): boolean =>
     issue.title.trim() === title &&
     (issue.body.includes(marker) ||
-      (adoptSince !== undefined && Date.parse(issue.createdAt) >= adoptSince.getTime()));
+      (adoptSince !== undefined &&
+        Date.parse(issue.createdAt) >= adoptSince.getTime() - ADOPT_MARGIN_MS));
   const since = new Date(request.runStartedAt.getTime() - CLOCK_MARGIN_MS);
   const findFiled = async (): Promise<{ issueNumber: number | undefined } | undefined> => {
     const issues = await ports.listIssuesSince(repoRoot, repository, since);
