@@ -11,6 +11,7 @@ import { extractRoadmapGoal } from '../orchestrator/taskRunGoal';
 import { taskIssueNumber } from '../orchestrator/taskRunRoadmap';
 import { listOutOfScopeBlockers } from '../orchestrator/taskRunScheduler';
 import {
+  fitTaskRunTitleInput,
   isTaskDone,
   listTasks,
   listTasksInScope,
@@ -101,9 +102,8 @@ export async function startRoadmapRunCommand(
     return;
   }
   const roadmapTitle = roadmapRunTitle(roadmap);
-  const settings = await deps.askSettings(
-    sanitizeInlineText(roadmapTitle, TASK_RUN_TITLE_MAX_LENGTH),
-  );
+  // 伏せ字で伸びた題や上限を超える題でも、初期値のまま確定できる長さにして渡す
+  const settings = await deps.askSettings(fitTaskRunTitleInput(roadmapTitle));
   if (settings === undefined) {
     return;
   }

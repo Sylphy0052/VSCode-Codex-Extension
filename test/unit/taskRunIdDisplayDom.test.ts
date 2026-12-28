@@ -34,6 +34,18 @@ const run: TaskRun = {
   },
 };
 
+/** Mission Controlを、配布物と同じ変換でまとめる。時間がかかるため、テストの制限時間の外で1回だけ行う。 */
+const missionControlScript =
+  buildSync({
+    entryPoints: [path.resolve(__dirname, '../../src/webview/missionControl/main.tsx')],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  }).outputFiles[0]?.text ?? '';
+
 const logger: Logger = {
   info: () => undefined,
   warn: () => undefined,
@@ -101,19 +113,10 @@ describe('完全なrunIdの表示', () => {
   });
 
   it('Mission Control: 選んだrunの詳細に完全なIDを出す', async () => {
-    const script = buildSync({
-      entryPoints: [path.resolve(__dirname, '../../src/webview/missionControl/main.tsx')],
-      bundle: true,
-      write: false,
-      format: 'iife',
-      platform: 'browser',
-      jsx: 'automatic',
-      jsxImportSource: 'preact',
-    }).outputFiles[0]?.text;
     const { window, document, deliver } = load(
       '<!DOCTYPE html><html><body><div id="root"></div></body></html>',
     );
-    window.eval(script ?? '');
+    window.eval(missionControlScript);
     const board = buildTaskRunKanban([run], RUN_ID, [ROOT]);
     const details = new Map([[RUN_ID, board.run!]]);
     const runs = buildMcRuns(board.runs, details, [ROOT], 8, new Set());

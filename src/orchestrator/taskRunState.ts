@@ -1990,13 +1990,25 @@ export function validateTaskRunTitleInput(value: string): string | undefined {
     : undefined;
 }
 
+/**
+ * 名前の入力欄の初期値にする文を、入力欄が受け付ける長さに収める。上限を超える文は、省略記号を
+ * 含めて上限ちょうどになるよう切る。`sanitizeInlineText`は上限で切ってから省略記号を足すため、
+ * そのまま初期値にすると`validateTaskRunTitleInput`が拒み、初期値のまま確定できない（Issue #2345）。
+ */
+export function fitTaskRunTitleInput(text: string): string {
+  const stripped = stripControlChars(text);
+  return stripped.length > TASK_RUN_TITLE_MAX_LENGTH
+    ? `${stripped.slice(0, TASK_RUN_TITLE_MAX_LENGTH - 1)}…`
+    : stripped;
+}
+
 const ENGINE_LABELS: Record<TaskRunEngine, string> = { codex: 'Codex', claude: 'Claude' };
 
 /** 表示名に付ける短縮IDの長さ。タスクのブランチ名に入るrunIdの先頭と同じ桁数にする。 */
 const SHORT_RUN_ID_LENGTH = 8;
 
 /**
- * runの表示名。名前が無ければ開始時刻（UTC、分まで）とエンジン。
+ * runの表示名。自由な指示のrunは、名前が無ければ開始時刻（UTC、分まで）とエンジン。
  *
  * ロードマップrunは題が既定でロードマップの題になり、同じロードマップのrunを区別できないため、
  * 番号と短縮IDを先頭に置く（Issue #2345）。名前は、人が付けた題、Kanbanで承認した成果、
@@ -2015,7 +2027,7 @@ function composeTaskRunLabel(run: TaskRun): string {
   if (roadmap === undefined) {
     return title ?? `${run.startedAt.slice(0, 16).replace('T', ' ')} ${ENGINE_LABELS[run.engine]}`;
   }
-  const customTitle = title === normalizeTaskRunTitle(roadmap.title) ? undefined : title;
+  const customTitle = isAutoRoadmapRunTitle(title, roadmap.title) ? undefined : title;
   // 範囲（scope）が確定する前の提案は、まだ承認されていない
   const approved =
     roadmap.scope === undefined
@@ -2024,6 +2036,21 @@ function composeTaskRunLabel(run: TaskRun): string {
   const name = customTitle ?? externalRunName(approved) ?? externalRunName(roadmap.title);
   const prefix = `#${String(roadmap.issueNumber)} ${run.runId.slice(0, SHORT_RUN_ID_LENGTH)}`;
   return name === undefined ? prefix : `${prefix} ${name}`;
+}
+
+/**
+ * runの題が、ロードマップの題から自動で入れたものか。上限を超える題は入れ方で切り方が違うため、
+ * チャットからの開始で入れる形（上限で切って省略記号を足す）と、開始時の入力欄の初期値
+ * （`fitTaskRunTitleInput`）の両方を自動の題として扱う。
+ */
+function isAutoRoadmapRunTitle(
+  title: string | undefined,
+  roadmapTitle: string | undefined,
+): boolean {
+  return (
+    title === normalizeTaskRunTitle(roadmapTitle) ||
+    title === normalizeTaskRunTitle(fitTaskRunTitleInput(roadmapTitle ?? ''))
+  );
 }
 
 /** 外部由来の文を表示名にする。途中で切れた認証情報が残らないよう、切り詰める前に伏せる。 */

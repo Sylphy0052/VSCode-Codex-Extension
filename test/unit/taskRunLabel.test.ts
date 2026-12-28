@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  fitTaskRunTitleInput,
   taskRunLabel,
+  validateTaskRunTitleInput,
   type TaskRun,
   type TaskRunRoadmap,
 } from '../../src/orchestrator/taskRunState';
 import { makeRun } from '../helpers/taskRunFixture';
 
-/** runの表示名（Issue #2345）。 */
+/** runの表示名と、名前の入力欄の初期値（Issue #2345）。 */
 
 const RUN_ID = '1a2b3c4d-1111-4111-8111-111111111111';
 const PREFIX = '#1457 1a2b3c4d';
@@ -88,6 +90,17 @@ describe('taskRunLabel', () => {
     expect(taskRunLabel(run)).toBe(`${PREFIX} 起動を速くする`);
   });
 
+  it('入力欄の初期値のまま確定した上限超えの題を、人が付けた題と取り違えない', () => {
+    // 入力欄の初期値は、省略記号を含めて80文字に収まる
+    const run = roadmapRun(`${'長'.repeat(79)}…`, {
+      title: '長'.repeat(100),
+      scope: [11],
+      selection: proposal('起動を速くする'),
+    });
+
+    expect(taskRunLabel(run)).toBe(`${PREFIX} 起動を速くする`);
+  });
+
   it('名前が何も無ければ、番号と短縮IDだけにする', () => {
     expect(taskRunLabel(roadmapRun(undefined, { title: ' ' }))).toBe(PREFIX);
   });
@@ -145,5 +158,20 @@ describe('taskRunLabel', () => {
 
     expect(taskRunLabel({ ...run, title: '自由な作業' })).toBe('自由な作業');
     expect(taskRunLabel(run)).toBe('2026-12-28 01:23 Claude');
+  });
+});
+
+describe('fitTaskRunTitleInput', () => {
+  it('上限を超える文を、省略記号を含めて入力欄が受け付ける長さに収める', () => {
+    const fitted = fitTaskRunTitleInput('長'.repeat(81));
+
+    expect(fitted).toBe(`${'長'.repeat(79)}…`);
+    expect(validateTaskRunTitleInput(fitted)).toBeUndefined();
+  });
+
+  it('上限ちょうどの文は切らない', () => {
+    const text = '長'.repeat(80);
+
+    expect(fitTaskRunTitleInput(text)).toBe(text);
   });
 });
