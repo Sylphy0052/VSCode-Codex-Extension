@@ -1,0 +1,420 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Conversation, INTERRUPT_MS, markerOf } from '../../src/core/conversation';
+import { ConversationStore } from '../../src/core/store';
+import type { Item } from '../../src/shared/model';
+import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
+
+const PLAN = '# 検索を速くする\n\n## 結論\n索引を作る。\n\n## 進め方\n1. 索引を足す\n2. 測る';
+const PLAN2 = PLAN.replace('2. 測る', '2. 1万枚で測る');
+
+let root: string;
+let cli: FakeProvider;
+let plans: number[];
+beforeEach(() => {
+  root = temporaryDir();
+  cli = new FakeProvider();
+  plans = [];
+});
+
+function options(owner = 'window-a') {
+  return {
+    store: new ConversationStore(root),
+    provider: cli,
+    owner,
+    onChange: () => undefined,
+    onPlan: (version: number) => void plans.push(version),
+  };
+}
+function begin(): Conversation {
+  return Conversation.create({ cli: 'claude', cwd: '/work' }, options());
+}
+/** 拡張機能が突然消えた後、別のウィンドウで開き直す。片付けは何も走らない。 */
+function reopenAfterCrash(conversation: Conversation, owner = 'window-b'): Conversation {
+  const { id } = conversation.info;
+  vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+  });
+  const opened = Conversation.load(id, options(owner));
+  if (opened === undefined) throw new Error('会話が無い');
+  return opened;
+}
+function plan(conversation: Conversation, version?: number) {
+  const all = itemsOf(conversation.allItems, 'plan');
+  const found = version === undefined ? all.at(-1) : all.find((p) => p.version === version);
+  if (found === undefined) throw new Error('計画が無い');
+  return found;
+}
+const approve = { kind: 'plan', approve: true, comment: '' } as const;
+const revise = (comment: string) => ({ kind: 'plan', approve: false, comment }) as const;
+const settled = () => new Promise((done) => setTimeout(done, 0));
+
+describe('会話', () => {
+  it('送った文がCLIへ届き、応答が1つの項目にまとまる', () => {
+    const chat = begin();
+    expect(chat.send('検索を速くして', 'default')).toBeUndefined();
+    expect(chat.status).toBe('running');
+    cli.emit(
+      { type: 'text', id: 'm1', text: '調べ', part: 'delta' },
+      { type: 'text', id: 'm1', text: 'ます', part: 'delta' },
+      { type: 'text', id: 'm1', text: '調べます。', part: 'full' },
+      { type: 'end', interrupted: false },
+    );
+    expect(cli.sent).toEqual([{ type: 'send', text: '検索を速くして', mode: 'default' }]);
+    expect(itemsOf(chat.allItems, 'text').map((i) => i.text)).toEqual(['調べます。']);
+    expect(chat.status).toBe('idle');
+    expect(chat.info.title).toBe('検索を速くして');
+  });
+
+  it('CLIが次の発言で同じ番号を使っても、前の応答を書き換えない', () => {
+    const chat = begin();
+    for (const text of ['1つ目', '2つ目']) {
+      chat.send(text, 'default');
+      cli.emit(
+        { type: 'text', id: 'step-1', text, part: 'full' },
+        { type: 'end', interrupted: false },
+      );
+    }
+    expect(itemsOf(chat.allItems, 'text').map((i) => i.text)).toEqual(['1つ目', '2つ目']);
+  });
+
+  it('作業中は、次の発言を受け付けず理由を返す', () => {
+    const chat = begin();
+    chat.send('1つ目', 'default');
+    expect(chat.send('2つ目', 'default')).toMatch(/作業中/);
+    expect(cli.sent).toHaveLength(1);
+  });
+
+  it('つながっていないCLIでは、理由を返して何も残さない', () => {
+    const empty = Conversation.create(
+      { cli: 'codex', cwd: '/work' },
+      { ...options(), provider: undefined },
+    );
+    expect(empty.send('やって', 'default')).toMatch(/Codexは、まだつながっていない/);
+    expect(empty.allItems).toEqual([]);
+  });
+
+  it('中断すると、CLIの終わりを待って止まる。終わりが2回届いても1回だけ扱う', () => {
+    const chat = begin();
+    chat.send('長い作業', 'default');
+    cli.emit({ type: 'tool', id: 't1', title: 'npm test', status: 'running' });
+    chat.interrupt();
+    expect(cli.interrupts).toBe(1);
+    cli.emit({ type: 'end', interrupted: true }, { type: 'end', interrupted: true });
+    expect(chat.status).toBe('idle');
+    expect(itemsOf(chat.allItems, 'tool')[0]?.status).toBe('failed');
+    expect(itemsOf(chat.allItems, 'notice').map((n) => n.text)).toEqual(['中断した']);
+  });
+
+  it('中断にCLIが応えなければ、CLIごと止めて次を送れるようにする', () => {
+    vi.useFakeTimers();
+    const chat = begin();
+    chat.send('長い作業', 'default');
+    chat.interrupt();
+    vi.advanceTimersByTime(INTERRUPT_MS);
+    vi.useRealTimers();
+    expect(cli.stops).toBe(1);
+    expect(chat.status).toBe('idle');
+    expect(chat.send('続けて', 'default')).toBeUndefined();
+    expect(cli.starts[1]?.resume).toBe('session-1');
+  });
+
+  it('応答中にCLIが落ちると、待ちを残さず失敗と出し、次の発言で続きから始める', () => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    cli.emit(
+      { type: 'text', id: 'm1', text: '途中', part: 'delta' },
+      { type: 'permission', requestId: 'r1', title: 'Bash', detail: 'rm x' },
+      { type: 'failure', message: 'CLIが止まった', fatal: true },
+    );
+    expect(chat.status).toBe('failed');
+    expect(itemsOf(chat.allItems, 'permission')[0]?.state).toBe('expired');
+    expect(itemsOf(chat.allItems, 'text')[0]?.done).toBe(true);
+    chat.send('続けて', 'default');
+    expect(cli.starts[1]?.resume).toBe('session-1');
+  });
+
+  it('前のCLIから遅れて届いた応答を、新しい応答に混ぜない', () => {
+    const chat = begin();
+    chat.send('1つ目', 'default');
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    chat.send('2つ目', 'default');
+    cli.emitFrom(0, { type: 'text', id: 'late', text: '遅れた応答', part: 'full' });
+    cli.emitFrom(0, { type: 'end', interrupted: false });
+    expect(itemsOf(chat.allItems, 'text')).toEqual([]);
+    expect(chat.status).toBe('running');
+  });
+
+  it('CLIを起動できないと、待ちを残さず理由を出す', () => {
+    cli.failToStart = new Error('claude が見つからない');
+    const chat = begin();
+    chat.send('作業', 'default');
+    expect(chat.status).toBe('failed');
+    expect(itemsOf(chat.allItems, 'notice')[0]?.text).toMatch(/見つからない/);
+  });
+});
+
+describe('操作の許可と質問', () => {
+  it.each([
+    [true, 'allowed'],
+    [false, 'denied'],
+  ])('許可=%s を1回だけCLIへ届ける', (allow, state) => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    cli.emit({ type: 'permission', requestId: 'r1', title: 'Bash', detail: 'npm test' });
+    expect(chat.status).toBe('waiting');
+    const [item] = itemsOf(chat.allItems, 'permission');
+    chat.answer(item?.id ?? '', { kind: 'permission', allow });
+    expect(chat.answer(item?.id ?? '', { kind: 'permission', allow: !allow })).toMatch(/もう/);
+    expect(cli.sent.slice(1)).toEqual([
+      { type: 'answer', requestId: 'r1', answer: { kind: 'permission', allow } },
+    ]);
+    expect(itemsOf(chat.allItems, 'permission')[0]?.state).toBe(state);
+    expect(chat.status).toBe('running');
+  });
+
+  it('質問に答えると、選んだ内容が届く', () => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    const questions = [{ id: 'q1', text: 'どちら?', options: [{ label: 'A' }], multiple: false }];
+    cli.emit({ type: 'question', requestId: 'r1', questions });
+    const [item] = itemsOf(chat.allItems, 'question');
+    const answer = { kind: 'question', answers: { q1: ['A'] } } as const;
+    expect(
+      chat.answer(item?.id ?? '', { kind: 'question', answers: { q1: ['A'] } }),
+    ).toBeUndefined();
+    expect(cli.sent.at(-1)).toEqual({ type: 'answer', requestId: 'r1', answer });
+  });
+});
+
+describe('計画の承認', () => {
+  function planned(): Conversation {
+    const chat = begin();
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    return chat;
+  }
+
+  it('届いた計画を版として残し、承認を1回だけ届けて実行に移る', () => {
+    const chat = planned();
+    expect(plans).toEqual([1]);
+    expect(chat.status).toBe('waiting');
+    expect(plan(chat)).toMatchObject({
+      version: 1,
+      title: '検索を速くする',
+      summary: '索引を作る。',
+    });
+    expect(chat.answer(plan(chat).id, approve)).toBeUndefined();
+    expect(chat.answer(plan(chat).id, revise('やめて'))).toMatch(/もう/);
+    expect(cli.sent.filter((s) => s.type === 'answer')).toHaveLength(1);
+    expect(plan(chat)).toMatchObject({ state: 'approved', delivery: 'sending' });
+    cli.emit({ type: 'text', id: 'm', text: '始めます', part: 'full' });
+    expect(plan(chat).delivery).toBe('sent');
+    expect(chat.info.mode).toBe('default');
+  });
+
+  it('差し戻すと指摘が届き、次の版で変わった所の数が出る', () => {
+    const chat = planned();
+    chat.answer(plan(chat).id, revise('測る枚数を書いて'));
+    expect(cli.sent.at(-1)).toMatchObject({
+      requestId: 'p1',
+      answer: { approve: false, comment: '測る枚数を書いて' },
+    });
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: PLAN2 });
+    expect(plan(chat)).toMatchObject({ version: 2, state: 'waiting', changed: 1 });
+    expect(plan(chat, 1).state).toBe('revised');
+    expect(chat.info.mode).toBe('plan');
+  });
+
+  it('返事待ちの間に送った発言は、計画への指摘として届く', () => {
+    const chat = planned();
+    chat.send('測る枚数を書いて', 'default');
+    expect(cli.sent.at(-1)).toMatchObject({
+      answer: { approve: false, comment: '測る枚数を書いて' },
+    });
+  });
+
+  it('新しい版が届いた後は、古い版の承認が通らない', () => {
+    const chat = planned();
+    const old = plan(chat).id;
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: PLAN2 });
+    expect(chat.answer(old, approve)).toBeTruthy();
+    expect(cli.sent.filter((s) => s.type === 'answer')).toEqual([]);
+    expect(plan(chat, 1).state).toBe('superseded');
+    expect(plan(chat, 2).state).toBe('waiting');
+  });
+
+  it('書いた版の中身は、次の版が届いても変わらない', () => {
+    const chat = planned();
+    const store = new ConversationStore(root);
+    const before = store.readPlanHtml(chat.info.id, 1);
+    chat.answer(plan(chat).id, revise('直して'));
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: PLAN2 });
+    expect(store.readPlanHtml(chat.info.id, 1)).toBe(before);
+    expect(before).toContain('測る');
+    expect(store.readPlanHtml(chat.info.id, 2)).toContain('1万枚で測る');
+  });
+
+  it('CLIの要求がもう無ければ、次の発言として返事を送る', () => {
+    const chat = planned();
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    expect(chat.status).toBe('waiting');
+    chat.answer(plan(chat).id, { ...approve, comment: '急がなくてよい' });
+    const last = cli.sent.at(-1);
+    expect(last).toMatchObject({ type: 'send', mode: 'default' });
+    expect(last?.type === 'send' && last.text).toMatch(/第1版を承認する[\s\S]*急がなくてよい/);
+    expect(cli.starts[1]?.resume).toBe('session-1');
+  });
+});
+
+describe('2つのウィンドウ', () => {
+  it('同時に答えても、CLIへ届くのは先に決めた1回だけ', () => {
+    const a = begin();
+    a.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    const b = Conversation.load(a.info.id, options('window-b'));
+    if (b === undefined) throw new Error('会話が無い');
+    expect(b.status).toBe('remote');
+    expect(b.send('割り込み', 'default')).toMatch(/別のウィンドウ/);
+
+    expect(b.answer(plan(b).id, revise('Bの指摘'))).toBeUndefined();
+    expect(a.answer(plan(a).id, approve)).toMatch(/先に決まっていた/);
+    a.poll();
+    b.poll();
+    const answers = cli.sent.filter((s) => s.type === 'answer');
+    expect(answers).toHaveLength(1);
+    expect(answers[0]).toMatchObject({ answer: { approve: false, comment: 'Bの指摘' } });
+    expect(plan(a).state).toBe('revised');
+    expect(plan(b).state).toBe('revised');
+  });
+
+  it('動かしているウィンドウは、ほかのウィンドウの決定を見つけて届ける', () => {
+    const a = begin();
+    a.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    const b = Conversation.load(a.info.id, options('window-b'));
+    b?.answer(plan(a).id, approve);
+    expect(cli.sent.filter((s) => s.type === 'answer')).toEqual([]);
+    a.poll();
+    expect(cli.sent.filter((s) => s.type === 'answer')).toHaveLength(1);
+  });
+
+  it('ほかのウィンドウに引き取られたら、自分のCLIを止める', () => {
+    const a = begin();
+    a.send('作業', 'default');
+    const b = reopenAfterCrash(a);
+    expect(b.status).toBe('idle');
+    a.poll();
+    expect(a.status).toBe('remote');
+    expect(cli.stops).toBe(1);
+  });
+});
+
+describe('突然落ちた後', () => {
+  function planned(): Conversation {
+    const chat = begin();
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    return chat;
+  }
+  const sends = () => cli.sent.filter((s) => s.type === 'send' && s.text.includes('［返事の番号'));
+
+  it('承認待ちのまま開き直し、承認すると会話へ届く', () => {
+    const chat = reopenAfterCrash(planned());
+    expect(chat.status).toBe('waiting');
+    expect(chat.answer(plan(chat).id, approve)).toBeUndefined();
+    expect(sends()).toHaveLength(1);
+    expect(cli.starts.at(-1)?.resume).toBe('session-1');
+  });
+
+  it('決めた直後に落ちても、開き直すと1回だけ届く', () => {
+    const before = planned();
+    const store = new ConversationStore(root);
+    const { id } = before.info;
+    store.decide(id, plan(before).id, { answer: approve, decidedAt: '' });
+    const chat = reopenAfterCrash(before);
+    expect(plan(chat).state).toBe('approved');
+    expect(sends()).toHaveLength(1);
+  });
+
+  it.each([
+    ['missing', 1, 'sending'],
+    ['delivered', 0, 'sent'],
+    ['unknown', 0, 'unknown'],
+  ] as const)(
+    '送信中に落ち、CLIの記録が %s なら、送り直しは%i回',
+    async (delivery, count, shown) => {
+      const before = planned();
+      before.answer(plan(before).id, approve);
+      cli.sent.length = 0;
+      cli.delivery = delivery;
+      const chat = reopenAfterCrash(before);
+      await settled();
+      expect(sends()).toHaveLength(count);
+      expect(plan(chat)).toMatchObject({ state: 'approved', delivery: shown });
+    },
+  );
+
+  it('届いたか分からない返事は、利用者が選んだときだけ送り直す', async () => {
+    const before = planned();
+    before.answer(plan(before).id, approve);
+    cli.sent.length = 0;
+    const chat = reopenAfterCrash(before);
+    await settled();
+    chat.redeliver(plan(chat).id, true);
+    await settled();
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0]).toMatchObject({ text: expect.stringContaining(markerOf(plan(chat).id)) });
+  });
+
+  it('CLIが反応した後に落ちたら、送り直さず、途中で閉じたと知らせる', async () => {
+    const before = planned();
+    before.answer(plan(before).id, approve);
+    cli.emit({ type: 'text', id: 'm', text: '始めます', part: 'full' });
+    cli.sent.length = 0;
+    cli.delivery = 'missing';
+    const chat = reopenAfterCrash(before);
+    await settled();
+    expect(cli.sent).toEqual([]);
+    expect(plan(chat)).toMatchObject({ state: 'approved', delivery: 'sent' });
+    expect(itemsOf(chat.allItems, 'notice').at(-1)?.text).toMatch(/作業の途中で閉じた/);
+  });
+});
+
+describe('認証情報', () => {
+  it('分かれて届いても、切り詰める位置をまたいでも、画面にもファイルにも残らない', () => {
+    const shown: Item[] = [];
+    const chat = Conversation.create(
+      { cli: 'claude', cwd: '/work' },
+      { ...options(), onChange: (items) => void shown.push(...items) },
+    );
+    chat.send(`鍵は ${FAKE_KEY}`, 'plan');
+    const half = FAKE_KEY.length - 6;
+    cli.emit(
+      { type: 'text', id: 'm', text: `値: ${FAKE_KEY.slice(0, half)}`, part: 'delta' },
+      { type: 'text', id: 'm', text: `${FAKE_KEY.slice(half)} です`, part: 'delta' },
+      {
+        type: 'tool',
+        id: 't',
+        title: 'cat',
+        output: `${'あ'.repeat(19_990)}${FAKE_KEY}`,
+        status: 'done',
+      },
+      { type: 'plan', requestId: 'p1', markdown: `${PLAN}\n\n${FAKE_KEY}` },
+    );
+    chat.answer(plan(chat).id, revise(`これを使う ${FAKE_KEY}`));
+
+    const last = new Map(shown.map((item) => [item.id, item]));
+    expect(JSON.stringify([...last.values()])).not.toMatch(/fake0123|abcdefghij/);
+    const files = readdirSync(root, { recursive: true, encoding: 'utf8' })
+      .map((name) => join(root, name))
+      .filter((path) => statSync(path).isFile());
+    expect(files.length).toBeGreaterThan(5);
+    const kept = files.map((path) => readFileSync(path, 'utf8')).join('\n');
+    expect(kept).toContain('伏せた認証情報');
+    expect(kept).not.toMatch(/fake0123|sk-ant/);
+    // CLIには、利用者が書いたとおりに届く
+    expect(cli.sent[0]).toMatchObject({ text: `鍵は ${FAKE_KEY}` });
+  });
+});

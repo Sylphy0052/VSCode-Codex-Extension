@@ -1,0 +1,78 @@
+/** 画面から届いた値を確かめる。形が違う物は捨てる。 */
+import { isCliId, type Answer, type FromChat, type FromPlan } from './model';
+
+type Raw = Record<string, unknown>;
+const MAX_TEXT = 1_000_000;
+
+function isRecord(value: unknown): value is Raw {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_TEXT;
+}
+function isVersion(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
+function parseAnswer(raw: unknown): Answer | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (raw['kind'] === 'permission' && typeof raw['allow'] === 'boolean') {
+    return { kind: 'permission', allow: raw['allow'] };
+  }
+  if (raw['kind'] === 'plan' && typeof raw['approve'] === 'boolean' && isText(raw['comment'])) {
+    return { kind: 'plan', approve: raw['approve'], comment: raw['comment'] };
+  }
+  if (raw['kind'] === 'question' && isRecord(raw['answers'])) {
+    const entries = Object.entries(raw['answers']);
+    if (!entries.every(([, v]) => Array.isArray(v) && v.every(isText))) return undefined;
+    return { kind: 'question', answers: Object.fromEntries(entries) as Record<string, string[]> };
+  }
+  return undefined;
+}
+
+export function parseFromChat(raw: unknown): FromChat | undefined {
+  if (!isRecord(raw)) return undefined;
+  switch (raw['type']) {
+    case 'ready':
+    case 'interrupt':
+      return { type: raw['type'] };
+    case 'send': {
+      const { text, cli, mode } = raw;
+      if (!isText(text) || text.trim() === '' || !isCliId(cli)) return undefined;
+      if (mode !== 'plan' && mode !== 'default') return undefined;
+      return { type: 'send', text, cli, mode };
+    }
+    case 'answer': {
+      const answer = parseAnswer(raw['answer']);
+      if (!isText(raw['itemId']) || answer === undefined) return undefined;
+      return { type: 'answer', itemId: raw['itemId'], answer };
+    }
+    case 'redeliver':
+      if (!isText(raw['itemId']) || typeof raw['send'] !== 'boolean') return undefined;
+      return { type: 'redeliver', itemId: raw['itemId'], send: raw['send'] };
+    case 'openPlan':
+      return isVersion(raw['version']) ? { type: 'openPlan', version: raw['version'] } : undefined;
+    case 'openLink':
+      return isText(raw['href']) ? { type: 'openLink', href: raw['href'] } : undefined;
+    default:
+      return undefined;
+  }
+}
+
+export function parseFromPlan(raw: unknown): FromPlan | undefined {
+  if (!isRecord(raw)) return undefined;
+  switch (raw['type']) {
+    case 'ready':
+    case 'openChat':
+      return { type: raw['type'] };
+    case 'show':
+      return isVersion(raw['version']) ? { type: 'show', version: raw['version'] } : undefined;
+    case 'answer': {
+      const answer = parseAnswer(raw['answer']);
+      if (!isText(raw['itemId']) || answer?.kind !== 'plan') return undefined;
+      return { type: 'answer', itemId: raw['itemId'], answer };
+    }
+    default:
+      return undefined;
+  }
+}

@@ -1,0 +1,65 @@
+/** CLIごとの違いを閉じ込める境目。会話の側は、CLIの種類を知らずにこの形だけを使う。 */
+import type { Answer, CliId, Mode, Question } from '../shared/model';
+
+/** CLIから届く出来事は、この7種だけ。 */
+export type AgentEvent =
+  | {
+      type: 'text';
+      id: string;
+      text: string;
+      /** 続きか、全文の置き換えか */ part: 'delta' | 'full';
+    }
+  | {
+      type: 'tool';
+      id: string;
+      title: string;
+      detail?: string;
+      output?: string;
+      status: 'running' | 'done' | 'failed';
+    }
+  | { type: 'permission'; requestId: string; title: string; detail: string }
+  | { type: 'question'; requestId: string; questions: Question[] }
+  | { type: 'plan'; requestId: string; markdown: string }
+  | { type: 'end'; interrupted: boolean }
+  | { type: 'failure'; message: string; /** CLIが止まり、もう送れない */ fatal: boolean };
+
+/** 計画への返事。textは、要求が残っていないときに次の発言として送る文。 */
+export type AgentAnswer = Exclude<Answer, { kind: 'plan' }> | PlanAnswer;
+export interface PlanAnswer {
+  kind: 'plan';
+  approve: boolean;
+  comment: string;
+  text: string;
+}
+
+export interface AgentSession {
+  send(text: string, mode: Mode): void;
+  /** 要求がもう残っていなければfalse。 */
+  answer(requestId: string, answer: AgentAnswer): boolean;
+  interrupt(): void;
+  stop(): void;
+}
+
+export interface AgentStart {
+  cwd: string;
+  mode: Mode;
+  /** 続きから始める会話の番号。 */
+  resume?: string;
+  onSession(ref: string): void;
+  emit(event: AgentEvent): void;
+}
+
+export interface AgentProvider {
+  id: CliId;
+  start(options: AgentStart): AgentSession;
+  /**
+   * CLIの記録に、決めた内容が残っているか。markerは送った文に入れた印、requestIdは答えた要求の番号。
+   * 確かめる手段が無いか、記録を読めなければunknownを返す。
+   */
+  wasDelivered(query: {
+    cwd: string;
+    ref: string;
+    marker: string;
+    requestId: string;
+  }): Promise<'delivered' | 'missing' | 'unknown'>;
+}
