@@ -122,3 +122,26 @@ export type FromPlan =
   | { type: 'show'; version: number }
   | { type: 'answer'; itemId: string; answer: Answer }
   | { type: 'openChat' };
+
+/** 資料への返事の送り先になる会話。 */
+export interface ViewerTarget {
+  id: string;
+  title: string;
+  place: string;
+}
+export interface ViewerFile {
+  path: string;
+  html: string;
+  targets: ViewerTarget[];
+  /** この資料を作った会話。 */
+  target?: string;
+}
+export type ToViewer =
+  | { type: 'file'; file: ViewerFile }
+  | { type: 'failed'; path: string; text: string }
+  | { type: 'sent' }
+  | { type: 'refused'; text: string };
+export type FromViewer =
+  | { type: 'ready' }
+  | { type: 'openLink'; href: string }
+  | { type: 'send'; conversationId: string; approve: boolean; comment: string };

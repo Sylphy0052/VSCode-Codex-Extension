@@ -1,9 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { activate } from '../../src/extension';
 import { startApp } from '../../src/host/app';
-import type { ToChat, ToPlan } from '../../src/shared/model';
+import type { ToChat, ToPlan, ToViewer } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
 import { FakeProvider, itemsOf, temporaryDir } from './helpers';
 
@@ -41,6 +42,10 @@ function start() {
 function run(command: string): unknown {
   const calls = vi.mocked(vscode.commands.registerCommand).mock.calls;
   return calls.findLast(([name]) => name === command)?.[1]();
+}
+function runWith(command: string, ...args: unknown[]): unknown {
+  const calls = vi.mocked(vscode.commands.registerCommand).mock.calls;
+  return calls.findLast(([name]) => name === command)?.[1](...args);
 }
 function openChat(): mock.FakePanel {
   run('agentSessions.newChat');
@@ -274,5 +279,102 @@ describe('計画の画面', () => {
     await run('agentSessions.openPlan');
     planPanel()?.receive({ type: 'ready' });
     expect(shownPlan()?.html).toBe(before?.html);
+  });
+});
+
+describe('HTMLの資料の画面', () => {
+  let path: string;
+  const viewers = () => mock.panels.filter((p) => p.viewType === 'agentSessions.viewer');
+  const posted = (panel = viewers().at(-1)) => (panel?.posted ?? []) as ToViewer[];
+  const file = () => posted().flatMap((m) => (m.type === 'file' ? m.file : []));
+  beforeEach(() => {
+    path = join(storage, 'report.html');
+    writeFileSync(path, '<p>初稿</p>');
+  });
+
+  /** 会話が資料を書き、利用者がその場所を押した。 */
+  async function openFromChat(mode = 'default') {
+    start();
+    const chat = openChat();
+    send(chat, '報告を書いて', mode);
+    if (mode === 'plan') cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    else {
+      cli.emit({ type: 'text', id: 'm', text: 'report.html に書いた', part: 'full' });
+      cli.emit({ type: 'end', interrupted: false });
+    }
+    chat.receive({ type: 'openLink', href: 'report.html' });
+    viewers().at(-1)?.receive({ type: 'ready' });
+    await vi.waitFor(() => expect(file()).toHaveLength(1));
+    return chat;
+  }
+  const reply = (approve: boolean, comment: string) =>
+    viewers()
+      .at(-1)
+      ?.receive({ type: 'send', conversationId: file().at(-1)?.target, approve, comment });
+
+  it('会話から開いた資料への指摘が、その会話へ届く', async () => {
+    await openFromChat();
+    expect(file()[0]).toMatchObject({ path, html: '<p>初稿</p>' });
+    reply(false, '短く');
+    expect(cli.sent.at(-1)).toMatchObject({
+      type: 'send',
+      text: expect.stringMatching(/「report\.html」への指摘[^]*短く$/),
+    });
+    expect(posted().at(-1)).toEqual({ type: 'sent' });
+  });
+
+  it('承認すると、計画モードを終えて進める', async () => {
+    await openFromChat();
+    reply(true, '');
+    expect(cli.sent.at(-1)).toMatchObject({
+      mode: 'default',
+      text: expect.stringContaining('承認する'),
+    });
+  });
+
+  it('会話が計画への返事を待っている間は、資料の承認を計画への返事にしない', async () => {
+    await openFromChat('plan');
+    reply(true, '');
+    expect(posted().at(-1)).toMatchObject({ type: 'refused' });
+    expect(cli.sent).toHaveLength(1);
+  });
+
+  it('書き直すと新しい中身を送り、消えると知らせる', async () => {
+    await openFromChat();
+    writeFileSync(path, '<p>第2稿です</p>');
+    await vi.waitFor(() => expect(file().at(-1)?.html).toContain('第2稿'), 3_000);
+    rmSync(path);
+    await vi.waitFor(() => expect(posted().at(-1)).toMatchObject({ type: 'failed' }), 3_000);
+  });
+
+  it('エクスプローラーから開くと、その資料を書いた会話が送り先になる', async () => {
+    await openFromChat();
+    const maker = file()[0]?.target;
+    viewers().at(-1)?.dispose();
+    mock.panels.length = 0;
+    await runWith('agentSessions.openHtml', vscode.Uri.file(path));
+    viewers().at(-1)?.receive({ type: 'ready' });
+    await vi.waitFor(() => expect(file()).toHaveLength(1));
+    expect(maker).toBeTruthy();
+    expect(file()[0]?.target).toBe(maker);
+  });
+
+  it('同じ資料は1枚だけ開き、HTMLでないファイルはエディターで開く', async () => {
+    const chat = await openFromChat();
+    chat.receive({ type: 'openLink', href: 'report.html#risk' });
+    expect(viewers()).toHaveLength(1);
+    chat.receive({ type: 'openLink', href: 'a.ts:3' });
+    expect(viewers()).toHaveLength(1);
+    expect(vscode.window.showTextDocument).toHaveBeenCalled();
+  });
+
+  it('資料の画面だけが、資料のスクリプトを動かせる。通信はどこへも許さない', async () => {
+    await openFromChat();
+    const csp = /Content-Security-Policy" content="([^"]*)"/.exec(
+      viewers().at(-1)?.webview.html ?? '',
+    )?.[1];
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("'unsafe-inline'");
+    expect(csp).not.toMatch(/connect-src|frame-src|https?:\/\/(?!webview\.test)/);
   });
 });

@@ -1,3 +1,5 @@
+import { useMemo } from 'preact/hooks';
+import { htmlPaths } from '../../shared/htmlPaths';
 import type { Answer, FromChat, Item } from '../../shared/model';
 import { renderMarkdown } from './markdown';
 
@@ -72,7 +74,23 @@ function TextItem({ item, post }: { item: Of<'text'>; post: Post }) {
         onClick={onClick}
         dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }}
       />
+      {item.done && <HtmlFiles text={item.text} post={post} />}
     </li>
+  );
+}
+
+/** 応答に出てきたHTMLの資料を開くボタン。 */
+function HtmlFiles({ text, post }: { text: string; post: Post }) {
+  const paths = useMemo(() => htmlPaths(text), [text]);
+  if (paths.length === 0) return null;
+  return (
+    <p class="row">
+      {paths.map((path) => (
+        <button key={path} title={path} onClick={() => post({ type: 'openLink', href: path })}>
+          資料を開く: {path.split('/').at(-1)}
+        </button>
+      ))}
+    </p>
   );
 }
 

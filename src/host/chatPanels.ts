@@ -25,6 +25,7 @@ export interface ChatPanelsOptions {
   hub: ConversationHub;
   openPlan(conversationId: string, version: number): void;
   onPlan(conversationId: string, version: number): void;
+  openHtml(path: string, conversationId: string | undefined): void;
 }
 
 /** 会話のタブ。1つの会話につき1枚。 */
@@ -174,7 +175,9 @@ export class ChatPanels {
           if (conversation) this.options.openPlan(conversation.info.id, message.version);
           break;
         case 'openLink':
-          void openLink(message.href, cwd());
+          void openLink(message.href, cwd(), (path) =>
+            this.options.openHtml(path, conversation?.info.id),
+          );
           break;
       }
     };

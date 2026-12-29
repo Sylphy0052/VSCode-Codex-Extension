@@ -1,5 +1,5 @@
 /** 実機確認だけで使う入口。CLIの代わりに、決まった応答を返す。製品のビルドには入らない。 */
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as vscode from 'vscode';
 import type { AgentProvider, AgentSession, AgentStart } from '../../../src/core/agent';
@@ -41,6 +41,15 @@ class ReplaySession implements AgentSession {
       emit({ type: 'plan', requestId: 'plan-1', markdown: planText('測る') });
     } else if (text.includes('長い作業')) {
       emit({ type: 'tool', id: 't', title: 'npm test', status: 'running' });
+    } else if (text.includes('への指摘')) {
+      // 資料を直して、同じファイルへ書き直す
+      const file = join(this.options.cwd, 'report.html');
+      writeFileSync(file, readFileSync(file, 'utf8').replaceAll('第1稿', '第2稿'));
+      emit({ type: 'text', id: 'm', text: '直しました。', part: 'full' });
+      emit({ type: 'end', interrupted: false });
+    } else if (text.includes('資料')) {
+      emit({ type: 'text', id: 'm', text: '`report.html` に書きました。', part: 'full' });
+      emit({ type: 'end', interrupted: false });
     } else if (text.includes('許可')) {
       emit({ type: 'permission', requestId: 'ask-1', title: 'Bash', detail: 'npm test' });
     } else {

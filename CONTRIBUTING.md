@@ -46,8 +46,9 @@ src/
     conversation.ts 会話1つ分の状態。発言、許可、計画、中断
     store.ts      会話・計画・返事の保存
     plan/         計画の書き方の指示、版の比較、HTML
+    viewer/       資料への返事を、会話へ送る文にする
   host/           VS Codeとの接続。タブの開閉と、画面へ送る値の組み立て
-  webview/        画面（Preact）。chatは会話、planは計画
+  webview/        画面（Preact）。chatは会話、planは計画、viewerはHTMLの資料
 test/
   unit/           VS Codeを起動しないテスト
   webview/        画面のテスト（jsdom）
@@ -55,6 +56,13 @@ test/
 ```
 
 会話は拡張機能の`globalStorage`の`v2/conversations/<会話の番号>/`に残る。計画への返事は、先に1つのファイルとして残してからCLIへ送る。途中で落ちても、開き直すと届いたかを確かめて送り直す。
+
+HTMLの資料（`src/webview/viewer/`）は、中のスクリプトを動かすが、外とは通信させない。
+
+- `frame.ts`が、通信を禁じるCSPと見張りのスクリプト（`guard.ts`）を文書の先頭に入れ、`sandbox="allow-scripts"`の枠で開く
+- WebRTCはCSPでは止まらなかった。見張りが口を消し、口を開け直せる子の枠も外す。この状態で外へ出たHTTP・TCP・UDPが0件であることを、`test/e2e/viewer.spec.mjs`で確かめている
+- 悪意を持って書かれたスクリプトまでは防ぎきれない。スクリプトが後から足す`preconnect`は、つなぎ先の名前だけが外へ出うる
+- 枠の中からは保存とポップアップができない。資料にある「保存」のボタンは動かない
 
 `src/core`は`vscode`モジュールを読み込まない。VS Codeを起動せずにテストできる状態を保つためである。
 

@@ -14,14 +14,26 @@ export function webviewHtml(
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
   entry: string,
+  options: { runsDocument?: boolean } = {},
 ): string {
   const nonce = randomBytes(16).toString('hex');
   const asset = (name: string): string =>
     webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'dist', 'webview', name)).toString();
+  // 資料の枠は、親の指定も受け継ぐ。資料の中のスクリプトを動かすには、親でも許す必要がある。
+  // この画面はPreactだけで描き、外から来た文をHTMLとして入れない。通信は資料にも許さない
+  const scripts =
+    options.runsDocument === true
+      ? [
+          `script-src ${webview.cspSource} 'unsafe-inline'`,
+          'img-src data: blob:',
+          'font-src data:',
+          'media-src data: blob:',
+        ]
+      : [`script-src 'nonce-${nonce}'`];
   const csp = [
     "default-src 'none'",
     `style-src ${webview.cspSource} 'unsafe-inline'`,
-    `script-src 'nonce-${nonce}'`,
+    ...scripts,
     "form-action 'none'",
     "base-uri 'none'",
   ].join('; ');

@@ -1,5 +1,5 @@
 /** 画面から届いた値を確かめる。形が違う物は捨てる。 */
-import { isCliId, type Answer, type FromChat, type FromPlan } from './model';
+import { isCliId, type Answer, type FromChat, type FromPlan, type FromViewer } from './model';
 
 type Raw = Record<string, unknown>;
 const MAX_TEXT = 1_000_000;
@@ -71,6 +71,25 @@ export function parseFromPlan(raw: unknown): FromPlan | undefined {
       const answer = parseAnswer(raw['answer']);
       if (!isText(raw['itemId']) || answer?.kind !== 'plan') return undefined;
       return { type: 'answer', itemId: raw['itemId'], answer };
+    }
+    default:
+      return undefined;
+  }
+}
+
+export function parseFromViewer(raw: unknown): FromViewer | undefined {
+  if (!isRecord(raw)) return undefined;
+  switch (raw['type']) {
+    case 'ready':
+      return { type: 'ready' };
+    case 'openLink':
+      return isText(raw['href']) ? { type: 'openLink', href: raw['href'] } : undefined;
+    case 'send': {
+      const { conversationId, approve, comment } = raw;
+      if (!isText(conversationId) || typeof approve !== 'boolean' || !isText(comment)) {
+        return undefined;
+      }
+      return { type: 'send', conversationId, approve, comment };
     }
     default:
       return undefined;
