@@ -59,6 +59,17 @@
           "when": "resourceExtname =~ /^\\.html?$/i"
         }
       ]
+    },
+    "configuration": {
+      "title": "Agent Sessions",
+      "properties": {
+        "agentSessions.claude.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Claude Codeの実行ファイルの場所。空なら `claude` をPATHと `~/.local/bin` などから探す。"
+        }
+      }
     }
   },
   "scripts": {
@@ -70,6 +81,8 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:e2e": "npm run build && bash scripts/xvfb-vscode-test.sh",
+    "test:live": "node test/live/start.mjs",
+    "test:live:ui": "npm run build && xvfb-run -a node test/live/vscode.mjs",
     "check": "bash scripts/check.sh",
     "package": "npm run build && vsce package --no-dependencies"
   },

@@ -54,7 +54,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['scripts/**/*.mjs', 'test/e2e/**/*.mjs', 'test/fixtures/**/*.mjs'],
+    files: ['scripts/**/*.mjs', 'test/e2e/**/*.mjs', 'test/live/**/*.mjs'],
     languageOptions: {
       globals: {
         Buffer: 'readonly',

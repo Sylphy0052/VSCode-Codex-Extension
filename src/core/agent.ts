@@ -51,6 +51,10 @@ export interface AgentStart {
 
 export interface AgentProvider {
   id: CliId;
+  /** 使えないときの理由。画面を開くたびに確かめる。 */
+  blocked?(): string | undefined;
+  /** 計画モードを使えないときの理由。 */
+  planBlocked?(): string | undefined;
   start(options: AgentStart): AgentSession;
   /**
    * CLIの記録に、決めた内容が残っているか。markerは送った文に入れた印、requestIdは答えた要求の番号。

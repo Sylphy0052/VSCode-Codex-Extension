@@ -15,17 +15,19 @@ Node.js 24系とVS Code 1.90以降を使う。
 
 ## npm script
 
-| コマンド               | 内容                                                   |
-| ---------------------- | ------------------------------------------------------ |
-| `npm run build`        | ビルドする                                             |
-| `npm run typecheck`    | 型を検査する                                           |
-| `npm run lint`         | ESLintで検査する                                       |
-| `npm run format`       | Prettierで整形する                                     |
-| `npm run format:check` | 整形に準拠しているかを検査する                         |
-| `npm test`             | `test/`のテストを実行する（vitest。VS Codeなし）       |
-| `npm run test:e2e`     | 隔離したVS Codeを起動し、実際に操作して確かめる        |
-| `npm run check`        | 書式・lint・型・テストを同時に実行し、通ればビルドする |
-| `npm run package`      | vsceでVSIXを作る。版は上げない                         |
+| コマンド                            | 内容                                                               |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| `npm run build`                     | ビルドする                                                         |
+| `npm run typecheck`                 | 型を検査する                                                       |
+| `npm run lint`                      | ESLintで検査する                                                   |
+| `npm run format`                    | Prettierで整形する                                                 |
+| `npm run format:check`              | 整形に準拠しているかを検査する                                     |
+| `npm test`                          | `test/`のテストを実行する（vitest。VS Codeなし）                   |
+| `npm run test:e2e`                  | 隔離したVS Codeを起動し、実際に操作して確かめる                    |
+| `npm run test:live -- <cli> [場面]` | 本物のCLIで計画・再開・変更の拒否・中断・質問を通す                |
+| `npm run test:live:ui -- <cli>`     | 隔離したVS Codeから本物のCLIを使い、計画から資料への指摘までを通す |
+| `npm run check`                     | 書式・lint・型・テストを同時に実行し、通ればビルドする             |
+| `npm run package`                   | vsceでVSIXを作る。版は上げない                                     |
 
 検査を通すためにテストを弱めたりskipしたりしない。
 
@@ -45,6 +47,7 @@ src/
     agent.ts      CLIごとの差を吸収する約束。CLIを足すときはこれを実装する
     conversation.ts 会話1つ分の状態。発言、許可、計画、中断
     store.ts      会話・計画・返事の保存
+    adapters/     CLIごとの実装。今はClaude Code
     plan/         計画の書き方の指示、版の比較、HTML
     viewer/       資料への返事を、会話へ送る文にする
   host/           VS Codeとの接続。タブの開閉と、画面へ送る値の組み立て
@@ -78,7 +81,8 @@ HTMLの資料（`src/webview/viewer/`）は、中のスクリプトを動かす�
 
 - テスト名は振る舞いを日本語で書く
 - Arrange-Act-Assertで組み、異常系を入れる
-- 実CLIを起動せずにテストする
+- `test/unit/`と`test/e2e/`は、実CLIを起動せずにテストする。CLIのやり取りは、本物を動かして得た形を使う
+- CLIの実装を変えたら`npm run test:live`と`npm run test:live:ui`も通す。ログイン済みのCLIが要り、利用枠を使うので、`npm run check`には入れていない
 - 挙動を変えるPRで足すテストの条件は[AGENTS.md](AGENTS.md)にある
 
 ## 変更を入れるときの流れ

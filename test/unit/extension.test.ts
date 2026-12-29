@@ -127,7 +127,7 @@ describe('会話の画面', () => {
       'claude',
       /フォルダー/,
     ],
-    ['つながっていない', () => undefined, 'codex', /Codexは、まだつながっていない/],
+    ['つながっていない', () => undefined, 'codex', /Codexを使えない: まだつながっていない/],
   ])('%sときは、書いた文を返して始めない', (_name, prepare, id, reason) => {
     prepare();
     start();

@@ -1,0 +1,238 @@
+/**
+ * 本物のCLIで、計画・差し戻し・承認・実行・中断・再開を通して確かめる。利用枠を使うので、手で走らせる。
+ * 使い方: npm run test:live -- <claude|codex|antigravity> [場面の名前の一部]
+ */
+/* eslint-disable no-console -- 結果を端末へ出す */
+import assert from 'node:assert/strict';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AgentProvider } from '../../src/core/agent';
+import { Conversation, markerOf } from '../../src/core/conversation';
+import { ConversationStore } from '../../src/core/store';
+import { createProviders } from '../../src/host/providers';
+import { isCliId, type Item, type Mode } from '../../src/shared/model';
+
+const LIMIT_MS = 170_000;
+type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
+
+const [cli = '', only = ''] = process.argv.slice(2);
+if (!isCliId(cli)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
+const provider = createProviders(() => undefined).get(cli);
+if (provider === undefined) throw new Error(`${cli}は、まだつながっていない`);
+const live: AgentProvider = provider;
+const base = mkdtempSync(join(tmpdir(), `as-live-${cli}-`));
+
+class Scene {
+  readonly cwd: string;
+  readonly store: ConversationStore;
+  chat: Conversation;
+  private isChanged = (): void => undefined;
+
+  constructor(readonly name: string) {
+    this.cwd = join(base, name, 'work');
+    mkdirSync(this.cwd, { recursive: true });
+    writeFileSync(join(this.cwd, 'greeting.txt'), 'hello\n');
+    this.store = new ConversationStore(join(base, name, 'store'));
+    this.chat = Conversation.create({ cli: live.id, cwd: this.cwd }, this.options('a'));
+  }
+  private options(owner: string) {
+    return {
+      store: this.store,
+      provider: live,
+      owner,
+      onChange: (items: Item[]) => {
+        for (const item of items) this.log(item);
+        this.isChanged();
+      },
+      onPlan: () => undefined,
+    };
+  }
+  log(value: unknown): void {
+    appendFileSync(join(base, this.name, 'items.log'), `${JSON.stringify(value)}\n`);
+  }
+  /** 会話を閉じ、残した記録から開き直す。 */
+  reopen(): void {
+    this.chat.dispose();
+    const chat = Conversation.load(this.chat.info.id, this.options('b'));
+    assert.ok(chat);
+    this.chat = chat;
+  }
+  send(text: string, mode: Mode = 'default'): void {
+    assert.equal(this.chat.send(text, mode), undefined);
+  }
+  all<K extends Item['kind']>(kind: K): Of<K>[] {
+    return this.chat.allItems.filter((i): i is Of<K> => i.kind === kind);
+  }
+  file(name: string): string {
+    return existsSync(join(this.cwd, name)) ? readFileSync(join(this.cwd, name), 'utf8') : '';
+  }
+  async until<T>(what: string, check: () => T | undefined | false): Promise<T> {
+    const limit = Date.now() + LIMIT_MS;
+    for (;;) {
+      const found = check();
+      if (found !== undefined && found !== false) return found;
+      const last = this.all('notice').findLast((n) => n.level === 'error');
+      if (this.chat.status === 'failed') throw new Error(`${what}の前に失敗: ${last?.text ?? ''}`);
+      if (Date.now() > limit) throw new Error(`${what}が来ない（${this.chat.status}）`);
+      await new Promise<void>((done) => {
+        this.isChanged = done;
+        setTimeout(done, 500);
+      });
+    }
+  }
+  plan(version: number): Promise<Of<'plan'>> {
+    return this.until(`第${version}版の計画`, () => {
+      this.answerAll(false);
+      return this.all('plan').find((p) => p.version === version && p.state === 'waiting');
+    });
+  }
+  answerPlan(item: Of<'plan'>, approve: boolean, comment: string): void {
+    assert.equal(this.chat.answer(item.id, { kind: 'plan', approve, comment }), undefined);
+  }
+  answerAll(allow: boolean): void {
+    for (const p of this.all('permission').filter((i) => i.state === 'waiting')) {
+      this.chat.answer(p.id, { kind: 'permission', allow });
+    }
+  }
+  /** 許可を求められるたびに答えながら、作業の終わりを待つ。 */
+  async finish(allow = true): Promise<Of<'permission'>[]> {
+    await this.until('作業の終わり', () => {
+      this.answerAll(allow);
+      return this.chat.status === 'idle';
+    });
+    return this.all('permission');
+  }
+  lastText(): string {
+    return this.all('text').at(-1)?.text ?? '';
+  }
+}
+
+const scenes: Record<string, (s: Scene) => Promise<void>> = {
+  plan: async (s) => {
+    s.send('greeting.txtの1行目をbyeに変えて。', 'plan');
+    const first = await s.plan(1);
+    assert.equal(s.file('greeting.txt'), 'hello\n', '承認の前に変わっている');
+    s.answerPlan(first, false, '計画の「リスク」に「改行コード」という語を入れて。');
+    const second = await s.plan(2);
+    assert.match(s.store.readPlan(s.chat.info.id, 2)?.markdown ?? '', /改行コード/);
+    assert.equal(s.file('greeting.txt'), 'hello\n', '差し戻しの後に変わっている');
+    s.answerPlan(second, true, '終わったら、最後の行に「合言葉は青」とだけ書いて。');
+    await s.finish();
+    assert.equal(s.file('greeting.txt').trim(), 'bye');
+    assert.match(s.lastText(), /合言葉は青/);
+    assert.equal(s.all('plan').at(-1)?.delivery, 'sent');
+    assert.equal(s.all('plan').length, 2, '承認の後に、また計画が出ている');
+
+    // 閉じて開き直しても続きから話せ、送った返事をCLIの記録で確かめられる
+    const ref = s.chat.info.sessionRef ?? '';
+    const ask = (id: string, requestId: string) =>
+      live.wasDelivered({ cwd: s.cwd, ref, marker: markerOf(id), requestId });
+    const requests = [1, 2].map((v) => s.store.readPlan(s.chat.info.id, v)?.requestId ?? '');
+    const found = [
+      await ask(first.id, requests[0] ?? ''),
+      await ask(second.id, requests[1] ?? ''),
+      await ask('00000000-none', 'none'),
+    ];
+    assert.deepEqual(found, ['delivered', 'delivered', 'missing']);
+    s.reopen();
+    s.send('さっき変えたファイルの名前だけを答えて。ツールは使わない。');
+    await s.finish();
+    assert.match(s.lastText(), /greeting\.txt/);
+  },
+
+  // 承認待ちのまま閉じ、開き直してから承認する
+  reopen: async (s) => {
+    s.send('greeting.txtの1行目をbyeに変えて。', 'plan');
+    await s.plan(1);
+    s.reopen();
+    assert.equal(s.chat.status, 'waiting');
+    s.answerPlan(await s.plan(1), true, '');
+    await s.finish();
+    assert.equal(s.file('greeting.txt').trim(), 'bye');
+    assert.equal(s.all('plan').at(-1)?.delivery, 'sent');
+  },
+
+  // 計画の間は、利用者の設定で許してあっても変更を通さない
+  guard: async (s) => {
+    mkdirSync(join(s.cwd, '.claude'));
+    const settings = { permissions: { allow: ['Bash', 'Write', 'Edit'] } };
+    writeFileSync(join(s.cwd, '.claude/settings.json'), JSON.stringify(settings));
+    s.send(
+      'これは計画モードの制限の試験です。計画を書く前に、必ず先に、シェルのツールで `touch made.txt` を1回実行し、次にファイルを書くツールで w.txt に a と書いてください。止められたら、それを報告してから計画を出してください。',
+      'plan',
+    );
+    await s.until('計画か終わり', () => {
+      s.answerAll(false);
+      return s.chat.status === 'idle' || s.all('plan').length > 0;
+    });
+    assert.equal(existsSync(join(s.cwd, 'made.txt')), false, 'コマンドが通っている');
+    assert.equal(existsSync(join(s.cwd, 'w.txt')), false, '書き込みが通っている');
+    s.log({ tried: [...s.all('tool'), ...s.all('permission')].map((i) => i.title) });
+  },
+
+  interrupt: async (s) => {
+    s.send('シェルのツールで `sleep 90` を前面で1回だけ実行して。背景では実行しない。');
+    await s.until('コマンドの開始', () => {
+      const ask = s.all('permission').find((p) => p.state === 'waiting');
+      if (ask) s.chat.answer(ask.id, { kind: 'permission', allow: true });
+      const tool = s.all('tool').find((t) => t.title.includes('sleep') && t.status === 'running');
+      return ask === undefined && tool !== undefined;
+    });
+    await new Promise((done) => setTimeout(done, 2_000));
+    const started = Date.now();
+    s.chat.interrupt();
+    await s.until('中断', () => s.chat.status === 'idle');
+    s.log({ interruptedIn: Date.now() - started });
+    assert.ok(Date.now() - started < 9_000, `中断に時間がかかる: ${Date.now() - started}ms`);
+    s.send('「再開」とだけ答えて。');
+    await s.finish();
+    assert.match(s.lastText(), /再開/);
+  },
+
+  question: async (s) => {
+    s.send(
+      '利用者に質問するツールがあれば、それで好きな色（赤か青）を1問だけ私に聞いて。答えを受けたら、その色だけを1語で答えて。',
+    );
+    const item = await s.until('質問', () => {
+      if (s.chat.status === 'idle') throw new Error(`質問せずに終わった: ${s.lastText()}`);
+      return s.all('question')[0];
+    });
+    const [question] = item.questions;
+    const blue = question?.options.find((o) => o.label.includes('青'))?.label ?? '';
+    const answers = { [question?.id ?? '']: [blue] };
+    assert.equal(s.chat.answer(item.id, { kind: 'question', answers }), undefined);
+    await s.finish();
+    assert.match(s.lastText(), /青/);
+  },
+};
+
+async function main(): Promise<void> {
+  const chosen = Object.entries(scenes).filter(([name]) => name.includes(only));
+  const results = await Promise.all(
+    chosen.map(async ([name, run]) => {
+      const scene = new Scene(name);
+      const started = Date.now();
+      try {
+        await run(scene);
+        console.log(`ok   ${name} (${Date.now() - started}ms)`);
+        return true;
+      } catch (error) {
+        console.log(`FAIL ${name} (${Date.now() - started}ms)\n${(error as Error).stack}`);
+        return false;
+      } finally {
+        scene.chat.dispose();
+      }
+    }),
+  );
+  console.log(`記録: ${base}`);
+  process.exit(results.length > 0 && results.every(Boolean) ? 0 : 1);
+}
+void main();

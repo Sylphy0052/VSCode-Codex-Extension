@@ -27,8 +27,15 @@ export class ConversationHub {
     this.timer.unref();
   }
 
-  has(cli: CliId): boolean {
-    return this.providers.has(cli);
+  /** CLIを使えない理由と、計画モードを使えない理由。 */
+  limits(cli: CliId): { blocked?: string; planBlocked?: string } {
+    const provider = this.providers.get(cli);
+    if (provider === undefined) return { blocked: 'まだつながっていない' };
+    const [blocked, planBlocked] = [provider.blocked?.(), provider.planBlocked?.()];
+    return {
+      ...(blocked === undefined ? {} : { blocked }),
+      ...(planBlocked === undefined ? {} : { planBlocked }),
+    };
   }
 
   create(cli: CliId, cwd: string): Conversation {

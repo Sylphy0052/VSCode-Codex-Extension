@@ -102,6 +102,7 @@ export const window = {
 export const workspace = {
   workspaceFolders: undefined as { uri: Uri }[] | undefined,
   getWorkspaceFolder: () => undefined,
+  getConfiguration: () => ({ get: () => undefined }),
 };
 export const openExternal = vi.fn((_uri: Uri) => Promise.resolve(true));
 export const env = { openExternal };

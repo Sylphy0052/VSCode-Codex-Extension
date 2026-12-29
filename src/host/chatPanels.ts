@@ -139,8 +139,9 @@ export class ChatPanels {
           post({ type: 'refused', text: '先にフォルダーを開く', draft: message.text });
           return;
         }
-        if (!hub.has(message.cli)) {
-          const text = `${CLI_NAMES[message.cli]}は、まだつながっていない`;
+        const { blocked } = hub.limits(message.cli);
+        if (blocked !== undefined) {
+          const text = `${CLI_NAMES[message.cli]}を使えない: ${blocked}`;
           post({ type: 'refused', text, draft: message.text });
           return;
         }
@@ -201,7 +202,7 @@ export class ChatPanels {
     return (Object.keys(CLI_NAMES) as CliId[]).map((id) => ({
       id,
       name: CLI_NAMES[id],
-      ...(this.options.hub.has(id) ? {} : { blocked: 'まだつながっていない' }),
+      ...this.options.hub.limits(id),
     }));
   }
 }

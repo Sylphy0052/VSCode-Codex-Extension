@@ -19,6 +19,8 @@ export interface LineProcessOptions {
   command: string;
   args: string[];
   cwd: string;
+  /** 渡さなければ、拡張機能と同じ環境変数で動かす。 */
+  environment?: NodeJS.ProcessEnv;
   onMessage(message: unknown): void;
   /** 自分で止めたとき以外の終了で、1回だけ呼ぶ。 */
   onExit(exit: ProcessExit): void;
@@ -35,6 +37,7 @@ export class LineProcess {
   constructor(private readonly options: LineProcessOptions) {
     this.child = spawn(options.command, options.args, {
       cwd: options.cwd,
+      env: options.environment,
       stdio: 'pipe',
       // 止めるときに、CLIが起動した子もまとめて止める
       detached: process.platform !== 'win32',
