@@ -140,4 +140,13 @@ describe('計画の本文から何も動かせない', () => {
     });
     expect(html).toContain('本番のDBを消す');
   });
+
+  it('題名と要約から、Markdownの記号を落とす', () => {
+    const { title, summary } = renderPlan({
+      ...base,
+      markdown: '# `a.ts`を**直す**\n\n## 結論\n[`a.ts`](src/a.ts)の`x_y`を**消す**。\n',
+    });
+    expect(title).toBe('a.tsを直す');
+    expect(summary).toBe('a.tsのx_yを消す。');
+  });
 });

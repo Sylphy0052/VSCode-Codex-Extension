@@ -1,0 +1,392 @@
+/** Claude Code。1つの会話につき1つのプロセスを、1行ずつのJSONで動かす（2.1.358で確かめた形）。 */
+import { randomUUID } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { env as hostEnv } from 'node:process';
+import type { Mode, Question } from '../../shared/model';
+import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
+import { LineProcess, type LineProcessOptions } from '../lineProcess';
+import { PLAN_GUIDE } from '../plan/guide';
+import { describeTool, guardPlan, isPlanFile, showInput, type Input } from './claudeTools';
+import { findCommand } from './command';
+
+type Raw = Record<string, unknown>;
+type Transport = Pick<LineProcess, 'send' | 'stop'>;
+
+export interface ClaudeOptions {
+  /** 起動するコマンド。設定を変えたら次の起動から効くよう、その都度読む。 */
+  command(): string;
+  connect?: (options: LineProcessOptions) => Transport;
+}
+
+const GUARD = 'plan-guard';
+/** 画面では別の形で見せるか、見せても意味が無い道具。 */
+const HIDDEN = new Set(['ExitPlanMode', 'EnterPlanMode', 'AskUserQuestion', 'ToolSearch']);
+
+const isRecord = (value: unknown): value is Raw =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const record = (value: unknown): Raw => (isRecord(value) ? value : {});
+const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+const list = (value: unknown): Raw[] => (Array.isArray(value) ? value.filter(isRecord) : []);
+
+export function claudeProvider(options: ClaudeOptions): AgentProvider {
+  return {
+    id: 'claude',
+    blocked: () =>
+      findCommand(options.command()) === undefined
+        ? `${options.command()} が見つからない。導入するか、設定で場所を指定する`
+        : undefined,
+    start: (start) => new ClaudeSession(start, options),
+    wasDelivered: ({ ref, marker, requestId }) => wasDelivered(ref, marker, requestId),
+  };
+}
+
+/** 起動の引数。利用者の設定（許可、hook、CLAUDE.mdなど）は、端末で使うときと同じに読ませる。 */
+export function claudeArgs(start: Pick<AgentStart, 'mode' | 'resume'>): string[] {
+  return [
+    '--print',
+    ...['--input-format', 'stream-json'],
+    ...['--output-format', 'stream-json'],
+    '--verbose',
+    '--include-partial-messages',
+    ...['--permission-prompt-tool', 'stdio'],
+    ...['--append-system-prompt', `計画モードでの決まり:\n${PLAN_GUIDE}`],
+    ...(start.resume === undefined ? ['--session-id', randomUUID()] : ['--resume', start.resume]),
+    // 再開すると前のモードが戻るので、いつも指定する
+    ...['--permission-mode', start.mode],
+  ];
+}
+
+class ClaudeSession implements AgentSession {
+  private readonly process: Transport;
+  private mode: Mode;
+  /** 答えを待っている要求。番号は道具の呼び出しの番号で、CLIの記録にも残る。 */
+  private readonly pending = new Map<string, { requestId: string; input: Input }>();
+  private readonly tools = new Map<string, { title: string; detail?: string }>();
+  /** 今の応答の番号と、その中で届いた塊の数。 */
+  private message = { id: '', blocks: 0 };
+  private isInterrupting = false;
+  /** CLIへ出した指示のうち、結果がまだの物。 */
+  private readonly controls = new Map<string, string>();
+
+  constructor(
+    private readonly start: AgentStart,
+    options: ClaudeOptions,
+  ) {
+    this.mode = start.mode;
+    const connect = options.connect ?? ((o) => new LineProcess(o));
+    this.process = connect({
+      command: findCommand(options.command()) ?? options.command(),
+      args: claudeArgs(start),
+      cwd: start.cwd,
+      environment: cleanEnv(),
+      onMessage: (message) => {
+        if (isRecord(message)) this.receive(message);
+      },
+      onExit: ({ reason }) => start.emit({ type: 'failure', message: reason, fatal: true }),
+    });
+    this.control({
+      subtype: 'initialize',
+      hooks: { PreToolUse: [{ hookCallbackIds: [GUARD] }] },
+    });
+  }
+
+  send(message: string, mode: Mode): void {
+    if (mode !== this.mode) {
+      this.mode = mode;
+      this.control({ subtype: 'set_permission_mode', mode });
+    }
+    this.isInterrupting = false;
+    this.process.send({
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'text', text: message }] },
+    });
+  }
+
+  answer(id: string, answer: AgentAnswer): boolean {
+    const waiting = this.pending.get(id);
+    if (waiting === undefined) return false;
+    this.pending.delete(id);
+    const { requestId, input } = waiting;
+    const allow = (updatedInput: Input): boolean =>
+      this.respond(requestId, { behavior: 'allow', updatedInput });
+    const deny = (message: string): boolean =>
+      this.respond(requestId, { behavior: 'deny', message });
+    switch (answer.kind) {
+      case 'permission':
+        return answer.allow ? allow(input) : deny('利用者がこの操作を許可しなかった。');
+      case 'question': {
+        // CLIは、質問の文そのものを鍵にして答えを受け取る
+        const answers = list(input['questions']).map((q, i) => [
+          text(q['question']),
+          (answer.answers[String(i)] ?? []).join(', '),
+        ]);
+        return allow({ ...input, answers: Object.fromEntries(answers) as Raw });
+      }
+      case 'plan':
+        if (!answer.approve) return deny(answer.text);
+        this.mode = 'default';
+        return allow(
+          answer.comment === ''
+            ? input
+            : {
+                ...input,
+                plan: `${text(input['plan'])}\n\n## 承認に添えられた言葉\n${answer.comment}`,
+              },
+        );
+    }
+  }
+
+  interrupt(): void {
+    this.isInterrupting = true;
+    this.control({ subtype: 'interrupt' });
+  }
+
+  stop(): void {
+    this.process.stop();
+  }
+
+  private control(request: Raw): void {
+    const id = randomUUID();
+    this.controls.set(id, text(request['subtype']));
+    this.process.send({ type: 'control_request', request_id: id, request });
+  }
+  private respond(requestId: string, response: Raw): boolean {
+    return this.process.send({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: requestId, response },
+    });
+  }
+
+  private receive(message: Raw): void {
+    // 下位のエージェントの細かい経過は出さない。許可の要求は下で扱う
+    const isSub = typeof message['parent_tool_use_id'] === 'string';
+    switch (message['type']) {
+      case 'system':
+        this.onSystem(message);
+        break;
+      case 'stream_event':
+        if (!isSub) this.onStream(record(message['event']));
+        break;
+      case 'assistant':
+        if (!isSub) this.onAssistant(record(message['message']));
+        break;
+      case 'user':
+        if (!isSub) this.onToolResults(record(message['message']));
+        break;
+      case 'control_response':
+        this.onControlled(record(message['response']));
+        break;
+      case 'control_request':
+        this.onRequest(text(message['request_id']), record(message['request']));
+        break;
+      case 'control_cancel_request':
+        for (const [id, { requestId }] of this.pending) {
+          if (requestId !== message['request_id']) continue;
+          this.pending.delete(id);
+          this.start.emit({ type: 'withdrawn', requestId: id });
+        }
+        break;
+      case 'result':
+        this.onResult(message);
+        break;
+    }
+  }
+
+  /** 指示が通らないと、見張りの無い計画や、止まらない作業になる。続けずに止める。 */
+  private onControlled(response: Raw): void {
+    const id = text(response['request_id']);
+    const subtype = this.controls.get(id);
+    this.controls.delete(id);
+    if (subtype === undefined || response['subtype'] !== 'error') return;
+    this.process.stop();
+    const message = `Claude Codeが指示（${subtype}）を受け付けなかったので止めた: ${text(response['error'])}`;
+    this.start.emit({ type: 'failure', message, fatal: true });
+  }
+
+  private onSystem(message: Raw): void {
+    if (message['subtype'] === 'init') {
+      const ref = text(message['session_id']);
+      if (ref !== '') this.start.onSession(ref);
+    }
+    const mode = message['permissionMode'];
+    if (typeof mode === 'string') this.mode = mode === 'plan' ? 'plan' : 'default';
+  }
+
+  private onStream(event: Raw): void {
+    if (event['type'] === 'message_start') {
+      this.message = { id: text(record(event['message'])['id']), blocks: 0 };
+      return;
+    }
+    const delta = record(event['delta']);
+    if (event['type'] !== 'content_block_delta' || delta['type'] !== 'text_delta') return;
+    const id = `${this.message.id}:${String(event['index'])}`;
+    this.start.emit({ type: 'text', id, text: text(delta['text']), part: 'delta' });
+  }
+
+  /** 応答は塊ごとに届く。途中の文と同じ番号を付けて、全文で置き換える。 */
+  private onAssistant(message: Raw): void {
+    const messageId = text(message['id']);
+    if (messageId !== this.message.id) this.message = { id: messageId, blocks: 0 };
+    for (const block of list(message['content'])) {
+      const id = `${messageId}:${this.message.blocks}`;
+      this.message.blocks += 1;
+      if (block['type'] === 'text') {
+        this.start.emit({ type: 'text', id, text: text(block['text']), part: 'full' });
+      } else if (block['type'] === 'tool_use') this.onTool(block);
+    }
+  }
+
+  private onTool(block: Raw): void {
+    const [id, name, input] = [text(block['id']), text(block['name']), record(block['input'])];
+    if (HIDDEN.has(name) || isPlanFile(text(input['file_path']))) return;
+    const tool = describeTool(name, input, this.start.cwd);
+    this.tools.set(id, tool);
+    this.start.emit({ type: 'tool', id, ...tool, status: 'running' });
+  }
+
+  private onToolResults(message: Raw): void {
+    for (const block of list(message['content'])) {
+      if (block['type'] !== 'tool_result') continue;
+      const id = text(block['tool_use_id']);
+      const tool = this.tools.get(id);
+      if (tool === undefined) continue;
+      this.tools.delete(id);
+      const output =
+        typeof block['content'] === 'string'
+          ? block['content']
+          : list(block['content'])
+              .map((part) => text(part['text']))
+              .join('\n');
+      const status = block['is_error'] === true ? 'failed' : 'done';
+      this.start.emit({ type: 'tool', id, ...tool, output, status });
+    }
+  }
+
+  private onRequest(requestId: string, request: Raw): void {
+    if (request['subtype'] === 'hook_callback') {
+      this.respond(requestId, this.guard(record(request['input'])));
+      return;
+    }
+    if (request['subtype'] !== 'can_use_tool') {
+      // 応えないとCLIが待ち続ける
+      this.process.send({
+        type: 'control_response',
+        response: { subtype: 'error', request_id: requestId, error: 'not supported' },
+      });
+      return;
+    }
+    const name = text(request['tool_name']);
+    const input = record(request['input']);
+    const id = text(request['tool_use_id']) || requestId;
+    this.pending.set(id, { requestId, input });
+    if (name === 'ExitPlanMode') {
+      this.start.emit({ type: 'plan', requestId: id, markdown: text(input['plan']) });
+    } else if (name === 'AskUserQuestion') {
+      const questions = list(input['questions']).map(toQuestion);
+      this.start.emit({ type: 'question', requestId: id, questions });
+    } else {
+      const { title, detail } = describeTool(name, input, this.start.cwd);
+      const why = text(request['description']) || text(input['description']);
+      const shown = detail ?? showInput(input);
+      this.start.emit({
+        type: 'permission',
+        requestId: id,
+        title,
+        detail: name === 'Bash' && why !== '' ? `# ${why}\n${shown}` : shown,
+      });
+    }
+  }
+
+  private guard(hook: Raw): Raw {
+    const isPlanning = text(hook['permission_mode']) === 'plan' || this.mode === 'plan';
+    const decision = isPlanning
+      ? guardPlan(text(hook['tool_name']), record(hook['tool_input']))
+      : undefined;
+    if (decision === undefined) return {};
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: decision,
+        permissionDecisionReason:
+          '計画が承認されるまで、変更はできない。ExitPlanModeで計画を出して承認を待つ。',
+      },
+    };
+  }
+
+  private onResult(message: Raw): void {
+    this.pending.clear();
+    const isError = message['is_error'] === true || message['subtype'] !== 'success';
+    if (!isError || this.isInterrupting) {
+      this.start.emit({ type: 'end', interrupted: this.isInterrupting });
+    } else {
+      const errors = Array.isArray(message['errors']) ? message['errors'].map(String) : [];
+      const reason = text(message['result']) || errors.join('\n') || text(message['subtype']);
+      this.start.emit({ type: 'failure', message: `Claude Code: ${reason}`, fatal: false });
+    }
+    this.isInterrupting = false;
+  }
+}
+
+function toQuestion(raw: Raw, index: number): Question {
+  return {
+    id: String(index),
+    text: text(raw['question']),
+    multiple: raw['multiSelect'] === true,
+    options: list(raw['options']).map((option) => ({
+      label: text(option['label']),
+      ...(text(option['description']) === '' ? {} : { description: text(option['description']) }),
+    })),
+  };
+}
+
+/** Claude Codeの中から起動したVS Codeでも、入れ子とみなされないようにする。 */
+function cleanEnv(): NodeJS.ProcessEnv {
+  const entries = Object.entries(hostEnv).filter(
+    ([name]) => name !== 'CLAUDECODE' && name !== 'CLAUDE_CODE_ENTRYPOINT',
+  );
+  return Object.fromEntries(entries);
+}
+
+/** CLIの会話の記録に、送った文の印か、要求への結果が残っているか。 */
+async function wasDelivered(
+  ref: string,
+  marker: string,
+  requestId: string,
+): Promise<'delivered' | 'missing' | 'unknown'> {
+  const root = join(hostEnv['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude'), 'projects');
+  // フォルダーの名前の付け方は版で変わりうるので、会話の番号だけで探す
+  for (const folder of await readdir(root)) {
+    let log: string;
+    try {
+      log = await readFile(join(root, folder, `${ref}.jsonl`), 'utf8');
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+      throw error;
+    }
+    return isRecorded(log, marker, requestId) ? 'delivered' : 'missing';
+  }
+  return 'unknown';
+}
+
+export function isRecorded(log: string, marker: string, requestId: string): boolean {
+  return log.split('\n').some((line) => {
+    if (!line.includes(marker) && !line.includes(requestId)) return false;
+    let entry: Raw;
+    try {
+      entry = record(JSON.parse(line));
+    } catch {
+      return false; // 書いている途中の行
+    }
+    if (entry['type'] !== 'user') return false;
+    const { content } = record(entry['message']);
+    if (JSON.stringify(content ?? '').includes(marker)) return true;
+    // 返事を待つ間に閉じた要求にも、CLIは失敗の結果を残す。差し戻しは、文に入れた印で見分ける
+    return list(content).some(
+      (c) =>
+        c['type'] === 'tool_result' && c['tool_use_id'] === requestId && c['is_error'] !== true,
+    );
+  });
+}

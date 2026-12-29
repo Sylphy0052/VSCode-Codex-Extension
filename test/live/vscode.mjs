@@ -1,0 +1,90 @@
+// 隔離したVS Codeの画面を操作し、本物のCLIで計画・差し戻し・承認・実行・資料への指摘を通す。
+// 使い方: npm run build && xvfb-run -a node test/live/vscode.mjs <claude|codex|antigravity>
+import assert from 'node:assert/strict';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { launch } from '../e2e/harness.mjs';
+
+const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
+const LIMIT_MS = 170_000;
+const cli = process.argv[2] ?? '';
+if (!(cli in COMMANDS)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
+
+const dir = mkdtempSync(join(tmpdir(), `as-live-ui-${cli}-`));
+const out = join(import.meta.dirname, '../e2e/out');
+mkdirSync(join(dir, 'work'), { recursive: true });
+mkdirSync(out, { recursive: true });
+const file = (name) => join(dir, 'work', name);
+writeFileSync(file('greeting.txt'), 'hello\n');
+// VS CodeのHOMEは専用の物を使い、ログインの情報が要るCLIだけを元のHOMEで動かす
+const wrapper = join(dir, 'cli.sh');
+writeFileSync(
+  wrapper,
+  `#!/bin/sh\nHOME='${homedir()}' PATH="${homedir()}/.local/bin:$PATH" exec ${COMMANDS[cli]} "$@"\n`,
+);
+chmodSync(wrapper, 0o755);
+
+const code = await launch({ dir, settings: { [`agentSessions.${cli}.path`]: wrapper } });
+const shot = (name) => code.page.screenshot({ path: join(out, `live-${cli}-${name}.png`) });
+try {
+  await code.command('Agent Sessions: 新しい会話');
+  const chat = await code.frame('.composer textarea');
+  const box = chat.locator('.composer textarea');
+  /** 許可を求められたら通しながら、`check` がtrueになるまで待つ。 */
+  const until = async (what, check) => {
+    const limit = Date.now() + LIMIT_MS;
+    while (!(await check())) {
+      if (Date.now() > limit) throw new Error(`${what}が来ない`);
+      const allow = chat.getByRole('button', { name: '許可する', exact: true }).first();
+      if (await allow.isVisible()) await allow.click({ timeout: 2_000 }).catch(() => {});
+      await code.page.waitForTimeout(300);
+    }
+  };
+  const idle = async () => (await chat.locator('.composer .status').innerText()).trim() === '';
+  await chat.locator('.composer select').selectOption(cli);
+  await chat.getByRole('button', { name: '先に計画を出す' }).click();
+  await box.fill('greeting.txtの1行目をbyeに変えて。');
+  await box.press('Enter');
+
+  await until('計画', () => chat.locator('.msg.plan').first().isVisible());
+  assert.equal(readFileSync(file('greeting.txt'), 'utf8'), 'hello\n');
+  const plan = await code.frame('.plan textarea');
+  await shot('plan-1');
+  await plan.locator('textarea').fill('リスクに「改行コード」という語を入れて。');
+  await plan.getByRole('button', { name: '差し戻す' }).click();
+  await until('第2版', async () => (await chat.locator('.msg.plan').count()) === 2);
+  await plan.frameLocator('iframe').getByText('改行コード').first().waitFor();
+  assert.equal(readFileSync(file('greeting.txt'), 'utf8'), 'hello\n');
+  await shot('plan-2');
+  await plan.getByRole('button', { name: '承認して進める' }).click();
+  await until('作業の終わり', idle);
+  assert.equal(readFileSync(file('greeting.txt'), 'utf8').trim(), 'bye');
+  await plan.getByText('承認済み｜送信済み').waitFor();
+  await shot('done');
+
+  await box.fill(
+    '今度は計画は要らない。report.htmlに、greeting.txtを変えた報告を、見出しと1段落だけの短いHTMLで書いて。skillや下位のエージェントは使わない。答えには report.html と書いて。',
+  );
+  await box.press('Enter');
+  const button = chat.getByRole('button', { name: '資料を開く: report.html' });
+  await until('資料', async () => (await idle()) && (await button.count()) > 0);
+  await button.first().click();
+  const viewer = await code.frame('.viewer textarea');
+  await viewer.frameLocator('iframe').locator('h1, h2').first().waitFor();
+  await viewer.locator('textarea').fill('最後の段落に「確認済み」と書き足して。');
+  await viewer.getByRole('button', { name: '指摘を送る' }).click();
+  await until('書き直し', () => readFileSync(file('report.html'), 'utf8').includes('確認済み'));
+  await viewer.frameLocator('iframe').getByText('確認済み').first().waitFor();
+  await until('終わり', idle);
+  await shot('viewer');
+  console.log(`ok   ${cli}: 計画、差し戻し、承認、実行、資料への指摘`);
+} catch (error) {
+  await shot('fail').catch(() => {});
+  console.log(`FAIL ${cli}\n${error.stack}`);
+  process.exitCode = 1;
+} finally {
+  await code.close().catch(() => {});
+  code.remove();
+}
+process.exit();

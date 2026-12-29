@@ -38,6 +38,13 @@ function normalize(text: string): string {
 function isUnit(token: Token): boolean {
   return token.type === 'inline' || token.type === 'fence' || token.type === 'code_block';
 }
+/** 飾りの記号を落とす。題名と要約は、Markdownとして描かない所にも出す。 */
+const plain = (text: string): string =>
+  text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*|`/g, '')
+    .trim();
+
 function unitsOf(markdown: string): string[] {
   return md
     .parse(markdown, {})
@@ -84,7 +91,7 @@ export function renderPlan(source: PlanSource): PlanHtml {
   const marks: Marks = { changed: 0 };
   if (source.previous !== undefined) marks.previous = new Set(unitsOf(source.previous));
 
-  const title = parts.title ?? '計画';
+  const title = plain(parts.title ?? '') || '計画';
   const body = SECTIONS.map(({ key, title: name }) => {
     const section = parts.sections[key];
     const alias =
@@ -132,5 +139,10 @@ ${removedHtml}
 </html>
 `;
   const lead = parts.sections.conclusion?.markdown ?? parts.other;
-  return { html, title, summary: unitsOf(lead)[0]?.slice(0, 200) ?? '', changed: marks.changed };
+  return {
+    html,
+    title,
+    summary: plain(unitsOf(lead)[0] ?? '').slice(0, 200),
+    changed: marks.changed,
+  };
 }

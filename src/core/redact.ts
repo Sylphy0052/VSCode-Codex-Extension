@@ -23,6 +23,14 @@ export function redact(text: string): string {
   return RULES.reduce((out, [pattern, to]) => out.replace(pattern, to), text);
 }
 
+/** 値の中の文を、1つずつ伏せる。JSONの文字列にしてからでは、改行や引用符の形が変わって当たらない。 */
+export function redactValue(value: unknown): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map(redactValue);
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, redactValue(v)]));
+}
+
 /** 伏せてから、長ければ後ろを切る。順を逆にすると、途中で切れた認証情報が残る。 */
 export function redactAndCut(text: string, max: number): string {
   const safe = redact(text);

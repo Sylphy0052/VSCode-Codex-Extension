@@ -1,7 +1,7 @@
 /** CLIごとの違いを閉じ込める境目。会話の側は、CLIの種類を知らずにこの形だけを使う。 */
 import type { Answer, CliId, Mode, Question } from '../shared/model';
 
-/** CLIから届く出来事は、この7種だけ。 */
+/** CLIから届く出来事は、この8種だけ。 */
 export type AgentEvent =
   | {
       type: 'text';
@@ -20,6 +20,7 @@ export type AgentEvent =
   | { type: 'permission'; requestId: string; title: string; detail: string }
   | { type: 'question'; requestId: string; questions: Question[] }
   | { type: 'plan'; requestId: string; markdown: string }
+  | { type: 'withdrawn'; /** CLIが答えを待つのをやめた要求 */ requestId: string }
   | { type: 'end'; interrupted: boolean }
   | { type: 'failure'; message: string; /** CLIが止まり、もう送れない */ fatal: boolean };
 
@@ -51,6 +52,10 @@ export interface AgentStart {
 
 export interface AgentProvider {
   id: CliId;
+  /** 使えないときの理由。画面を開くたびに確かめる。 */
+  blocked?(): string | undefined;
+  /** 計画モードを使えないときの理由。 */
+  planBlocked?(): string | undefined;
   start(options: AgentStart): AgentSession;
   /**
    * CLIの記録に、決めた内容が残っているか。markerは送った文に入れた印、requestIdは答えた要求の番号。

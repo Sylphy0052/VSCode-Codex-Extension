@@ -396,7 +396,8 @@ export class Conversation {
   }
 
   private handle(event: AgentEvent): void {
-    if (event.type !== 'failure' && this.unconfirmed !== undefined) this.confirm(this.unconfirmed);
+    const isReply = event.type !== 'failure' && event.type !== 'withdrawn';
+    if (isReply && this.unconfirmed !== undefined) this.confirm(this.unconfirmed);
     switch (event.type) {
       case 'text':
         this.onText(event);
@@ -422,6 +423,10 @@ export class Conversation {
       }
       case 'plan':
         this.onPlan(event);
+        break;
+      case 'withdrawn':
+        this.expireRequests(event.requestId);
+        this.settle();
         break;
       case 'end':
         this.onEnd(event.interrupted);
@@ -559,11 +564,13 @@ export class Conversation {
   }
 
   /** CLIが待つのをやめた要求を閉じる。計画だけは、後からでも次の発言で返事を送れる。 */
-  private expireRequests(): void {
+  private expireRequests(only?: string): void {
     for (const item of this.items.values()) {
       if (item.kind !== 'permission' && item.kind !== 'question') continue;
       if (item.state !== 'waiting') continue;
+      if (only !== undefined && this.requests.get(item.id) !== only) continue;
       this.requests.delete(item.id);
+      this.questions.delete(item.id);
       this.put({ ...item, state: 'expired' });
     }
   }

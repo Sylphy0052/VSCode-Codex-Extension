@@ -1,0 +1,32 @@
+import { accessSync, constants } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, isAbsolute, join } from 'node:path';
+import { env as hostEnv } from 'node:process';
+
+/** PATHの次に探す場所。VS Codeから起動すると、シェルの設定で足したPATHが無いことがある。 */
+const EXTRA = ['.local/bin', '.claude/local', '.npm-global/bin', '.bun/bin'];
+
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** CLIの実行ファイルの場所。見つからなければundefined。 */
+export function findCommand(command: string): string | undefined {
+  if (isAbsolute(command)) return isExecutable(command) ? command : undefined;
+  const folders = [
+    ...(hostEnv['PATH'] ?? '').split(delimiter).filter((f) => f !== ''),
+    ...EXTRA.map((f) => join(homedir(), f)),
+  ];
+  const names = process.platform === 'win32' ? [`${command}.exe`, `${command}.cmd`] : [command];
+  for (const folder of folders) {
+    for (const name of names) {
+      if (isExecutable(join(folder, name))) return join(folder, name);
+    }
+  }
+  return undefined;
+}

@@ -1,10 +1,11 @@
 /** 1行に1つのJSONをやり取りするCLIを動かす。 */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
-import { redactAndCut } from './redact';
+import { redact } from './redact';
 
 const MAX_LINE = 64 * 1024 * 1024;
 const MAX_STDERR = 8 * 1024;
+const KEPT_STDERR = 64 * 1024;
 const KILL_AFTER_MS = 2_000;
 /** 終了の後、孫プロセスが出力を開いたままでも、これ以上は待たない。 */
 const CLOSE_AFTER_MS = 500;
@@ -19,6 +20,8 @@ export interface LineProcessOptions {
   command: string;
   args: string[];
   cwd: string;
+  /** 渡さなければ、拡張機能と同じ環境変数で動かす。 */
+  environment?: NodeJS.ProcessEnv;
   onMessage(message: unknown): void;
   /** 自分で止めたとき以外の終了で、1回だけ呼ぶ。 */
   onExit(exit: ProcessExit): void;
@@ -35,13 +38,14 @@ export class LineProcess {
   constructor(private readonly options: LineProcessOptions) {
     this.child = spawn(options.command, options.args, {
       cwd: options.cwd,
+      env: options.environment,
       stdio: 'pipe',
       // 止めるときに、CLIが起動した子もまとめて止める
       detached: process.platform !== 'win32',
     });
     this.child.stdout.on('data', (chunk: Buffer) => this.read(this.decoder.write(chunk)));
     this.child.stderr.on('data', (chunk: Buffer) => {
-      this.stderr = (this.stderr + chunk.toString('utf8')).slice(-MAX_STDERR);
+      this.stderr = (this.stderr + chunk.toString('utf8')).slice(-KEPT_STDERR);
     });
     // 相手が先に終わると書き込みが失敗する。受けないと拡張機能のプロセスごと落ちる
     this.child.stdin.on('error', () => undefined);
@@ -58,7 +62,8 @@ export class LineProcess {
       this.parts = [];
       if (last.trim() !== '') this.receive(last);
       const how = signal === null ? `終了コード${code}` : `シグナル${signal}`;
-      const detail = redactAndCut(this.stderr.trim(), MAX_STDERR);
+      // 伏せてから切る。貯める量を多めにして、頭で切れた認証情報が残る範囲へ入らないようにする
+      const detail = redact(this.stderr.trim()).slice(-MAX_STDERR);
       this.end({ reason: `CLIが止まった（${how}）${detail === '' ? '' : `\n${detail}`}`, code });
     };
     this.child.on('close', finish);
