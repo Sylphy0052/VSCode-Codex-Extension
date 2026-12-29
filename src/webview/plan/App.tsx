@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { FromPlan, PlanView, ToPlan } from '../../shared/model';
 
 export interface AppProps {
@@ -45,11 +45,16 @@ export function App({ post, save, drafts: first }: AppProps) {
   const [drafts, setDrafts] = useState<Drafts>(first ?? {});
   const [refused, setRefused] = useState<string | undefined>(undefined);
   const isLight = useIsLight();
+  const lastSent = useRef({ version: 0, text: '' });
 
   useEffect(() => {
     const receive = (event: MessageEvent<ToPlan>): void => {
-      if (event.data.type === 'refused') setRefused(event.data.text);
-      else setPlan(event.data.plan);
+      if (event.data.type === 'refused') {
+        setRefused(event.data.text);
+        // 受け付けられなかった指摘を、書いた人の手元へ戻す
+        const { version, text } = lastSent.current;
+        setDrafts((all) => ({ ...all, [version]: all[version] || text }));
+      } else setPlan(event.data.plan);
     };
     window.addEventListener('message', receive);
     post({ type: 'ready' });
@@ -80,6 +85,7 @@ export function App({ post, save, drafts: first }: AppProps) {
       itemId: plan.itemId,
       answer: { kind: 'plan', approve, comment: comment.trim() },
     });
+    lastSent.current = { version: plan.version, text: comment };
     setComment('');
   };
 

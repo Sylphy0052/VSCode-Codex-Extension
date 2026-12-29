@@ -46,9 +46,11 @@ export class Conversation {
   /** CLIが作業の途中か。計画の返事待ちは、CLIによって途中のことも、終わっていることもある。 */
   private isActive = false;
   /** 伏せる前の質問。答えをCLIへ返すときだけ使い、保存しない。 */
-  private readonly questions = new Map<string, Question[]>();
+  private readonly questions = new Map<string, { original: Question[]; shown: Question[] }>();
   /** 前の返事が届いたかを、CLIの記録で確かめている途中か。 */
   private isVerifying = false;
+  /** 閉じるか、ほかのウィンドウへ渡すたびに変える。その前に始めた確認の結果で送らないため。 */
+  private life = 0;
   /** 届いている途中の本文。伏せる前の全文を持たないと、分かれて届いた認証情報を見落とす。 */
   private readonly partial = new Map<string, string>();
   private state: Status = 'idle';
@@ -175,6 +177,7 @@ export class Conversation {
 
   /** CLIを止めて手放す。残した記録から、また開ける。 */
   dispose(): void {
+    this.life += 1;
     clearTimeout(this.interruptTimer);
     this.dropSession();
     if (this.state !== 'remote') {
@@ -188,6 +191,8 @@ export class Conversation {
     if (this.options.store.touchOwner(this.meta.id, this.options.owner)) return true;
     // 長く止まっている間に引き取られた。記録は新しい持ち主の物なので、ここからは書かない
     this.state = 'remote';
+    this.life += 1;
+    this.isVerifying = false;
     this.isActive = false;
     this.unconfirmed = undefined;
     clearTimeout(this.interruptTimer);
@@ -198,6 +203,7 @@ export class Conversation {
 
   private restore(): void {
     this.expireRequests();
+    this.repairPlans();
     for (const item of this.items.values()) {
       if (item.kind === 'text' && !item.done) this.put({ ...item, done: true });
       if (item.kind === 'tool' && item.status === 'running')
@@ -209,6 +215,26 @@ export class Conversation {
     }
     this.settle();
     for (const item of this.items.values()) if (item.kind === 'plan') this.recover(item);
+  }
+
+  /** 計画のファイルを書いた後、会話へ足す前に落ちた分を合わせる。 */
+  private repairPlans(): void {
+    const { store } = this.options;
+    const latest = store.planVersions(this.meta.id).at(-1);
+    const plan = latest === undefined ? undefined : store.readPlan(this.meta.id, latest);
+    if (plan === undefined) return;
+    for (const item of this.items.values()) {
+      if (item.kind === 'plan' && item.state === 'waiting' && item.version !== latest) {
+        this.put({ ...item, state: 'superseded' });
+      }
+    }
+    if (this.items.has(plan.itemId)) return;
+    const { itemId: id, version, title, summary, changed } = plan;
+    this.put({
+      ...{ id, kind: 'plan', version, title, summary, changed },
+      state: 'waiting',
+      delivery: 'none',
+    });
   }
 
   /** 途中で落ちた送信を、記録から続ける。 */
@@ -242,8 +268,10 @@ export class Conversation {
             .wasDelivered({ cwd: this.meta.cwd, ref, marker: markerOf(item.id), requestId })
             .catch(() => 'unknown' as const);
     this.isVerifying = true;
+    const { life } = this;
     check
       .then((result) => {
+        if (life !== this.life) return;
         this.isVerifying = false;
         const current = this.items.get(item.id);
         if (current?.kind !== 'plan' || current.delivery !== 'sending' || !this.holdOwner()) return;
@@ -387,8 +415,8 @@ export class Conversation {
         break;
       case 'question': {
         const id = randomUUID();
-        this.questions.set(id, event.questions);
         const questions = event.questions.map(redactQuestion);
+        this.questions.set(id, { original: event.questions, shown: questions });
         this.ask(event.requestId, { id, kind: 'question', questions, state: 'waiting' });
         break;
       }
@@ -576,9 +604,11 @@ export class Conversation {
     const questions = this.questions.get(itemId);
     if (answer.kind !== 'question' || questions === undefined) return answer;
     const answers = Object.entries(answer.answers).map(([id, values]) => {
-      const options = questions.find((q) => q.id === id)?.options ?? [];
-      const restore = (value: string): string =>
-        options.find((o) => o.label === value || redact(o.label) === value)?.label ?? value;
+      const at = questions.shown.findIndex((q) => q.id === id);
+      const restore = (value: string): string => {
+        const picked = questions.shown[at]?.options.findIndex((o) => o.label === value) ?? -1;
+        return questions.original[at]?.options[picked]?.label ?? value;
+      };
       return [id, values.map(restore)];
     });
     return { ...answer, answers: Object.fromEntries(answers) as Record<string, string[]> };
@@ -639,12 +669,18 @@ function keep(answer: Answer): Answer {
 }
 
 function redactQuestion(question: Question): Question {
+  const labels = question.options.map((o) => redact(o.label));
   return {
     ...question,
     text: redact(question.text),
-    options: question.options.map(({ label, description }) => ({
-      label: redact(label),
-      ...(description === undefined ? {} : { description: redact(description) }),
-    })),
+    options: question.options.map(({ description }, i) => {
+      const label = labels[i] ?? '';
+      // 伏せたら同じ文になった選択肢を、選び分けられるようにする
+      const isUnique = labels.indexOf(label) === labels.lastIndexOf(label);
+      return {
+        label: isUnique ? label : `${label}（${i + 1}）`,
+        ...(description === undefined ? {} : { description: redact(description) }),
+      };
+    }),
   };
 }

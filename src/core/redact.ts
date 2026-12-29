@@ -9,7 +9,7 @@ const RULES: [RegExp, string][] = [
     REDACTED,
   ],
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, REDACTED],
-  [/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, REDACTED],
+  [/\beyJ[\w-]{8,1000}\.[\w-]{8,8000}\.[\w-]{8,}/g, REDACTED],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9+/_.=~-]{16,}/gi, `$1 ${REDACTED}`],
   [/(\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s:/@]{1,200}:)[^\s@/]{1,500}@/gi, `$1${REDACTED}@`],
   // 名前が認証情報で、値に数字を含む物。`tokenizer = ...` や `token: string` は残す

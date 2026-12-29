@@ -53,6 +53,7 @@ describe('認証情報を伏せる', () => {
     const started = performance.now();
     redact('a.'.repeat(200_000));
     redact('token='.repeat(60_000));
+    redact('eyJ-'.repeat(50_000));
     expect(performance.now() - started).toBeLessThan(1_500);
   });
 });

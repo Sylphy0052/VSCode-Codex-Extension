@@ -422,6 +422,32 @@ describe('突然落ちた後', () => {
     expect(chat.status).toBe('waiting');
   });
 
+  it('確かめている途中で閉じて開き直しても、送り直すのは1回だけ', async () => {
+    const before = planned();
+    before.answer(plan(before).id, approve);
+    cli.sent.length = 0;
+    cli.delivery = 'missing';
+    const closed = reopenAfterCrash(before);
+    closed.dispose();
+    Conversation.load(closed.info.id, options('window-b'));
+    await settled();
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('計画を書いた後、会話へ足す前に落ちても、新しい版へ返事ができる', () => {
+    const before = planned();
+    const store = new ConversationStore(root);
+    const { id } = before.info;
+    const old = store.readPlan(id, 1);
+    if (old === undefined) throw new Error('計画が無い');
+    store.savePlan(id, { ...old, itemId: 'lost', requestId: 'p2', markdown: PLAN2 }, () => 'x');
+    const chat = reopenAfterCrash(before);
+    expect(plan(chat, 1).state).toBe('superseded');
+    expect(plan(chat)).toMatchObject({ id: 'lost', version: 2, state: 'waiting' });
+    expect(chat.answer('lost', approve)).toBeUndefined();
+    expect(sends()).toHaveLength(1);
+  });
+
   it('届いたかを確かめている間は、次の発言を受け付けない', async () => {
     const before = planned();
     before.answer(plan(before).id, approve);
@@ -500,5 +526,21 @@ describe('認証情報', () => {
     });
     const dir = join(root, 'conversations', chat.info.id);
     expect(readFileSync(join(dir, 'items.jsonl'), 'utf8')).not.toContain(FAKE_KEY);
+  });
+
+  it('伏せると同じ文になる選択肢も、選んだ方がCLIへ届く', () => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    const second = FAKE_KEY.replace('0123', '9999');
+    const options = [{ label: FAKE_KEY }, { label: second }];
+    cli.emit({
+      type: 'question',
+      requestId: 'q1',
+      questions: [{ id: 'k', text: 'どちら', options, multiple: false }],
+    });
+    const item = itemsOf(chat.allItems, 'question')[0];
+    const label = item?.questions[0]?.options[1]?.label ?? '';
+    chat.answer(item?.id ?? '', { kind: 'question', answers: { k: [label] } });
+    expect(cli.sent.at(-1)).toMatchObject({ answer: { answers: { k: [second] } } });
   });
 });

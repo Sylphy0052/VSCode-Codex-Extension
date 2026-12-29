@@ -109,4 +109,18 @@ describe('計画の画面', () => {
     await show({ version: 2 });
     expect(box()?.value).toBe('');
   });
+
+  it('受け付けられなかった指摘は、消さずに戻す', async () => {
+    await show();
+    const area = document.querySelector('textarea');
+    await act(() => {
+      if (area === null) return;
+      area.value = 'ここを直す';
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(() => button('差し戻す')?.click());
+    const data = { type: 'refused', text: '新しい版が届いている' };
+    await act(() => void window.dispatchEvent(new MessageEvent('message', { data })));
+    expect(document.querySelector('textarea')?.value).toBe('ここを直す');
+  });
 });
