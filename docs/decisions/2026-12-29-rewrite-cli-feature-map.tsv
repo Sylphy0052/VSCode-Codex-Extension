@@ -1,0 +1,172 @@
+ID	分類	機能	毎日使う分の案	CLI	判定	手段	根拠	注意
+P01	会話	新しい会話の開始	毎日	Claude Code	できる	-p --input-format/--output-format stream-json、--session-id <uuid>	claude --help; src/claude/argvBuilder.ts:82-115	-
+P01	会話	新しい会話の開始	毎日	Codex	できる	thread/start	src/appserver/chatSession.ts:398; codex/ts/ClientRequest.ts	-
+P01	会話	新しい会話の開始	毎日	Antigravity	できる	ACP session/new	実測 run1-8、acp.ts:236	-
+P02	会話	過去の会話の再開	毎日	Claude Code	できる	-r/--resume <id>、--continue	claude --help; src/claude/argvBuilder.ts:139	別アカウントで始めた会話の継続は--allow-account-switch（help）
+P02	会話	過去の会話の再開	毎日	Codex	できる	thread/resume, thread/read	src/codex/appServerClient.ts:158; src/localInference/codexSessions.ts:149	-
+P02	会話	過去の会話の再開	毎日	Antigravity	できる	ACP session/load・resume	実測 run3/run6、conversation.ts:451	load後はモードがdefaultに戻る(run3)。set_modeを送り直す
+P03	会話	会話の一覧	毎日	Claude Code	できる	Agent SDK listSessions()。稼働中だけならclaude agents --json	コード: https://code.claude.com/docs/en/agent-sdk/typescript (listSessions); claude agents --help	CLIに過去会話の非対話一覧は無い（ピッカーは対話専用）。現行版は記録ファイルを読む（src/claude/sessionStore.ts）。記録30日で自動削除（vs-code-guide）
+P03	会話	会話の一覧	毎日	Codex	できる	thread/list	src/codex/appServerClient.ts:248; codex/ts/ClientRequest.ts	-
+P03	会話	会話の一覧	毎日	Antigravity	できる	ACP session/list	実測 run0(318件、sessionId/cwd/title/updatedAt)	他フォルダーの会話も返る
+P04	会話	会話の検索	-	Claude Code	拡張側で作る	記録(JSONL)またはSDK listSessions()/getSessionMessages()を拡張が検索	実測: docs/verify-2442.tsv F007; https://code.claude.com/docs/en/sessions（検索は対話ピッカーのみ）	JSONLの形式はSDK経由で読むほうが版に強い
+P04	会話	会話の検索	-	Codex	できる	thread/list searchTerm（安定版）, thread/search, thread/search/stream	codex/ts/v2/ThreadListParams.ts; codex/ts/v2/ThreadSearchParams.ts	全文検索のthread/searchはexperimentalApiが要る。searchTermの一致範囲は実測していない。docs/verify-2442.tsv:27(F007)は拡張側の横断検索
+P04	会話	会話の検索	-	Antigravity	拡張側で作る	session/listの題名と、session/loadの再生や自前の記録を索引して検索	run0の応答項目、verify-2441.tsv F007(一部合格)	CLIの全文検索はTUI/Agent Viewだけ(https://antigravity.google/docs/cli/conversations/)
+P05	会話	会話の改名	-	Claude Code	できる	起動時-n/--name、実行中は制御要求rename_session、SDK renameSession()	claude --help; src/claude/control.ts:316-333; https://code.claude.com/docs/en/agent-sdk/typescript (renameSession)	制御要求そのものは文書に無い（公開はSDKの関数）
+P05	会話	会話の改名	-	Codex	できる	thread/name/set	src/codex/appServerClient.ts:328	-
+P05	会話	会話の改名	-	Antigravity	拡張側で作る	拡張側で別名を保存	https://antigravity.google/docs/cli/reference/ (/rename はTUI)、run0のcommandsにrenameなし	CLI側の題名は変わらない
+P06	会話	アーカイブ・削除	-	Claude Code	拡張側で作る	アーカイブは拡張が状態を持つ。削除はSDK deleteSession()か記録ファイルの削除	src/claude/provider.ts:26-28; https://code.claude.com/docs/en/sessions (Archive=ピッカーのCtrl+E); https://code.claude.com/docs/en/agent-sdk/session-storage (deleteSession); claude purge --help	CLIのアーカイブは対話ピッカーだけ。claude purgeはプロジェクト単位、claude rmは裏セッションの一覧からの除去で会話は残る。現行版のClaudeは非対応
+P06	会話	アーカイブ・削除	-	Codex	できる	thread/archive, thread/unarchive, thread/delete; codex archive/delete/unarchive	codex/ts/ClientRequest.ts; codex --help	現行コードはこれらのメソッドを呼んでいない。実行はしていない
+P06	会話	アーカイブ・削除	-	Antigravity	できる	agy conversations clean <id> --yes。アーカイブは拡張側	agy conversations clean --help	削除は未実行。会話単位のアーカイブはCLIに無い
+P07	会話	複数の会話を同時に動かす	毎日	Claude Code	できる	会話ごとに別のclaudeプロセスを起動	src/claude/streamSession.ts; 実測: docs/verify-2442.tsv F042/F046	同じ会話を2プロセスで開かない
+P07	会話	複数の会話を同時に動かす	毎日	Codex	できる	1接続のapp-serverでthreadIdごとにturn/start	src/appserver/chatSession.ts:984; codex/ts/v2/TurnStartParams.ts	-
+P07	会話	複数の会話を同時に動かす	毎日	Antigravity	できる	会話ごとにagy acpを起動(または--process-per-session)	agy acp --help、acp.ts:118、verify-2441.tsv F061	-
+P08	会話	fork（途中から分岐）	-	Claude Code	できる	--resume <id> --fork-session（--session-id併用可）。途中からは--resume-session-at <uuid>	claude --help (--fork-session); src/claude/argvBuilder.ts:120-138; https://code.claude.com/docs/en/agent-sdk/typescript (resumeSessionAt, forkSession)	--resume-session-atは--helpに出ない（SDKのオプション経由では公開）。古いCLIは拒否（src/claude/forkPoint.ts:90）
+P08	会話	fork（途中から分岐）	-	Codex	できる	thread/fork (lastTurnId / beforeTurnId)	src/codex/appServerClient.ts:169; codex/ts/v2/ThreadForkParams.ts; docs/verify-2442.tsv:33(F016)	-
+P08	会話	fork（途中から分岐）	-	Antigravity	できる	ACP session/fork	initialize応答 sessionCapabilities.fork、sideAsk.ts:88	TUIの/forkも有
+P09	会話	巻き戻し（会話）	-	Claude Code	できる	--resume <id> --resume-session-at <uuid> --fork-session	src/claude/argvBuilder.ts:120-138; https://code.claude.com/docs/en/agent-sdk/typescript (resumeSessionAt)	先頭の発言の手前は別扱い（README「会話の途中から分岐」）
+P09	会話	巻き戻し（会話）	-	Codex	できる	thread/revert (beforeTurnId) / thread/fork beforeTurnId	codex/ts/v2/ThreadRevertParams.ts:8; src/codex/appServerClient.ts:169	thread/revertは履歴だけでファイルは戻さない。現行版はforkで実現。thread/rollbackは無い。thread/revertは実行していない
+P09	会話	巻き戻し（会話）	-	Antigravity	拡張側で作る	session/forkの_meta.jetbrains.air.fork.messageIdで途中から分岐	restoreTrack.ts:5,31-35、https://antigravity.google/docs/cli/conversations/ (/rewindはTUI)	_metaは非公開の独自指定。元の会話は切れず新しいIDになる
+P10	会話	書き出し	-	Claude Code	拡張側で作る	拡張がstream-json/記録から整形して書き出す	README.md:557; https://code.claude.com/docs/en/sessions (/exportは対話); 初期化応答のcommandsに/exportが無い（2.1.358で確認）	公式拡張は文書に無い制御要求export_conversationを使う（extension.js）
+P10	会話	書き出し	-	Codex	拡張側で作る	thread/read, thread/turns/listで取得して整形	src/appserver/transcriptMarkdown.ts; codex/ts/ClientRequest.ts	書き出し専用メソッドは無い
+P10	会話	書き出し	-	Antigravity	拡張側で作る	session/loadの再生か自前の記録から出力	run3の再生(user/agent/tool_call)	ACPに書き出しのメソッドは無い
+P11	会話	会話内の検索	-	Claude Code	拡張側で作る	webview内の検索	実測: docs/verify-2442.tsv F007（会話内検索）	-
+P11	会話	会話内の検索	-	Codex	できる	thread/searchOccurrences	codex/ts/v2/ThreadSearchOccurrencesParams.ts	experimentalApiが要る。実行はしていない（現行版は画面側で検索）
+P11	会話	会話内の検索	-	Antigravity	拡張側で作る	Webview内の検索	公式拡張 antigravity.dynamic.conversationView.findInConversation	CLIは不要
+P12	送信	待ち行列	毎日	Claude Code	できる	stdinへuserメッセージを追加（priority:"later"）。または拡張が自前で保持して順に送る	src/claude/streamSession.ts:2248; https://code.claude.com/docs/en/agent-sdk/typescript (SDKUserMessage.priority); docs/verify-2442.tsv F028	CLI側の待ちの取消・変更は文書に無い制御要求（cancel_async_message/update_queued_message）。取消が要るなら拡張で保持
+P12	送信	待ち行列	毎日	Codex	できる	thread/queue/add, list, update, delete, reorder, start; codex queue	codex/ClientRequest.exp.txt; codex queue --help	app-server側はexperimentalApiが要る。現行版は拡張側の待ち行列 (src/view/chatView.ts:5586 sendOrQueue)
+P12	送信	待ち行列	毎日	Antigravity	拡張側で作る	拡張が待ち行列を持ちsession/promptを順に送る	chat.ts:285、verify-2441.tsv F028	応答中にpromptを送るとsteerになるので、完了を待って送る
+P13	送信	応答中の割り込み（追加の指示を途中で届ける）	毎日	Claude Code	できる	実行中にuserメッセージを送る（priority:"next"、"now"は中断または裏へ移して読ませる）	https://code.claude.com/docs/en/agent-sdk/typescript (priority); 実測: docs/verify-2442.tsv F028	nextはツール終了の区切りで届く。"now"で裏へ移す動作はv2.1.286以降
+P13	送信	応答中の割り込み（追加の指示を途中で届ける）	毎日	Codex	できる	turn/steer (expectedTurnId)	src/appserver/chatSession.ts:1073; docs/verify-2442.tsv:36(F028)	-
+P13	送信	応答中の割り込み（追加の指示を途中で届ける）	毎日	Antigravity	できる	応答中にsession/promptを送る(steering)	https://antigravity.google/docs/ide/extensions/acp/ "Steering"	今回は未実行。現行版は中断してから送る(F028は一部合格)
+P14	送信	中断	毎日	Claude Code	できる	制御要求interrupt（SDK interrupt()）	src/claude/streamSession.ts:2386; https://code.claude.com/docs/en/agent-sdk/typescript (interrupt)	裏の作業は残ることがある（stop_taskで止める）
+P14	送信	中断	毎日	Codex	できる	turn/interrupt	src/appserver/chatSession.ts:1327	-
+P14	送信	中断	毎日	Antigravity	できる	ACP session/cancel	acp.ts:237、https://antigravity.google/docs/ide/extensions/acp/	10秒応答が無ければ現行版はプロセスを終了
+P15	送信	ファイルの添付（@を含む）	毎日	Claude Code	できる	userメッセージのtext/document内容ブロック、本文にパスを書いてReadさせる、--add-dir	src/claude/argvBuilder.ts; https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode; src/claude/rootArgs.ts:16	@候補の補完は拡張で作る。stream-jsonで@pathが展開されるかは未確認
+P15	送信	ファイルの添付（@を含む）	毎日	Codex	拡張側で作る	fuzzyFileSearchで候補、本文にパス、またはUserInput mention	codex/ts/v2/UserInput.ts; codex/ts/ClientRequest.ts	ファイル内容を添付する入力型は無い。mentionがファイルで内容を展開するかは未確認。experimentalのadditionalContextもある
+P15	送信	ファイルの添付（@を含む）	毎日	Antigravity	できる	promptのresource/resource_link。@補完は拡張側	initialize promptCapabilities.embeddedContext、https://antigravity.google/docs/ide/extensions/acp/	1件20MiB・合計30MiBまで
+P16	送信	画像の添付	毎日	Claude Code	できる	userメッセージのimage内容ブロック(base64)	https://code.claude.com/docs/en/agent-sdk/typescript (SDKUserMessage); 実測: docs/verify-2442.tsv F180	上限と再送は拡張で扱う
+P16	送信	画像の添付	毎日	Codex	できる	turn/start inputのlocalImage / image	codex/ts/v2/UserInput.ts; src/provider/attachments.ts; docs/verify-2442.tsv:42(F180)	-
+P16	送信	画像の添付	毎日	Antigravity	できる	promptのimageブロック	initialize promptCapabilities.image、https://antigravity.google/docs/ide/extensions/acp/	1件20MiB・合計30MiBまで
+P17	送信	選択範囲の添付	毎日	Claude Code	拡張側で作る	VS Codeの選択範囲を本文へ付ける	VS Code API; https://code.claude.com/docs/en/vs-code-guide (公式は拡張側で付加)	-
+P17	送信	選択範囲の添付	毎日	Codex	拡張側で作る	VS Codeで選択範囲を取りtextとして送る	codex/ts/v2/UserInput.ts	-
+P17	送信	選択範囲の添付	毎日	Antigravity	拡張側で作る	VS Code APIで選択範囲を取りpromptに入れる	公式拡張 antigravity.insertSnippet	-
+P18	送信	ターミナル出力の添付（@terminal）	-	Claude Code	拡張側で作る	VS CodeのTerminal shell integration APIで出力を取り本文へ付けるか、拡張のMCPツールで渡す	https://code.claude.com/docs/en/vs-code-guide (Let Claude read your terminal commands)	統合なしの端末は取れない。秘密値の伏せ字は拡張の責任
+P18	送信	ターミナル出力の添付（@terminal）	-	Codex	拡張側で作る	VS Code APIで端末出力を取りtextとして送る	codex/ts/v2/UserInput.ts	端末出力の取得はVS Code APIの制約を受ける
+P18	送信	ターミナル出力の添付（@terminal）	-	Antigravity	拡張側で作る	VS Codeのターミナル出力を拡張が取りpromptに入れる	公式拡張 antigravity.insertTerminalSnippet	取得方法はVS Code側のAPIに依存
+P19	送信	/コマンドの一覧と実行	毎日	Claude Code	できる	初期化応答のcommands／system initのslash_commands。実行は"/名前"を本文で送る	https://code.claude.com/docs/en/agent-sdk/slash-commands; 2.1.358でinitializeだけ送り一覧を確認	対話専用コマンド(/resume /rewind /export /voice /plugin /hooks /memory /login等)は出ない。一覧は利用者の設定(skillOverrides等)で変わる
+P19	送信	/コマンドの一覧と実行	毎日	Codex	拡張側で作る	一覧はskills/list等から拡張が組み、実行は対応メソッドへ割り当て	src/codex/appServerClient.ts:481; src/view/chatView.ts:7673; codex/ClientRequest.exp.txt	app-serverに/コマンドの一覧・実行メソッドは無い
+P19	送信	/コマンドの一覧と実行	毎日	Antigravity	できる	available_commands_updateで一覧、/名をpromptで送る	実測 run0(32件)、compaction.ts:16	TUI専用(/diff,/rewind,/rename,/voice等)は出ない
+P20	確認	承認（コマンド実行・ファイル変更の許可と拒否）	毎日	Claude Code	できる	--permission-prompt-tool stdio → 制御要求can_use_toolへallow/deny	src/claude/argvBuilder.ts:92-93; https://code.claude.com/docs/en/agent-sdk/typescript (canUseTool); 実測: F042	--permission-prompt-tool stdioは--helpに出ない（公開はSDKのcanUseTool）
+P20	確認	承認（コマンド実行・ファイル変更の許可と拒否）	毎日	Codex	できる	item/commandExecution/requestApproval, item/fileChange/requestApproval, item/permissions/requestApproval	src/appserver/approvals.ts:37; codex/ts/ServerRequest.ts	-
+P20	確認	承認（コマンド実行・ファイル変更の許可と拒否）	毎日	Antigravity	できる	session/request_permission(allow_once/reject_once)	実測 run1,4-7(60秒無応答で未変更)	選択肢は許可/拒否の1回だけ(常に許可なし)
+P21	確認	権限モードの切替	毎日	Claude Code	できる	起動時--permission-mode、実行中はset_permission_mode	claude --help; src/claude/control.ts:290; https://code.claude.com/docs/en/agent-sdk/typescript (setPermissionMode)	bypassPermissionsは--allow-dangerously-skip-permissions等が要る
+P21	確認	権限モードの切替	毎日	Codex	できる	turn/start approvalPolicy, sandboxPolicy, permissions; permissionProfile/list; thread/settings/update	codex/ts/v2/TurnStartParams.ts; codex/ts/v2/ThreadSettingsUpdateParams.ts	permissionProfile/listとthread/settings/updateは一覧上の確認のみ。settings/updateはexperimentalApiが要る
+P21	確認	権限モードの切替	毎日	Antigravity	できる	session/set_mode(default/accept-edits/auto/plan)	実測 run0-8、protocol.ts:8-14	accept-editsは編集を聞かずに書く(run8)。load後は設定し直す
+P22	確認	sandbox	-	Claude Code	できる	--settingsのsandbox設定（SDKのsandboxオプション相当）	src/claude/sandbox.ts:9-32; https://code.claude.com/docs/en/sandboxing	Linux/WSL2はbubblewrap。Bash以外のツールは対象外で権限規則で制限
+P22	確認	sandbox	-	Codex	できる	thread/start sandbox, turn/start sandboxPolicy	src/appserver/planMode.ts:42; codex/ts/v2/ThreadStartParams.ts	-
+P22	確認	sandbox	-	Antigravity	できる	agy acp --sandbox	agy acp --help、https://antigravity.google/docs/permissions/	run7は--sandbox+planでもtouchの承認要求が来た。隔離が有効だったかは未確認
+P23	確認	AIからの質問への回答	毎日	Claude Code	できる	can_use_toolのAskUserQuestionへupdatedInput.answersを返す	src/claude/askUserQuestion.ts; https://code.claude.com/docs/en/agent-sdk/user-input; 実測: F042	-
+P23	確認	AIからの質問への回答	毎日	Codex	できる	item/tool/requestUserInput, mcpServer/elicitation/request	src/appserver/approvals.ts:44; src/appserver/prompts.ts:6; codex/ts/ServerRequest.ts	default_mode_request_user_inputは既定false（codex features list）。通常モードでAIが質問できるとは限らない
+P23	確認	AIからの質問への回答	毎日	Antigravity	できる	elicitation/create(clientCapabilities.elicitation.form)	acp.ts:171、https://antigravity.google/docs/ide/extensions/acp/ "Questions"	今回は未発生
+P24	確認	計画モード（本文を受け取り、承認の前に変更を止める）	毎日	Claude Code	できる	--permission-mode plan。ExitPlanModeのcan_use_toolで計画本文を受け取り承認を保留	claude --help; https://code.claude.com/docs/en/agent-sdk/typescript (ExitPlanMode / canUseTool); README.md:525	計画本文の入力項目名は型定義に無い（任意のキー）。-pでの本文受け取りは本調査で未実測（送信になる）
+P24	確認	計画モード（本文を受け取り、承認の前に変更を止める）	毎日	Codex	できる	turn/start sandboxPolicy=readOnly+approvalPolicy=never; collaborationMode=plan, item/plan/delta	src/appserver/planMode.ts:4-45; codex/ts/v2/TurnStartParams.ts:147; codex/ts/ServerNotification.ts	collaborationModeはexperimentalApiが要り、実行していない。planMode.tsの「設定するメソッドが無い」は0.179.0の型と合わない。変更を止める保証はsandbox側
+P24	確認	計画モード（本文を受け取り、承認の前に変更を止める）	毎日	Antigravity	拡張側で作る	set_mode plan、implementation_plan.mdのwrite_file引数から本文、承認UIと拒否は拡張側	実測 run2(本文取得)、run4/5/7(planでも承認要求)	計画専用の承認要求は無い。agy/plan-approval.md参照
+P25	確認	計画へのコメント・差し戻し	毎日	Claude Code	できる	ExitPlanModeをdeny＋message（コメント本文）で返す	https://code.claude.com/docs/en/agent-sdk/typescript (PermissionResult)	行コメントのUIは拡張で作る
+P25	確認	計画へのコメント・差し戻し	毎日	Codex	拡張側で作る	コメントを次のturn/startで送る	codex/ts/v2/TurnStartParams.ts	計画への行コメント専用のメソッドは無い
+P25	確認	計画へのコメント・差し戻し	毎日	Antigravity	拡張側で作る	指摘を同じ会話へsession/promptで送る	実測 run3(同じ計画ファイルが改訂)	構造のあるコメントAPIは無い
+P26	変更	差分の表示と採否（適用前）	毎日	Claude Code	できる	Edit/Writeのcan_use_toolで差分を表示しallow/deny。部分採用はupdatedInput	https://code.claude.com/docs/en/agent-sdk/typescript (canUseTool, updatedInput); src/claude/argvBuilder.ts:92	承認を求めないモードと Bashでの変更は適用前に出ない。部分採用の実機確認は本調査では未実施
+P26	変更	差分の表示と採否（適用前）	毎日	Codex	できる	item/fileChange/requestApproval と item/started(fileChange)の差分, item/fileChange/patchUpdated	src/appserver/approvals.ts:37; codex/ts/ServerNotification.ts	承認が出る権限設定のときだけ適用前に止まる。採否は依頼単位で、行やhunk単位ではない
+P26	変更	差分の表示と採否（適用前）	毎日	Antigravity	拡張側で作る	承認要求のcontent[type=diff]を差分表示し、1呼び出し単位で許可/拒否	実測 run4,5	塊(hunk)単位の採否は拡張側で適用後に戻す。accept-edits/autoでは事前に止まらない
+P27	変更	変更の取り消し（ファイル）	-	Claude Code	できる	CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1と制御要求rewind_files（dryRun可）	src/claude/streamSession.ts:800,2240; src/claude/control.ts:397-406; https://code.claude.com/docs/en/agent-sdk/typescript (rewindFiles)	Bashで変えたファイルは戻らない（https://code.claude.com/docs/en/checkpointing）
+P27	変更	変更の取り消し（ファイル）	-	Codex	拡張側で作る	差分を保存して拡張が戻す	src/appserver/fileRewind.ts; codex/ts/v2/ThreadRevertParams.ts:8; docs/verify-2442.tsv:132(F128)	シェルが作ったファイルは残る（F128の実測）。CLIにファイルを戻すメソッドは無い
+P27	変更	変更の取り消し（ファイル）	-	Antigravity	拡張側で作る	拡張がファイルの控えを取り復元	現行版 src/restore/restorer.ts、https://antigravity.google/docs/cli/conversations/ (/rewindはTUIで会話の巻き戻し)	コマンドが変えた内容は控えの範囲外になりうる
+P28	変更	行へのコメントと指摘の送信	-	Claude Code	拡張側で作る	VS Code Comments APIで集め、本文にまとめて送る	実測: docs/verify-2442.md F132（指摘の一括送信はAntigravityでの確認）	-
+P28	変更	行へのコメントと指摘の送信	-	Codex	拡張側で作る	行コメントを集めてturn/startかturn/steerで送る	docs/verify-2442.tsv:63(F132)	-
+P28	変更	行へのコメントと指摘の送信	-	Antigravity	拡張側で作る	VS CodeのComment APIで集めpromptで送る	公式拡張 antigravity.createComment	-
+P29	変更	コードレビュー	-	Claude Code	できる	/code-review・/security-reviewを本文で送る。クラウドはclaude ultrareview --json	claude ultrareview --help; https://code.claude.com/docs/en/commands; 初期化応答にsecurity-review/ultrareview	この環境の初期化応答に/code-reviewは無い（利用者設定の可能性）。ultrareviewはクラウド実行で利用枠を使う
+P29	変更	コードレビュー	-	Codex	できる	review/start (uncommittedChanges/baseBranch/commit/custom); codex review	src/appserver/chatSession.ts:1290; codex/ts/v2/ReviewTarget.ts	-
+P29	変更	コードレビュー	-	Antigravity	拡張側で作る	差分をpromptで渡してレビューさせる	run0のcommandsに/reviewなし	CLIにレビュー専用の操作は無い
+P30	変更	会話の全変更の表示	毎日	Claude Code	拡張側で作る	Edit/Writeのツール呼び出し記録、rewind_filesのdryRun、またはgit差分から表示	src/claude/control.ts:406; https://code.claude.com/docs/en/vs-code-guide (Review changes after Claude edits)	shellだけの変更は記録に出ない。gitで補う
+P30	変更	会話の全変更の表示	毎日	Codex	拡張側で作る	turn/diff/updated, fileChange項目を会話全体で集約	codex/ts/ServerNotification.ts; codex/ts/ClientRequest.ts	会話全体の差分を返すメソッドは無い（gitDiffToRemoteはリモートとの差分）
+P30	変更	会話の全変更の表示	毎日	Antigravity	拡張側で作る	tool_callのdiffとGit/控えから集計	実測 run4(content diff)	承認の要らない子の操作は通知に出ない(childId.ts:4)。コマンドの変更はdiffに出ない
+P31	エディター	診断（エラーと警告）を会話へ渡す	-	Claude Code	拡張側で作る	vscode.languages.getDiagnosticsを本文へ付ける	src/view/diagnosticDraft.ts:72	-
+P31	エディター	診断（エラーと警告）を会話へ渡す	-	Codex	拡張側で作る	vscode.languages.getDiagnosticsをtextで送る	codex/ts/v2/UserInput.ts	-
+P31	エディター	診断（エラーと警告）を会話へ渡す	-	Antigravity	拡張側で作る	vscode.languages.getDiagnosticsをpromptに入れる	VS Code API	-
+P32	エディター	会話から診断を読む	-	Claude Code	できる	拡張がMCPサーバーを立て--mcp-config（またはmcp_set_servers）で渡し、診断ツールを公開	claude --help (--mcp-config); src/claude/streamSession.ts:1925; https://code.claude.com/docs/en/vs-code (公式はIDE MCPのgetDiagnostics)	MCPサーバーは拡張側の実装。--ideは公式拡張との接続向けで外部拡張の利用は未確認
+P32	エディター	会話から診断を読む	-	Codex	拡張側で作る	MCPサーバか動的ツール(dynamicTools, item/tool/call)で診断を返す	src/appserver/approvals.ts:48; codex/ts/v2/ThreadStartParams.ts:87; codex/ts/ServerRequest.ts	dynamicToolsはexperimentalApiが要る。MCPなら不要
+P32	エディター	会話から診断を読む	-	Antigravity	拡張側で作る	拡張がMCPサーバーを出し、session/newのmcpServersか--ide-mcp-portで渡す	agy acp --help --ide-mcp-port、initialize mcpCapabilities.http	未実行。--ide-mcp-portはncが必要
+P33	エディター	失敗したテスト・競合・notebookのセルを渡す	-	Claude Code	拡張側で作る	テスト結果・競合・notebookセルをVS Code APIで取り本文へ付ける	VS Code API（公式はfixTestFailure/resolveMergeConflicts/addCellToChat: 公式package.json）	VS Codeは他拡張のテスト結果を読むAPIが限られる。出力の貼り付けで代替
+P33	エディター	失敗したテスト・競合・notebookのセルを渡す	-	Codex	拡張側で作る	VS Code側で取得してtext/additionalContextで送る	codex/ts/v2/TurnStartParams.ts	テスト結果やnotebookのセルを取れるかはVS Code API側で、未実測
+P33	エディター	失敗したテスト・競合・notebookのセルを渡す	-	Antigravity	拡張側で作る	VS Code APIで取得してpromptに入れる	VS Code API、initialize promptCapabilities.embeddedContext	-
+P34	状態	modelの切替（会話の途中を含む）	毎日	Claude Code	できる	起動時--model、実行中はset_model	claude --help; src/claude/control.ts:280; https://code.claude.com/docs/en/agent-sdk/typescript (setModel)	autoモードでは切替先により権限モードがdefaultに変わることがある
+P34	状態	modelの切替（会話の途中を含む）	毎日	Codex	できる	model/list, turn/start model, thread/settings/update	src/codex/appServerClient.ts:197; codex/ts/v2/TurnStartParams.ts	settings/updateはexperimentalApiが要る。turn/startの指定は以後のターンにも効く
+P34	状態	modelの切替（会話の途中を含む）	毎日	Antigravity	できる	session/set_model(configOption model)	run0のconfigOptions、sessionSettingStore.ts:112	切替は今回未実行
+P35	状態	effortの切替	毎日	Claude Code	できる	起動時--effort、実行中はapply_flag_settings（effortLevel）	claude --help; src/claude/control.ts:305; https://code.claude.com/docs/en/agent-sdk/typescript (applyFlagSettings)	対応しないmodelがある
+P35	状態	effortの切替	毎日	Codex	できる	turn/start effort, model/listの対応値	codex/ts/v2/TurnStartParams.ts; codex debug models	-
+P35	状態	effortの切替	毎日	Antigravity	できる	configOption thought_level、agy --effort	run0のconfigOptions、https://antigravity.google/docs/ide/extensions/acp/	候補はモデルで変わる。切替は今回未実行
+P36	状態	使用量（利用枠）の表示	毎日	Claude Code	できる	system/rate_limit_event、/usage、制御要求get_usage	src/claude/control.ts:668; https://code.claude.com/docs/en/agent-sdk/typescript (SDKRateLimitEvent)	get_usageは文書に無い。claude.ai契約の利用枠だけ
+P36	状態	使用量（利用枠）の表示	毎日	Codex	できる	account/rateLimits/read, account/rateLimits/updated, account/usage/read	src/view/chatView.ts:1484; codex/ts/ServerNotification.ts	-
+P36	状態	使用量（利用枠）の表示	毎日	Antigravity	できる	agy usage --json、/usage	agy usage --help、sidebar.ts:76	アカウント単位
+P37	状態	コンテキストの残量	毎日	Claude Code	できる	制御要求get_context_usage（SDK getContextUsage()）	src/claude/control.ts:364; https://code.claude.com/docs/en/agent-sdk/typescript (getContextUsage)	-
+P37	状態	コンテキストの残量	毎日	Codex	できる	thread/tokenUsage/updated	src/appserver/chatState.ts:2304; codex/ts/ServerNotification.ts	-
+P37	状態	コンテキストの残量	毎日	Antigravity	できる	session/updateのusage_update(used/size)	実測 run1(used 14673, size 1048576)	内訳は/usageの文章
+P38	状態	サブエージェントの表示	毎日	Claude Code	できる	parent_tool_use_id、system task_started等、--forward-subagent-text	claude --help; https://code.claude.com/docs/en/agent-sdk/typescript; src/claude/childTranscript.ts	全文は--forward-subagent-textか子の記録
+P38	状態	サブエージェントの表示	毎日	Codex	できる	collabAgentToolCall項目, thread/list parentThreadId, thread/read	src/appserver/chatState.ts:1499; codex/ts/v2/ThreadListParams.ts; docs/verify-2442.tsv:60(F112),123(F113)	ローカル推論の会話ではサブエージェント不可（README.md:751）
+P38	状態	サブエージェントの表示	毎日	Antigravity	拡張側で作る	toolCallIdの子ID接頭辞と~/.gemini配下の子の記録を読む	childId.ts:1-20、childRecords.ts:1-20、decisions/2026-12-23:64	承認の要る子の操作だけ通知される。記録形式は非公開
+P39	状態	裏の作業の表示と停止	-	Claude Code	できる	system background_tasks_changedと制御要求stop_task（SDK stopTask/backgroundTasks）	src/claude/streamJson.ts:149; src/claude/control.ts:735; https://code.claude.com/docs/en/agent-sdk/typescript	-p実行は最後の応答から既定10分で裏の作業を止める（https://code.claude.com/docs/en/headless）。stdinを開いたままの場合の扱いは版ごとに確認
+P39	状態	裏の作業の表示と停止	-	Codex	できる	thread/backgroundTerminals/list, terminate, clean	codex/ClientRequest.exp.txt; src/appserver/chatState.ts:2209	experimentalApiが要る。現行版は項目から推定して表示。停止メソッドは実行していない
+P39	状態	裏の作業の表示と停止	-	Antigravity	未確認	tool_callの状態表示は可。裏の作業の一覧と個別停止の手段は未確認	https://antigravity.google/docs/cli/reference/ (/tasksはTUI)、run0のcommandsにtasksなし	session/cancelはターン全体
+P40	状態	完了・要対応の通知の材料	毎日	Claude Code	できる	result、can_use_tool、task通知のstream-json。Notification/Stopフック	https://code.claude.com/docs/en/agent-sdk/typescript; https://code.claude.com/docs/en/hooks; 実測: F046/F042	通知の表示は拡張側
+P40	状態	完了・要対応の通知の材料	毎日	Codex	できる	turn/completed, thread/status/changed, 各ServerRequest	codex/ts/ServerNotification.ts; codex/ts/ServerRequest.ts	通知そのものはVS Code側で出す
+P40	状態	完了・要対応の通知の材料	毎日	Antigravity	できる	request_permission・elicitation・promptのstopReason	実測 run1-8、acp.ts:171-200	通知そのものは拡張が出す
+P41	管理	MCPの一覧と有効化	-	Claude Code	できる	claude mcp list/get/add/remove、制御要求mcp_status/mcp_toggle/mcp_set_servers	claude mcp --help; src/claude/control.ts:781; https://code.claude.com/docs/en/agent-sdk/typescript (mcpServerStatus, toggleMcpServer, setMcpServers)	disabledMcpjsonServersで無効のサーバーは返らない。tools/listだけ失敗は「使える」になる（実測: README「制限」, F077）
+P41	管理	MCPの一覧と有効化	-	Codex	できる	mcpServerStatus/list, config/value/write, config/mcpServer/reload; codex mcp	src/codex/appServerClient.ts:352,389,397	有効化は設定の書き換え
+P41	管理	MCPの一覧と有効化	-	Antigravity	できる	agy mcp list/add/remove/enable/disable	agy help mcp	利用者設定を書き換える。会話中の実行時一覧は返らない(F077)
+P42	管理	skillの一覧と有効化	-	Claude Code	できる	初期化応答/reload_skills、--settingsのskillOverrides、--disable-slash-commands	src/claude/control.ts:764; https://code.claude.com/docs/en/skills (skillOverrides); claude --help	有効化の切替は設定ファイルの書き換え
+P42	管理	skillの一覧と有効化	-	Codex	できる	skills/list, skills/config/write	src/codex/appServerClient.ts:481,620	-
+P42	管理	skillの一覧と有効化	-	Antigravity	拡張側で作る	available_commands_updateとskillフォルダーを読む。有効/無効は拡張側で設定やファイルを操作	run0のcommands、https://antigravity.google/docs/skills/	CLIに有効/無効のサブコマンドは無い
+P43	管理	pluginの一覧と有効化	-	Claude Code	できる	claude plugin list/install/enable/disable/uninstall	claude plugin --help; src/claude/pluginsActions.ts:9-47	反映はreload_pluginsか再起動
+P43	管理	pluginの一覧と有効化	-	Codex	できる	plugin/installed, plugin/list, plugin/install, plugin/uninstall, config/batchWrite	src/codex/appServerClient.ts:644,716,744,516	有効・無効の切替はconfigの書き換えで、今回は実行していない
+P43	管理	pluginの一覧と有効化	-	Antigravity	できる	agy plugin list --json/enable/disable/install	agy help plugin	今回未実行
+P44	管理	hookの一覧と有効化	-	Claude Code	拡張側で作る	設定ファイル(hooks)を拡張が読み書き。一括無効はdisableAllHooks	https://code.claude.com/docs/en/hooks; src/claude/hooksSettings.ts; claude --help	hook単位の有効/無効を切り替えるCLIの手段は無い。一覧の制御要求get_hooks_listingは文書に無い
+P44	管理	hookの一覧と有効化	-	Codex	できる	hooks/list, config/batchWrite	src/codex/appServerClient.ts:417,516; codex/ts/v2/HookMetadata.ts	-
+P44	管理	hookの一覧と有効化	-	Antigravity	拡張側で作る	hooks.jsonを読み、enabledを書き換える	https://antigravity.google/docs/hooks/ (.agents/hooks.json、~/.gemini/config/hooks.json、enabled)	TUIの/hooksのみ。CLIサブコマンドは無い
+P45	管理	rules・メモリの一覧と編集	-	Claude Code	拡張側で作る	CLAUDE.md・rules・memoryのファイルを拡張が一覧・編集。読み込み中の一覧はget_context_usageのmemoryFiles	https://code.claude.com/docs/en/agent-sdk/typescript (getContextUsage); https://code.claude.com/docs/en/memory	/memoryは非対話の一覧に無い
+P45	管理	rules・メモリの一覧と編集	-	Codex	拡張側で作る	AGENTS.md/rulesはファイル編集(fs/readFile, fs/writeFile)、メモリはthread/memory/read, memory/status, memory/reset	codex/ts/ClientRequest.ts; codex/ClientRequest.exp.txt	rulesの一覧メソッドは無い。メモリの個別編集メソッドも無い。memory系はexperimentalApiが要り、memoriesは既定false
+P45	管理	rules・メモリの一覧と編集	-	Antigravity	拡張側で作る	AGENTS.md・GEMINI.md・.agents/rules を拡張が一覧・編集	https://antigravity.google/docs/rules/、https://antigravity.google/docs/commands/learn/	メモリ専用の操作は無い
+P46	管理	ログイン・ログアウト・状態	-	Claude Code	できる	claude auth login / logout / status --json	claude auth --help; src/claude/authProbe.ts:31; src/claude/authActions.ts:30	loginはブラウザ操作が要る
+P46	管理	ログイン・ログアウト・状態	-	Codex	できる	account/read, account/login/start, account/login/cancel, account/logout; codex login/logout	src/codex/appServerClient.ts:803; codex/ts/ClientRequest.ts	login/logoutは実行していない
+P46	管理	ログイン・ログアウト・状態	-	Antigravity	できる	agy login --status / agy acp --login / agy logout	sidebar.ts:46、sidebar.ts:19付近、agy --help	-
+P47	公式だけ	クラウドへの委任と結果の取り込み	-	Claude Code	できる	作成: claude --cloud "説明"（-p不可）。追送: claude -p "文" --cloud <id>。取り込み: claude --teleport <id>	https://code.claude.com/docs/en/claude-code-on-the-web (--cloud/--teleport); https://code.claude.com/docs/en/headless (-pは説明付き--cloudを拒否); claude --help	claude.ai契約とGitHubが要る。作成と取り込みは端末(pty)で起動する形になる。一覧・会話取得の公開手段は無く、公式拡張は文書に無いlist_cloud_sessions/get_cloud_session_transcriptを使う。取り込みは一方向。実行は未確認（送信になる）
+P47	公式だけ	クラウドへの委任と結果の取り込み	-	Codex	未確認	codex exec --cloud --env <ID> / codex --cloud（TUI）	codex exec --help; codex --help; codex/ClientRequest.exp.txt	app-serverにクラウド委任のメソッドは無く、codex cloudサブコマンドも0.179.0に無い。委任の実行と結果（差分）の手元への取り込みは未確認
+P47	公式だけ	クラウドへの委任と結果の取り込み	-	Antigravity	未確認	agy --remote-agent(対話TUI)。拡張からはターミナルで開くのが確実な範囲	https://antigravity.google/docs/remote-agents/ (--remote-agent。print非対応)、agy --help	agy acp --helpに該当フラグなし。acpとの併用は未実行(アカウントに遠隔projectができるため)。結果の取り込みはGitHubのPR経由等を拡張側で作る
+P48	公式だけ	Remote Control	-	Claude Code	できる	claude remote-control（サーバーモード）、または端末でclaude --resume <id> --remote-control	https://code.claude.com/docs/en/remote-control; claude --help; SDK loadRemoteControlHost()（alpha）; 初期化応答remote_control_available=true	拡張が持つstream-jsonの会話をそのまま公開するのは文書に無い制御要求remote_control（公式拡張が使用）だけ。サーバーモードは別の会話になる。claude.ai契約が要る。接続は未確認
+P48	公式だけ	Remote Control	-	Codex	未確認	remoteControl/enable, pairing/start, status/read, client/list; codex remote-control start/pair	codex remote-control --help; codex/ClientRequest.exp.txt; https://learn.chatgpt.com/docs/remote-connections.md	experimental。公式文書はスマホの設定をCLI・IDE拡張から始められないとしている。ペアリングは実行していない
+P48	公式だけ	Remote Control	-	Antigravity	できる	agy remote-control start/status/stop、agy --remote-control	agy help remote-control、status実行、https://antigravity.google/docs/remote-control/	操作画面はGoogle側。拡張のACP会話が遠隔画面に出るかは未確認。startはOSのサービスを登録する
+P49	公式だけ	ブラウザ操作	-	Claude Code	できる	--mcp-configでブラウザ操作MCP（Playwright等）を渡す。公式の連携は--chrome	https://code.claude.com/docs/en/chrome; claude --help	Claude in ChromeはWSL非対応（docs chrome）なので本環境ではMCPを使う。-pでの--chromeの動作は未確認
+P49	公式だけ	ブラウザ操作	-	Codex	拡張側で作る	ブラウザ操作のMCPサーバを拡張が渡す	https://learn.chatgpt.com/docs/browser.md; README.md:186; src/codex/appServerClient.ts:352	公式のBrowserはCLIとIDE拡張で使えない。MCPで作るものは公式機能と同じではない。features listのbrowser_use=trueが外部クライアントで効くかは未確認
+P49	公式だけ	ブラウザ操作	-	Antigravity	できる	/browser をpromptで送る	run0のcommandsにbrowser、https://antigravity.google/docs/commands/browser/、https://antigravity.google/docs/browser/	未実行。Node.jsとChromeが必要。画面の引き継ぎ操作は拡張から扱えるか未確認
+P50	公式だけ	定期実行（/schedule）	-	Claude Code	できる	CronCreate//loop（会話のプロセスが生きている間）。クラウドの定期実行は端末で/schedule	https://code.claude.com/docs/en/scheduled-tasks; https://code.claude.com/docs/en/headless (/loopの待ちを継続); https://code.claude.com/docs/en/routines	初期化応答に/scheduleと/loopは出なかった（利用者設定か-p非対応かは未切り分け）。クラウドの/scheduleをstream-jsonから使えるかは未確認。アイドル停止すると消える。代わりは拡張のタイマー
+P50	公式だけ	定期実行（/schedule）	-	Codex	拡張側で作る	拡張がタイマーを持ちthread/startとturn/start	codex/ts/ClientRequest.ts; https://learn.chatgpt.com/docs/automations.md?surface=app	CLIとapp-serverに定期実行のメソッドは無い。公式の予定タスクはデスクトップアプリ。VS Code停止中は動かない
+P50	公式だけ	定期実行（/schedule）	-	Antigravity	未確認	/schedule はACPの一覧に有。起床後の応答がACPへ届くかは未確認	run0のcommands、https://antigravity.google/docs/commands/schedule/、https://antigravity.google/docs/sidecars/	会話ごとのプロセスを閉じるとタイマーが残らない可能性。確実にするなら拡張側のタイマーでpromptを送る
+P51	公式だけ	/learn	-	Claude Code	拡張側で作る	会話の学びをrules/skillへ書く指示を、--plugin-dirのskillか定型プロンプトで用意	claude --help (--plugin-dir); docs/decisions/2026-12-29-rewrite-feature-scope.md:110（/learnはAntigravity側）; https://code.claude.com/docs/en/commandsに/learnは無い	Claudeの自動メモリ(https://code.claude.com/docs/en/memory)で一部代替
+P51	公式だけ	/learn	-	Codex	未確認	-	https://learn.chatgpt.com/docs/developer-commands.md?surface=ide; codex/ClientRequest.exp.txt	「/learn」が何をするかをCodexの公式文書で確認できない。IDEの/コマンド一覧に無く、app-serverにも該当メソッドは無い
+P51	公式だけ	/learn	-	Antigravity	できる	/learn をpromptで送る	run0のcommandsにlearn、https://antigravity.google/docs/commands/learn/	未実行。提案の承認は通常の承認要求・会話で扱う想定
+P52	公式だけ	出力スタイル	-	Claude Code	できる	/output-style <名前>、--settingsのoutputStyle、初期化応答available_output_styles	https://code.claude.com/docs/en/output-styles（非対話でも可）; 2.1.358の初期化応答で5種を確認	Remote Control経由は組み込みだけ
+P52	公式だけ	出力スタイル	-	Codex	拡張側で作る	thread/start developerInstructions / personality	codex/ts/v2/ThreadStartParams.ts; codex features list	personalityフラグはremoved。personality指定が出力に効くかは未確認なのでdeveloperInstructionsを使う
+P52	公式だけ	出力スタイル	-	Antigravity	拡張側で作る	session/newのsystemPrompt.append(_meta)か指示ファイルで出力の書き方を指定	initialize応答 _meta.antigravity.systemPrompt.append	出力スタイル機能はhelp・docsに無い。appendの引数形式は未確認
+P53	公式だけ	しおり	-	Claude Code	拡張側で作る	発言uuidと会話idを拡張が保存し一覧を出す	https://code.claude.com/docs/en/vs-code-guide (Bookmark response); 公式extension.jsは拡張自身がしおりファイルを書く	CLIに/bookmarksは無い
+P53	公式だけ	しおり	-	Codex	拡張側で作る	threadId/turnIdを拡張の保存領域に持つ	codex/ts/ClientRequest.ts	しおりのメソッドは無い
+P53	公式だけ	しおり	-	Antigravity	拡張側で作る	拡張がmessageIdと位置を保存	https://antigravity.google/docs/fork/ (App/CLIのbookmarks)、run0のcommandsに無し	CLIのしおりとは同期しない
+P54	公式だけ	音声入力	-	Claude Code	CLIに手段が無い	-	https://code.claude.com/docs/en/voice-dictation（/voiceは対話CLIと公式拡張のみ。公式拡張もVS Code Remoteでは不可）; 初期化応答に/voiceが無い	公式拡張は文書に無い制御要求dictate等を使う。代わりはOSの音声入力やVS Code Speech等で指示欄へ入力。拡張独自の録音はwebviewのマイク制限と音声認識先が必要で未確認
+P54	公式だけ	音声入力	-	Codex	CLIに手段が無い	拡張で録音し外部の文字起こしで入力欄へ。または対応モデルへlocalAudio	~/.vscode-server/extensions/openai.codex-audio-26.1218.102019/package.json; codex/ts/v2/UserInput.ts; codex debug models	Codexの文字起こしを呼ぶメソッドは無い。audio入力対応はgpt-6.3-astraだけで未実測。thread/realtime/*はexperimentalで未実測。録音はUI側拡張が要る
+P54	公式だけ	音声入力	-	Antigravity	拡張側で作る	拡張が録音しpromptのaudioで送る、または文字起こしして入力	initialize promptCapabilities.audio、https://antigravity.google/docs/voice-mode/、agy mic-serve --help	/voiceはTUIのみ。mic-serveは公式拡張が使うが外部向けの仕様は未公開。audio送信は未実行
+P55	公式だけ	外部から会話を開くURI	-	Claude Code	拡張側で作る	vscode.window.registerUriHandlerで自拡張のURIを受け、--resumeで開く	https://code.claude.com/docs/en/vs-code-settings (vscode://anthropic.claude-code/open?prompt=&session=)	公式URIは公式拡張を開くだけ。自拡張は自分のIDで実装し、promptは自動送信しない
+P55	公式だけ	外部から会話を開くURI	-	Codex	拡張側で作る	vscode.window.registerUriHandler	~/.vscode-server/extensions/openai.chatgpt-26.1218.102019-linux-x64/out/extension.js (registerUriHandler)	CLIは関与しない
+P55	公式だけ	外部から会話を開くURI	-	Antigravity	拡張側で作る	拡張のregisterUriHandlerで会話IDを受けsession/load	VS Code API、公式拡張extension.js(URIはoauth用のみ)	agy側に会話を開くURIは見当たらない
+P56	公式だけ	計画と手順の説明の表示（artifact・walkthrough）	-	Claude Code	拡張側で作る	ExitPlanModeの計画と最後の説明をMarkdownとしてwebview/エディターに表示	https://code.claude.com/docs/en/artifacts（-p・Agent SDKではartifact公開は使えない）; docs/decisions/2026-12-29-rewrite-feature-scope.md:110	claude.aiのartifact公開を使うなら対話CLIか公式拡張
+P56	公式だけ	計画と手順の説明の表示（artifact・walkthrough）	-	Codex	拡張側で作る	turn/plan/updated, item/plan/delta, item本文を拡張が描画	codex/ts/ServerNotification.ts; src/appserver/chatState.ts:2357	artifact/walkthrough専用のメソッドは無い（features listのartifactは開発中でfalse）
+P56	公式だけ	計画と手順の説明の表示（artifact・walkthrough）	-	Antigravity	拡張側で作る	brain/<会話ID>/*.md へのwrite_fileの引数(Content・ArtifactMetadata)を表示	実測 run2,3、https://antigravity.google/docs/implementation-plan/、https://antigravity.google/docs/walkthrough/	walkthroughは今回未観測。非公開の形式に依存
+P57	公式だけ	TODOコメントからの実装（CodeLens）	-	Claude Code	拡張側で作る	vscode.languages.registerCodeLensProviderでTODO行を検出し、本文に付けて送る	VS Code API; 公式Claude拡張2.1.358のextension.jsにCodeLensProviderは見当たらない（文字列検索）; docs/decisions/2026-12-29-rewrite-feature-scope.md:108（公式Codex拡張の機能）	CLIの手段は不要
+P57	公式だけ	TODOコメントからの実装（CodeLens）	-	Codex	拡張側で作る	VS CodeのCodeLensProviderでTODOを拾いturn/start	~/.vscode-server/extensions/openai.chatgpt-26.1218.102019-linux-x64/package.json (chatgpt.implementTodo, chatgpt.commentCodeLensEnabled)	CLIは関与しない
+P57	公式だけ	TODOコメントからの実装（CodeLens）	-	Antigravity	拡張側で作る	CodeLensProviderでTODOを拾いpromptを送る	VS Code API、公式拡張1.14.0のCodeLensは差分の採否用	CLIは不要
