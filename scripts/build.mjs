@@ -1,0 +1,34 @@
+// 拡張機能の本体と、画面ごとのスクリプトを dist/ へまとめる。
+import { rmSync } from 'node:fs';
+import { build, context } from 'esbuild';
+
+const watch = process.argv.includes('--watch');
+const common = { bundle: true, sourcemap: watch, minify: !watch, logLevel: 'info' };
+
+const targets = [
+  {
+    ...common,
+    entryPoints: ['src/extension.ts'],
+    outfile: 'dist/extension.js',
+    external: ['vscode'],
+    format: 'cjs',
+    platform: 'node',
+    target: 'node20',
+  },
+  {
+    ...common,
+    entryPoints: { chat: 'src/webview/chat/main.tsx' },
+    outdir: 'dist/webview',
+    format: 'iife',
+    platform: 'browser',
+    target: 'es2022',
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  },
+];
+
+rmSync('dist', { recursive: true, force: true });
+for (const target of targets) {
+  if (watch) await (await context(target)).watch();
+  else await build(target);
+}

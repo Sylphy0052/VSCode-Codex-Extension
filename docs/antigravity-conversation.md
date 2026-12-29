@@ -1,5 +1,7 @@
 # Antigravityの会話操作（AGY、#2387）
 
+> 旧版（v2026.*）用の文書。作り直し版（2.x）には当てはまらない。
+
 [拡張ホスト](../src/extension.ts)は[AntigravityChats](../src/antigravity/chat.ts)を通して、信頼済みのローカルファイルシステム上の作業フォルダーごとに新規会話を[共通画面](../src/view/missionControlConversations.ts)に登録する。登録には既存の実行ファイル探索でagyを見つけられることが必要。アカウントはその環境でagyが使う既定のものに限る。認証情報は画面に渡さない。
 
 ## 操作と制約

@@ -1,5 +1,7 @@
 # F207 Advisorの実機確認（CHECK8・S11）
 
+> 旧版（v2026.*）用の文書。作り直し版（2.x）には当てはまらない。
+
 2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**3CLIとも、単純な依頼での相談の省略、実Copilotへの相談、同じ会話を再開した後の相談に合格した。** 作業モデルの維持は自動引き継ぎを無効にして確認した。並行試験は2会話ずつ行い、期限後の応答と重複の再現には試験側で遅延と再送を加えた。
 
 ## 1回限りの承認を追加した後の実機結果（F3）

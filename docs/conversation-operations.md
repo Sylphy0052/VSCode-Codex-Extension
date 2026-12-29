@@ -1,5 +1,7 @@
 # 3つのCLIに共通する会話操作（BASE、#2382）
 
+> 旧版（v2026.*）用の文書。作り直し版（2.x）には当てはまらない。
+
 COREとCLAUDE・CODEX・AGYは[会話操作の型と照合処理](../src/provider/conversation.ts)を使う。[模擬例](../test/unit/conversationOperations.test.ts)では、同じ会話IDと要求IDを使う別の接続先から応答が先に届く場合も確認できる。
 
 ## 要求から応答まで

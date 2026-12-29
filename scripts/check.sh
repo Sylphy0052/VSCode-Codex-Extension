@@ -1,22 +1,29 @@
 #!/usr/bin/env bash
-# lint / format / typecheck / test をまとめて実行する。commit前に全緑であること。
-set -euo pipefail
-
+# マージ前の検査。CIも同じものを使う。
+# 書式・lint・型・テストを同時に走らせ、1つでも落ちたら失敗にする。全部通ったらビルドする。
+set -uo pipefail
 cd "$(dirname "$0")/.."
 
-echo "=== lint ==="
-npm run --silent lint
+logs="$(mktemp -d)"
+trap 'rm -rf "$logs"' EXIT
 
-# eslintは整形を見ない（eslint.config.mjsにprettier連携は無い）。加えてeslintは
-# .mdや.ymlを検査対象にしないため、eslint側へprettierを繋いでもdocs配下の非準拠は
-# 拾えない。そのためprettier --checkを独立したステップとして置く（Issue #551）。
-echo "=== format ==="
-npm run --silent format:check
+names=(format:check lint typecheck test)
+pids=()
+for name in "${names[@]}"; do
+  npm run --silent "$name" >"$logs/${name//:/-}" 2>&1 &
+  pids+=("$!")
+done
 
-echo "=== typecheck ==="
-npm run --silent typecheck
+failed=0
+for i in "${!names[@]}"; do
+  if wait "${pids[$i]}"; then
+    echo "ok   ${names[$i]}"
+  else
+    failed=1
+    echo "FAIL ${names[$i]}"
+    tail -n 200 "$logs/${names[$i]//:/-}"
+  fi
+done
+[ "$failed" -eq 0 ] || exit 1
 
-echo "=== test ==="
-npm run --silent test
-
-echo "=== ALL PASS ==="
+npm run --silent build

@@ -1,48 +1,7 @@
-.vscode/**
-.vscode-test/**
-.vscode-test.mjs
-.git/**
-.worktree/**
-.cache/webgpt-protocol/**
-.claude/**
-.agents/**
-.github/**
-.ruff_cache/**
-# codegraph MCPサーバのローカル作業領域（SQLiteのDBとunixソケット）。実行時には読まない。
-# 除外しないとvsceがソケットを開こうとして ENXIO で失敗し、50MB近いDBも同梱されてしまう
-.codegraph/**
-codegraph.json
-.gitignore
-.prettierignore
-.prettierrc.json
-CLAUDE.md
-CONTRIBUTING.md
-eslint.config.mjs
-tsconfig.json
-tsconfig.integration.json
-tsconfig.webview.json
-vitest.config.ts
-webapp/**
-!webapp/package.json
-!webapp/host.js
-!webapp/server.js
-!webapp/pairing.js
-!webapp/passphrase.js
-!webapp/forge.js
-!webapp/notedock.js
-!webapp/sessions.js
-!webapp/public/mc-connect.js
-!webapp/public/mc-shim.js
-!webapp/public/mc-theme.css
-src/**
-test/**
-coverage/**
-out/**
-scripts/**
-docs/**
-# セカンドオピニオンの精度測定の成果物（docs/second-opinion-eval.md）。実行時には読まない
-eval-results/**
-node_modules/**
-**/*.map
-**/*.vsix
-.playwright-mcp/**
+# 入れる物だけを挙げる
+**
+!dist/**
+!resources/agents.svg
+!package.json
+!README.md
+!LICENSE

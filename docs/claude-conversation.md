@@ -1,5 +1,7 @@
 # Claude Codeの会話接続（#2385）
 
+> 旧版（v2026.*）用の文書。作り直し版（2.x）には当てはまらない。
+
 Mission Controlの「会話の接続」で、Claude Codeの通常タブと同じプロセスを使う。[CORE（#2384）](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2446)の登録口に接続する。工程セッションは登録しない。
 
 ## 操作と制約
