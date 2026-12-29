@@ -1084,12 +1084,37 @@ export interface PrepareReplayInput {
   instructions?: readonly string[];
 }
 
-function newLineageId(createdAt: Date): string {
+/**
+ * 親の無い系列のID。最初の会話のIDをそのまま使うので、引き継ぐ前の記録とも突き合わせられる
+ * （Issue #2935）。フォルダー名に使えない形のときだけ、時刻から作る。
+ */
+function newLineageId(sessionId: string, createdAt: Date): string {
+  if (isSafeLineagePart(sessionId)) {
+    return sessionId;
+  }
   const stamp = createdAt
     .toISOString()
     .replace(/\.\d+Z$/u, '')
     .replace(/[-:]/gu, '');
   return `${stamp}-${randomBytes(3).toString('hex')}`;
+}
+
+/**
+ * 会話が属する系列のID（Issue #2935）。引き継いで始まった会話は親子の記録にある系列、それ以外は
+ * 自分から始まる系列になる。記録を読めなければ、別の系列と取り違えないよう`undefined`を返す。
+ */
+export async function lineageIdOf(
+  baseDir: string,
+  sessionId: string,
+  logWarn: (message: string) => void,
+): Promise<string | undefined> {
+  try {
+    const lineageId = (await readHandoffIn(baseDir, sessionId, 'inherit'))?.lineageId;
+    return lineageId !== undefined && isSafeLineagePart(lineageId) ? lineageId : sessionId;
+  } catch (e) {
+    logWarn(`会話の系列を確かめられませんでした: ${e instanceof Error ? e.message : String(e)}`);
+    return undefined;
+  }
 }
 
 /** 引き継ぎ元のtranscriptと、親の世代までの記録。 */
@@ -1168,7 +1193,7 @@ export async function prepareHandoffReplay(
       logWarn('親の系列が不完全なため、欠落を記録し、この世代から保存を再開します');
     }
     const ref: LineageRef = {
-      lineageId: parent?.lineageId ?? newLineageId(input.createdAt),
+      lineageId: parent?.lineageId ?? newLineageId(input.sessionId, input.createdAt),
       // ポインタファイルと同じ名前にして、どの引き継ぎの記録か辿れるようにする
       snapshot: handoffPointerFileName(input.sessionId, input.createdAt).replace(/\.md$/u, ''),
     };

@@ -3,7 +3,7 @@ import { truncateByCodePoint } from '../orchestrator/untrustedText';
 import { choiceAnswer, choiceProbability, describeReflexChoice } from '../reflex/reflexAnswer';
 import { judge, type ReflexJudgeDeps } from '../reflex/reflexJudge';
 import type { HandoffProvider, HandoffTrigger } from './handoff';
-import { type HumanUtterance, readHumanUtterances } from './handoffLineage';
+import { type HumanUtterance, lineageIdOf, readHumanUtterances } from './handoffLineage';
 
 /**
  * 自動引き継ぎを始める直前に、残りの作業が利用者の依頼の中にあるかを確かめる（Issue #2735）。
@@ -314,12 +314,33 @@ async function judgeGoal(
 }
 
 /**
+ * 照合のログの各行に系列と会話のIDを添える（Issue #2935）。着手の記録（作業履歴）と突き合わせる
+ * ためのもので、会話の本文は載せない。
+ */
+async function traceWithLineage(input: HandoffGoalGuardInput): Promise<HandoffGoalGuardInput> {
+  const { storageDir, sessionId, trace } = input;
+  const lineageId =
+    storageDir === undefined
+      ? undefined
+      : await lineageIdOf(storageDir, sessionId, (message) => trace.warn(message));
+  const tag = `（系列 ${lineageId ?? '不明'} / 会話 ${sessionId}）`;
+  return {
+    ...input,
+    trace: {
+      info: (message) => trace.info(`${message}${tag}`),
+      warn: (message) => trace.warn(`${message}${tag}`),
+    },
+  };
+}
+
+/**
  * 自動引き継ぎを始めてよいか。止めるときは理由を会話へ出す。
  *
  * 待つ間に取りやめる状況になったときは、会話へは出さずに`false`を返す。例外は投げない。
  */
-export async function passesHandoffGoalGuard(input: HandoffGoalGuardInput): Promise<boolean> {
-  const started = input.getState();
+export async function passesHandoffGoalGuard(untagged: HandoffGoalGuardInput): Promise<boolean> {
+  const started = untagged.getState();
+  const input = await traceWithLineage(untagged);
   input.trace.info('依頼の範囲を照合する');
   let stop: HandoffGoalStop | undefined;
   try {
