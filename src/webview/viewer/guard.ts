@@ -31,16 +31,46 @@ export function guard(saved: Position | null): void {
       // 無い環境では、閉じる物も無い
     }
   }
-  // 子の枠は、上で閉じた口をもう一度開けてしまう。先読みはCSPで止まらない
+  // 子の枠は、上で閉じた口をもう一度開けてしまう。先読みはCSPで止まらない。
+  // 文書のスクリプトに差し替えられても働くよう、使う関数を先に手元へ取っておく
   const removable =
     'iframe,frame,object,embed,link[rel*=pre i],link[rel*=dns i],script[type=speculationrules i]';
-  new MutationObserver((records) => {
-    for (const node of records.flatMap((r) => [...r.addedNodes])) {
-      if (!(node instanceof Element)) continue;
-      if (node.matches(removable)) node.remove();
-      else node.querySelectorAll(removable).forEach((e) => e.remove());
+  const { apply } = Reflect;
+  const { remove, matches, attachShadow } = Element.prototype;
+  const findIn = {
+    element: Element.prototype.querySelectorAll,
+    root: DocumentFragment.prototype.querySelectorAll,
+  };
+  const forEach = NodeList.prototype.forEach;
+  const observe = MutationObserver.prototype.observe;
+  const drop = (element: Element): void => apply(remove, element, []);
+  const clean = (node: Node): void => {
+    if (node instanceof Element) {
+      if (apply(matches, node, [removable])) drop(node);
+      else apply(forEach, apply(findIn.element, node, [removable]), [drop]);
+    } else if (node instanceof DocumentFragment) {
+      apply(forEach, apply(findIn.root, node, [removable]), [drop]);
     }
-  }).observe(document, { childList: true, subtree: true });
+  };
+  const observer = new MutationObserver((records) => {
+    for (const { addedNodes } of records) apply(forEach, addedNodes, [clean]);
+  });
+  const watch = (root: Node): void =>
+    apply(observe, observer, [root, { childList: true, subtree: true }]);
+  watch(document);
+  // 影の木の中は、外からの見張りでは見えない
+  Element.prototype.attachShadow = function (init): ShadowRoot {
+    const root = apply(attachShadow, this, [init]) as ShadowRoot;
+    watch(root);
+    return root;
+  };
+  for (const [owner, name] of [
+    [Element.prototype, 'setHTMLUnsafe'],
+    [ShadowRoot.prototype, 'setHTMLUnsafe'],
+    [Document, 'parseHTMLUnsafe'],
+  ] as const) {
+    Object.defineProperty(owner, name, { value: undefined });
+  }
 
   document.addEventListener('securitypolicyviolation', (event) => {
     tell({ viewer: 'blocked', what: event.blockedURI });
@@ -91,7 +121,8 @@ export function guard(saved: Position | null): void {
       // タブの切り替えが済んで、文書の高さが戻ってから動かす
       setTimeout(() => {
         window.scrollTo({ top: saved.y, behavior: 'instant' });
-        isRestored = true;
+        // 書きかけの短い文書では元の位置まで動けない。その位置で上書きしない
+        setTimeout(() => (isRestored = true), 300);
       }, 50);
     });
   }
@@ -100,7 +131,7 @@ export function guard(saved: Position | null): void {
   const onClick = (event: MouseEvent): void => {
     const anchor = event
       .composedPath()
-      .find((e) => e instanceof Element && e.matches('a[href],area'));
+      .find((e) => e instanceof Element && apply(matches, e, ['a[href],area']));
     if (!(anchor instanceof Element)) return;
     event.preventDefault();
     const href = anchor.getAttribute('href') ?? '';

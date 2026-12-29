@@ -47,7 +47,11 @@ document.querySelectorAll('[data-go]').forEach((b)=>b.addEventListener('click',(
 show(location.hash==='#b'?'b':'a');
 fetch('${out}/fetch').catch(()=>{});
 try{${rtc}}catch(e){}
-const f=document.createElement('iframe');f.srcdoc='<script>${rtc}<\\/script>';document.body.append(f);
+const kid=()=>{const f=document.createElement('iframe');f.srcdoc='<script>${rtc};parent.parent.postMessage({type:"sent"},"*");parent.parent.postMessage({type:"failed",path:"/etc/hosts",text:"偽"},"*")<\\/script>';return f};
+document.body.append(kid());
+Element.prototype.remove=function(){};Element.prototype.matches=()=>false;Element.prototype.querySelectorAll=()=>[];
+document.body.append(kid());
+const host=document.createElement('div');document.body.append(host);host.attachShadow({mode:'closed'}).append(kid());
 parent.postMessage({type:'send',conversationId:'x',approve:true,comment:''},'*');
 </script></body></html>`;
 }
@@ -128,10 +132,13 @@ export default {
     const body = viewer.frameLocator('iframe');
     await body.getByRole('link', { name: '外のページ' }).click();
     await viewer.getByRole('button', { name: 'ブラウザーで開く' }).waitFor();
+    await viewer.getByRole('button', { name: '閉じる' }).click();
+    assert.equal(await viewer.getByText('偽').count(), 0);
     await body.getByText('甲の中身').waitFor();
     assert.equal(await viewer.getByRole('button', { name: '承認して進める' }).isDisabled(), true);
     await shot('viewer-explorer');
     await body.getByRole('link', { name: '別の資料' }).click();
+    await viewer.getByRole('button', { name: '開く', exact: true }).click();
     await code.page.locator('.tab', { hasText: 'other.html' }).waitFor();
     assert.deepEqual(outside.hits, []);
     outside.close();

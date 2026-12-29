@@ -7,9 +7,13 @@ import type { Position } from './guard';
 export interface Saved {
   path: string;
   target?: string;
+  /** 送り先を利用者が選んだか。選んでいなければ、資料を作った会話に合わせる。 */
+  isChosen: boolean;
   position?: Position;
   draft: string;
 }
+const LINK_WAIT_MS = 600;
+
 export interface AppProps {
   saved: Partial<Saved>;
   post(message: FromViewer): void;
@@ -21,9 +25,13 @@ export function App({ saved, post, save }: AppProps) {
   const [failed, setFailed] = useState<string | undefined>(undefined);
   const [note, setNote] = useState<{ text: string; isError: boolean } | undefined>(undefined);
   const [draft, setDraft] = useState(saved.draft ?? '');
-  const [target, setTarget] = useState<string | undefined>(undefined);
+  const [target, setTarget] = useState<string | undefined>(
+    saved.isChosen === true ? saved.target : undefined,
+  );
   const [selected, setSelected] = useState({ text: '', heading: '' });
-  const [outside, setOutside] = useState<string | undefined>(undefined);
+  const [link, setLink] = useState<string | undefined>(undefined);
+  const [isLinkFresh, setIsLinkFresh] = useState(false);
+  const isChosen = useRef(saved.isChosen === true);
   const [blocked, setBlocked] = useState<string[]>([]);
   const frame = useRef<HTMLIFrameElement>(null);
   const position = useRef(parsePosition(saved.position));
@@ -35,6 +43,7 @@ export function App({ saved, post, save }: AppProps) {
     save({
       path: path.current,
       draft,
+      isChosen: isChosen.current,
       ...(target === undefined ? {} : { target }),
       ...(position.current === undefined ? {} : { position: position.current }),
     });
@@ -56,7 +65,7 @@ export function App({ saved, post, save }: AppProps) {
             return message.file;
           });
           path.current = message.file.path;
-          setTarget((now) => now ?? message.file.target);
+          if (!isChosen.current) setTarget(message.file.target);
           break;
         case 'failed':
           path.current = message.path;
@@ -80,20 +89,30 @@ export function App({ saved, post, save }: AppProps) {
       } else if (message.viewer === 'select') setSelected(message);
       else if (message.viewer === 'blocked') {
         setBlocked((all) => (all.includes(message.what) ? all : [...all, message.what]));
-      } else if (navigator.userActivation?.isActive === false) return;
-      // 外のページは、行き先を見せてから開く。文書の中のスクリプトが勝手に開けないように
-      else if (/^https?:\/\//i.test(message.href)) setOutside(message.href);
-      else post({ type: 'openLink', href: message.href });
+      } else {
+        // 文書のスクリプトも送れるので、行き先を見せ、この画面のボタンを押したときだけ開く
+        setLink(message.href);
+        setIsLinkFresh(true);
+      }
     };
     const receive = (event: MessageEvent<unknown>): void => {
       if (frame.current !== null && event.source === frame.current.contentWindow) {
         fromFrame(event.data);
-      } else fromHost(event.data as ToViewer);
+      } else if (event.origin === window.origin) {
+        // 枠の中の子の枠からも、直に届きうる。本体の知らせは、この画面と同じ出どころから来る
+        fromHost(event.data as ToViewer);
+      }
     };
     window.addEventListener('message', receive);
     post({ type: 'ready' });
     return () => window.removeEventListener('message', receive);
   }, []);
+
+  // 押す直前に行き先を差し替えられても、そのまま押せてしまわないようにする
+  useEffect(() => {
+    const timer = setTimeout(() => setIsLinkFresh(false), LINK_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [link]);
 
   // 中身が替わったときだけ作り直す。その時点の位置を渡し、同じ所を開く
   const srcdoc = useMemo(
@@ -129,20 +148,21 @@ export function App({ saved, post, save }: AppProps) {
         />
       </div>
       <footer>
-        {outside !== undefined && (
+        {link !== undefined && (
           <p class="row outside" role="status">
             <span>
-              外のページ: <span class="mono">{outside}</span>
+              リンク先: <span class="mono">{link}</span>
             </span>
             <button
+              disabled={isLinkFresh}
               onClick={() => {
-                post({ type: 'openLink', href: outside });
-                setOutside(undefined);
+                post({ type: 'openLink', href: link });
+                setLink(undefined);
               }}
             >
-              ブラウザーで開く
+              {/^https?:/i.test(link) ? 'ブラウザーで開く' : '開く'}
             </button>
-            <button onClick={() => setOutside(undefined)}>閉じる</button>
+            <button onClick={() => setLink(undefined)}>閉じる</button>
           </p>
         )}
         {failed !== undefined && (
@@ -170,7 +190,10 @@ export function App({ saved, post, save }: AppProps) {
             送り先
             <select
               value={isKnown ? target : ''}
-              onChange={(e) => setTarget(e.currentTarget.value || undefined)}
+              onChange={(e) => {
+                isChosen.current = e.currentTarget.value !== '';
+                setTarget(e.currentTarget.value || undefined);
+              }}
             >
               <option value="">会話を選ぶ</option>
               {choices.map((t) => (

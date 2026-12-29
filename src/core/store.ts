@@ -85,12 +85,20 @@ export class ConversationStore {
     this.writeMeta(meta);
   }
 
+  /** 残してある会話。新しく動いた順。 */
   list(): ConversationMeta[] {
     const dir = join(this.root, 'conversations');
     if (!existsSync(dir)) return [];
     return readdirSync(dir)
       .filter((id) => ID.test(id))
-      .flatMap((id) => this.readMeta(id) ?? []);
+      .flatMap((id) => {
+        const meta = this.readMeta(id);
+        return meta === undefined
+          ? []
+          : [{ meta, at: statSync(this.path(id, 'meta.json')).mtimeMs }];
+      })
+      .sort((a, b) => b.at - a.at)
+      .map(({ meta }) => meta);
   }
 
   /** 会話が無ければundefined。壊れていて読めないときは投げる。 */

@@ -14,8 +14,18 @@ describe('応答に出てくる資料の場所', () => {
     ['\\\\wsl.localhost\\Ubuntu-22.04\\work\\a.html\n/work/a.html', ['/work/a.html']],
     ['https://example.com/index.html を参照', []],
     ['index.html.erb と a.htmlx と html', []],
+    ['詳しくはreport.htmlを見る', ['report.html']],
+    ['**out/r.html**', ['out/r.html']],
+    ['`src/*.html` を全部', []],
   ])('%s', (text, expected) => {
     expect(htmlPaths(text)).toEqual(expected);
+  });
+
+  it('長い繰り返しでも、すぐ終わる', () => {
+    const started = performance.now();
+    htmlPaths('](a'.repeat(60_000));
+    neutralize('<link title="'.repeat(20_000));
+    expect(performance.now() - started).toBeLessThan(1_500);
   });
 
   it('WSLの外から見た場所を、中の場所へ直す', () => {
@@ -52,6 +62,15 @@ describe('資料を入れる枠', () => {
     expect(out).toBe(
       '<link rel="stylesheet" href="b"><x-blocked srcdoc="x"></x-blocked><p>本文</p>',
     );
+  });
+
+  it('引用符の中の `>` や影の木を使っても、外す物をすり抜けない', () => {
+    expect(neutralize('<link title=">" rel=preconnect href="//x">')).toBe('');
+    expect(neutralize('<link " rel=preconnect href="//x"><p>"</p>')).toBe('<p>"</p>');
+    const shadow = neutralize('<template shadowrootmode="open"><iframe></iframe></template>');
+    expect(shadow).not.toMatch(/ shadowrootmode|<iframe/);
+    const code = 'for (i=0;i<frame.length;i++) a<object.size;';
+    expect(neutralize(code)).toBe(code);
   });
 
   it('枠から届いた形の違う知らせを捨て、長すぎる文を切る', () => {

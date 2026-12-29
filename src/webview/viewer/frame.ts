@@ -30,13 +30,43 @@ export function frameHtml(source: string, saved: Position | undefined): string {
   ].join('');
 }
 
+/** タグの終わりの次の位置。値を囲む引用符の中の `>` では終わらない。閉じていなければ-1。 */
+function endOfTag(source: string, from: number): number {
+  let before = '';
+  for (let i = from; i < source.length; i += 1) {
+    const c = source[i] ?? '';
+    if (c === '>') return i + 1;
+    if ((c === '"' || c === "'") && before === '=') {
+      i = source.indexOf(c, i + 1);
+      if (i < 0) return -1;
+    }
+    if (!/\s/.test(c)) before = c;
+  }
+  return -1;
+}
+
+/** 先につなぎに行く指定の`link`を外す。 */
+function dropHints(source: string): string {
+  const start = /<link\b/gi;
+  let out = '';
+  let done = 0;
+  for (let found = start.exec(source); found !== null; found = start.exec(source)) {
+    const end = endOfTag(source, start.lastIndex);
+    if (end < 0) break;
+    const tag = source.slice(found.index, end);
+    out += source.slice(done, found.index);
+    if (!/\brel\s*=\s*["']?[^"'>]*(?:pre|dns-)/i.test(tag)) out += tag;
+    done = end;
+    start.lastIndex = end;
+  }
+  return out + source.slice(done);
+}
+
 /** 読み込んだ時点で外へつながる物を、文書を渡す前に外す。スクリプトが後から足す分は見張りが外す。 */
 export function neutralize(source: string): string {
-  return source
-    .replace(/<link\b[^>]*>/gi, (tag) =>
-      /\brel\s*=\s*["']?[^"'>]*(?:pre|dns-)/i.test(tag) ? '' : tag,
-    )
-    .replace(/<(\/?)(?:iframe|frame|object|embed)\b/gi, '<$1x-blocked');
+  return dropHints(source)
+    .replace(/<(\/?)(?:iframe|frame|object|embed)(?=[\s/>])/gi, '<$1x-blocked')
+    .replace(/\bshadowroot(?=[a-z]*\s*=)/gi, 'x-shadowroot');
 }
 
 /** 枠から届いた知らせ。中の文書は偽の知らせも送れるので、形と長さを確かめる。 */

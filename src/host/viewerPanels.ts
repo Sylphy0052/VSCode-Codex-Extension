@@ -1,9 +1,10 @@
 import { unwatchFile, watchFile } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import { basename, dirname, relative } from 'node:path';
+import { basename, dirname, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { viewerMessage } from '../core/viewer/message';
-import type { FromViewer, ToViewer, ViewerFile, ViewerTarget } from '../shared/model';
+import { htmlPaths } from '../shared/htmlPaths';
+import type { FromViewer, Item, ToViewer, ViewerFile, ViewerTarget } from '../shared/model';
 import { parseFromViewer } from '../shared/parse';
 import type { ConversationHub } from './hub';
 import { openLink } from './links';
@@ -72,7 +73,9 @@ export class ViewerPanels {
       const read = reads;
       const file = await this.read(path, maker);
       // 後から始めた読み込みが先に終わったら、古い方は出さない
-      if (isReady && read === reads) post(file);
+      if (!isReady || read !== reads) return;
+      if (file === undefined) later();
+      else post(file);
     };
     const later = (): void => {
       clearTimeout(timer);
@@ -110,14 +113,18 @@ export class ViewerPanels {
     });
   }
 
-  private async read(path: string, maker: string | undefined): Promise<ToViewer> {
+  private async read(path: string, maker: string | undefined): Promise<ToViewer | undefined> {
     try {
-      const { size } = await stat(path);
+      const before = await stat(path);
+      const { size } = before;
       if (size > MAX_BYTES) {
         return { type: 'failed', path, text: `大きすぎて開けない（${Math.round(size / 1e6)}MB）` };
       }
       const html = await readFile(path, 'utf8');
-      const targets = this.targets(path);
+      const after = await stat(path);
+      // 書いている途中。空のファイルも、これから書かれる物とみなす
+      if (html === '' || after.mtimeMs !== before.mtimeMs || after.size !== size) return undefined;
+      const targets = this.targets(path, maker);
       const target = maker ?? this.findMaker(path, targets);
       const file: ViewerFile = {
         path,
@@ -133,26 +140,29 @@ export class ViewerPanels {
     }
   }
 
-  /** 返事の送り先になる会話。新しい順。 */
-  private targets(path: string): ViewerTarget[] {
+  /** 返事の送り先になる会話。新しく動いた順で、資料を作った会話は必ず入れる。 */
+  private targets(path: string, maker: string | undefined): ViewerTarget[] {
     const all = this.options.hub.store.list();
     const near = all.filter((meta) => path.startsWith(`${meta.cwd}/`));
-    return (near.length === 0 ? all : near)
-      .slice(0, MAX_TARGETS)
-      .map((meta) => ({ id: meta.id, title: meta.title, place: folderName(meta.cwd) }));
+    const first = (near.length === 0 ? all : near).slice(0, MAX_TARGETS);
+    const made = all.filter((meta) => meta.id === maker && !first.includes(meta));
+    return [...made, ...first].map((meta) => ({
+      id: meta.id,
+      title: meta.title,
+      place: folderName(meta.cwd),
+    }));
   }
 
-  /** この資料の名前が出てくる、いちばん新しい会話。 */
+  /** この資料の場所を書いた、いちばん新しい会話。 */
   private findMaker(path: string, targets: ViewerTarget[]): string | undefined {
     const { store } = this.options.hub;
-    const name = basename(path);
-    return targets.find(({ id }) =>
-      store
+    return targets.find(({ id }) => {
+      const cwd = store.readMeta(id)?.cwd ?? '';
+      return store
         .readItems(id)
-        .some(
-          (item) => (item.kind === 'text' || item.kind === 'tool') && textOf(item).includes(name),
-        ),
-    )?.id;
+        .flatMap((item) => htmlPaths(writtenBy(item)))
+        .some((found) => resolve(cwd, found) === path);
+    })?.id;
   }
 
   private follow(href: string, path: string, maker: string | undefined): void {
@@ -185,6 +195,8 @@ export class ViewerPanels {
   }
 }
 
-function textOf(item: { text?: string; title?: string; detail?: string }): string {
-  return `${item.text ?? ''}\n${item.title ?? ''}\n${item.detail ?? ''}`;
+/** 会話が書いた物の場所が出てくる所。読んだだけの資料は含めない。 */
+function writtenBy(item: Item): string {
+  if (item.kind === 'text') return item.text;
+  return item.kind === 'tool' && !item.title.startsWith('Read') ? item.title : '';
 }
