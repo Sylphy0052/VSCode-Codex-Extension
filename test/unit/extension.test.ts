@@ -35,6 +35,12 @@ describe('拡張機能の起動', () => {
     ]);
   });
 
+  it('画面から読めるファイルを、画面用の出力だけにする', () => {
+    start().get('agentSessions.newChat')?.();
+    const options = vi.mocked(vscode.window.createWebviewPanel).mock.calls[0]?.[3];
+    expect(options?.localResourceRoots?.map((uri) => uri.fsPath)).toEqual(['/ext/dist/webview']);
+  });
+
   it('画面は、印の付いた自前のスクリプト以外を動かさず、外と通信しない', () => {
     const panel = start().get('agentSessions.newChat')?.() as vscode.WebviewPanel;
     const csp = /Content-Security-Policy" content="([^"]+)"/.exec(panel.webview.html)?.[1] ?? '';

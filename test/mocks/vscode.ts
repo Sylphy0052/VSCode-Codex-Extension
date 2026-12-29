@@ -32,7 +32,10 @@ export function fakePanel(viewType: string, title: string) {
 }
 
 export const window = {
-  createWebviewPanel: vi.fn((viewType: string, title: string) => fakePanel(viewType, title)),
+  createWebviewPanel: vi.fn(
+    (viewType: string, title: string, _column?: unknown, _options?: unknown) =>
+      fakePanel(viewType, title),
+  ),
 };
 
 export const commands = {

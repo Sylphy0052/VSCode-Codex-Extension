@@ -15,18 +15,26 @@ Node.js 24系とVS Code 1.90以降を使う。
 
 ## npm script
 
-| コマンド               | 内容                                             |
-| ---------------------- | ------------------------------------------------ |
-| `npm run build`        | ビルドする                                       |
-| `npm run typecheck`    | 型を検査する                                     |
-| `npm run lint`         | ESLintで検査する                                 |
-| `npm run format`       | Prettierで整形する                               |
-| `npm run format:check` | 整形に準拠しているかを検査する                   |
-| `npm test`             | `test/`のテストを実行する（vitest。VS Codeなし） |
-| `npm run check`        | 書式・lint・型・テスト・ビルドを同時に実行する   |
-| `npm run package`      | vsceでVSIXを作る。版は上げない                   |
+| コマンド               | 内容                                                   |
+| ---------------------- | ------------------------------------------------------ |
+| `npm run build`        | ビルドする                                             |
+| `npm run typecheck`    | 型を検査する                                           |
+| `npm run lint`         | ESLintで検査する                                       |
+| `npm run format`       | Prettierで整形する                                     |
+| `npm run format:check` | 整形に準拠しているかを検査する                         |
+| `npm test`             | `test/`のテストを実行する（vitest。VS Codeなし）       |
+| `npm run test:e2e`     | 隔離したVS Codeを起動し、実際に操作して確かめる        |
+| `npm run check`        | 書式・lint・型・テストを同時に実行し、通ればビルドする |
+| `npm run package`      | vsceでVSIXを作る。版は上げない                         |
 
 検査を通すためにテストを弱めたりskipしたりしない。
+
+## 動かし方
+
+**順2に合格するまで、2.xを普段のVS Codeへ入れない。** 拡張IDが旧版と同じなので、入れると旧版が置き換わる。
+
+- F5（`Run Extension`）で、開発用のウィンドウを開く
+- `npm run test:e2e`で、専用のプロファイルとHOMEを持つVS Codeを仮想ディスプレイの上で動かす。Linuxと`xvfb-run`が要る。VS Codeは、`VSCODE_BIN`に書いた実行ファイルか、`.vscode-test/`にある物を使う。画面は`test/e2e/out/`に残る
 
 ## 構成
 
