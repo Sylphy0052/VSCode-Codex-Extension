@@ -1,4 +1,5 @@
 import type { McUsage, McUsageSource } from '../webview/missionControl/protocol';
+import type { IssueWork } from './issueWork';
 import type { SharedSession } from './sessionHub';
 import {
   retentionCutoff,
@@ -105,7 +106,14 @@ export interface WorkHistoryRecorderDeps {
   /** 設定`agent.missionControl.historyRetentionDays`（読むたびに最新の値）。 */
   retentionDays(): number;
   now?: () => number;
+  /** 直前のターンの着手とmerge（Issue #2935）。会話のプロセス内の状態から集める。 */
+  issueWorkOf?: (provider: SharedSession['provider'], threadId: string) => IssueWork | undefined;
+  /** 会話が属する系列のID（Issue #2935）。確かめられなければ`undefined`。 */
+  lineageIdOf?: (threadId: string) => Promise<string | undefined>;
 }
+
+/** 系列のIDを載せるイベント。`start`は親子の記録より先に出ることがあるので載せない。 */
+const LINEAGE_EVENTS: ReadonlySet<string> = new Set(['turn', 'handoff', 'issueStart', 'merge']);
 
 export class WorkHistoryRecorder {
   private readonly sessions = new Map<string, SessionMemo>();
@@ -114,6 +122,15 @@ export class WorkHistoryRecorder {
   private readonly skillWatermarks = new Map<string, number>();
   private lastPruneAt = Number.NEGATIVE_INFINITY;
   private stopped = false;
+  /** 引き継ぎ先 → 引き継ぎ元。親子の記録がファイルへ書かれる前でも、系列をたどれるようにする。 */
+  private readonly parents = new Map<string, string>();
+  /** 会話ごとの、確かめた系列のID。 */
+  private readonly lineages = new Map<string, string>();
+  /** 系列のIDを確かめている間、追記を待たせている記録（古い順）。 */
+  private waiting: WorkHistoryRecord[][] = [];
+  private draining = false;
+  /** 会話ごとの、記録済みの着手とmergeの項目。 */
+  private readonly seenWork = new Map<string, Set<string>>();
   /** 記録係を始めた時刻（ms）。これより前に起動したskillは、復元した会話の過去の分として書かない。 */
   private readonly startedAt: number;
 
@@ -207,6 +224,7 @@ export class WorkHistoryRecorder {
         // skillの一覧が上限で切られて古い方が落ちても、記録済みの時刻は戻さない
         next.lastSkillAt = watermark;
       }
+      records.push(...this.issueWorkRecords(key, next, at, prev === undefined));
       if (prev !== undefined && prev.running && !next.running) {
         records.push(this.base(next, 'turn', at));
       }
@@ -214,12 +232,41 @@ export class WorkHistoryRecorder {
     for (const [key, memo] of this.sessions) {
       if (!seen.has(key)) {
         this.sessions.delete(key);
+        this.seenWork.delete(key);
         this.rememberSkillWatermark(key, memo.lastSkillAt);
         records.push({ ...this.base(memo, 'end', at), reason: 'closed' });
       }
     }
     this.write(records, at);
     return records;
+  }
+
+  /**
+   * まだ記録していない着手とmerge。一覧に初めて現れたときに既にある分は、履歴から開いた会話の過去の
+   * 操作なので、記録済みとして扱う。
+   */
+  private issueWorkRecords(
+    key: string,
+    memo: SessionMemo,
+    at: number,
+    isFirst: boolean,
+  ): WorkHistorySessionRecord[] {
+    const issueWork = this.deps.issueWorkOf?.(memo.provider, memo.threadId);
+    if (issueWork === undefined) {
+      return [];
+    }
+    const seen = this.seenWork.get(key) ?? new Set<string>();
+    this.seenWork.set(key, seen);
+    const fresh = issueWork.events.filter((event) => !seen.has(event.itemId));
+    for (const event of issueWork.events) {
+      seen.add(event.itemId);
+    }
+    return isFirst || issueWork.restored
+      ? []
+      : fresh.map((event) => ({
+          ...this.base(memo, event.kind, at),
+          startedIssue: event.issue,
+        }));
   }
 
   /**
@@ -231,6 +278,7 @@ export class WorkHistoryRecorder {
     provider: WorkHistoryProvider,
     parentThreadId: string,
     childThreadId: string,
+    detail: Pick<WorkHistoryHandoffDetail, 'trigger'> = {},
   ): WorkHistoryRecord[] {
     if (this.stopped) {
       return [];
@@ -250,7 +298,12 @@ export class WorkHistoryRecorder {
       running: false,
       lastSkillAt: Number.NEGATIVE_INFINITY,
     };
-    const records: WorkHistoryRecord[] = [{ ...this.base(memo, 'handoff', at), childThreadId }];
+    const childKey = memoKey(provider, childThreadId);
+    this.parents.set(childKey, parentThreadId);
+    this.lineages.delete(childKey);
+    const records: WorkHistoryRecord[] = [
+      { ...this.base(memo, 'handoff', at), childThreadId, trigger: detail.trigger },
+    ];
     this.write(records, at);
     return records;
   }
@@ -324,7 +377,9 @@ export class WorkHistoryRecorder {
       reason: 'shutdown' as const,
     }));
     this.sessions.clear();
-    this.deps.store.appendSync(records);
+    const waiting = this.waiting.flat();
+    this.waiting = [];
+    this.deps.store.appendSync([...waiting, ...records].map((record) => this.stamped(record)));
   }
 
   /** 保持期間を過ぎた記録を消す。`force`でなければ`PRUNE_INTERVAL_MS`に1回まで。 */
@@ -342,9 +397,71 @@ export class WorkHistoryRecorder {
     return retentionCutoff(this.now(), this.deps.retentionDays());
   }
 
+  /** 系列のIDが分かっていれば載せる。 */
+  private stamped(record: WorkHistoryRecord): WorkHistoryRecord {
+    if (record.kind !== 'session' || !LINEAGE_EVENTS.has(record.event)) {
+      return record;
+    }
+    const lineageId = this.lineages.get(memoKey(record.provider, record.threadId));
+    return lineageId === undefined ? record : { ...record, lineageId };
+  }
+
+  /** このウィンドウで引き継いだ分だけ、引き継ぎ元へ遡る。 */
+  private rootKnownHere(provider: WorkHistoryProvider, threadId: string): string {
+    const visited = new Set<string>();
+    let current = threadId;
+    for (
+      let parent = this.parents.get(memoKey(provider, current));
+      parent !== undefined && !visited.has(parent);
+      parent = this.parents.get(memoKey(provider, current))
+    ) {
+      visited.add(parent);
+      current = parent;
+    }
+    return current;
+  }
+
+  /** まだ系列を確かめていない会話。 */
+  private unresolved(records: readonly WorkHistoryRecord[]): WorkHistorySessionRecord[] {
+    return records.filter(
+      (r): r is WorkHistorySessionRecord =>
+        r.kind === 'session' &&
+        LINEAGE_EVENTS.has(r.event) &&
+        !this.lineages.has(memoKey(r.provider, r.threadId)),
+    );
+  }
+
+  /** 待たせている記録を古い順に追記する。系列が分かっている間は待たずに進む。 */
+  private async drain(): Promise<void> {
+    const { lineageIdOf } = this.deps;
+    this.draining = true;
+    for (let next = this.waiting[0]; next !== undefined; next = this.waiting[0]) {
+      if (lineageIdOf !== undefined) {
+        for (const { provider, threadId } of this.unresolved(next)) {
+          const lineageId = await lineageIdOf(this.rootKnownHere(provider, threadId)).catch(
+            () => undefined,
+          );
+          if (lineageId !== undefined) {
+            this.lineages.set(memoKey(provider, threadId), lineageId);
+          }
+        }
+      }
+      // 待つ間に`stop`が書き終えていれば、残りは無い
+      if (this.waiting[0] !== next) {
+        break;
+      }
+      this.waiting.shift();
+      void this.deps.store.append(next.map((record) => this.stamped(record)));
+    }
+    this.draining = false;
+  }
+
   private write(records: WorkHistoryRecord[], at: number): void {
     if (records.length > 0) {
-      void this.deps.store.append(records);
+      this.waiting.push(records);
+      if (!this.draining) {
+        void this.drain();
+      }
     }
     // 新しい記録が無くても（60秒ごとの見回りだけでも）削除の期限は見る。動きの無いウィンドウで
     // 古い記録が残り続けないようにする

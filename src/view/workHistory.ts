@@ -51,9 +51,12 @@ const DAY_FILE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})\.jsonl$/;
  * - `skill`: skillを起動した（`skill`に名前）
  * - `turn`: ターンが終わった（実行中から待機へ）。その時点の費用・トークンを載せる
  * - `handoff`: 引き継いだ（`childThreadId`に引き継ぎ先）。作り直しで同じ親の行が複数あれば後の行が正
+ * - `issueStart`: Issue番号つきのブランチを作った・切り替えた（`startedIssue`に番号。Issue #2935）
+ * - `merge`: PR・MRをmergeした
  * - `end`: 一覧から消えた（`reason`が`closed`）か、ウィンドウを閉じた・Reloadした（`shutdown`）
  */
-export type WorkHistorySessionEvent = 'start' | 'update' | 'skill' | 'turn' | 'handoff' | 'end';
+export type WorkHistorySessionEvent =
+  'start' | 'update' | 'skill' | 'turn' | 'handoff' | 'issueStart' | 'merge' | 'end';
 
 const SESSION_EVENTS: readonly WorkHistorySessionEvent[] = [
   'start',
@@ -61,6 +64,8 @@ const SESSION_EVENTS: readonly WorkHistorySessionEvent[] = [
   'skill',
   'turn',
   'handoff',
+  'issueStart',
+  'merge',
   'end',
 ];
 
@@ -93,6 +98,12 @@ export interface WorkHistorySessionRecord {
   skill?: string | undefined;
   /** `handoff`のときの引き継ぎ先。 */
   childThreadId?: string | undefined;
+  /** `handoff`のときの契機（`HandoffTrigger`の`kind`）。 */
+  trigger?: string | undefined;
+  /** `issueStart`のときのIssue番号。`issue`は題名からも取るため、分けて持つ。 */
+  startedIssue?: number | undefined;
+  /** 会話が属する系列のID（系列の最初の会話のID。Issue #2935）。`turn`・`handoff`・`issueStart`・`merge`に載せる。 */
+  lineageId?: string | undefined;
   /** `end`のときの理由。 */
   reason?: 'closed' | 'shutdown' | undefined;
 }
@@ -221,6 +232,14 @@ function normalizeSessionRecord(
   if (skill !== undefined) record.skill = skill;
   const childThreadId = str(raw, 'childThreadId', ID_MAX);
   if (childThreadId !== undefined) record.childThreadId = childThreadId;
+  const trigger = str(raw, 'trigger', LABEL_MAX);
+  if (trigger !== undefined) record.trigger = trigger;
+  const startedIssue = finiteOrUndefined(raw.startedIssue);
+  if (startedIssue !== undefined && Number.isInteger(startedIssue) && startedIssue > 0) {
+    record.startedIssue = startedIssue;
+  }
+  const lineageId = str(raw, 'lineageId', ID_MAX);
+  if (lineageId !== undefined) record.lineageId = lineageId;
   if (raw.reason === 'closed' || raw.reason === 'shutdown') record.reason = raw.reason;
   return record;
 }

@@ -372,6 +372,7 @@ import { resumeAntigravity, SessionOpenings } from './view/sessionOpening';
 import type { HistoryBody } from './view/historyBodySearch';
 import { readRecordBody, readWholeRecord } from './view/historyRecord';
 import { HANDOFF_LEDGER_INDEX_FILE, HandoffLedger } from './view/handoffLedger';
+import { collectIssueWork } from './view/issueWork';
 import { readStateDbThreads } from './codex/stateDbThreads';
 import {
   MC_HISTORY_LIST_MIN,
@@ -440,6 +441,7 @@ import {
   backfillHandoffLinksFromWorkHistory,
   readRelationLinks,
   recordForkLinks,
+  lineageRootOf,
   recordHandoffLinks,
   recordMessageLink,
 } from './view/sessionLinks';
@@ -3561,6 +3563,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           .getConfiguration('agent')
           .get<unknown>('missionControl.historyRetentionDays'),
       ),
+    issueWorkOf: (provider, threadId) => {
+      const state = (provider === 'codex' ? chat : claudeChat).getChatState(threadId);
+      return state === undefined ? undefined : collectIssueWork(state);
+    },
+    lineageIdOf: (threadId) =>
+      lineageRootOf(context.globalStorageUri.fsPath, threadId, (message) => log.warn(message)),
   });
   void workHistory.pruneIfDue(true);
   stopWorkHistoryOnDeactivate = () => workHistory.stop();
@@ -3608,7 +3616,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   pruneTurnUsage();
   const turnUsagePruneTimer = setInterval(pruneTurnUsage, TURN_USAGE_PRUNE_INTERVAL_MS);
   setWorkHistoryHandoffSink((provider, parentThreadId, childThreadId, detail) => {
-    workHistory.recordHandoff(provider, parentThreadId, childThreadId);
+    workHistory.recordHandoff(provider, parentThreadId, childThreadId, detail);
     // セッションごとのつながり記録へも親子を残す（Issue #2372）。失敗は握りつぶして引き継ぎを止めない
     void recordHandoffLinks(context.globalStorageUri.fsPath, {
       provider,

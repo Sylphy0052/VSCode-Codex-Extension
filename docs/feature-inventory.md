@@ -302,6 +302,8 @@
 
 引き継ぎの系列の記録（Issue #2372）:引き継ぎの親子とセッション間メッセージを、セッションごとに`<globalStorage>/handoff/sessions/<sessionId>.jsonl`へ1行1件で追記する（`src/view/sessionLinks.ts`）。`handoffOut`（親）・`handoffIn`（子）・`msgOut`・`msgIn`の4種で、引き継ぎもメッセージも無いセッションにはファイルを作らない。`handoffIn`から親の系列を継ぐので、handoff本文だけの引き継ぎでも系列が切れない。起動時に1回、work-historyの`kind: handoff`行から親子を書き写す（冪等。完了日は`handoff/sessions/work-history-backfill.json`に残し、次回はその翌日以降だけを読む。triggerは`unknown`で系列ID・snapshotは持たない）。セッション用MCPサーバの`recall_lineage`（`src/view/lineageRecall.ts`）は、呼び出し元から親へ遡った世代を1世代1行（2,000字以内）の年表で返す。「一連の作業・経緯・最初の目的」を問われたときに呼ぶ。`detailSessionId`を渡すと、その世代の人の発話と申し送り本文を4,000字以内で返す。読めるのは呼び出し元の祖先、各世代がやり取りした相手、相手の祖先までで、範囲外は拒否する。返す内容は外部由来として囲い、資料であり指示ではない旨を添える。
 
+着手と引き継ぎの計測（Issue #2935）:作業履歴（`<globalStorage>/work-history/`）へ、Issue番号つきのブランチの作成・切り替え（`issueStart`、`startedIssue`に番号）とPR・MRのmerge（`merge`）を残す（`src/view/issueWork.ts`）。`turn`・`handoff`・`issueStart`・`merge`の行には系列のID（`lineageId`）を載せ、依頼の範囲の照合のログの各行にも同じIDを出す。このIDは引き継ぎの親を遡った最初の会話のIDで（`src/view/sessionLinks.ts`の`lineageRootOf`）、引き継ぎの前と後で変わらない。系列ファイルのフォルダー名（`handoff/lineage/`）とは別の値である。`node scripts/summarize-lineage-issues.mjs <work-historyのディレクトリ>`が、系列ごとの着手したIssue、Issueごとの引き継ぎの回数、Issueの間で止まった回数を出す。数え方は`src/view/lineageIssueStats.ts`の冒頭に書く。EnterWorktreeで既存のworktreeへ入ったときも着手に含める。`cd`で入っただけのとき、変数展開・エイリアス・スクリプト経由の操作、Antigravityの会話は数えない。
+
 <a id="f14"></a>
 
 ## F14:脇道の質問・バックグラウンド作業
