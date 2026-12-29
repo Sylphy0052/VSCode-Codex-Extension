@@ -11,6 +11,12 @@ export function currentFolder(): string | undefined {
   return folder?.uri.fsPath;
 }
 
+/** 今のタブを隠さずに会話を開く列。左の列を使い、左端なら右へ開く。 */
+export function besideOf(panel: vscode.WebviewPanel): vscode.ViewColumn {
+  const column = panel.viewColumn ?? vscode.ViewColumn.One;
+  return column > 1 ? column - 1 : vscode.ViewColumn.Beside;
+}
+
 export function folderName(path: string | undefined): string {
   return path === undefined ? 'フォルダーを開いていない' : basename(path);
 }

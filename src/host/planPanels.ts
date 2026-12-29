@@ -4,7 +4,7 @@ import type { Conversation } from '../core/conversation';
 import { CLI_NAMES, type PlanView, type ToPlan } from '../shared/model';
 import { parseFromPlan } from '../shared/parse';
 import type { ConversationHub } from './hub';
-import { folderName } from './place';
+import { besideOf, folderName } from './place';
 import { webviewHtml, webviewOptions } from './webviewHtml';
 
 export const PLAN_VIEW_TYPE = 'agentSessions.plan';
@@ -114,11 +114,7 @@ export class PlanPanels {
       version = next;
       update();
     };
-    // 計画を隠さないよう、会話は計画の左の列へ開く。計画が左端にあれば右へ開く
-    const openChat = (): void => {
-      const column = panel.viewColumn ?? vscode.ViewColumn.One;
-      this.options.openChat(id, column > 1 ? column - 1 : vscode.ViewColumn.Beside);
-    };
+    const openChat = (): void => this.options.openChat(id, besideOf(panel));
     // 返事をする前に新しい版が届いたら、替えずに知らせる。押す直前に替わると、読んでいない版を承認してしまう
     const arrive = (next: number): void => {
       if (this.view(conversation, version)?.state === 'superseded') update();

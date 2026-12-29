@@ -5,6 +5,7 @@ import type { CliId } from '../shared/model';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
 import { ConversationHub } from './hub';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
+import { VIEWER_VIEW_TYPE, ViewerPanels } from './viewerPanels';
 
 /** 旧版と同じ保存先なので、専用のフォルダーだけへ書き、旧版のファイルには触れない。 */
 const STORE_FOLDER = 'v2';
@@ -26,8 +27,20 @@ export function startApp(
     hub,
     openPlan: (id, version) => plans.show(id, version),
     onPlan: (id, version) => plans.arrive(id, version),
+    openHtml: (path, id) => viewers.show(path, id),
   });
-  const restorer = (panels: ChatPanels | PlanPanels): vscode.WebviewPanelSerializer => ({
+  const viewers = new ViewerPanels({
+    extensionUri,
+    hub,
+    openChat: (id, column) => chats.reveal(id, column),
+  });
+  const openHtml = async (uri: unknown): Promise<void> => {
+    const target = uri instanceof vscode.Uri ? uri : await pickHtml();
+    if (target !== undefined) viewers.show(target.fsPath);
+  };
+  const restorer = (
+    panels: ChatPanels | PlanPanels | ViewerPanels,
+  ): vscode.WebviewPanelSerializer => ({
     deserializeWebviewPanel: (panel, state) => {
       panels.restore(panel, state);
       return Promise.resolve();
@@ -37,7 +50,17 @@ export function startApp(
     hub,
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
     vscode.commands.registerCommand('agentSessions.openPlan', () => plans.pick()),
+    vscode.commands.registerCommand('agentSessions.openHtml', openHtml),
     vscode.window.registerWebviewPanelSerializer(CHAT_VIEW_TYPE, restorer(chats)),
     vscode.window.registerWebviewPanelSerializer(PLAN_VIEW_TYPE, restorer(plans)),
+    vscode.window.registerWebviewPanelSerializer(VIEWER_VIEW_TYPE, restorer(viewers)),
   );
+}
+
+/** 開いているHTMLのファイル。無ければ選ばせる。 */
+async function pickHtml(): Promise<vscode.Uri | undefined> {
+  const active = vscode.window.activeTextEditor?.document.uri;
+  if (active !== undefined && /\.html?$/i.test(active.fsPath)) return active;
+  const picked = await vscode.window.showOpenDialog({ filters: { HTML: ['html', 'htm'] } });
+  return picked?.[0];
 }

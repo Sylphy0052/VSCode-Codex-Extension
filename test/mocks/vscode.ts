@@ -96,6 +96,7 @@ export const window = {
   showWarningMessage: vi.fn((_text: string) => Promise.resolve(undefined)),
   showInformationMessage: vi.fn((_text: string) => Promise.resolve(undefined)),
   showQuickPick: vi.fn((items: unknown[]) => Promise.resolve(items[0])),
+  showOpenDialog: vi.fn((_options?: unknown) => Promise.resolve(undefined as Uri[] | undefined)),
   showTextDocument: vi.fn((_uri: Uri, _options?: unknown) => Promise.resolve(undefined)),
 };
 export const workspace = {

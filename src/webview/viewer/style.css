@@ -1,0 +1,43 @@
+.loading {
+  padding: 24px;
+}
+
+.viewer {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100vh;
+}
+
+.viewer iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+
+  /* 背景を決めていない資料は、ブラウザーと同じ白地に黒で出す */
+  color-scheme: light;
+  background: #fff;
+}
+
+.viewer > footer {
+  display: grid;
+  gap: 8px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--border);
+}
+
+.viewer textarea {
+  min-height: 48px;
+}
+
+.viewer select {
+  max-width: 22em;
+}
+
+.target {
+  min-width: 0;
+}
+
+.outside {
+  overflow-wrap: anywhere;
+}
