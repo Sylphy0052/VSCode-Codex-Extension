@@ -1,0 +1,2660 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>画面案 第3版｜いま・計画・まとめ</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1216;
+        --surface: #171b21;
+        --raised: #20262e;
+        --text: #e8ebef;
+        --muted: #a6afbb;
+        --border: #323a45;
+        --accent: #8fb0ff;
+        --on-accent: #0c1220;
+        --accent-soft: #1f2b48;
+        --ok: #7bd699;
+        --ok-soft: #173022;
+        --warn: #f2bf66;
+        --on-warn: #1d1402;
+        --warn-soft: #35290f;
+        --err: #ff9d94;
+        --err-soft: #3d1f1d;
+        --c: #f0a884;
+        --c-soft: #3a2519;
+        --x: #74d3c4;
+        --x-soft: #14322e;
+        --a: #c5a8ff;
+        --a-soft: #2c2344;
+        --shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+        --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+        --f12: 12px;
+        --f14: 14px;
+        --f16: 16px;
+        --f24: 24px;
+        --f40: 40px;
+        --left: 37%;
+      }
+      :root[data-theme='light'] {
+        color-scheme: light;
+        --bg: #eef1f6;
+        --surface: #fff;
+        --raised: #f2f4f8;
+        --text: #1a1f26;
+        --muted: #55606c;
+        --border: #cdd5df;
+        --accent: #2f55d4;
+        --on-accent: #fff;
+        --accent-soft: #e6ecff;
+        --ok: #166a2e;
+        --ok-soft: #e1f3e7;
+        --warn: #7a4f00;
+        --on-warn: #fff;
+        --warn-soft: #fdf0d4;
+        --err: #a5281b;
+        --err-soft: #fde8e5;
+        --c: #99431b;
+        --c-soft: #fbe9df;
+        --x: #0b6659;
+        --x-soft: #dcf3ef;
+        --a: #5f3bb5;
+        --a-soft: #ede6fd;
+        --shadow: 0 18px 44px rgba(20, 30, 50, 0.16);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          var(--f14)/1.7 system-ui,
+          'Segoe UI',
+          'Hiragino Sans',
+          'Noto Sans JP',
+          'Yu Gothic UI',
+          sans-serif;
+      }
+      button,
+      textarea,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      h1,
+      h2,
+      h3,
+      p,
+      ul {
+        margin: 0;
+        padding: 0;
+      }
+      ul {
+        list-style: none;
+      }
+      h1 {
+        font-size: var(--f16);
+      }
+      h2 {
+        font-size: var(--f24);
+        line-height: 1.4;
+        text-wrap: balance;
+      }
+      h3 {
+        font-size: var(--f14);
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .small {
+        font-size: var(--f12);
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .push {
+        margin-left: auto;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 24px;
+        padding: 8px 24px;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+      }
+      nav {
+        position: relative;
+        display: flex;
+      }
+      nav button {
+        min-height: 40px;
+        padding: 0 16px;
+        border: 0;
+        background: none;
+        color: var(--muted);
+        font-weight: 700;
+      }
+      nav button[aria-current='page'] {
+        color: var(--text);
+      }
+      #ink {
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        height: 3px;
+        width: 10px;
+        border-radius: 2px;
+        background: var(--accent);
+        transition:
+          transform 0.3s var(--ease),
+          width 0.3s var(--ease);
+      }
+      .btn {
+        min-height: 36px;
+        padding: 0 16px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--raised);
+        transition:
+          transform 0.12s,
+          border-color 0.15s;
+      }
+      .btn:hover {
+        border-color: var(--accent);
+      }
+      .btn:active {
+        transform: scale(0.97);
+      }
+      .btn:disabled {
+        opacity: 1;
+        color: var(--muted);
+        cursor: default;
+      }
+      .btn.main {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--on-accent);
+        font-weight: 700;
+      }
+      .btn.main:disabled {
+        background: var(--raised);
+        border-color: var(--border);
+        color: var(--muted);
+      }
+      .chip {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 32px;
+        padding: 0 12px;
+        border: 1px solid var(--warn);
+        border-radius: 16px;
+        background: var(--warn-soft);
+        color: var(--warn);
+        font-weight: 700;
+      }
+      .chip.seen {
+        border-color: var(--border);
+        background: none;
+        color: var(--muted);
+      }
+      section[hidden],
+      [hidden] {
+        display: none !important;
+      }
+      /* いま */
+      .split {
+        flex: none;
+        display: grid;
+        grid-template-columns: var(--left) 24px minmax(0, 1fr);
+        height: calc(100vh - 57px);
+        min-height: 520px;
+      }
+      #list {
+        overflow: auto;
+        padding: 16px 4px 24px 16px;
+      }
+      #stage {
+        overflow: auto;
+        padding: 24px 32px 0 12px;
+        background: var(--surface);
+      }
+      #grip {
+        border: 0;
+        padding: 0;
+        background: var(--surface);
+        border-left: 1px solid var(--border);
+        cursor: col-resize;
+        touch-action: none;
+      }
+      #grip::after {
+        content: '';
+        display: block;
+        width: 4px;
+        height: 40px;
+        margin: auto;
+        border-radius: 2px;
+        background: var(--border);
+      }
+      #grip:hover::after {
+        background: var(--accent);
+      }
+      .modes {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+        margin: 0 8px 12px;
+        padding: 4px;
+        border-radius: 10px;
+        background: var(--raised);
+      }
+      .modes button {
+        min-height: 32px;
+        border: 0;
+        border-radius: 7px;
+        background: none;
+        color: var(--muted);
+        font-weight: 700;
+      }
+      .modes button[aria-pressed='true'] {
+        background: var(--surface);
+        color: var(--text);
+      }
+      .place {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 40px;
+        margin-top: 4px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: 10px;
+        background: none;
+        text-align: left;
+        font-weight: 700;
+      }
+      .place:hover {
+        background: var(--surface);
+      }
+      .place::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        border-right: 2px solid var(--muted);
+        border-bottom: 2px solid var(--muted);
+        transform: rotate(-45deg);
+        transition: transform 0.2s var(--ease);
+      }
+      .place[aria-expanded='true']::before {
+        transform: rotate(45deg);
+      }
+      .place .tags {
+        display: flex;
+        gap: 4px;
+        margin-left: auto;
+      }
+      .kids {
+        margin: 0 0 8px 15px;
+        padding-left: 4px;
+        border-left: 2px solid var(--border);
+      }
+      .crumb {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+      .crumb.moved {
+        animation: moved 1.4s var(--ease);
+      }
+      @keyframes moved {
+        20%,
+        60% {
+          background: var(--accent-soft);
+          border-color: var(--accent);
+        }
+      }
+      details {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 8px 16px;
+      }
+      summary {
+        cursor: pointer;
+        min-height: 28px;
+      }
+      details li {
+        display: flex;
+        gap: 12px;
+        padding: 4px 0;
+      }
+      .dest {
+        margin-left: auto;
+      }
+      .lane.hd {
+        min-height: 28px;
+        margin-top: 8px;
+        border-top: 1px solid var(--border);
+        font-weight: 700;
+      }
+      .group {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 16px 8px 4px;
+        font-size: var(--f12);
+        color: var(--muted);
+        font-weight: 700;
+      }
+      .group:first-child {
+        margin-top: 0;
+      }
+      .group b {
+        padding: 0 8px;
+        border-radius: 10px;
+        background: var(--raised);
+        color: var(--text);
+      }
+      .group.turn b {
+        background: var(--warn);
+        color: var(--on-warn);
+      }
+      .item {
+        position: relative;
+        display: grid;
+        grid-template-columns: 28px minmax(0, 1fr) auto;
+        gap: 0 12px;
+        align-items: center;
+        width: 100%;
+        padding: 8px 12px;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        background: none;
+        text-align: left;
+        line-height: 1.5;
+        transition:
+          background 0.15s,
+          border-color 0.15s;
+      }
+      .item:hover {
+        background: var(--surface);
+      }
+      .item[aria-current='true'] {
+        background: var(--surface);
+        border-color: var(--accent);
+      }
+      .item b,
+      .item small {
+        display: block;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .item small {
+        font-size: var(--f12);
+        color: var(--muted);
+      }
+      .item .when {
+        font-size: var(--f12);
+        color: var(--muted);
+        text-align: right;
+        white-space: nowrap;
+      }
+      .item.turn small {
+        color: var(--warn);
+      }
+      .item.lost small {
+        color: var(--err);
+      }
+      .item.glow {
+        animation: glow 0.9s var(--ease);
+      }
+      @keyframes glow {
+        30% {
+          background: var(--warn-soft);
+          border-color: var(--warn);
+        }
+      }
+      .cli {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        font-size: var(--f12);
+        font-weight: 700;
+      }
+      .C {
+        background: var(--c-soft);
+        color: var(--c);
+      }
+      .X {
+        background: var(--x-soft);
+        color: var(--x);
+      }
+      .A {
+        background: var(--a-soft);
+        color: var(--a);
+      }
+      .busy::after {
+        content: '';
+        position: absolute;
+        inset: -4px;
+        border-radius: 50%;
+        border: 2px solid currentColor;
+        border-color: currentColor transparent transparent;
+        animation: spin 1.6s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(1turn);
+        }
+      }
+      .say {
+        animation: say 0.3s var(--ease);
+      }
+      @keyframes say {
+        from {
+          opacity: 0.5;
+          transform: translateY(5px);
+        }
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 24px;
+      }
+      .tag {
+        padding: 0 8px;
+        border-radius: 6px;
+        font-size: var(--f12);
+        font-weight: 700;
+        white-space: nowrap;
+      }
+      .t-warn {
+        background: var(--warn-soft);
+        color: var(--warn);
+      }
+      .t-ok {
+        background: var(--ok-soft);
+        color: var(--ok);
+      }
+      .t-err {
+        background: var(--err-soft);
+        color: var(--err);
+      }
+      .t-run {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .t-none {
+        background: var(--raised);
+        color: var(--muted);
+      }
+      .body {
+        padding-bottom: 16px;
+        display: grid;
+        gap: 20px;
+        max-width: 860px;
+        animation: rise 0.34s var(--ease);
+      }
+      @keyframes rise {
+        from {
+          opacity: 0;
+          transform: translateY(12px);
+        }
+      }
+      .lead {
+        font-size: var(--f16);
+        max-width: 40em;
+      }
+      .picks {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+      }
+      .pick {
+        display: grid;
+        gap: 8px;
+        align-content: start;
+        padding: 16px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--raised);
+        text-align: left;
+        transition:
+          transform 0.18s var(--ease),
+          border-color 0.18s,
+          box-shadow 0.18s;
+      }
+      .pick:hover:enabled {
+        transform: translateY(-3px);
+        border-color: var(--accent);
+        box-shadow: var(--shadow);
+      }
+      .pick:disabled {
+        cursor: default;
+        color: var(--text);
+      }
+      .pick[aria-pressed='true'] {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .tiles {
+        display: grid;
+        grid-template-columns: repeat(6, 1fr);
+        gap: 4px;
+      }
+      .tiles i {
+        display: grid;
+        place-items: center;
+        height: 40px;
+        border-radius: 5px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        font-style: normal;
+        font-size: var(--f12);
+        animation: deal 0.4s var(--ease) backwards;
+      }
+      @keyframes deal {
+        from {
+          opacity: 0;
+          transform: translateX(-14px);
+        }
+      }
+      .tiles .new {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--on-accent);
+        font-weight: 700;
+      }
+      textarea {
+        width: 100%;
+        min-height: 64px;
+        padding: 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--bg);
+        resize: vertical;
+      }
+      .act {
+        position: sticky;
+        bottom: 0;
+        z-index: 1;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 16px 0;
+        background: var(--surface);
+        border-top: 1px solid var(--border);
+      }
+      .sent {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 36px;
+        font-weight: 700;
+      }
+      .sent.ok {
+        color: var(--ok);
+      }
+      .flow {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 8px;
+      }
+      .flow li {
+        padding: 12px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--raised);
+        animation: rise 0.36s var(--ease) backwards;
+      }
+      .flow .add {
+        border-color: var(--ok);
+      }
+      .line {
+        padding: 4px 12px;
+        border-left: 3px solid var(--border);
+      }
+      .line.add {
+        border-color: var(--ok);
+        background: var(--ok-soft);
+      }
+      .line.del {
+        border-color: var(--err);
+        background: var(--err-soft);
+        text-decoration: line-through;
+      }
+      .sec {
+        display: grid;
+        gap: 4px;
+      }
+      .link {
+        min-height: 28px;
+        padding: 0 8px;
+        border: 0;
+        background: none;
+        color: var(--accent);
+        font-size: var(--f12);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      .cmp {
+        position: relative;
+        height: 248px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--bg);
+      }
+      .cmp > div {
+        position: absolute;
+        inset: 0;
+        padding: 40px 24px 16px;
+        background: var(--bg);
+      }
+      .cmp .after {
+        clip-path: inset(0 0 0 var(--cut, 50%));
+        background: var(--surface);
+      }
+      .cmp::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: var(--cut, 50%);
+        width: 2px;
+        margin-left: -1px;
+        background: var(--accent);
+      }
+      .cmp .cap {
+        position: absolute;
+        top: 8px;
+        left: 12px;
+      }
+      .cmp .after .cap {
+        left: auto;
+        right: 12px;
+      }
+      .old p {
+        padding: 2px 0;
+        font-size: var(--f12);
+        border-bottom: 1px solid var(--border);
+      }
+      .fresh p {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 16px;
+        padding: 8px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      .sw {
+        width: 32px;
+        height: 18px;
+        border-radius: 9px;
+        background: var(--accent);
+      }
+      input[type='range'] {
+        width: 100%;
+        height: 28px;
+        margin: 0;
+        accent-color: var(--accent);
+      }
+      .checks {
+        display: grid;
+        gap: 4px;
+      }
+      .checks li {
+        display: grid;
+        grid-template-columns: 88px 1fr;
+        gap: 12px;
+        align-items: center;
+      }
+      .big {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 8px 16px;
+        font-size: var(--f40);
+        line-height: 1.2;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }
+      .big s {
+        color: var(--muted);
+        font-size: var(--f24);
+        font-weight: 400;
+        text-decoration: none;
+      }
+      .big .to {
+        color: var(--ok);
+      }
+      .meter {
+        height: 12px;
+        border-radius: 6px;
+        background: var(--raised);
+      }
+      .meter i {
+        display: block;
+        height: 100%;
+        border-radius: 6px;
+        background: var(--ok);
+        animation: grow 0.7s var(--ease);
+        transform-origin: left;
+      }
+      .meter i.dim {
+        background: var(--muted);
+      }
+      @keyframes grow {
+        from {
+          transform: scaleX(0);
+        }
+      }
+      .log {
+        display: grid;
+        gap: 8px;
+      }
+      .log li {
+        display: grid;
+        grid-template-columns: 48px 1fr;
+        gap: 12px;
+      }
+      .log li:first-child {
+        font-weight: 700;
+      }
+      /* 自立ループの図 */
+      .loop {
+        display: grid;
+        gap: 4px;
+      }
+      .lp {
+        display: grid;
+        grid-template-columns: minmax(120px, 190px) minmax(0, 1fr) 104px;
+        gap: 24px;
+        align-items: center;
+        min-height: 40px;
+      }
+      .lp.hd {
+        min-height: 24px;
+      }
+      .stops {
+        display: flex;
+        justify-content: space-between;
+        margin: 0 -20px;
+      }
+      .stops span {
+        width: 56px;
+        text-align: center;
+      }
+      .rail {
+        position: relative;
+        height: 4px;
+        border-radius: 2px;
+        background: var(--border);
+      }
+      .rail i {
+        position: absolute;
+        inset: 0;
+        border-radius: 2px;
+        background: var(--accent);
+        transform-origin: left;
+        transition: transform 0.8s var(--ease);
+      }
+      .rail u {
+        position: absolute;
+        top: -7px;
+        width: 18px;
+        height: 18px;
+        margin-left: -9px;
+        border-radius: 50%;
+        border: 3px solid var(--surface);
+        background: var(--accent);
+        transition:
+          left 0.8s var(--ease),
+          background 0.3s;
+      }
+      .rail.end i,
+      .rail.end u {
+        background: var(--ok);
+      }
+      .rail.idle u {
+        background: var(--muted);
+      }
+      .rail.back i,
+      .rail.back u {
+        background: var(--warn);
+      }
+      .rail.go u {
+        animation: live 1.8s ease-out infinite;
+      }
+      @keyframes live {
+        from {
+          box-shadow: 0 0 0 0 var(--accent);
+        }
+        to {
+          box-shadow: 0 0 0 10px transparent;
+        }
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+        gap: 12px;
+      }
+      .mini {
+        display: grid;
+        gap: 4px;
+        align-content: start;
+        padding: 16px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--raised);
+        text-align: left;
+        transition:
+          transform 0.18s var(--ease),
+          border-color 0.18s;
+      }
+      .mini:hover {
+        transform: translateY(-2px);
+        border-color: var(--accent);
+      }
+      /* 計画・まとめ */
+      .wrap {
+        width: 100%;
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 24px;
+      }
+      .lib {
+        display: grid;
+        grid-template-columns: 320px minmax(0, 1fr);
+        gap: 24px;
+        align-items: start;
+      }
+      .paper {
+        padding: 24px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface);
+      }
+      .wins {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+      .win {
+        display: grid;
+        gap: 12px;
+        align-content: start;
+        padding: 20px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface);
+        animation: rise 0.4s var(--ease) backwards;
+      }
+      .two {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        margin: 16px 0;
+      }
+      .todo li {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 0;
+        border-top: 1px solid var(--border);
+      }
+      .todo .link {
+        margin-left: auto;
+        white-space: nowrap;
+      }
+      .dots {
+        display: flex;
+        gap: 8px;
+      }
+      .dots i {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        border: 2px solid var(--border);
+      }
+      .dots .on {
+        background: var(--ok);
+        border-color: var(--ok);
+        animation: pop 0.4s var(--ease) backwards;
+      }
+      @keyframes pop {
+        from {
+          transform: scale(0);
+        }
+      }
+      .lane {
+        display: grid;
+        grid-template-columns: 330px minmax(0, 1fr);
+        gap: 16px;
+        align-items: center;
+        min-height: 34px;
+      }
+      .who {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .who .tag {
+        margin-left: auto;
+      }
+      .track {
+        position: relative;
+        height: 14px;
+      }
+      .track::after {
+        content: '';
+        position: absolute;
+        top: -10px;
+        bottom: -10px;
+        left: var(--t, 100%);
+        width: 2px;
+        margin-left: -1px;
+        background: var(--accent);
+      }
+      .seg {
+        position: absolute;
+        top: 0;
+        height: 14px;
+        border-radius: 4px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent);
+        clip-path: inset(0 calc(100% - var(--p, 100%)) 0 0);
+      }
+      .seg.done {
+        background: var(--ok-soft);
+        border-color: var(--ok);
+      }
+      .seg.wait {
+        background: var(--warn-soft);
+        border-color: var(--warn);
+      }
+      .hours {
+        display: flex;
+        justify-content: space-between;
+        margin-left: 346px;
+      }
+      ::view-transition {
+        pointer-events: none;
+      }
+      ::view-transition-group(*) {
+        animation-duration: 0.5s;
+        animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+      ::view-transition-old(root),
+      ::view-transition-new(root) {
+        animation-duration: 0.25s;
+      }
+      #back {
+        display: none;
+      }
+      @media (max-width: 820px) {
+        .split {
+          display: block;
+          height: auto;
+        }
+        #grip {
+          display: none;
+        }
+        #list {
+          padding: 16px;
+        }
+        #stage {
+          padding: 16px;
+          min-height: 60vh;
+        }
+        .split.open #list,
+        .split:not(.open) #stage {
+          display: none;
+        }
+        #back {
+          display: inline-block;
+        }
+        .lib,
+        .wins,
+        .two {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .wrap {
+          padding: 16px;
+        }
+        .flow {
+          grid-template-columns: 1fr 1fr;
+        }
+        .lane {
+          grid-template-columns: minmax(0, 1fr);
+          padding: 8px 0;
+        }
+        .hours {
+          margin: 0;
+        }
+        .lp {
+          grid-template-columns: minmax(0, 1fr) auto;
+          gap: 8px 16px;
+          padding: 8px 12px;
+        }
+        .lp .rail {
+          grid-column: 1 / -1;
+          grid-row: 2;
+        }
+        .lp.hd > :first-child,
+        .lp.hd > :last-child {
+          display: none;
+        }
+        .stops {
+          grid-column: 1 / -1;
+        }
+        header {
+          padding: 8px 16px;
+        }
+        nav button {
+          padding: 0 12px;
+        }
+        .paper {
+          padding: 16px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Agent Sessions</h1>
+      <nav aria-label="画面">
+        <button data-go="now">いま</button><button data-go="plan">計画</button
+        ><button data-go="sum">まとめ</button><span id="ink"></span>
+      </nav>
+      <button class="chip" id="since">前に見てから1時間: 4件動いた</button>
+      <div class="row push">
+        <button class="btn" id="again">最初から見る</button
+        ><button class="btn" id="theme">明るくする</button>
+      </div>
+    </header>
+    <section id="now" class="split" aria-label="いま">
+      <div id="list"></div>
+      <button
+        id="grip"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="左右の幅を変える"
+        aria-valuemin="25"
+        aria-valuemax="60"
+        aria-valuenow="37"
+      ></button>
+      <div id="stage" aria-live="polite"></div>
+    </section>
+    <section id="plan" class="wrap" hidden>
+      <div class="lib">
+        <div>
+          <h2>計画</h2>
+          <p class="muted">承認を求めた計画は、全部ここに残る</p>
+          <div id="plans"></div>
+        </div>
+        <article class="paper" id="page"></article>
+      </div>
+    </section>
+    <section id="sum" class="wrap" hidden>
+      <div class="row" style="margin-bottom: 16px">
+        <h2>今日できたこと</h2>
+        <p class="muted">見本。中身は作り話</p>
+      </div>
+      <div class="wins" id="wins"></div>
+      <div class="two" id="two"></div>
+      <div class="paper">
+        <div class="row">
+          <h3>1日の流れ</h3>
+          <button class="btn" id="play">再生</button><b id="clock"></b>
+          <p class="muted" id="count"></p>
+        </div>
+        <div id="lanes">
+          <div class="lane">
+            <span class="muted">時刻</span
+            ><input
+              type="range"
+              id="time"
+              min="9"
+              max="18"
+              step="0.1"
+              value="18"
+              aria-label="時刻"
+            />
+          </div>
+        </div>
+        <div class="hours small muted">
+          <span>9時</span><span>12時</span><span>15時</span><span>18時</span>
+        </div>
+      </div>
+    </section>
+    <script>
+      (function () {
+        var $ = function (s) {
+            return document.querySelector(s);
+          },
+          root = document.documentElement,
+          calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        function el(p, tag, cls, text) {
+          var e = document.createElement(tag);
+          if (cls) e.className = cls;
+          if (text != null) e.textContent = text;
+          p.appendChild(e);
+          return e;
+        }
+        function btn(p, text, cls, act) {
+          var b = el(p, 'button', cls || 'btn', text);
+          b.type = 'button';
+          b.onclick = act;
+          return b;
+        }
+        function morph(change) {
+          if (document.startViewTransition && !calm) document.startViewTransition(change);
+          else change();
+        }
+        var CLI = { C: 'Claude Code', X: 'Codex', A: 'Antigravity' };
+        function mark(p, s, busy) {
+          var m = el(p, 'span', 'cli ' + s.cli + (busy ? ' busy' : ''), s.cli);
+          m.title = CLI[s.cli];
+          m.setAttribute('role', 'img');
+          m.setAttribute('aria-label', CLI[s.cli]);
+          return m;
+        }
+
+        var PLAN = [
+          {
+            flow: ['画面を作る', '認証につなぐ', '失敗を確かめる', '公開する'],
+            secs: {
+              結論: ['入力欄を2つに減らす。', '失敗の理由を欄の下に出す。'],
+              リスク: ['古い画面への直接のリンクが切れる。'],
+              採らなかった案: ['認証ごと入れ替える: 範囲が広すぎる。'],
+            },
+          },
+          {
+            flow: ['画面を作る', '認証につなぐ', '失敗を確かめる', '1か月後に古い画面を消す'],
+            secs: {
+              結論: [
+                '入力欄を2つに減らす。',
+                '失敗の理由を欄の下に出す。',
+                '古い画面は1か月残す。',
+              ],
+              リスク: ['2つの画面が並ぶ間、直しが二重になる。'],
+              採らなかった案: ['認証ごと入れ替える: 範囲が広すぎる。'],
+            },
+          },
+        ];
+        // from: 始めた時刻, stop: 手が止まった時刻, end: 止まった後の状態
+        var SEED = [
+            {
+              id: 'b',
+              p: '写真アプリ',
+              br: 'image-order',
+              req: '画像が増えて探しにくいので、一覧を直して',
+              n: [['いまの会話', 1]],
+              cli: 'A',
+              name: '画像の一覧を直す',
+              col: 'turn',
+              kind: 'ask',
+              doing: '質問: 並び順',
+              when: '1時間待ち',
+              from: 15,
+              stop: 17,
+              end: 'wait',
+              next: '一覧の並べ替えを作る',
+            },
+            {
+              id: 'a',
+              p: '写真アプリ',
+              br: 'new-login',
+              req: 'ログインで迷う人が多いので、画面を作り直して',
+              n: [
+                ['いまの会話', 1],
+                ['引き継ぐ前の会話', 2],
+                ['計画の批評役', 1],
+              ],
+              cli: 'C',
+              name: 'ログイン画面を作り直す',
+              col: 'turn',
+              kind: 'plan',
+              doing: '計画の承認: 第2版',
+              when: '40分待ち',
+              from: 13.5,
+              stop: 17.33,
+              end: 'wait',
+              next: '画面を作り始める',
+            },
+            {
+              id: 'h',
+              p: '家計簿',
+              br: 'simple-settings',
+              req: '設定が多すぎるので減らして',
+              n: [
+                ['いまの会話', 1],
+                ['引き継ぐ前の会話', 3],
+              ],
+              cli: 'C',
+              name: '設定画面を見やすくする',
+              col: 'turn',
+              kind: 'result',
+              doing: '結果の確認',
+              when: '15分待ち',
+              from: 16.25,
+              stop: 17.75,
+              end: 'wait',
+              next: '完了にする',
+            },
+            {
+              id: 'c',
+              p: '写真アプリ',
+              br: 'fast-search',
+              req: '検索が遅いので速くして',
+              n: [
+                ['いまの会話', 1],
+                ['速さを測る子の会話', 3],
+              ],
+              cli: 'X',
+              name: '検索を速くする',
+              col: 'run',
+              kind: 'run',
+              acts: ['索引を足している', 'テストを走らせている', '速さを測り直している'],
+              when: '2時間',
+              from: 16,
+              stop: 99,
+              log: [
+                ['17:58', '索引を足している'],
+                ['17:41', '遅い所を2つ見つけた'],
+                ['16:02', '今の速さを測った: 2.1秒'],
+              ],
+            },
+            {
+              id: 'd',
+              p: '家計簿',
+              br: 'less-notice',
+              req: '通知を減らして',
+              n: [['いまの会話', 1]],
+              cli: 'C',
+              name: '通知の設定を減らす',
+              col: 'run',
+              kind: 'run',
+              acts: ['ビルド中 12分（ふだんは約15分）'],
+              when: '1時間',
+              from: 17,
+              stop: 99,
+              log: [
+                ['17:48', 'ビルドを始めた。ふだんは約15分'],
+                ['17:30', '使わない設定を6個消した'],
+              ],
+            },
+            {
+              id: 'e',
+              p: '写真アプリ',
+              br: '6本',
+              req: '残っているIssue 6件を、寝ている間に進めて',
+              n: [
+                ['進行役', 1],
+                ['実装の会話', 9],
+                ['レビューの会話', 6],
+              ],
+              cli: 'X',
+              name: '自立ループ: Issue 6件',
+              col: 'run',
+              kind: 'loop',
+              acts: ['3件を反映、2件が進行中'],
+              when: '4時間',
+              from: 14,
+              stop: 99,
+            },
+            {
+              id: 'i',
+              p: 'ブログ',
+              br: 'old-docs',
+              req: '古い説明を今の画面に合わせて',
+              n: [
+                ['いまの会話', 1],
+                ['引き継ぐ前の会話', 1],
+              ],
+              cli: 'A',
+              name: '古い説明を直す',
+              col: 'run',
+              kind: 'lost',
+              lost: true,
+              acts: ['6分前から応答が無い'],
+              when: '30分',
+              from: 17.5,
+              stop: 99,
+              log: [
+                ['17:54', '最後の応答: ファイルを読んでいる'],
+                ['17:30', '始めた'],
+              ],
+            },
+            {
+              id: 'f',
+              p: 'ブログ',
+              br: 'typo',
+              req: '誤字を直して',
+              n: [['いまの会話', 1]],
+              cli: 'C',
+              name: '説明文の誤字を直す',
+              col: 'done',
+              kind: 'done',
+              doing: '3か所を直した',
+              when: '11:20',
+              from: 9.2,
+              stop: 11.33,
+              end: 'done',
+              checked: true,
+            },
+            {
+              id: 'g',
+              p: '写真アプリ',
+              br: 'clean-images',
+              req: '使っていない画像を消して',
+              n: [['いまの会話', 1]],
+              cli: 'A',
+              name: '古い画像を消す',
+              col: 'done',
+              kind: 'done',
+              doing: '未確認: 消した後の表示',
+              when: '10:45',
+              from: 9.5,
+              stop: 10.75,
+              end: 'done',
+            },
+            {
+              id: 'k',
+              p: '天気ボード',
+              br: 'rain-map',
+              req: '雨雲の地図を足して',
+              n: [
+                ['いまの会話', 1],
+                ['引き継ぐ前の会話', 2],
+              ],
+              cli: 'C',
+              name: '雨雲の地図を足す',
+              col: 'run',
+              kind: 'run',
+              acts: ['地図の部品を試している'],
+              when: '1時間',
+              from: 16.8,
+              stop: 99,
+              log: [
+                ['17:55', '地図の部品を試している'],
+                ['16:48', '始めた'],
+              ],
+            },
+            {
+              id: 'l',
+              p: '天気ボード',
+              br: 'units',
+              req: '温度の単位を選べるようにして',
+              n: [['いまの会話', 1]],
+              cli: 'X',
+              name: '温度の単位を選ぶ',
+              col: 'done',
+              kind: 'done',
+              doing: '設定に足した',
+              when: '14:10',
+              from: 12.5,
+              stop: 14.17,
+              end: 'done',
+              checked: true,
+            },
+            {
+              id: 'm',
+              p: '辞書ツール',
+              br: 'index',
+              req: '索引を作り直して',
+              n: [
+                ['いまの会話', 1],
+                ['計画の批評役', 1],
+              ],
+              cli: 'C',
+              name: '索引を作り直す',
+              col: 'done',
+              kind: 'done',
+              doing: '作り直した',
+              when: '13:20',
+              from: 11,
+              stop: 13.33,
+              end: 'done',
+              checked: true,
+            },
+          ],
+          PLACES = ['写真アプリ', '家計簿', 'ブログ', '天気ボード', '辞書ツール'],
+          HERE = '写真アプリ';
+        // 段階: 0 計画, 1 実装, 2 レビュー, 3 反映
+        var LOOP0 = [
+            ['見出しの折り返し', 3],
+            ['空の一覧の案内', 3],
+            ['日付の表記', 3],
+            ['検索欄の幅', 2],
+            ['並べ替えの保存', 1],
+            ['印刷用の表示', -1],
+          ],
+          loop;
+        var RANK = { turn: 0, run: 1, done: 2 },
+          list,
+          at,
+          wide,
+          tick,
+          timer,
+          place = HERE,
+          shown = '',
+          opened = {},
+          mode = 'place';
+        function kids(s) {
+          return s.n.reduce(function (a, x) {
+            return a + x[1];
+          }, 0);
+        }
+        // いま片付けている範囲の「あなたの番」。ふだんは今の作業場だけ
+        function scope() {
+          return turns().filter(function (s) {
+            return mode === 'turn' || s.p === place;
+          });
+        }
+        function inPlace(p) {
+          return list
+            .filter(function (s) {
+              return s.p === p;
+            })
+            .sort(function (a, b) {
+              return RANK[a.col] - RANK[b.col];
+            });
+        }
+        function find(id) {
+          return list.find(function (s) {
+            return s.id === id;
+          });
+        }
+        function turns() {
+          return list.filter(function (s) {
+            return s.col === 'turn';
+          });
+        }
+        function doing(s) {
+          return s.acts ? s.acts[Math.min(tick, s.acts.length - 1)] : s.doing;
+        }
+
+        function rowOf(box, s, withPlace) {
+          var b = btn(box, '', 'item ' + (s.lost ? 'lost' : s.col), function () {
+            show(s.id);
+          });
+          b.id = 's-' + s.id;
+          b.style.viewTransitionName = 's-' + s.id;
+          b.setAttribute('aria-current', !wide && at === s.id);
+          mark(b, s, s.col === 'run' && !s.lost);
+          var m = el(b, 'span');
+          el(m, 'b', '', s.name);
+          el(
+            m,
+            'small',
+            'say',
+            (withPlace ? s.p + '・' : '') +
+              (s.later && s.col === 'turn' ? '後で・' : '') +
+              (s.draft ? '書きかけ・' : '') +
+              doing(s),
+          );
+          var w = el(b, 'span', 'when');
+          el(w, 'span', '', s.when);
+          if (kids(s) > 1) {
+            el(w, 'br');
+            el(w, 'span', '', '会話 ' + kids(s) + '本');
+          }
+        }
+        function drawList() {
+          var box = $('#list'),
+            top = box.scrollTop;
+          box.textContent = '';
+          var md = el(box, 'div', 'modes');
+          md.setAttribute('role', 'group');
+          md.setAttribute('aria-label', '一覧の見方');
+          [
+            ['place', '作業場ごと'],
+            ['turn', '返事待ちだけ ' + turns().length],
+          ].forEach(function (x) {
+            btn(md, x[1], '', function () {
+              mode = x[0];
+              if (mode === 'turn' && scope().length && (wide || find(at).col !== 'turn')) {
+                at = scope()[0].id;
+                wide = false;
+                drawStage();
+              } else drawStage();
+              drawList();
+            }).setAttribute('aria-pressed', mode === x[0]);
+          });
+          if (mode === 'turn') {
+            turns().forEach(function (s) {
+              rowOf(box, s, true);
+            });
+            if (!turns().length) el(box, 'p', 'small muted', '　返事を待っている仕事は無い');
+          } else {
+            var quiet = PLACES.filter(function (p) {
+              return (
+                p !== HERE &&
+                !inPlace(p).some(function (s) {
+                  return s.col !== 'done';
+                })
+              );
+            });
+            PLACES.filter(function (p) {
+              return quiet.indexOf(p) < 0;
+            })
+              .concat(opened.quiet ? quiet : [])
+              .forEach(function (p) {
+                var mine = inPlace(p),
+                  t = mine.filter(function (s) {
+                    return s.col === 'turn';
+                  }).length,
+                  lost = mine.filter(function (s) {
+                    return s.lost;
+                  }).length,
+                  run = mine.filter(function (s) {
+                    return s.col === 'run' && !s.lost;
+                  }).length;
+                var h = btn(box, '', 'place', function () {
+                  opened[p] = !opened[p];
+                  drawList();
+                });
+                h.id = 'p-' + p;
+                h.setAttribute('aria-expanded', !!opened[p]);
+                el(h, 'span', '', p);
+                if (p === HERE) el(h, 'span', 'tag t-none', 'このウィンドウ');
+                var g = el(h, 'span', 'tags');
+                if (t) el(g, 'span', 'tag t-warn', '返事 ' + t);
+                if (lost) el(g, 'span', 'tag t-err', '応答なし ' + lost);
+                if (run) el(g, 'span', 'tag t-run', '進行中 ' + run);
+                if (!t && !lost && !run) el(g, 'span', 'tag t-ok', '完了 ' + mine.length);
+                if (opened[p]) {
+                  var k = el(box, 'div', 'kids');
+                  mine.forEach(function (s) {
+                    rowOf(k, s);
+                  });
+                }
+              });
+            if (quiet.length) {
+              var qb = btn(
+                box,
+                '動きの無い作業場 ' + quiet.length + 'か所',
+                'place muted',
+                function () {
+                  opened.quiet = !opened.quiet;
+                  drawList();
+                },
+              );
+              qb.setAttribute('aria-expanded', !!opened.quiet);
+            }
+          }
+          box.scrollTop = top;
+        }
+        function next() {
+          var t = scope(),
+            a =
+              t.filter(function (s) {
+                return !s.later;
+              })[0] || t[0];
+          return a ? a.id : null;
+        }
+        function show(id, all) {
+          at = id;
+          wide = id ? '' : all ? 'all' : 'place';
+          if (id) {
+            place = find(id).p;
+            opened[place] = true;
+            if (
+              !inPlace(place).some(function (s) {
+                return s.col !== 'done';
+              })
+            )
+              opened.quiet = true;
+          }
+          $('#now').classList.add('open');
+          drawList();
+          drawStage();
+          $('#stage').scrollTop = 0;
+        }
+
+        // 送る → 届いた → 再開を確かめた、の後に次の1件を出す。送る間に別の会話へ移ったら、画面はそのままにする
+        function status(s) {
+          var a = $('#stage .act');
+          if (wide || at !== s.id || !a || !s.sending) return;
+          $('#stage .body')
+            .querySelectorAll('button, textarea')
+            .forEach(function (b) {
+              b.disabled = true;
+            });
+          a.textContent = '';
+          var p = el(a, 'p', 'sent' + (s.ok ? ' ok' : ''), s.sending);
+          if (s.failed) {
+            p.className = 'sent t-err tag';
+            btn(a, 'もう一度送る', 'btn main', function () {
+              s.failed = false;
+              send(s, s.close);
+            });
+          }
+        }
+        function send(s, close) {
+          if (s.sending && !s.failed && s.sending !== '') {
+            if (!/届かなかった/.test(s.sending)) return;
+          }
+          var token = timer;
+          s.close = close;
+          s.sending = '送っている…';
+          s.ok = false;
+          status(s);
+          function later(ms, f) {
+            setTimeout(function () {
+              if (token === timer) f();
+            }, ms);
+          }
+          if (s.lost && !s.tried) {
+            s.tried = true;
+            later(900, function () {
+              s.sending =
+                '届かなかった。' + (s.draft ? '書いた内容は残っている' : '会話は元のまま');
+              s.failed = true;
+              status(s);
+            });
+            return;
+          }
+          later(450, function () {
+            s.sending = '届いた。再開を待っている…';
+            status(s);
+          });
+          later(1000, function () {
+            s.ok = true;
+            s.sending = close ? close : '作業が再開した: ' + s.next;
+            status(s);
+          });
+          later(1750, function () {
+            var here = !wide && at === s.id,
+              row = document.getElementById('s-' + s.id),
+              st = $('#stage');
+            if (here) {
+              if (row) row.style.viewTransitionName = 'none';
+              st.style.viewTransitionName = 's-' + s.id;
+            }
+            morph(function () {
+              st.style.viewTransitionName = 'none';
+              var log = [
+                [
+                  '18:00',
+                  (s.answer ? '返事「' + s.answer + '」を受けて再開: ' : '再開: ') + s.next,
+                ],
+              ].concat(s.log || []);
+              Object.assign(
+                s,
+                { sending: '', ok: false, lost: false, later: false, draft: '', pick: '' },
+                close
+                  ? {
+                      col: 'done',
+                      kind: 'done',
+                      acts: null,
+                      doing: close,
+                      when: '今',
+                      checked: close !== '未確認を残して完了',
+                    }
+                  : { col: 'run', kind: 'run', acts: [s.next], when: '今', log: log },
+              );
+              if (here) {
+                at = next();
+                wide = at ? '' : 'place';
+                if (at) place = find(at).p;
+              }
+              drawList();
+              if (here || wide) {
+                drawStage();
+                st.scrollTop = 0;
+              } else counter();
+            });
+          });
+        }
+        function counter() {
+          var n = $('#stage .bar .tag.t-warn'),
+            t = scope(),
+            i = t.indexOf(find(at));
+          if (n && i >= 0) n.textContent = 'あなたの番 ' + (i + 1) + ' / ' + t.length;
+        }
+        function free(box, s, label) {
+          var t = el(box, 'textarea');
+          t.placeholder = label;
+          t.setAttribute('aria-label', label);
+          t.value = s.draft || '';
+          t.oninput = function () {
+            s.draft = t.value;
+          };
+          return t;
+        }
+
+        function planBody(box, v, notes, redraw) {
+          var f = el(box, 'ul', 'flow'),
+            was = v ? PLAN[v - 1] : null;
+          PLAN[v].flow.forEach(function (n, i) {
+            var add = was && was.flow[i] !== n,
+              li = el(f, 'li', add ? 'add' : '');
+            li.style.animationDelay = i * 0.06 + 's';
+            el(li, 'span', 'small muted', i + 1 + '番目' + (add ? '・変わった' : ''));
+            el(li, 'p', '', n);
+            if (add) el(li, 'span', 'small muted', '前の版: ' + was.flow[i]);
+          });
+          Object.keys(PLAN[v].secs).forEach(function (k) {
+            var now = PLAN[v].secs[k],
+              old = was ? was.secs[k] : now,
+              s = el(box, 'div', 'sec'),
+              h = el(s, 'div', 'row');
+            el(h, 'h3', '', k);
+            if (notes)
+              btn(h, notes.indexOf(k) < 0 ? 'ここを直す' : '取り消す', 'link', function () {
+                var i = notes.indexOf(k);
+                if (i < 0) notes.push(k);
+                else notes.splice(i, 1);
+                redraw();
+              }).setAttribute('aria-label', k + 'の直しを切り替える');
+            old
+              .filter(function (l) {
+                return now.indexOf(l) < 0;
+              })
+              .forEach(function (l) {
+                el(s, 'p', 'line del', '削除: ' + l);
+              });
+            now.forEach(function (l) {
+              var n = old.indexOf(l) < 0;
+              el(s, 'p', 'line' + (n ? ' add' : ''), (n ? '追加: ' : '') + l);
+            });
+          });
+        }
+        var KIND = {
+          ask: function (box, s) {
+            el(box, 'p', 'lead', '画像の一覧は、どの順に並べるか。');
+            var g = el(box, 'div', 'picks'),
+              all = [];
+            [
+              [
+                '新しい順',
+                ['新', '6', '5', '4', '3', '2'],
+                '追加した画像がすぐ見つかる。日付の無い画像は最後に並ぶ。',
+              ],
+              [
+                '名前の順',
+                ['A', 'B', 'C', 'D', '新', 'F'],
+                '場所が変わらない。新しい画像は途中に入る。',
+              ],
+            ].forEach(function (o, n) {
+              var b = btn(g, '', 'pick', function () {
+                s.pick = o[0];
+                all.forEach(function (x) {
+                  x.setAttribute('aria-pressed', x === b);
+                });
+                ready();
+              });
+              b.setAttribute('aria-pressed', s.pick === o[0]);
+              all.push(b);
+              var t = el(b, 'span', 'tiles');
+              o[1].forEach(function (x, i) {
+                var c = el(t, 'i', x === '新' ? 'new' : '', x);
+                c.style.animationDelay = n * 0.1 + i * 0.05 + 's';
+              });
+              el(b, 'b', '', o[0]);
+              el(b, 'span', 'muted', o[2]);
+            });
+            var t = free(box, s, 'ほかの答えを書く'),
+              a = el(box, 'div', 'act'),
+              go = btn(a, '', 'btn main', function () {
+                s.answer = [s.pick, (s.draft || '').trim()].filter(Boolean).join('。');
+                send(s);
+              });
+            function ready() {
+              var w = (s.draft || '').trim();
+              go.disabled = !s.pick && !w;
+              go.textContent = s.pick
+                ? '「' + s.pick + '」' + (w ? 'と、書いた内容' : '') + 'で進める'
+                : w
+                  ? '書いた答えで進める'
+                  : '選ぶか書くと送れる';
+            }
+            t.oninput = function () {
+              s.draft = t.value;
+              ready();
+            };
+            ready();
+            el(a, 'span', 'muted small', '答えると: ' + s.next);
+          },
+          plan: function (box, s) {
+            s.notes = s.notes || [];
+            el(box, 'p', 'lead', '古い画面を1か月残す形で進めてよいか。推奨は、進める。');
+            planBody(box, 1, s.notes, drawStage);
+            var a = el(box, 'div', 'act');
+            if (s.notes.length) {
+              s.next = '「' + s.notes.join('・') + '」を直した第3版を作る';
+              btn(a, '「' + s.notes.join('・') + '」の直しを頼む', 'btn main', function () {
+                send(s);
+              });
+            } else {
+              s.next = '画面を作り始める';
+              btn(a, '第2版を承認して始める', 'btn main', function () {
+                send(s);
+              });
+            }
+            el(a, 'span', 'muted small', '新しい版が届いても、承認は見ている版だけに効く');
+          },
+          result: function (box, s) {
+            if (s.id === 'c') {
+              el(box, 'p', 'lead', '検索の待ち時間が短くなった。');
+              var n = el(box, 'p', 'big');
+              el(n, 's', '', '2.1秒 →');
+              el(n, 'span', 'to', '0.4秒');
+              [
+                ['dim', 100, '前'],
+                ['', 19, '後'],
+              ].forEach(function (m) {
+                var w = el(box, 'div');
+                el(w, 'span', 'small muted', m[2]);
+                el(el(w, 'div', 'meter'), 'i', m[0]).style.width = m[1] + '%';
+              });
+            } else {
+              el(box, 'p', 'lead', 'つまみを動かすと、前と後を見比べられる。');
+              var c = el(box, 'div', 'cmp'),
+                o = el(c, 'div', 'old'),
+                f = el(c, 'div', 'after fresh');
+              el(o, 'span', 'tag t-none cap', '前: 14項目');
+              el(f, 'span', 'tag t-ok cap', '後: 4項目');
+              [
+                '通知を出すか（承認）',
+                '通知を出すか（質問）',
+                '通知を出すか（完了）',
+                '通知の音',
+                '通知の間隔（秒）',
+                '通知を集める',
+                '通知の文の長さ',
+                '通知の色',
+              ].forEach(function (x) {
+                el(o, 'p', '', x);
+              });
+              [
+                'あなたの番になったら知らせる',
+                '終わったら知らせる',
+                '音を鳴らす',
+                '夜は鳴らさない',
+              ].forEach(function (x) {
+                el(el(f, 'p', '', x), 'span', 'sw');
+              });
+              var r = el(box, 'input');
+              r.type = 'range';
+              r.min = 0;
+              r.max = 100;
+              r.value = 50;
+              r.setAttribute('aria-label', '前と後の境目');
+              r.oninput = function () {
+                c.style.setProperty('--cut', r.value + '%');
+              };
+            }
+            var k = el(box, 'ul', 'checks');
+            [
+              ['確認ずみ', 'ok', 'テストが全部通った'],
+              ['確認ずみ', 'ok', '承認した計画の3項目と合っている'],
+              ['未確認', 'warn', s.id === 'c' ? '件数が1万を超えるときの速さ' : '狭い画面での並び'],
+            ].forEach(function (x) {
+              var li = el(k, 'li');
+              el(li, 'span', 'tag t-' + x[1], x[0]).style.justifySelf = 'start';
+              el(li, 'span', '', x[2]);
+            });
+            var a = el(box, 'div', 'act');
+            btn(a, '未確認を残して完了', 'btn', function () {
+              send(s, '未確認を残して完了');
+            });
+            btn(a, '未確認を確かめてもらう', 'btn main', function () {
+              s.next = k.lastChild.lastChild.textContent + 'を確かめる';
+              send(s);
+            });
+            btn(a, 'やり直しを頼む', 'btn', function () {
+              s.next = '指摘を直す';
+              send(s);
+            });
+          },
+          run: function (box, s) {
+            var l = el(box, 'ul', 'log');
+            s.log.forEach(function (x) {
+              var li = el(l, 'li');
+              el(li, 'span', 'muted', x[0]);
+              el(li, 'span', '', x[1]);
+            });
+            free(box, s, '割り込んで伝える');
+            var a = el(box, 'div', 'act');
+            btn(a, '伝える', 'btn main', function () {
+              if (!(s.draft || '').trim()) return $('#stage textarea').focus();
+              s.answer = s.draft.trim();
+              s.next = '伝えた内容を反映している';
+              send(s);
+            });
+            btn(a, '止める', 'btn', function () {
+              send(s, '途中で止めた');
+            });
+          },
+          lost: function (box, s) {
+            el(box, 'p', 'lead', '6分前から応答が無い。動いているかは分からない。');
+            var l = el(box, 'ul', 'log');
+            s.log.forEach(function (x) {
+              var li = el(l, 'li');
+              el(li, 'span', 'muted', x[0]);
+              el(li, 'span', '', x[1]);
+            });
+            var a = el(box, 'div', 'act');
+            btn(a, '続きから再開する', 'btn main', function () {
+              s.next = '続きから読み直している';
+              send(s);
+            });
+            btn(a, 'もう少し待つ', 'btn', function () {
+              show(null);
+            });
+          },
+          loop: function (box) {
+            el(box, 'p', 'lead', '放っておいてよい。止まるのは、危険な操作と上限のときだけ。');
+            drawLoop(el(box, 'div', 'loop'));
+            var a = el(box, 'div', 'act');
+            el(a, 'span', 'muted', '上限 8時間のうち4時間を使った');
+            btn(a, 'ループを止める', 'btn push', function () {
+              a.textContent = '見本では止めない';
+            });
+          },
+          done: function (box, s) {
+            el(box, 'p', 'lead', s.doing);
+            if (!s.checked) {
+              var a = el(box, 'div', 'act');
+              btn(a, '表示を確かめてもらう', 'btn main', function () {
+                s.next = '消した後の表示を確かめる';
+                send(s);
+              });
+              btn(a, 'そのままでよい', 'btn', function () {
+                s.doing = '確認して完了';
+                s.checked = true;
+                drawList();
+                drawStage();
+              });
+            }
+          },
+        };
+        function word(st) {
+          return st[2]
+            ? '差し戻し'
+            : ['順番待ち', '計画中', '実装中', 'レビュー中', '反映ずみ'][st[1] + 1];
+        }
+        function drawLoop(box) {
+          box.dataset.loop = '1';
+          var h = el(box, 'div', 'lp hd small muted');
+          el(h, 'span', '', 'Issue');
+          var st = el(h, 'div', 'stops');
+          ['計画', '実装', 'レビュー', '反映'].forEach(function (x) {
+            el(st, 'span', '', x);
+          });
+          el(h, 'span', '', '状態');
+          loop.forEach(function (x) {
+            var r = el(box, 'div', 'lp');
+            el(r, 'span', '', x[0]);
+            var rail = el(r, 'div', 'rail');
+            el(rail, 'i');
+            el(rail, 'u');
+            el(el(r, 'span'), 'span', 'tag', '');
+          });
+          paintLoop();
+        }
+        function paintLoop() {
+          document.querySelectorAll('[data-loop]').forEach(function (b) {
+            b.querySelectorAll('.lp:not(.hd)').forEach(function (r, i) {
+              var x = loop[i],
+                p = Math.max(0, x[1]) / 3,
+                rail = r.querySelector('.rail'),
+                t = r.querySelector('.tag');
+              rail.className =
+                'rail ' + (x[2] ? 'back' : x[1] === 3 ? 'end' : x[1] < 0 ? 'idle' : 'go');
+              rail.children[0].style.transform = 'scaleX(' + p + ')';
+              rail.children[1].style.left = p * 100 + '%';
+              t.textContent = word(x);
+              t.className =
+                'tag t-' + (x[2] ? 'warn' : x[1] === 3 ? 'ok' : x[1] < 0 ? 'none' : 'run');
+            });
+          });
+        }
+        function drawStage() {
+          var st = $('#stage'),
+            t = scope();
+          st.textContent = '';
+          var bar = el(st, 'div', 'bar');
+          btn(bar, '← 一覧', 'btn', function () {
+            $('#now').classList.remove('open');
+          }).id = 'back';
+          if (wide) {
+            var all = wide === 'all',
+              b = el(st, 'div', 'body'),
+              rest = PLACES.map(function (p) {
+                return [
+                  p,
+                  turns().filter(function (s) {
+                    return s.p === p;
+                  }),
+                ];
+              }).filter(function (x) {
+                return x[1].length;
+              });
+            el(
+              bar,
+              'span',
+              'tag t-' + (turns().length ? 'warn' : 'ok'),
+              turns().length ? '返事待ち ' + turns().length + '件' : '返事待ちは無い',
+            );
+            if (!all)
+              btn(bar, '全部の作業場を見る', 'btn push', function () {
+                show(null, true);
+              });
+            el(
+              b,
+              'h2',
+              '',
+              all ? '全部の作業場' : t.length ? place + 'の動き' : place + 'の返事は終わった',
+            );
+            if (rest.length) {
+              var r0 = el(b, 'div', 'row');
+              el(r0, 'span', 'muted', '返事を待っている作業場');
+              rest.forEach(function (x) {
+                btn(
+                  r0,
+                  x[0] + ' ' + x[1].length + '件へ',
+                  'btn' + (x[0] === place && !all ? '' : ' main'),
+                  function () {
+                    show(x[1][0].id);
+                  },
+                );
+              });
+            }
+            (all ? PLACES : [place]).forEach(function (p) {
+              var mine = inPlace(p),
+                live = mine.filter(function (s) {
+                  return s.col === 'run' && s.kind !== 'loop';
+                }),
+                end = mine.filter(function (s) {
+                  return s.col === 'done';
+                }).length;
+              if (all) el(b, 'h3', '', p);
+              if (live.length) {
+                var g = el(b, 'div', 'grid');
+                live.forEach(function (s) {
+                  var m = btn(g, '', 'mini', function () {
+                      show(s.id);
+                    }),
+                    r = el(m, 'span', 'row');
+                  mark(r, s, !s.lost);
+                  el(
+                    r,
+                    'span',
+                    'tag t-' + (s.lost ? 'err' : 'run'),
+                    s.lost ? '応答なし' : '進行中',
+                  );
+                  el(m, 'b', '', s.name);
+                  el(m, 'span', 'muted say', doing(s)).dataset.say = s.id;
+                });
+              }
+              if (
+                mine.some(function (s) {
+                  return s.kind === 'loop';
+                })
+              ) {
+                el(b, 'h3', '', '自立ループ: Issue 6件');
+                drawLoop(el(b, 'div', 'loop'));
+              }
+              el(b, 'p', 'small muted', '今日終わった仕事 ' + end + '件');
+            });
+            shown = '';
+            return;
+          }
+          var s = find(at),
+            i = t.indexOf(s),
+            cr = el(bar, 'span', 'crumb' + (shown && shown !== s.p ? ' moved' : ''));
+          shown = s.p;
+          el(cr, 'b', '', s.p);
+          el(cr, 'span', 'muted small', s.br);
+          mark(bar, s, s.col === 'run' && !s.lost);
+          el(
+            bar,
+            'span',
+            'tag t-' + (i >= 0 ? 'warn' : s.lost ? 'err' : s.col === 'run' ? 'run' : 'ok'),
+            i >= 0
+              ? 'あなたの番 ' + (i + 1) + ' / ' + t.length
+              : s.lost
+                ? '応答なし'
+                : s.col === 'run'
+                  ? '進行中'
+                  : '終わった',
+          );
+          var r = el(bar, 'span', 'row push');
+          if (i >= 0 && t.length > 1)
+            btn(r, '後にする', 'btn', function () {
+              s.later = true;
+              var rest = t.filter(function (x) {
+                return !x.later;
+              });
+              if (!rest.length) {
+                t.forEach(function (x) {
+                  x.later = false;
+                });
+                s.later = true;
+              }
+              show(next());
+            });
+          btn(r, '全体を見る', 'btn', function () {
+            show(null, true);
+          });
+          var body = el(st, 'div', 'body');
+          el(body, 'h2', '', s.name);
+          el(body, 'p', 'muted', 'あなたが頼んだこと: ' + s.req);
+          KIND[s.kind](body, s);
+          if (kids(s) > 1) {
+            var d = document.createElement('details');
+            el(d, 'summary', 'muted', 'この仕事の会話 ' + kids(s) + '本');
+            var u = el(d, 'ul');
+            s.n.forEach(function (x) {
+              var li = el(u, 'li');
+              el(li, 'span', '', x[0]);
+              el(li, 'span', 'muted', x[1] + '本');
+            });
+            body.insertBefore(d, $('#stage .act'));
+          }
+          var ac = $('#stage .act');
+          if (ac) el(ac, 'span', 'small muted dest', '送り先: ' + s.p + ' › ' + s.name);
+          status(s);
+        }
+        function step() {
+          tick++;
+          if (tick === 1) {
+            loop[3] = ['検索欄の幅', 3];
+          }
+          if (tick === 2) {
+            loop[4][1] = 2;
+            loop[5][1] = 0;
+          }
+          if (tick === 3) {
+            loop[4] = ['並べ替えの保存', 1, 1];
+            loop[5][1] = 1;
+          }
+          if (tick === 5) {
+            loop[4] = ['並べ替えの保存', 2];
+          }
+          find('e').acts = [
+            loop.filter(function (x) {
+              return x[1] === 3;
+            }).length +
+              '件を反映、' +
+              loop.filter(function (x) {
+                return x[1] >= 0 && x[1] < 3;
+              }).length +
+              '件が進行中',
+          ];
+          paintLoop();
+          list.forEach(function (s) {
+            if (s.col !== 'run') return;
+            [
+              document.querySelector('#s-' + s.id + ' small'),
+              document.querySelector('[data-say="' + s.id + '"]'),
+            ].forEach(function (e) {
+              if (e && e.textContent !== doing(s)) {
+                var n = e.cloneNode(false);
+                n.textContent = doing(s);
+                e.replaceWith(n);
+              }
+            });
+          });
+          var c = find('c');
+          if (
+            tick >= 4 &&
+            c.col === 'run' &&
+            c.acts &&
+            c.acts.length === 3 &&
+            !c.sending &&
+            !c.draft
+          ) {
+            morph(function () {
+              list.splice(list.indexOf(c), 1);
+              Object.assign(c, {
+                col: 'turn',
+                kind: 'result',
+                acts: null,
+                doing: '結果の確認',
+                when: '今',
+                next: '完了にする',
+              });
+              list.push(c);
+              drawList();
+              if (wide || at === 'c') drawStage();
+              else counter();
+            });
+          }
+          if (tick > 8) clearInterval(timer);
+        }
+        function start() {
+          clearInterval(timer);
+          tick = 0;
+          loop = LOOP0.map(function (x) {
+            return x.slice();
+          });
+          list = SEED.map(function (s) {
+            return Object.assign({}, s);
+          });
+          place = HERE;
+          mode = 'place';
+          shown = '';
+          opened = {};
+          opened[HERE] = true;
+          at = next();
+          wide = '';
+          $('#now').classList.remove('open');
+          $('#since').className = 'chip';
+          $('#since').textContent = '前に見てから1時間: 4件動いた';
+          drawList();
+          drawStage();
+          timer = setInterval(step, 2800);
+        }
+        $('#since').onclick = function () {
+          go('now');
+          mode = 'place';
+          ['b', 'h', 'i'].forEach(function (x) {
+            opened[find(x).p] = true;
+          });
+          drawList();
+          $('#now').classList.remove('open');
+          ['b', 'a', 'h', 'i'].forEach(function (id, n) {
+            setTimeout(function () {
+              var r = document.getElementById('s-' + id);
+              if (!r) return;
+              r.classList.remove('glow');
+              void r.offsetWidth;
+              r.classList.add('glow');
+              r.scrollIntoView({ block: 'nearest' });
+            }, n * 260);
+          });
+          this.className = 'chip seen';
+          this.textContent = '前に見てから動いた4件を見た';
+        };
+        // 左右の幅
+        (function () {
+          var g = $('#grip');
+          function set(v) {
+            v = Math.max(25, Math.min(60, v));
+            root.style.setProperty('--left', v + '%');
+            g.setAttribute('aria-valuenow', Math.round(v));
+          }
+          g.onpointerdown = function (e) {
+            g.setPointerCapture(e.pointerId);
+            g.onpointermove = function (m) {
+              set((m.clientX / innerWidth) * 100);
+            };
+          };
+          g.onpointerup = function () {
+            g.onpointermove = null;
+          };
+          g.onkeydown = function (e) {
+            var d = { ArrowLeft: -3, ArrowRight: 3 }[e.key];
+            if (d) set(+g.getAttribute('aria-valuenow') + d);
+          };
+        })();
+
+        // 計画
+        var OLD = [
+            {
+              p: '写真アプリ',
+              n: 'ログイン画面を作り直す',
+              c: 'C',
+              w: '12-29 17:20',
+              s: ['承認待ち', 'warn'],
+            },
+            {
+              p: '家計簿',
+              n: '設定画面を見やすくする',
+              c: 'C',
+              w: '12-29 16:10',
+              s: ['承認', 'ok'],
+              t: '14項目を4項目にまとめる。',
+              r: '14項目が4項目になった。狭い画面は未確認。',
+            },
+            {
+              p: '写真アプリ',
+              n: 'Issue 6件を進める',
+              c: 'X',
+              w: '12-29 14:00',
+              s: ['自動で承認', 'run'],
+              t: '6件を2件ずつ並べて進める。危険な操作は止めて聞く。',
+              r: '3件を反映した。2件が進行中。',
+            },
+            {
+              p: '写真アプリ',
+              n: '古い画像を消す',
+              c: 'A',
+              w: '12-29 09:30',
+              s: ['承認', 'ok'],
+              t: '使われていない画像を12枚消す。',
+              r: '12枚を消した。消した後の表示は未確認。',
+            },
+            {
+              p: '写真アプリ',
+              n: '検索を作り替える',
+              c: 'X',
+              w: '12-28 15:40',
+              s: ['差し戻し', 'err'],
+              t: '検索の部品を入れ替える。',
+              r: '範囲が広いと差し戻した。「検索を速くする」に変えた。',
+            },
+          ],
+          pn = 0,
+          ver = 1;
+        function library() {
+          var a0 = find('a');
+          OLD[0].s =
+            a0.col === 'turn'
+              ? ['承認待ち', 'warn']
+              : /第3版/.test(a0.next)
+                ? ['差し戻し', 'err']
+                : ['承認', 'ok'];
+          var b = $('#plans');
+          b.textContent = '';
+          b.style.marginTop = '12px';
+          OLD.forEach(function (o, i) {
+            var r = btn(b, '', 'item', function () {
+              pn = i;
+              ver = 1;
+              library();
+            });
+            r.setAttribute('aria-current', i === pn);
+            mark(r, { cli: o.c });
+            var m = el(r, 'span');
+            el(m, 'b', '', o.n);
+            el(m, 'small', '', o.p + '・' + o.w);
+            el(r, 'span', 'tag t-' + o.s[1], o.s[0]);
+          });
+          var p = $('#page'),
+            o = OLD[pn];
+          p.textContent = '';
+          var body = el(p, 'div', 'body');
+          el(body, 'h2', '', o.n);
+          if (pn) {
+            var g = el(body, 'div', 'picks');
+            [
+              ['承認を求めた計画', o.t],
+              ['その後の結果', o.r],
+            ].forEach(function (x) {
+              var d = el(g, 'div', 'pick');
+              el(d, 'b', '', x[0]);
+              el(d, 'span', '', x[1]);
+            });
+            el(body, 'p', 'muted small', o.w + 'の版をそのまま残している。後から書き換わらない。');
+            return;
+          }
+          var v = el(body, 'div', 'row');
+          ['第1版', '第2版'].forEach(function (n, i) {
+            btn(v, n, 'btn' + (i === ver ? ' main' : ''), function () {
+              ver = i;
+              library();
+            }).setAttribute('aria-pressed', i === ver);
+          });
+          planBody(body, ver, null);
+          var a = el(body, 'div', 'act');
+          if (find('a').col !== 'turn') el(a, 'span', 'muted', '第2版への返事: ' + OLD[0].s[0]);
+          else if (ver)
+            btn(a, '「いま」で返事をする', 'btn main', function () {
+              go('now');
+              if (find('a').col === 'turn') show('a');
+            });
+          else el(a, 'span', 'muted', '古い版は見返すだけで、承認はできない');
+        }
+
+        // まとめ
+        function open(id) {
+          return function () {
+            go('now');
+            show(id);
+          };
+        }
+        function wins() {
+          var w = $('#wins'),
+            t = $('#two');
+          w.textContent = '';
+          t.textContent = '';
+          [
+            [
+              'e',
+              'Issueを3件反映した',
+              function (c) {
+                var d = el(c, 'div', 'dots');
+                for (var i = 0; i < 6; i++) {
+                  var x = el(d, 'i', i < 3 ? 'on' : '');
+                  x.style.animationDelay = i * 0.12 + 's';
+                }
+                el(c, 'span', 'muted', '6件のうち3件。2件が進行中');
+              },
+            ],
+            [
+              'g',
+              '画像の置き場が軽くなった',
+              function (c) {
+                var n = el(c, 'p', 'big');
+                el(n, 's', '', '120MB →');
+                el(n, 'span', 'to', '72MB');
+                [
+                  ['dim', 100],
+                  ['', 60],
+                ].forEach(function (m) {
+                  el(el(c, 'div', 'meter'), 'i', m[0]).style.width = m[1] + '%';
+                });
+              },
+            ],
+            [
+              'f',
+              '説明文の誤字を直した',
+              function (c) {
+                var n = el(c, 'p', 'big');
+                el(n, 'span', 'to', '3か所');
+                el(c, 'span', 'muted', '確認ずみ');
+              },
+            ],
+          ].forEach(function (x, i) {
+            var c = el(w, 'div', 'win');
+            c.style.animationDelay = i * 0.08 + 's';
+            el(c, 'span', 'small muted', find(x[0]).p);
+            el(c, 'h3', '', x[1]);
+            x[2](c);
+            btn(c, '会話を開く', 'link', open(x[0])).style.justifySelf = 'start';
+          });
+          var todo = {
+              b: '画像の並び順を答える',
+              a: 'ログイン画面の計画を承認する',
+              h: '設定画面の結果を確かめる',
+              c: '検索の結果を確かめる',
+            },
+            open2 = turns().map(function (s) {
+              return [todo[s.id], s.id];
+            });
+          if (find('i').lost) open2.push(['応答の無い会話を再開する', 'i']);
+          var un = [
+            ['g', '古い画像を消した後の表示'],
+            ['h', '設定画面の、狭い画面での並び'],
+          ]
+            .filter(function (x) {
+              var s = find(x[0]);
+              return !s.checked;
+            })
+            .map(function (x) {
+              return [x[1], x[0]];
+            });
+          [
+            ['確かめていないこと', un],
+            ['続き', open2],
+          ].forEach(function (x) {
+            var c = el(t, 'div', 'paper');
+            el(c, 'h3', '', x[0]);
+            if (!x[1].length) el(c, 'p', 'muted', '無い');
+            var u = el(c, 'ul', 'todo');
+            x[1].forEach(function (y) {
+              var li = el(u, 'li');
+              el(li, 'span', 'tag t-none', find(y[1]).p);
+              el(li, 'span', '', y[0]);
+              btn(li, '開く', 'link', open(y[1])).setAttribute('aria-label', y[0] + 'を開く');
+            });
+          });
+        }
+        var WORD = {
+            none: ['未着手', 'none'],
+            run: ['進行中', 'run'],
+            wait: ['あなたの番', 'warn'],
+            done: ['完了', 'ok'],
+          },
+          rows = [],
+          raf;
+        var lastP;
+        SEED.slice()
+          .sort(function (x, y) {
+            return PLACES.indexOf(x.p) - PLACES.indexOf(y.p) || x.from - y.from;
+          })
+          .forEach(function (s) {
+            if (s.p !== lastP) {
+              lastP = s.p;
+              el($('#lanes'), 'div', 'lane hd', s.p);
+            }
+            var r = el($('#lanes'), 'div', 'lane'),
+              w = el(r, 'div', 'who');
+            mark(w, s);
+            el(w, 'span', '', s.name);
+            var tag = el(w, 'span', 'tag'),
+              t = el(r, 'div', 'track');
+            function seg(a, b, c) {
+              var e = el(t, 'div', 'seg ' + c);
+              e.style.left = ((a - 9) / 9) * 100 + '%';
+              e.style.width = ((b - a) / 9) * 100 + '%';
+              return [e, a, b];
+            }
+            var g = [seg(s.from, Math.min(18, s.stop), '')];
+            if (s.end === 'wait') g.push(seg(s.stop, 18, 'wait'));
+            rows.push({ s: s, tag: tag, g: g });
+          });
+        function clock() {
+          var t = +$('#time').value,
+            c = { none: 0, run: 0, wait: 0, done: 0 };
+          rows.forEach(function (r) {
+            var k = t < r.s.from ? 'none' : t < r.s.stop ? 'run' : r.s.end;
+            if (t >= 18) k = { turn: 'wait', run: 'run', done: 'done' }[find(r.s.id).col];
+            c[k]++;
+            r.tag.textContent = WORD[k][0];
+            r.tag.className = 'tag t-' + WORD[k][1];
+            r.g.forEach(function (g) {
+              g[0].style.setProperty(
+                '--p',
+                Math.max(0, Math.min(1, (t - g[1]) / (g[2] - g[1]))) * 100 + '%',
+              );
+            });
+            r.g[0][0].classList.toggle('done', k === 'done');
+          });
+          $('#lanes').style.setProperty('--t', ((t - 9) / 9) * 100 + '%');
+          $('#clock').textContent =
+            Math.floor(t) + ':' + String(Math.floor((t % 1) * 60)).padStart(2, '0');
+          $('#count').textContent =
+            'あなたの番 ' +
+            c.wait +
+            '・進行中 ' +
+            c.run +
+            '・完了 ' +
+            c.done +
+            '・未着手 ' +
+            c.none;
+        }
+        function play() {
+          cancelAnimationFrame(raf);
+          var s = performance.now();
+          (function f(now) {
+            var p = calm ? 1 : Math.max(0, Math.min(1, (now - s) / 5000));
+            $('#time').value = 9 + 9 * p;
+            clock();
+            if (p < 1) raf = requestAnimationFrame(f);
+          })(s);
+        }
+        $('#time').oninput = function () {
+          cancelAnimationFrame(raf);
+          clock();
+        };
+        $('#play').onclick = play;
+
+        function go(name) {
+          ['now', 'plan', 'sum'].forEach(function (v) {
+            $('#' + v).hidden = v !== name;
+          });
+          document.querySelectorAll('nav button').forEach(function (b) {
+            if (b.dataset.go === name) {
+              b.setAttribute('aria-current', 'page');
+              $('#ink').style.width = b.offsetWidth + 'px';
+              $('#ink').style.transform = 'translateX(' + b.offsetLeft + 'px)';
+            } else b.removeAttribute('aria-current');
+          });
+          if (name === 'plan') library();
+          if (name === 'sum') {
+            wins();
+            clock();
+          }
+        }
+        document.querySelectorAll('nav button').forEach(function (b) {
+          b.onclick = function () {
+            go(b.dataset.go);
+          };
+        });
+        function theme(l) {
+          root.dataset.theme = l ? 'light' : 'dark';
+          $('#theme').textContent = l ? '暗くする' : '明るくする';
+        }
+        $('#theme').onclick = function () {
+          theme(root.dataset.theme !== 'light');
+        };
+        $('#again').onclick = function () {
+          start();
+          go('now');
+        };
+        var q = new URLSearchParams(location.search);
+        theme(q.get('theme') === 'light');
+        start();
+        go(q.get('view') || 'now');
+        if (q.get('open') === 'all') show(null, true);
+        else if (q.get('open')) show(q.get('open'));
+      })();
+    </script>
+  </body>
+</html>
