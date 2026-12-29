@@ -1,5 +1,7 @@
 # 同梱GitLab skillの保守メモ
 
+> 旧版（v2026.*）用の文書。作り直し版（2.x）には当てはまらない。
+
 `resources/skills-plugin/` に同梱しているGitLab skillとagentの保守向けメモ。配布先のskill本文には書かない内容だけをここへ置く。
 
 ## 見送った指摘 (Issue #1849、#1836の残りのlow 2件)

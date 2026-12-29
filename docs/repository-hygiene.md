@@ -182,103 +182,33 @@ git push origin --delete <ここに削除対象ブランチ名を人が入力す
 
 このコマンドは本タスクでは**実行していない**。対象ブランチが既に存在しないため実行対象も無い。
 
-## 3. カバレッジ計測の下限（導入済み、#455）
+## 3. ブランチ保護
 
-### 導入内容
+### 実測値（2026-12-30）
 
-- `package.json` の `devDependencies` に `@vitest/coverage-v8` を追加した
-- `vitest.config.ts` の `test` ブロックに `coverage` を追加した（provider: `v8`、reporter: `text` と `lcov`、対象: `src/**/*.ts`）
-- `coverage.thresholds` に `statements 70` / `branches 68` / `functions 70` / `lines 70` を設定した。これを下回るとカバレッジ実行が失敗する（#1852で一度引き下げ、#1854で戻した。下の「下限の引き下げと復帰」を参照）
-- `package.json` の `scripts` に `"test:coverage": "vitest run --coverage"` を追加した。既存の `"test": "vitest run"`（カバレッジ計測なし）はそのまま残している
-- CI（`.github/workflows/ci.yml`）の `Test` ステップを `npm test` から `npm run test:coverage` に置き換えた。ジョブ名 `checks` は変更していない
-- `.gitignore` の `coverage/`（6行目）は導入前から既にあり、重複追記していない
+`gh api repos/Sylphy0052/VSCode-Codex-Extension/branches/main/protection` で確かめた。
 
-### 実測値（導入時点、2026-08-22）
-
-- statements 74.92%（9396/12540）
-- branches 72.33%（5862/8104）
-- functions 74.93%（1761/2350）
-- lines 74.82%（9130/12201）
-- 所要時間: `npm test` 相当が約24秒、`npm run test:coverage`（`--coverage`付き）が約25秒（実測環境依存。Issue #455の調査時点の実測は23.9秒→46.7秒だった）
-
-### 70/68/70/70という値を選んだ理由
-
-CLAUDE.mdが定める「Test coverage 80%以上」に対し、上記の実測値はいずれも届いていない。いきなり80%を閾値にすると導入と同時にCIが赤くなり、無関係な作業まで止めてしまう。そのため、**実測値をわずかに下回る値で下限を敷き、以後の低下だけを防ぐ**方針を採った。80%への引き上げは、この下限の維持を確認しながら段階的に別Issueで行う（本Issueでは未着手）。
-
-### 下限の引き下げと復帰（#1852・#1854、2026-10-03）
-
-mainのCIは長い間LintかFormatのステップで止まっていて、Testステップ（カバレッジ計測を含む）まで一度も進んでいなかった。#1852でLint・Format・Typecheckを通したところ、実測は statements 60.35% / branches 54.18% / functions 58.3% / lines 60.76% まで下がっていた。
-
-テストを追加して70%へ戻すには約3360行分のテストが必要で、1つのPRでは済まない。そこで `checks` を緑に戻して以後の低下を止めることを優先し、閾値を `statements 60` / `branches 54` / `functions 58` / `lines 60` に下げた。70/68/70/70へ戻す作業は #1854 で行う。
-
-#1854では、PRごとに実測値まで閾値を段階的に引き上げる。`coverage.exclude` への追加で数値を上げることはしない。
-
-- taskRun系（`taskRunController.ts`・`taskStageRunner.ts`・`resourceSampler.ts`・`taskRunLease.ts`・`runNotes.ts`）の単体テストを追加した後の実測は statements 67.6% / branches 61.97% / functions 67.35% / lines 67.97%。閾値を `statements 67` / `branches 61` / `functions 67` / `lines 67` に上げた
-- chatView系（`chatView.ts`・`claudeChatView.ts`・`sessionHub.ts`・`taskRunSetup.ts`・`handoffDigest.ts`・`taskRunKanbanView.ts`）の単体テストを追加した後の実測は statements 73.71% / branches 67.63% / functions 73.26% / lines 74.17%。閾値を `statements 70` / `branches 67` / `functions 70` / `lines 70` に上げた。branchesだけ目標の68に0.37ポイント（約100分岐）足りないため、#1854は残して追加のテストで埋める
-- テストが1本もなかった `sandboxBashGuard.ts`・`sandboxReadDeny.ts`・`endSummary.ts`・`sessionIndexFile.ts`・`runnerVerifyStages.ts` の単体テストを追加した後の実測は statements 75.14% / branches 69.2% / functions 74.56% / lines 75.6%。全指標が#455の下限を超えたため、閾値を `statements 70` / `branches 68` / `functions 70` / `lines 70` へ戻し、#1854を完了とした
-
-### 既知の注意点
-
-- `src/view/chatScript.ts`（Webview側スクリプトをテンプレートリテラルとして埋め込むファイル）は、v8の計装の都合で実態と合わない値が出ることが既知（#455で言及）。今回の実測では、`chatShared.ts` から関数として`import`されテスト経由で実行されているにもかかわらず、per-fileのカバレッジ一覧（`npm run test:coverage`のtextレポート）自体にこのファイルが出現しなかった。実態と一致しない、またはそもそも計測結果に現れないことがあるため、このファイルの数値・有無を判断根拠にしないこと
-- `src/extension.ts`（2118行）はカバレッジ0%で、`All files`の集計を最も押し下げている。統合テスト（`test/integration/**`、CI対象外）からしか実行されないファイルであり、`vitest run --coverage`の対象（`test/unit/**`）では一切通らない。本Issueでは除外設定を入れていない（除外して数字を良く見せることは目的ではないため、事実として記録するに留める）
-
-### 段階的な引き上げの進め方（提案、未着手）
-
-1. 短期目標: 導入した下限（70/68/70/70）を退行させずに維持する
-2. 中期目標: 新規追加コード（diffベース）にはより高いカバレッジを求め、既存コードは維持を求める形（例: vitestの `coverage.thresholds` を全体とファイル単位で分けて設定、あるいは別途diff-coverageツールの導入）で徐々に底上げする
-3. 長期目標: CLAUDE.mdが定める80%に、時間をかけて到達する。到達時期は固定せず、実測値の推移を見ながら都度見直す。`src/extension.ts`の扱い（除外するか、統合テストのカバレッジも合算するか）もこの過程で判断する
-
-## 4. ブランチ保護の必須チェック
-
-### 実測値（ブランチ保護、2026-08-22時点）
-
-`gh api repos/Sylphy0052/VSCode-Codex-Extension/branches/main/protection` の応答（要約）。
-
-```json
-{
-  "admins": false,
-  "approvals": 0,
-  "checks": ["checks"],
-  "deletions": false,
-  "force_push": false,
-  "pr_required": true,
-  "strict": true
-}
-```
-
-- 必須ステータスチェック: `checks` を必須化済み。`external-cli` は必須にしていない（実行はされるがマージをブロックしない）
-- strict: 有効。PRのブランチがmainの最新を取り込んでいないとマージできない
 - PR必須（mainへの直接pushを禁止）。必須承認数は0（自己マージ可）
 - 管理者は保護対象外（`enforce_admins: false`）
 - force push とブランチ削除は禁止
+- 必須ステータスチェックは無い
 
-`external-cli` を必須にしなかった理由: 外部依存（Codex CLIの仕様変更、npmレジストリの障害）でmainへの全マージが止まりうるため。自分たちのコードに非が無い原因でブロックされる事態を避ける。赤くなればPR上で見えるので、気づきは失われない。
+### CIとの関係
 
-### 必須にしたチェック名
-
-`ci.yml` の `jobs.check.name` は `checks`（lint / format:check / typecheck / build / testの5ステップを実行する総称）、ワークフロー名は `CI` であるため、GitHub上のPRのチェック一覧では `CI / checks` の形で表示される。
-
-ただし branch protection APIの `required_status_checks.contexts` に渡す値はジョブ名そのものの `checks` であり、表示名の `CI / checks` ではない。実際に `contexts: ["checks"]` で設定が通り、応答も `"checks":["checks"]` を返している。次に設定を触る人がつまずきやすい箇所なので明記する。
-
-ジョブ名をステップの列挙（例: `lint / typecheck / build / test`）にせず総称にしたのは、ステップが増減するたびにジョブ名と本節の記述の両方を直す必要が生じるのを避けるため（Issue #450のレビュー指摘対応）。各ステップの実行内容はPRのチェック詳細を開けば確認できる。
+CI（`.github/workflows/ci.yml`の`checks`ジョブ）は`main`へのpushでだけ走り、PRでは走らない。必須チェックにはできないので、マージ前は手元の検査で確かめる（[開発ガイド](../CONTRIBUTING.md#ci)）。
 
 ### 設定場所
 
 リポジトリの Settings > Branches > Branch protection rules。または `gh api` での確認・変更（変更はPUT、確認はGET）。
 
-### 設定した経緯
-
-第1波の4ワークフロー（WF-A / WF-B / WF-C / WF-D）が同時進行中だった間は必須化を見送っていたが（#386）、それらが完了した後、人の明示的な指示により2026-08-22に設定した。
-
-本節は実測値の記録であり、設定変更自体を自動で実行してよいという意味ではない。AIエージェントが自律判断で保護設定を変更することはなく、変更するかどうかとその実行は常に人が判断する。今回の設定も人の明示的な指示に基づいて実行したものである。
+AIエージェントが自律判断で保護設定を変更することはなく、変更するかどうかとその実行は常に人が判断する。
 
 ## まとめ
 
-| 項目                                            | 状態                                                                        | 対応要否                                                               |
-| ----------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| リポジトリサイズ（`docs/design.md` の履歴肥大） | size-pack 48.54 MiB、design.mdが199版で上位blobを独占                       | 分割（選択肢A）を推奨。履歴書き換え（選択肢B）は非推奨                 |
-| 不要ブランチ `feat/327/...`                     | 既に削除済みで残存していない                                                | 対応不要（解消済み）                                                   |
-| カバレッジ計測の下限（#455）                    | 導入済み。閾値statements70/branches68/functions70/lines70でCIが自動チェック | 対応不要（導入済み）。80%への引き上げは未着手で、段階的に別Issueで行う |
-| ブランチ保護の必須チェック                      | 設定済み。`checks` を必須化、strict有効、PR必須（承認数0）                  | 対応不要（設定済み、2026-08-22、#386）                                 |
+| 項目                                            | 状態                                                  | 対応要否                                               |
+| ----------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------ |
+| リポジトリサイズ（`docs/design.md` の履歴肥大） | size-pack 48.54 MiB、design.mdが199版で上位blobを独占 | 分割（選択肢A）を推奨。履歴書き換え（選択肢B）は非推奨 |
+| 不要ブランチ `feat/327/...`                     | 既に削除済みで残存していない                          | 対応不要（解消済み）                                   |
+| ブランチ保護                                    | PR必須（承認数0）、必須チェックは無し                 | 対応不要                                               |
 
-カバレッジ計測の下限（#455）とブランチ保護の必須チェック（#467）は実行済み。リポジトリサイズと不要ブランチの2項目は本文書が調査と選択肢の提示のみを行っており、実行判断は人に委ねる。
+リポジトリサイズと不要ブランチの2項目は、本文書が調査と選択肢の提示のみを行っており、実行判断は人に委ねる。

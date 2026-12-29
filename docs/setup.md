@@ -1,6 +1,6 @@
 # 導入手順（まっさらなPCから）
 
-VS Codeもエージェントも入っていないPCに、この拡張機能を入れて使えるようにするまでの手順。Windows（ネイティブ）、macOS、WSLの3通りを扱う。VS CodeとCLIが既に入っている場合は、[READMEの「インストール」](../README.md#インストール)だけで足りる。
+VS Codeもエージェントも入っていないPCに、この拡張機能の旧版（v2026.*）を入れて使えるようにするまでの手順。Windows（ネイティブ）、macOS、WSLの3通りを扱う。作り直し版（2.x）はまだAIと会話できないので、普段使う人は旧版を入れる。
 
 CLIのインストールコマンドは2026-10-02時点の公式手順に合わせてある。手順が変わることがあるので、うまくいかないときは各節の公式ページを確認する。
 
@@ -9,7 +9,7 @@ CLIのインストールコマンドは2026-10-02時点の公式手順に合わ�
 1. VS Codeを入れる
 2. gitを入れる
 3. Codex CLIかClaude Codeの少なくとも一方を入れ、ログインする
-4. 拡張機能のVSIXを入手し、インストールする
+4. 旧版のVSIXを入手し、インストールする
 5. 動作を確認する
 
 この拡張機能は、AI本体もAPIキーも同梱しない。会話はすべて、手順3で入れたCLIを通して行う。CLIのログイン情報と設定（`~/.codex`、`~/.claude`）はCLIが自分で作るので、別のPCからコピーする必要はない。
@@ -186,12 +186,12 @@ claude --version
 
 ### 1. VSIXを入手する
 
-[最新版のVSIX](https://github.com/Sylphy0052/VSCode-Codex-Extension/releases/latest/download/vscode-codex-extension.vsix)をブラウザでダウンロードする。URLは版が変わっても同じ。
+[旧版の最後のVSIX](https://github.com/Sylphy0052/VSCode-Codex-Extension/releases/download/v2026.1230.783/vscode-codex-extension.vsix)（`v2026.1230.783`）をブラウザでダウンロードする。
 
 ターミナルで取得する場合は次を実行する。WSLでコマンドからインストールする場合は、WSLのターミナルでこちらを使い、VSIXをWSL側に置く（ブラウザで落としたファイルはWindows側に置かれる）。
 
 ```bash
-curl -fL -o vscode-codex-extension.vsix https://github.com/Sylphy0052/VSCode-Codex-Extension/releases/latest/download/vscode-codex-extension.vsix
+curl -fL -o vscode-codex-extension.vsix https://github.com/Sylphy0052/VSCode-Codex-Extension/releases/download/v2026.1230.783/vscode-codex-extension.vsix
 ```
 
 ### 2. インストールする
@@ -222,38 +222,8 @@ code --install-extension vscode-codex-extension.vsix --force
   - Windowsでは`\`区切りと`/`区切りのどちらでも書ける（例: `C:\Users\<ユーザー名>\.local\bin\claude.exe`）。`claude`のように区切りもドライブ文字も含まない値はコマンド名とみなし、PATHから探す
   - パスが誤っていると「`codex.executablePath が実行できません: <パス>`」のように通知される
 
-## 拡張機能のskill
+## そのほかの機能と更新
 
-拡張機能は、自分が持つskillをCodex・Claude Codeの会話へ読み込ませる。`~/.codex/skills`・`~/.claude/skills`には書き込まず、拡張機能から開いた会話にだけ効く。
+skill、追加で要るツール（`gh`・`glab`・`bwrap`など）、アンインストールは、[旧版のREADMEと導入手順](https://github.com/Sylphy0052/VSCode-Codex-Extension/tree/v2026.1230.783)を参照する。
 
-- 同梱skill: VSIXに入っている。呼び出し名は`codex-ext:<skill名>`（Codexでは`$codex-ext:<skill名>`、Claude Codeでは`/codex-ext:<skill名>`）。止めたいときは設定の`agent.bundledSkills.enabled`を`false`にする
-  - GitLab向けのskill（`gitlab-develop`・`gitlab-review`・`gitlab-cleanup`など）を同梱している。Issueの着手からMR作成・自己レビュー・後片付けまでを進める。使うには`glab`が要り、GitLabのホストはリポジトリの`git remote`のURLから求める。`glab`の導入と認証は`codex-ext:gitlab-init`で確かめられる
-  - Claude Codeでは、同梱のskillとsubagentがすべて同じ名前でClaudeの設定ディレクトリ（`~/.claude`など）の`skills/`・`agents/`にあるとき、同梱skillを読ませない。同じ説明が二重に載るのを避けるため。条件の詳細はREADMEの「skills」節にある
-- 自分で追加するskill: Agentsの設定パネルでskillsセクションを開き、「フォルダからskillを追加」を押して`SKILL.md`を含むフォルダを選ぶ。呼び出し名は`codex-ext-user:<フォルダ名>`になる。フォルダは拡張機能の保存領域へ写されるため、元のフォルダを書き換えても反映されない。書き換えたら一度削除して追加し直す
-  - 追加したskillは、削除するまで拡張機能から開く全ての会話で読み込まれる。信頼できるフォルダだけを追加する
-  - シンボリックリンク・`.git`・`node_modules`は写さない。写す分がファイル1000個か合計10MBを超えるフォルダは追加できない
-
-どちらも、次に開いた会話から使える。設定パネルのskill一覧では「拡張機能」と表示される。
-
-## 必要に応じて入れるもの
-
-次のものは無くても拡張機能は動く。無い場合は、対応する機能だけが使えない。
-
-- GitHub CLI（`gh`）とログイン: Forge Hub、ロードマップ、タスク監視でGitHubのIssue・PRを扱う
-- GitLab CLI（`glab`）とログイン: 同じ機能でGitLabを扱う
-  - Forge HubのGitLab側は、`gitlab-develop`・`gitlab-review`・`gitlab-cleanup`の3つが揃った出どころのskillを呼ぶ。選ぶ順は、素の名前（ホームやリポジトリのskill。Codexは`$gitlab-develop`、Claude Codeは`/gitlab-develop`）、同梱skill（`codex-ext:`付き）、自分で追加したskill（`codex-ext-user:`付き）。一部しか無い出どころは使わない。どこにも3つ揃わなければ、計画の記録・MR作成・自己レビュー・後片付けの手順を平文で依頼する
-- `bwrap`（bubblewrap。Linux・WSLのみ）: リモートのあるGitリポジトリで、Antigravityのローカルのモデルの会話を動かすのに使う。使えなければ、その会話を始められない。会話へ読み取り専用でリポジトリを追加するときにも要る
-- `bwrap`（bubblewrap）と`socat`（Linux・WSLのみ。macOSは不要）: オーケストレータモードとロードマップ実行のClaude Codeセッションで、Bashの書き込み先を制限するsandboxに使う。どちらかが欠けるか、bubblewrapが起動できない環境（権限の無いコンテナなど）では、sandboxが無効のままセッションが始まり、書き込みの制限と承認の挙動が変わる
-  - WSL・Linux（Debian・Ubuntu系）: `sudo apt install bubblewrap socat`
-  - macOS: sandboxはOS標準の仕組みを使うため、入れるものは無い（Claude Code公式docsは、macOSはSeatbeltを使い、`bubblewrap`と`socat`に頼るのはLinuxとWSL2だけと説明している。https://code.claude.com/docs/en/sandboxing ）。macOSの実機では未検証
-- `jq`（と`tail`・`sort`）: 自動引き継ぎで新しいセッションへ渡す開始プロンプトに、前のセッションのtranscriptから指示や応答を取り出すコマンドとして埋め込まれる。拡張機能自身は実行しない。無いと、引き継ぎ先のAIが取り出せない情報（自動圧縮の要約・ユーザー指示・編集したファイル）が出る。`tail`・`sort`は通常のOSに入っている
-  - WSL・Linux（Debian・Ubuntu系）: `sudo apt install jq`
-  - macOS: `brew install jq`
-- Claude Codeの`handoff` skill: 自動引き継ぎで、Claude Codeが同じターンでこのskillを呼んだことを、handoffプロンプトの検知条件の1つにしている。skillが無くても、拡張機能自身の経路（残量の閾値などによる判定）で引き継げる。ただし、skillの呼び出しで引き継ぎを始める経路は働かない
-- GitLabの`gitlab-*` skill: 上のGitLab CLIの項に書いた`gitlab-develop`・`gitlab-review`・`gitlab-cleanup`を指す。選び方と無い場合の挙動はそちらのとおり
-- Google ChromeとNode.js（`npx`）: ChatGPTとの議論機能（WebGPT連携）。詳しくは[READMEの「WebGPTとの議論」](../README.md#webgptとの議論)
-- 音声プレイヤー: 通知音。macOSとWindowsは標準のもので鳴る。Linux・WSLでは`paplay`、`pw-play`、`aplay`、`ffplay`のいずれかが要る。無い場合は音が鳴らないだけ
-
-## 更新とアンインストール
-
-[READMEの「更新する」「アンインストールする」](../README.md#更新する)を参照する。
+2.xを入れた後で旧版へ戻すときは、上の手順で`--force`を付けて入れ直し、`Developer: Reload Window`を実行する。

@@ -1,41 +1,22 @@
-// `npm run package`の前にバージョンを日付と連番で振り直す（issue #1364）。
+// package.jsonとpackage-lock.jsonの版を上げる。
 //
-// 形式は`YYYY.MDD.N`（例: 2026-09-23の1回目は`2026.923.1`）。VS Code拡張のバージョンは
-// semverで、各数値に先頭ゼロを付けられない。そのため月日は「月×100+日」の数値にする。
-// この形なら日付順とsemverの大小が一致する。
-//
-// `N`はその日の連番。今の`version`が今日の`YYYY.MDD`で始まっていれば`N+1`、
-// そうでなければ`1`にする。日付はビルドした端末のローカル時刻で決める。
-// GitHub Releaseでは`RELEASE_SEQUENCE`にワークフロー実行番号を渡す。
+// 使い方: node scripts/bump-version.mjs [patch|minor]
+//   patch（既定）: PRごと。minor: 作り直し版の「順」が1つ合格したとき（Issue #2943）
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const now = new Date();
-const prefix = `${now.getFullYear()}.${(now.getMonth() + 1) * 100 + now.getDate()}`;
-
+const kind = process.argv[2] ?? 'patch';
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-const match = /^(\d+\.\d+)\.(\d+)$/.exec(pkg.version);
-const releaseSequence = process.env.RELEASE_SEQUENCE;
-if (
-  releaseSequence !== undefined &&
-  (!/^[1-9]\d*$/.test(releaseSequence) || !Number.isSafeInteger(Number(releaseSequence)))
-) {
-  throw new Error('RELEASE_SEQUENCE must be a positive integer');
-}
-const seq =
-  releaseSequence !== undefined
-    ? Number(releaseSequence)
-    : match !== null && match[1] === prefix
-      ? Number(match[2]) + 1
-      : 1;
-const version = `${prefix}.${seq}`;
+const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(pkg.version);
+if (match === null) throw new Error(`版の形が違う: ${pkg.version}`);
+const [major, minor, patch] = match.slice(1).map(Number);
+if (major >= 2026) throw new Error(`日付で採番した旧版の番号は上げられない: ${pkg.version}`);
+if (kind !== 'patch' && kind !== 'minor') throw new Error(`patchかminorを指定する: ${kind}`);
 
-pkg.version = version;
-writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
-
-// package-lock.jsonも揃えておかないと、次の`npm install`で差分が出る
+const version = kind === 'minor' ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`;
 const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+pkg.version = version;
 lock.version = version;
 lock.packages[''].version = version;
+writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
 writeFileSync('package-lock.json', `${JSON.stringify(lock, null, 2)}\n`);
-
 console.log(`version: ${version}`);

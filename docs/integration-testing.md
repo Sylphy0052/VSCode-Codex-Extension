@@ -1,5 +1,7 @@
 # 統合テスト（実VSCode）の走らせ方
 
+> 旧版（v2026.*）用の文書。作り直し版（2.x）には当てはまらない。
+
 `test/integration/**` は実物のVSCode（Electron）をダウンロードして起動し、その拡張機能ホストの中でMochaを走らせる。ユニットテスト（Vitest）と違って重く、環境の影響も受ける。ここでは実行方法と、結果を誤読しやすい箇所をまとめる。
 
 書き方の規約（`suite`/`test`、実CLIを呼ばないこと、`ExtensionTestApi` 経由でのアクセス）は [CONTRIBUTING.md](../CONTRIBUTING.md) にある。

@@ -1,5 +1,7 @@
 # 複数のAIの議論（Issue #2418）
 
+> 旧版（v2026.*）用の文書。作り直し版（2.x）には当てはまらない。
+
 Mission Controlから、Claude Code・Codex・Antigravityを同じ議題で話し合わせる機能。議題、参加者、進行役、周回の上限を決めて始めると、発言と進行役の整理が発言元付きで画面に残る。ChatGPTのブラウザー画面を相手にするWebGPT議論（[webgpt-discussion.md](webgpt-discussion.md)）とは別の機能で、コードでは`roundtable`と呼ぶ。会話中のCLIがMCPツール`discuss`で利用者の既存の会話を参加者にする議論（[discussion.md](discussion.md)）も別の機能で、こちらは議論のためにCLIを1回ずつ起動し、利用者の会話を使わない。会話の下のボタンから新しい会話2つをタブで開いて議論させる機能は[debate.md](debate.md)にある。
 
 ## 進み方
