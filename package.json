@@ -68,6 +68,12 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Claude Codeの実行ファイルの場所。空なら `claude` をPATHと `~/.local/bin` などから探す。"
+        },
+        "agentSessions.codex.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Codexの実行ファイルの場所。空なら `codex` をPATHと `~/.local/bin` などから探す。"
         }
       }
     }

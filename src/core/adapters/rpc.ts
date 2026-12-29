@@ -1,0 +1,83 @@
+/** 1行に1つのJSON-RPC。CodexとAntigravityが使う。 */
+import { LineProcess, type LineProcessOptions } from '../lineProcess';
+import { isRecord, record, text, type Raw } from './raw';
+
+export type Connect = (options: LineProcessOptions) => Pick<LineProcess, 'send' | 'stop'>;
+export type RequestId = string | number;
+
+export interface RpcOptions extends Pick<
+  LineProcessOptions,
+  'command' | 'args' | 'cwd' | 'onExit'
+> {
+  connect?: Connect;
+  onNotification(method: string, params: Raw): void;
+  /** 相手からの要求。必ず`respond`か`refuse`で応える。応えないと相手が待ち続ける。 */
+  onRequest(id: RequestId, method: string, params: Raw): void;
+}
+
+export class Rpc {
+  private readonly process: Pick<LineProcess, 'send' | 'stop'>;
+  private readonly calls = new Map<
+    number,
+    { resolve: (result: Raw) => void; reject: (error: Error) => void }
+  >();
+  private last = 0;
+
+  constructor(private readonly options: RpcOptions) {
+    const connect: Connect = options.connect ?? ((o) => new LineProcess(o));
+    this.process = connect({
+      command: options.command,
+      args: options.args,
+      cwd: options.cwd,
+      onMessage: (message) => {
+        if (isRecord(message)) this.receive(message);
+      },
+      onExit: (exit) => {
+        this.calls.clear();
+        options.onExit(exit);
+      },
+    });
+  }
+
+  call(method: string, params: Raw): Promise<Raw> {
+    return new Promise((resolve, reject) => {
+      this.last += 1;
+      this.calls.set(this.last, { resolve, reject });
+      this.process.send({ jsonrpc: '2.0', id: this.last, method, params });
+    });
+  }
+
+  notify(method: string, params?: Raw): void {
+    this.process.send({ jsonrpc: '2.0', method, ...(params === undefined ? {} : { params }) });
+  }
+
+  respond(id: RequestId, result: Raw): boolean {
+    return this.process.send({ jsonrpc: '2.0', id, result });
+  }
+
+  refuse(id: RequestId, message: string): void {
+    this.process.send({ jsonrpc: '2.0', id, error: { code: -32601, message } });
+  }
+
+  /** この後は、待っている呼び出しの結果も届かない。 */
+  stop(): void {
+    this.calls.clear();
+    this.process.stop();
+  }
+
+  private receive(message: Raw): void {
+    const { id, method } = message;
+    const hasId = typeof id === 'string' || typeof id === 'number';
+    if (typeof method === 'string') {
+      const params = record(message['params']);
+      if (hasId) this.options.onRequest(id, method, params);
+      else this.options.onNotification(method, params);
+      return;
+    }
+    if (typeof id !== 'number') return;
+    const call = this.calls.get(id);
+    this.calls.delete(id);
+    if (message['error'] === undefined) call?.resolve(record(message['result']));
+    else call?.reject(new Error(text(record(message['error'])['message']) || '理由は不明'));
+  }
+}

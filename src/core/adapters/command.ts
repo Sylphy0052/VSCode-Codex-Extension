@@ -15,6 +15,13 @@ function isExecutable(path: string): boolean {
   }
 }
 
+/** 使えないときに画面へ出す理由。 */
+export function missingReason(command: string): string | undefined {
+  return findCommand(command) === undefined
+    ? `${command} が見つからない。導入するか、設定で場所を指定する`
+    : undefined;
+}
+
 /** CLIの実行ファイルの場所。見つからなければundefined。 */
 export function findCommand(command: string): string | undefined {
   if (isAbsolute(command)) return isExecutable(command) ? command : undefined;
