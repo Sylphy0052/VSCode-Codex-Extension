@@ -570,6 +570,7 @@ export class Conversation {
       if (item.state !== 'waiting') continue;
       if (only !== undefined && this.requests.get(item.id) !== only) continue;
       this.requests.delete(item.id);
+      this.questions.delete(item.id);
       this.put({ ...item, state: 'expired' });
     }
   }

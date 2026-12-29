@@ -4,13 +4,16 @@
 const READERS = new Set(
   (
     'ls cat head tail wc pwd which stat du df cut cmp diff md5sum sha256sum basename dirname ' +
-    'realpath od grep cd echo true'
+    'realpath od cd echo true'
   ).split(' '),
 );
 /** 指定しだいで書き込みや起動ができるコマンドの、通さない指定。 */
 const REFUSED: Record<string, RegExp> = {
   rg: /^--(?:pre|hostname-bin)/,
-  find: /^-(?:exec|ok|delete|fprint|fls)/,
+  // 中身がugrepの環境がある
+  grep: /^--(?:filter|pager|save|config|view)|^-[a-zA-Z]*Q/,
+  // 中身がbfsの環境では`-rm`などの別名が増えるので、通す指定だけを挙げる
+  find: /^-(?!(?:i?name|i?path|i?regex|type|maxdepth|mindepth|size|[acm]time|[acm]min|newer|empty|prune|not|and|or|a|o|print0?|[EHLP])$)/,
   // gitは指定の名前を途中まで書けるので、始まりで比べる
   git: /^--(?:o(?!neline$)|ext|text)/,
 };
@@ -18,7 +21,7 @@ const GIT_READERS = new Set(
   'status log diff show blame rev-parse ls-files ls-tree describe shortlog'.split(' '),
 );
 /** 出力を捨てるか、まとめるだけの向け替え。 */
-const HARMLESS_REDIRECT = /\s2>(?:\/dev\/null|&1)(?=\s|$)/g;
+const HARMLESS_REDIRECT = /[ \t]2>(?:\/dev\/null|&1)(?=\s|$)/g;
 
 interface Word {
   text: string;
@@ -77,7 +80,7 @@ export function isReadCommand(command: string): boolean {
 }
 
 const READ_VERBS = new Set(
-  'explore get list search read fetch retrieve query find recall resolve lookup describe view show'.split(
+  'explore get list search read fetch retrieve find recall resolve lookup describe view show'.split(
     ' ',
   ),
 );
@@ -86,7 +89,9 @@ const WRITE_VERBS = new Set(
     'create delete update add remove replace set write edit insert move rename send post put ' +
     'upload publish save start stop run execute click type fill submit merge close approve cancel ' +
     'install sync import apply reset clear mark archive upsert patch grant revoke invite comment ' +
-    'reply generate deploy trigger restart kill push commit revert restore open append clone'
+    'reply generate deploy trigger restart kill push commit revert restore open append clone ' +
+    'modify change alter drop destroy purge wipe truncate transfer pay order book register ' +
+    'enable disable lock unlock assign rotate toggle swap flush sign query'
   ).split(' '),
 );
 

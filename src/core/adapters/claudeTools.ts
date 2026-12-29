@@ -83,5 +83,7 @@ export function guardPlan(name: string, input: Input): 'deny' | 'ask' | undefine
     const [, server = '', ...tool] = name.split('__');
     return isReadTool(server, tool.join('__')) ? undefined : 'ask';
   }
+  // 下位のエージェントは、指定によってworktreeとブランチを作る
+  if (input['isolation'] !== undefined) return 'ask';
   return HARMLESS.has(name) ? undefined : 'ask';
 }
