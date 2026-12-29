@@ -40,12 +40,21 @@ Node.js 24系とVS Code 1.90以降を使う。
 
 ```text
 src/
+  shared/         画面とやり取りする型と、届いた値の検査
   core/           AIを動かす側
-    adapters/     CLIごとの差
-  host/           VS Codeとの接続
-  webview/        画面（Preact）
-test/             テスト
+    agent.ts      CLIごとの差を吸収する約束。CLIを足すときはこれを実装する
+    conversation.ts 会話1つ分の状態。発言、許可、計画、中断
+    store.ts      会話・計画・返事の保存
+    plan/         計画の書き方の指示、版の比較、HTML
+  host/           VS Codeとの接続。タブの開閉と、画面へ送る値の組み立て
+  webview/        画面（Preact）。chatは会話、planは計画
+test/
+  unit/           VS Codeを起動しないテスト
+  webview/        画面のテスト（jsdom）
+  e2e/            隔離したVS Codeのテスト。replay/は決まった応答を返すCLIの代役
 ```
+
+会話は拡張機能の`globalStorage`の`v2/conversations/<会話の番号>/`に残る。計画への返事は、先に1つのファイルとして残してからCLIへ送る。途中で落ちても、開き直すと届いたかを確かめて送り直す。
 
 `src/core`は`vscode`モジュールを読み込まない。VS Codeを起動せずにテストできる状態を保つためである。
 

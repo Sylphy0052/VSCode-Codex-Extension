@@ -1,0 +1,124 @@
+/** 本体と画面の両方で使う型。VS CodeにもNode.jsにも頼らない。 */
+
+export type CliId = 'claude' | 'codex' | 'antigravity';
+export const CLI_NAMES: Record<CliId, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+};
+export function isCliId(value: unknown): value is CliId {
+  return typeof value === 'string' && Object.hasOwn(CLI_NAMES, value);
+}
+
+/** plan: 変更をせずに計画だけを出す。default: 操作のたびにCLIの設定に従って許可を求める。 */
+export type Mode = 'plan' | 'default';
+
+export interface Question {
+  id: string;
+  text: string;
+  options: { label: string; description?: string }[];
+  multiple: boolean;
+}
+
+export type PlanState = 'waiting' | 'approved' | 'revised' | 'superseded';
+/** 決めた内容がCLIに届いたか。unknownは、届いたかどうかを確かめられなかった。 */
+export type Delivery = 'none' | 'sending' | 'sent' | 'unknown';
+
+export type Item =
+  | { id: string; kind: 'user'; text: string }
+  | { id: string; kind: 'text'; text: string; done: boolean }
+  | {
+      id: string;
+      kind: 'tool';
+      title: string;
+      detail?: string;
+      output?: string;
+      status: 'running' | 'done' | 'failed';
+    }
+  | {
+      id: string;
+      kind: 'permission';
+      title: string;
+      detail: string;
+      state: 'waiting' | 'allowed' | 'denied' | 'expired';
+    }
+  | {
+      id: string;
+      kind: 'question';
+      questions: Question[];
+      state: 'waiting' | 'answered' | 'expired';
+      answers?: Record<string, string[]>;
+    }
+  | {
+      id: string;
+      kind: 'plan';
+      version: number;
+      title: string;
+      summary: string;
+      changed: number;
+      state: PlanState;
+      delivery: Delivery;
+      comment?: string;
+    }
+  | { id: string; kind: 'notice'; level: 'info' | 'error'; text: string };
+
+/** idle: 送れる。running: 作業中。waiting: 返事待ち。failed: 止まった。remote: 別のウィンドウが動かしている。 */
+export type Status = 'idle' | 'running' | 'waiting' | 'failed' | 'remote';
+
+export interface CliOption {
+  id: CliId;
+  name: string;
+  /** 使えないときの理由。使えるときは無い。 */
+  blocked?: string;
+  /** 計画モードを使えないときの理由。 */
+  planBlocked?: string;
+}
+
+export interface ChatMeta {
+  /** 最初の送信までは無い。 */
+  conversationId?: string;
+  title: string;
+  cli: CliId;
+  mode: Mode;
+  status: Status;
+  /** 送り先。 */
+  folder: string;
+  branch?: string;
+}
+
+export type Answer =
+  | { kind: 'permission'; allow: boolean }
+  | { kind: 'question'; answers: Record<string, string[]> }
+  | { kind: 'plan'; approve: boolean; comment: string };
+
+export type ToChat =
+  | { type: 'reset'; meta: ChatMeta; items: Item[]; clis: CliOption[] }
+  | { type: 'patch'; meta: ChatMeta; items: Item[] }
+  | { type: 'refused'; text: string; draft?: string };
+
+export type FromChat =
+  | { type: 'ready' }
+  | { type: 'send'; text: string; cli: CliId; mode: Mode }
+  | { type: 'interrupt' }
+  | { type: 'answer'; itemId: string; answer: Answer }
+  | { type: 'redeliver'; itemId: string; send: boolean }
+  | { type: 'openPlan'; version: number }
+  | { type: 'openLink'; href: string };
+
+export interface PlanView {
+  conversationId: string;
+  html: string;
+  version: number;
+  versions: number[];
+  state: PlanState;
+  delivery: Delivery;
+  itemId: string;
+  /** 送り先。承認のボタンのそばに出す。 */
+  place: string;
+}
+export type ToPlan = { type: 'plan'; plan: PlanView } | { type: 'refused'; text: string };
+export type FromPlan =
+  | { type: 'ready' }
+  | { type: 'show'; version: number }
+  | { type: 'answer'; itemId: string; answer: Answer }
+  | { type: 'openChat' };

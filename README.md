@@ -6,10 +6,10 @@ CLIコーディングエージェント（Codex / Claude Code / Antigravity）�
 
 ## 今できること・できないこと
 
-作り直し版は2.0.0。
+作り直し版は2.0.x。会話、操作の許可、計画の承認の仕組みと画面までができていて、CLIはまだつながっていない。
 
-- できる: コマンド「Agent Sessions: 新しい会話」で空の会話タブを開く
-- できない: AIとの会話。そのほかの旧版の機能もまだ無い
+- できる: コマンド「Agent Sessions: 新しい会話」で会話タブを開く
+- できない: AIとの会話。Claude Code・Codex・Antigravityを1つずつつないでいく（[#2949](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2949)）。旧版のそのほかの機能もまだ無い
 
 ## 旧版の入手
 

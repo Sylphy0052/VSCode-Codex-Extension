@@ -1,9 +1,19 @@
 // 専用のプロファイルとHOMEを持つVS Codeを起動し、外から操作する。
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { env as hostEnv } from 'node:process';
+import { build } from 'esbuild';
 import { _electron } from 'playwright-core';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -24,11 +34,37 @@ function findVscode() {
   throw new Error('VS Codeが無い。VSCODE_BINで実行ファイルを指定する');
 }
 
+/** 製品と同じ画面と設定に、CLIの代わりを組み込んだ拡張機能を作る。 */
+let replayBuild;
+function buildReplay() {
+  replayBuild ??= makeReplay();
+  return replayBuild;
+}
+async function makeReplay() {
+  const out = join(root, 'test/e2e/out/replay-extension');
+  mkdirSync(out, { recursive: true });
+  for (const name of ['package.json', 'resources', 'dist']) {
+    cpSync(join(root, name), join(out, name), { recursive: true });
+  }
+  await build({
+    entryPoints: [join(root, 'test/e2e/replay/extension.ts')],
+    outfile: join(out, 'dist/extension.js'),
+    bundle: true,
+    external: ['vscode'],
+    format: 'cjs',
+    platform: 'node',
+    logLevel: 'error',
+  });
+  return out;
+}
+
 /**
  * VS Codeを起動する。`dir` を渡すと、前回のプロファイルのまま開き直す。
- * @param {{ dir?: string, vars?: Record<string, string>, settings?: Record<string, unknown> }} [options]
+ * `replay` を付けると、CLIの代わりに決まった応答を返す版（test/e2e/replay）を読み込む。
+ * @param {{ dir?: string, replay?: boolean, vars?: Record<string, string>, settings?: Record<string, unknown> }} [options]
  */
 export async function launch(options = {}) {
+  const extension = options.replay ? await buildReplay() : root;
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), 'as-e2e-'));
   const at = (...parts) => join(dir, ...parts);
   for (const name of ['home', 'work', 'ext', 'user/User']) mkdirSync(at(name), { recursive: true });
@@ -56,7 +92,7 @@ export async function launch(options = {}) {
       '--skip-release-notes',
       `--user-data-dir=${at('user')}`,
       `--extensions-dir=${at('ext')}`,
-      `--extensionDevelopmentPath=${root}`,
+      `--extensionDevelopmentPath=${extension}`,
       at('work'),
     ],
     env: { ...clean, HOME: at('home'), ...options.vars },
@@ -71,7 +107,22 @@ export async function launch(options = {}) {
     work: at('work'),
     command: (title) => runCommand(page, title),
     frame: (selector, timeout) => findFrame(page, selector, timeout),
+    /** CLIの代わりが受け取った物。 */
+    received: () => {
+      const path = at('work', 'received.jsonl');
+      if (!existsSync(path)) return [];
+      return readFileSync(path, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+    },
     close: () => app.close(),
+    /** 片付けを走らせずに、突然落とす。 */
+    crash: async () => {
+      const gone = app.waitForEvent('close');
+      app.process().kill('SIGKILL');
+      await gone;
+    },
     remove: () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
   };
 }

@@ -7,7 +7,16 @@ const noVscode = {
 };
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'node_modules/**', '.claude/**', '.vscode-test/**', 'coverage/**'] },
+  {
+    ignores: [
+      'test/e2e/out/**',
+      'dist/**',
+      'node_modules/**',
+      '.claude/**',
+      '.vscode-test/**',
+      'coverage/**',
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

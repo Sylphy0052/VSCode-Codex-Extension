@@ -17,7 +17,7 @@ const targets = [
   },
   {
     ...common,
-    entryPoints: { chat: 'src/webview/chat/main.tsx' },
+    entryPoints: { chat: 'src/webview/chat/main.tsx', plan: 'src/webview/plan/main.tsx' },
     outdir: 'dist/webview',
     format: 'iife',
     platform: 'browser',

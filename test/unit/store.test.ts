@@ -1,0 +1,111 @@
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  ConversationStore,
+  OWNER_CONFIRM_MS,
+  OWNER_STALE_MS,
+  type ConversationMeta,
+} from '../../src/core/store';
+import { temporaryDir } from './helpers';
+
+const meta: ConversationMeta = {
+  id: 'c1',
+  cli: 'claude',
+  cwd: '/work',
+  title: '会話',
+  mode: 'default',
+  createdAt: '2026-12-30T00:00:00Z',
+  running: false,
+};
+let root: string;
+let store: ConversationStore;
+beforeEach(() => {
+  root = temporaryDir();
+  store = new ConversationStore(root);
+  store.create(meta);
+});
+const file = (...parts: string[]) => join(root, 'conversations', 'c1', ...parts);
+
+describe('会話の保存', () => {
+  it('同じ番号の項目は、後の行が勝ち、並びは初めのまま', () => {
+    store.appendItem('c1', { id: 'a', kind: 'text', text: '書きかけ', done: false });
+    store.appendItem('c1', { id: 'b', kind: 'user', text: '次' });
+    store.appendItem('c1', { id: 'a', kind: 'text', text: '全文', done: true });
+    expect(store.readItems('c1').map((i) => i.id)).toEqual(['a', 'b']);
+    expect(store.readItems('c1')[0]).toMatchObject({ text: '全文' });
+  });
+
+  it('書きかけで終わった行だけを失い、その後に足した項目も読める', () => {
+    const good = JSON.stringify({ id: 'a', kind: 'user', text: 'x' });
+    writeFileSync(file('items.jsonl'), `${good}\n{"id":"b"`);
+    expect(store.readItems('c1')).toHaveLength(1);
+    store.appendItem('c1', { id: 'c', kind: 'user', text: '続き' });
+    expect(store.readItems('c1').map((i) => i.id)).toEqual(['a', 'c']);
+  });
+
+  it('フォルダーの外を指す番号を受け付けない', () => {
+    expect(() => store.readMeta('../../etc')).toThrow();
+    expect(() => store.readDecision('c1', '../meta')).toThrow();
+  });
+
+  it('無い会話はundefined、壊れた会話は投げる', () => {
+    expect(store.readMeta('none')).toBeUndefined();
+    mkdirSync(join(root, 'conversations', 'bad'));
+    writeFileSync(join(root, 'conversations', 'bad', 'meta.json'), '{');
+    expect(() => store.readMeta('bad')).toThrow();
+  });
+});
+
+describe('会話を動かすウィンドウ', () => {
+  it('生きているウィンドウからは引き取れず、手放したら引き取れる', () => {
+    expect(store.claimOwner('c1', 'a')).toBe(true);
+    expect(store.claimOwner('c1', 'a')).toBe(true);
+    expect(store.claimOwner('c1', 'b')).toBe(false);
+    store.releaseOwner('c1', 'b');
+    expect(store.claimOwner('c1', 'b')).toBe(false);
+    store.releaseOwner('c1', 'a');
+    expect(store.claimOwner('c1', 'b')).toBe(true);
+  });
+
+  it('印が古いままなら、少し待ってから引き取る。前の持ち主は、更新で気づける', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => void vi.useRealTimers());
+    store.claimOwner('c1', 'a');
+    const old = new Date(Date.now() - OWNER_STALE_MS - 1000);
+    utimesSync(file('owner.json'), old, old);
+    expect(store.claimOwner('c1', 'b')).toBe(false);
+    vi.advanceTimersByTime(OWNER_CONFIRM_MS);
+    expect(store.claimOwner('c1', 'b')).toBe(true);
+    expect(store.touchOwner('c1', 'a')).toBe(false);
+    expect(store.touchOwner('c1', 'b')).toBe(true);
+  });
+});
+
+describe('引き取りの待ち', () => {
+  it('スリープから戻った持ち主が印を更新すれば、引き取らない', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => void vi.useRealTimers());
+    store.claimOwner('c1', 'a');
+    vi.advanceTimersByTime(3_600_000);
+    expect(store.claimOwner('c1', 'b')).toBe(false);
+    expect(store.touchOwner('c1', 'a')).toBe(true);
+    vi.advanceTimersByTime(OWNER_CONFIRM_MS);
+    expect(store.claimOwner('c1', 'b')).toBe(false);
+  });
+});
+
+describe('決定', () => {
+  it('初めの1つだけが残り、2つ目には初めの内容を返す', () => {
+    const first = { answer: { kind: 'permission', allow: true }, decidedAt: '1' } as const;
+    const second = { answer: { kind: 'permission', allow: false }, decidedAt: '2' } as const;
+    expect(store.decide('c1', 'r1', first)).toEqual({ isFirst: true, decision: first });
+    expect(store.decide('c1', 'r1', second)).toEqual({ isFirst: false, decision: first });
+  });
+
+  it('同じ回を送り始められるのは1つだけ', () => {
+    expect(store.claimSending('c1', 'r1', 1)).toBe(true);
+    expect(store.claimSending('c1', 'r1', 1)).toBe(false);
+    expect(store.sendingAttempts('c1', 'r1')).toBe(1);
+  });
+});

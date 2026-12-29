@@ -9,6 +9,9 @@ export class Uri {
   static file(path: string): Uri {
     return new Uri('file', path);
   }
+  static parse(text: string): Uri {
+    return new Uri(text.slice(0, text.indexOf(':')), text);
+  }
   static joinPath(base: Uri, ...parts: string[]): Uri {
     return new Uri(base.scheme, [base.fsPath, ...parts].join('/'));
   }
@@ -16,28 +19,91 @@ export class Uri {
     return `${this.scheme}://${this.fsPath}`;
   }
 }
+export class Position {
+  constructor(
+    readonly line: number,
+    readonly character: number,
+  ) {}
+}
+export class Range {
+  constructor(
+    readonly start: Position,
+    readonly end: Position,
+  ) {}
+}
+export const ViewColumn = { Active: -1, Beside: -2, One: 1 } as const;
 
-export const ViewColumn = { Active: -1, Beside: -2 } as const;
+type Listener<T> = (value: T) => unknown;
 
-export function fakePanel(viewType: string, title: string) {
-  return {
-    viewType,
-    title,
-    webview: {
-      html: '',
-      cspSource: 'https://webview.test',
-      asWebviewUri: (uri: Uri) => ({ toString: () => `https://webview.test${uri.fsPath}` }),
+/** 画面のタブ。`receive` で、画面から届いたことにする。 */
+export class FakePanel {
+  readonly posted: unknown[] = [];
+  isDisposed = false;
+  viewColumn: number | undefined;
+  reveal = vi.fn();
+  private onMessage: Listener<unknown> = () => undefined;
+  private onDispose: (() => unknown)[] = [];
+  readonly webview = {
+    html: '',
+    options: {} as unknown,
+    cspSource: 'https://webview.test',
+    asWebviewUri: (uri: Uri) => ({ toString: () => `https://webview.test${uri.fsPath}` }),
+    postMessage: (message: unknown) => {
+      this.posted.push(structuredClone(message));
+      return Promise.resolve(true);
+    },
+    onDidReceiveMessage: (listener: Listener<unknown>) => {
+      this.onMessage = listener;
+      return { dispose: () => undefined };
     },
   };
+  constructor(
+    readonly viewType: string,
+    public title: string,
+  ) {}
+  onDidDispose(listener: () => unknown) {
+    this.onDispose.push(listener);
+    return { dispose: () => undefined };
+  }
+  receive(message: unknown): void {
+    this.onMessage(message);
+  }
+  dispose(): void {
+    this.isDisposed = true;
+    for (const listener of this.onDispose) listener();
+  }
 }
 
-export const window = {
-  createWebviewPanel: vi.fn(
-    (viewType: string, title: string, _column?: unknown, _options?: unknown) =>
-      fakePanel(viewType, title),
-  ),
-};
+export const panels: FakePanel[] = [];
+export const serializers = new Map<
+  string,
+  { deserializeWebviewPanel(panel: FakePanel, state: unknown): Promise<void> }
+>();
 
+export const window = {
+  activeTextEditor: undefined,
+  createWebviewPanel: vi.fn(
+    (viewType: string, title: string, _column?: unknown, _options?: unknown) => {
+      const panel = new FakePanel(viewType, title);
+      panels.push(panel);
+      return panel;
+    },
+  ),
+  registerWebviewPanelSerializer: vi.fn((type: string, serializer: never) => {
+    serializers.set(type, serializer);
+    return { dispose: vi.fn() };
+  }),
+  showWarningMessage: vi.fn((_text: string) => Promise.resolve(undefined)),
+  showInformationMessage: vi.fn((_text: string) => Promise.resolve(undefined)),
+  showQuickPick: vi.fn((items: unknown[]) => Promise.resolve(items[0])),
+  showTextDocument: vi.fn((_uri: Uri, _options?: unknown) => Promise.resolve(undefined)),
+};
+export const workspace = {
+  workspaceFolders: undefined as { uri: Uri }[] | undefined,
+  getWorkspaceFolder: () => undefined,
+};
+export const openExternal = vi.fn((_uri: Uri) => Promise.resolve(true));
+export const env = { openExternal };
 export const commands = {
   registerCommand: vi.fn((_name: string, _run: (...args: unknown[]) => unknown) => ({
     dispose: vi.fn(),
