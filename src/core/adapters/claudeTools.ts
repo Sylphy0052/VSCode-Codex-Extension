@@ -1,5 +1,7 @@
 /** Claude Codeの道具の見せ方と、計画モードで使わせてよいかの見分け。 */
 import { isAbsolute, relative } from 'node:path';
+import { redactValue } from '../redact';
+import { isReadCommand, isReadTool } from './readOnly';
 
 export type Input = Record<string, unknown>;
 
@@ -16,6 +18,9 @@ function lines(mark: string, value: unknown): string {
     .map((line) => `${mark} ${line}`)
     .join('\n');
 }
+
+/** 決まった見せ方が無い道具の中身。組み立てた後では形が変わって見落とすので、先に値ごとに伏せる。 */
+export const showInput = (input: Input): string => JSON.stringify(redactValue(input), null, 2);
 
 /** 経過に出す1行と、開いたときに見せる中身。許可を求めるときは、実行する内容を省かずに見せる。 */
 export function describeTool(
@@ -45,20 +50,21 @@ export function describeTool(
       const about = oneLine(text(input['description'] ?? input['query'] ?? input['url'] ?? path));
       return {
         title: about === '' ? name : `${name}: ${about}`,
-        detail: JSON.stringify(input, null, 2),
+        detail: showInput(input),
       };
     }
   }
 }
 
 const WRITERS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-/** 引数に関わらず読むだけのコマンド。ここに無い物は、計画中は利用者に聞く。 */
-const READERS =
-  /^(?:ls|cat|head|tail|wc|pwd|which|file|stat|du|df|date|grep|rg|tree|od|xxd|sort|uniq|cut|cmp|diff|md5sum|sha256sum|basename|dirname|realpath|git (?:status|log|diff|show|blame|rev-parse|ls-files|ls-remote|merge-base))(?:\s|$)/;
-/** 別のコマンドを続けたり、書き込んだりできる記号と指定。 */
-const RISKY = /[;&|<>`$()\n\\]|\s--?(?:o|output|exec|pre|ext-diff|textconv|open-files-in-pager)/;
-const READING_NAME =
-  /(?:^|_)(?:explore|get|list|search|read|fetch|query|find|recall|resolve)(?:_|$)/;
+/** 作業場所を変えない道具。下位のエージェントが使う道具は、1つずつここへ届く。 */
+const HARMLESS = new Set(
+  (
+    'Read Grep Glob LS NotebookRead LSP WebFetch WebSearch ToolSearch Skill Agent Task TodoWrite ' +
+    'TaskCreate TaskGet TaskList TaskUpdate TaskOutput TaskStop BashOutput KillShell ' +
+    'AskUserQuestion EnterPlanMode ExitPlanMode ListMcpResourcesTool ReadMcpResourceTool'
+  ).split(' '),
+);
 
 export function isPlanFile(path: string): boolean {
   return /[\\/]\.claude[\\/]plans[\\/][^\\/]+\.md$/.test(path);
@@ -72,12 +78,10 @@ export function guardPlan(name: string, input: Input): 'deny' | 'ask' | undefine
   if (WRITERS.has(name)) {
     return isPlanFile(text(input['file_path'] ?? input['notebook_path'])) ? undefined : 'deny';
   }
-  if (name === 'Bash' || name === 'PowerShell') {
-    const command = text(input['command']).trim();
-    return READERS.test(command) && !RISKY.test(command) ? undefined : 'ask';
-  }
+  if (name === 'Bash') return isReadCommand(text(input['command'])) ? undefined : 'ask';
   if (name.startsWith('mcp__')) {
-    return READING_NAME.test(name.split('__').slice(2).join('__')) ? undefined : 'ask';
+    const [, server = '', ...tool] = name.split('__');
+    return isReadTool(server, tool.join('__')) ? undefined : 'ask';
   }
-  return undefined;
+  return HARMLESS.has(name) ? undefined : 'ask';
 }

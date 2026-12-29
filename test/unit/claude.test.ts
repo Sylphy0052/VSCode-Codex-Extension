@@ -1,8 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claudeArgs, claudeProvider, isRecorded } from '../../src/core/adapters/claude';
 import { describeTool, guardPlan } from '../../src/core/adapters/claudeTools';
 import type { AgentEvent, AgentSession } from '../../src/core/agent';
+import { findCommand } from '../../src/core/adapters/command';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
+import { FAKE_KEY, temporaryDir } from './helpers';
 
 // 届く行の形は、Claude Code 2.1.358の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -12,9 +16,12 @@ let refs: string[];
 let line: LineProcessOptions;
 let session: AgentSession;
 let isAlive: boolean;
+let stops: number;
+afterEach(() => void vi.unstubAllEnvs());
 
 beforeEach(() => {
-  [sent, events, refs, isAlive] = [[], [], [], true];
+  vi.stubEnv('CLAUDECODE', '1');
+  [sent, events, refs, isAlive, stops] = [[], [], [], true, 0];
   const provider = claudeProvider({
     command: () => 'claude',
     connect: (options) => {
@@ -23,7 +30,7 @@ beforeEach(() => {
         if (isAlive) sent.push(message as Raw);
         return isAlive;
       };
-      return { send, stop: () => undefined };
+      return { send, stop: () => void (stops += 1) };
     },
   });
   session = provider.start({
@@ -157,6 +164,7 @@ describe('Claude Codeへの返事', () => {
       request_id: 'req-toolu_1',
     });
     expect(session.answer('toolu_1', { kind: 'permission', allow: true })).toBe(false);
+    expect(events.at(-1)).toEqual({ type: 'withdrawn', requestId: 'toolu_1' });
   });
 
   it('許可は、見せた内容のまま通す。断ると理由が届く', () => {
@@ -194,6 +202,30 @@ describe('Claude Codeへの返事', () => {
 });
 
 describe('計画中の制限', () => {
+  it('起動のとき、道具を使う前の見張りを登録する', () => {
+    expect(sent[0]).toMatchObject({
+      type: 'control_request',
+      request: {
+        subtype: 'initialize',
+        hooks: { PreToolUse: [{ hookCallbackIds: ['plan-guard'] }] },
+      },
+    });
+  });
+
+  it.each(['initialize', 'set_permission_mode'])(
+    'CLIが %s を受け付けなければ、続けずに止める',
+    (subtype) => {
+      session.send('やって', 'default');
+      const request = sent.find((m) => (m['request'] as Raw | undefined)?.['subtype'] === subtype);
+      const response = { subtype: 'error', request_id: request?.['request_id'], error: '不明' };
+      receive({ type: 'control_response', response });
+      expect(events).toEqual([
+        { type: 'failure', message: expect.stringContaining(`（${subtype}）`), fatal: true },
+      ]);
+      expect(stops).toBe(1);
+    },
+  );
+
   const decision = (): unknown =>
     ((reply() as Raw)['hookSpecificOutput'] as Raw | undefined)?.['permissionDecision'];
 
@@ -217,6 +249,37 @@ describe('計画中の制限', () => {
     ['Bash', { command: 'git branch -D main' }, 'ask'],
     ['Bash', { command: 'rg --pre=./x a' }, 'ask'],
     ['Bash', { command: 'lsof' }, 'ask'],
+    ['Bash', { command: 'git log --oneline -5 && cat a 2>/dev/null | head -3' }, undefined],
+    ['Bash', { command: `rg -n "a.*b|c" 'src dir' 2>&1` }, undefined],
+    ['Bash', { command: 'find src -name "*.ts"' }, undefined],
+    ['Bash', { command: 'find . -delete' }, 'ask'],
+    ['Bash', { command: 'find . "-exec" rm a +' }, 'ask'],
+    ['Bash', { command: 'ls\nrm a' }, 'ask'],
+    ['Bash', { command: 'ls | tee a' }, 'ask'],
+    ['Bash', { command: 'ls & rm a' }, 'ask'],
+    ['Bash', { command: 'cat "$(rm a)"' }, 'ask'],
+    ['Bash', { command: 'cat <(rm a)' }, 'ask'],
+    ['Bash', { command: "cat 'a" }, 'ask'],
+    ['Bash', { command: 'A=1 ls' }, 'ask'],
+    ['Bash', { command: 'sort -uo a b' }, 'ask'],
+    ['Bash', { command: 'uniq a b' }, 'ask'],
+    ['Bash', { command: 'git diff "--output=a"' }, 'ask'],
+    ['Bash', { command: 'git diff --outpu=a' }, 'ask'],
+    ['Bash', { command: 'git diff {--output=a,b}' }, 'ask'],
+    ['Bash', { command: 'git ls-remote --upload-pack="touch a" .' }, 'ask'],
+    ['Bash', { command: 'rg --hostname-bin=./x a' }, 'ask'],
+    ['Bash', { command: 'rg a *' }, 'ask'],
+    ['Bash', { command: 'constructor' }, 'ask'],
+    ['Bash', { command: '' }, 'ask'],
+    ['Monitor', { command: 'rm a' }, 'ask'],
+    ['NewTool', {}, 'ask'],
+    ['mcp__codegraph__codegraph_explore', {}, undefined],
+    ['mcp__docs__getPage', {}, undefined],
+    ['mcp__docs__create_list', {}, 'ask'],
+    ['mcp__docs__delete_search_index', {}, 'ask'],
+    ['mcp__docs__search_and_replace', {}, 'ask'],
+    ['mcp__docs__get_or_create_page', {}, 'ask'],
+    ['mcp__docs__toggle_list', {}, 'ask'],
     ['Edit', { file_path: '/home/me/.claude/plans/a.md' }, undefined],
     ['Edit', { file_path: '/home/me/.claude/plans/../settings.json' }, 'deny'],
     ['NotebookEdit', { notebook_path: 'a.ipynb' }, 'deny'],
@@ -243,6 +306,42 @@ describe('起動と記録', () => {
     expect(isRecorded(`${said}\n{"type":"user","mess`, '［印］', 't1')).toBe(false);
     expect(isRecorded(`${said}\n${user('はい［印］')}`, '［印］', 't9')).toBe(true);
     expect(isRecorded(user(result), '［印］', 't1')).toBe(true);
+    // 返事をする前に閉じたときに、CLIが残す形
+    const closed = [{ ...result[0], is_error: true, content: 'Tool permission stream closed' }];
+    expect(isRecorded(user(closed), '［印］', 't1')).toBe(false);
+  });
+
+  it('会話の番号だけで記録を探し、無ければ分からないと返す', async () => {
+    const root = temporaryDir();
+    vi.stubEnv('CLAUDE_CONFIG_DIR', root);
+    mkdirSync(join(root, 'projects/a'), { recursive: true });
+    mkdirSync(join(root, 'projects/b'));
+    const line = JSON.stringify({ type: 'user', message: { content: 'はい［印］' } });
+    writeFileSync(join(root, 'projects/b/s1.jsonl'), line);
+    const provider = claudeProvider({ command: () => 'claude' });
+    const query = { cwd: '/work', ref: 's1', marker: '［印］', requestId: 't1' };
+    expect(await provider.wasDelivered(query)).toBe('delivered');
+    expect(await provider.wasDelivered({ ...query, marker: '［別］' })).toBe('missing');
+    expect(await provider.wasDelivered({ ...query, ref: 's2' })).toBe('unknown');
+  });
+
+  it('実行できるファイルだけを、PATHから探す', () => {
+    const [first, second] = [temporaryDir(), temporaryDir()];
+    vi.stubEnv('PATH', `${first}:${second}`);
+    writeFileSync(join(first, 'some-cli'), '');
+    chmodSync(join(first, 'some-cli'), 0o644);
+    writeFileSync(join(second, 'some-cli'), '');
+    chmodSync(join(second, 'some-cli'), 0o755);
+    expect(findCommand('some-cli')).toBe(join(second, 'some-cli'));
+    expect(findCommand(join(first, 'some-cli'))).toBeUndefined();
+    const blocked = (name: string) => claudeProvider({ command: () => name }).blocked?.();
+    expect(blocked('no-such-cli')).toMatch(/no-such-cli が見つからない/);
+    expect(blocked('some-cli')).toBeUndefined();
+  });
+
+  it('Claude Codeの中から起動しても、入れ子と伝わる環境変数を渡さない', () => {
+    expect(line.environment).toHaveProperty('PATH');
+    expect(line.environment).not.toHaveProperty('CLAUDECODE');
   });
 
   it('実行する内容を省かずに見せる', () => {
@@ -252,5 +351,13 @@ describe('起動と記録', () => {
       detail: '- a\n- b\n+ c',
     });
     expect(describeTool('Custom', { x: 1 }, '/work').detail).toContain('"x": 1');
+  });
+
+  it('入れ子の値の中の認証情報も伏せる', () => {
+    const body = JSON.stringify({ password: 'abc12345678' });
+    const { detail } = describeTool('Custom', { a: [`改行\n${FAKE_KEY}`], body }, '/work');
+    expect(detail).toContain('改行');
+    expect(detail).not.toContain(FAKE_KEY);
+    expect(detail).not.toContain('abc12345678');
   });
 });

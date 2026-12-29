@@ -48,6 +48,15 @@ describe('CLIのプロセス', () => {
     expect(exits[0]?.reason).not.toContain(FAKE_KEY);
   });
 
+  it('長いエラー出力の頭で切れた認証情報も残さない', async () => {
+    const { exits, until } = run(
+      `process.stderr.write('${FAKE_KEY} ' + 'x'.repeat(8 * 1024 - 10), () => process.exit(3))`,
+    );
+    await until(() => exits.length > 0);
+    expect(exits[0]?.reason).toContain('xxx');
+    expect(exits[0]?.reason).not.toContain(FAKE_KEY.slice(-6));
+  });
+
   it('相手が終わった後に書いても落ちず、送れなかったと返す', async () => {
     const { child, exits, until } = run(`process.stdin.destroy(); setTimeout(() => {}, 200)`);
     await pause(100);

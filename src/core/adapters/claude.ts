@@ -8,7 +8,7 @@ import type { Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { LineProcess, type LineProcessOptions } from '../lineProcess';
 import { PLAN_GUIDE } from '../plan/guide';
-import { describeTool, guardPlan, isPlanFile, type Input } from './claudeTools';
+import { describeTool, guardPlan, isPlanFile, showInput, type Input } from './claudeTools';
 import { findCommand } from './command';
 
 type Raw = Record<string, unknown>;
@@ -67,6 +67,8 @@ class ClaudeSession implements AgentSession {
   /** 今の応答の番号と、その中で届いた塊の数。 */
   private message = { id: '', blocks: 0 };
   private isInterrupting = false;
+  /** CLIへ出した指示のうち、結果がまだの物。 */
+  private readonly controls = new Map<string, string>();
 
   constructor(
     private readonly start: AgentStart,
@@ -146,7 +148,9 @@ class ClaudeSession implements AgentSession {
   }
 
   private control(request: Raw): void {
-    this.process.send({ type: 'control_request', request_id: randomUUID(), request });
+    const id = randomUUID();
+    this.controls.set(id, text(request['subtype']));
+    this.process.send({ type: 'control_request', request_id: id, request });
   }
   private respond(requestId: string, response: Raw): boolean {
     return this.process.send({
@@ -171,18 +175,34 @@ class ClaudeSession implements AgentSession {
       case 'user':
         if (!isSub) this.onToolResults(record(message['message']));
         break;
+      case 'control_response':
+        this.onControlled(record(message['response']));
+        break;
       case 'control_request':
         this.onRequest(text(message['request_id']), record(message['request']));
         break;
       case 'control_cancel_request':
         for (const [id, { requestId }] of this.pending) {
-          if (requestId === message['request_id']) this.pending.delete(id);
+          if (requestId !== message['request_id']) continue;
+          this.pending.delete(id);
+          this.start.emit({ type: 'withdrawn', requestId: id });
         }
         break;
       case 'result':
         this.onResult(message);
         break;
     }
+  }
+
+  /** 指示が通らないと、見張りの無い計画や、止まらない作業になる。続けずに止める。 */
+  private onControlled(response: Raw): void {
+    const id = text(response['request_id']);
+    const subtype = this.controls.get(id);
+    this.controls.delete(id);
+    if (subtype === undefined || response['subtype'] !== 'error') return;
+    this.process.stop();
+    const message = `Claude Codeが指示（${subtype}）を受け付けなかったので止めた: ${text(response['error'])}`;
+    this.start.emit({ type: 'failure', message, fatal: true });
   }
 
   private onSystem(message: Raw): void {
@@ -269,7 +289,7 @@ class ClaudeSession implements AgentSession {
     } else {
       const { title, detail } = describeTool(name, input, this.start.cwd);
       const why = text(request['description']) || text(input['description']);
-      const shown = detail ?? JSON.stringify(input, null, 2);
+      const shown = detail ?? showInput(input);
       this.start.emit({
         type: 'permission',
         requestId: id,
@@ -363,6 +383,10 @@ export function isRecorded(log: string, marker: string, requestId: string): bool
     if (entry['type'] !== 'user') return false;
     const { content } = record(entry['message']);
     if (JSON.stringify(content ?? '').includes(marker)) return true;
-    return list(content).some((c) => c['type'] === 'tool_result' && c['tool_use_id'] === requestId);
+    // 返事を待つ間に閉じた要求にも、CLIは失敗の結果を残す。差し戻しは、文に入れた印で見分ける
+    return list(content).some(
+      (c) =>
+        c['type'] === 'tool_result' && c['tool_use_id'] === requestId && c['is_error'] !== true,
+    );
   });
 }

@@ -156,6 +156,23 @@ describe('会話', () => {
 });
 
 describe('操作の許可と質問', () => {
+  it('CLIが取り下げた要求だけを閉じる', () => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    const ask = (requestId: string) =>
+      cli.emit({ type: 'permission', requestId, title: 'Bash', detail: requestId });
+    ask('r1');
+    ask('r2');
+    cli.emit({ type: 'withdrawn', requestId: 'r1' });
+    expect(itemsOf(chat.allItems, 'permission').map((i) => i.state)).toEqual([
+      'expired',
+      'waiting',
+    ]);
+    expect(chat.status).toBe('waiting');
+    cli.emit({ type: 'withdrawn', requestId: 'r2' });
+    expect(chat.status).toBe('running');
+  });
+
   it.each([
     [true, 'allowed'],
     [false, 'denied'],

@@ -78,6 +78,20 @@ describe('拡張機能の起動', () => {
     );
   });
 
+  it('設定に書いた場所にCLIが無ければ、送らずに理由を返す', () => {
+    const get = (key: string) => (key === 'claude.path' ? '/no/such/claude' : undefined);
+    const settings = vi.spyOn(mock.workspace, 'getConfiguration').mockReturnValue({ get } as never);
+    onTestFinished(() => settings.mockRestore());
+    activate(context());
+    const panel = openChat();
+    panel.receive({ type: 'send', cli: 'claude', mode: 'default', text: '頼む' });
+    expect((panel.posted as ToChat[]).at(-1)).toMatchObject({
+      type: 'refused',
+      text: expect.stringContaining('/no/such/claude'),
+      draft: '頼む',
+    });
+  });
+
   it('「新しい会話」は、呼ぶたびに会話のタブを1つ開く', () => {
     start();
     openChat();
