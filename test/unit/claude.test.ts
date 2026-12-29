@@ -255,6 +255,7 @@ describe('計画中の制限', () => {
     ['Bash', { command: 'find . -delete' }, 'ask'],
     ['Bash', { command: 'find . -name a -rm' }, 'ask'],
     ['Bash', { command: 'find src -maxdepth 2 -type f -not -name a' }, undefined],
+    ['Bash', { command: 'find . -mtime -1 -size -5k' }, undefined],
     ['Bash', { command: 'grep -rn a src' }, undefined],
     ['Bash', { command: 'grep --filter=./x a b' }, 'ask'],
     ['Bash', { command: 'ls\n2>/dev/null touch a' }, 'ask'],

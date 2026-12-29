@@ -11,9 +11,9 @@ const READERS = new Set(
 const REFUSED: Record<string, RegExp> = {
   rg: /^--(?:pre|hostname-bin)/,
   // 中身がugrepの環境がある
-  grep: /^--(?:filter|pager|save|config|view)|^-[a-zA-Z]*Q/,
+  grep: /^--(?:filt|pag|sav|conf|view)|^-[a-zA-Z]*Q/,
   // 中身がbfsの環境では`-rm`などの別名が増えるので、通す指定だけを挙げる
-  find: /^-(?!(?:i?name|i?path|i?regex|type|maxdepth|mindepth|size|[acm]time|[acm]min|newer|empty|prune|not|and|or|a|o|print0?|[EHLP])$)/,
+  find: /^-(?!(?:i?name|i?path|i?regex|type|maxdepth|mindepth|size|[acm]time|[acm]min|newer|empty|prune|not|and|or|a|o|print0?|[EHLP]|\d+[a-zA-Z]?)$)/,
   // gitは指定の名前を途中まで書けるので、始まりで比べる
   git: /^--(?:o(?!neline$)|ext|text)/,
 };
