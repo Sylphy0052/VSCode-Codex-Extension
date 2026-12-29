@@ -65,6 +65,10 @@ describe('summarizeLineageIssues（Issue #2935）', () => {
     ]);
   });
 
+  it('前のIssueへ戻ってから次へ初めて着手しても、その間の待機を数える', () => {
+    expect(stops([start(1), start(2), row('turn'), start(1), start(3)])).toBe(1);
+  });
+
   it('引き継ぎを、そのとき着手していたIssueごとに数える（作り直しは1回）', () => {
     const rows = [
       handoff('t0'),

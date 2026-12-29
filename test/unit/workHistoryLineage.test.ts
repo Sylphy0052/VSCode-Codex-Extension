@@ -135,6 +135,30 @@ describe('WorkHistoryRecorder: 着手と系列のID', () => {
     ]);
   });
 
+  it('引き継ぎの記録より先に引き継ぎ先のターンが終わっていても、以後は引き継ぎ元の系列に入れる', async () => {
+    const r = recorder(async (threadId) => threadId);
+    observe(r, [], { threadId: 't2' });
+    observe(r, [start('a', 12)], { threadId: 't2' });
+    await saved(2);
+    r.recordHandoff('claude', 't1', 't2', { trigger: 'threshold' });
+    observe(r, [start('b', 34)], { threadId: 't2' });
+    expect((await saved(4)).at(-1)).toMatchObject({ startedIssue: 34, lineageId: 't1' });
+  });
+
+  it('終了時に待っていた記録にも、確かめ終えた系列のIDを載せる', async () => {
+    const r = recorder((id) =>
+      id === 't1' ? Promise.resolve('root') : new Promise(() => undefined),
+    );
+    observe(r, []);
+    observe(r, [start('a', 12)]);
+    await saved(2);
+    r.recordHandoff('claude', 'slow', 'x', { trigger: 'threshold' });
+    observe(r, [start('b', 34)]);
+    r.stop();
+    const last = (await saved(5)).find((x) => x.startedIssue === 34);
+    expect(last?.lineageId).toBe('root');
+  });
+
   it('系列を確かめる速さが違っても、書いた順に残す', async () => {
     const slow = new Map<string, (id: string) => void>();
     const r = recorder((id) =>

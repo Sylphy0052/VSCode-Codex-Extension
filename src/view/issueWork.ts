@@ -11,7 +11,8 @@ import {
  * 会話が実行したコマンドから、Issueへの着手とmergeを拾う（Issue #2935）。
  *
  * 着手は、Issue番号つきのブランチ（`<type>/<番号>/<slug>`）を作るか、そのブランチへ切り替える・
- * 付け替えることを指す。Claude CodeのEnterWorktreeで既存のworktreeへ入ったときも含む。変数展開・エイリアス・スクリプト経由の操作は見分けられない。
+ * 付け替えることを指す。Claude CodeのEnterWorktreeで既存のworktreeへ入ったときも含む。`cd`で入った
+ * だけのときと、変数展開・エイリアス・スクリプト経由の操作は拾えない。
  */
 export interface IssueWorkEvent {
   /** 根拠にした会話の項目のID。同じ操作を二度数えないために使う。 */
@@ -174,7 +175,10 @@ function eventsOf(item: WorkItem): readonly IssueWorkEvent[] {
   return events;
 }
 
-/** さかのぼるターンの数。着手の直後に次の発言が届いても、拾い落とさないよう1つ前まで見る。 */
+/**
+ * さかのぼるターンの数。着手の直後に次の発言が届いても、拾い落とさないよう1つ前まで見る。発言が
+ * 増えるたびに（`STATE_POST_INTERVAL_MS`の間引きの後で）見直すので、2つ前より古い分は記録済みである。
+ */
 const TURNS_TO_SCAN = 2;
 
 /** 直近のターンの着手とmergeを集める。同じ操作を何度も返すので、`itemId`で重複を除いて使う。 */

@@ -9,7 +9,9 @@ import type { WorkHistorySessionRecord } from './workHistory';
  * いれば、それより前の待機は前のIssueの途中のものとして除く。
  *
  * mergeの記録が無いIssueでは、途中の待機も数に入る。上限の解除後の自動続行や`/loop`など、人の
- * 発話を待たずに再開した待機も区別できない。どちらも実際より多く数える向きに外れる。
+ * 発話を待たずに再開した待機も区別できない。どちらも実際より多く数える向きに外れる。逆に、失敗が
+ * 終了コードに出ないmerge（`gh pr merge 5 | tail`など）と、予約だけの自動mergeもmergeと見なすので、
+ * その前の待機を除いて少なく数えることがある。
  */
 export interface LineageIssueStats {
   lineageId: string;
@@ -49,9 +51,9 @@ function summarizeOne(lineageId: string, records: readonly LineageRecord[]): Lin
       if (!handoffsOf.has(startedIssue)) {
         if (current !== undefined && isWaiting) stopsBetweenIssues += 1;
         handoffsOf.set(startedIssue, 0);
+        isWaiting = false;
       }
       current = startedIssue;
-      isWaiting = false;
     }
   }
   return {
