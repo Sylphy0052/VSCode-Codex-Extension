@@ -1,0 +1,201 @@
+import * as vscode from 'vscode';
+import type { Conversation } from '../core/conversation';
+import {
+  CLI_NAMES,
+  type ChatMeta,
+  type CliId,
+  type CliOption,
+  type FromChat,
+  type Item,
+  type ToChat,
+} from '../shared/model';
+import { parseFromChat } from '../shared/parse';
+import type { ConversationHub } from './hub';
+import { openLink } from './links';
+import { currentFolder, folderName, readBranch } from './place';
+import { webviewHtml, webviewOptions } from './webviewHtml';
+
+export const CHAT_VIEW_TYPE = 'agentSessions.chat';
+/** 届いた文字ごとに画面へ送ると重いので、まとめて送る。 */
+const FLUSH_MS = 50;
+const EMPTY_TITLE = '新しい会話';
+
+export interface ChatPanelsOptions {
+  extensionUri: vscode.Uri;
+  hub: ConversationHub;
+  openPlan(conversationId: string, version: number): void;
+}
+
+/** 会話のタブ。1つの会話につき1枚。 */
+export class ChatPanels {
+  private readonly open = new Map<string, vscode.WebviewPanel>();
+
+  constructor(private readonly options: ChatPanelsOptions) {}
+
+  create(): vscode.WebviewPanel {
+    const panel = vscode.window.createWebviewPanel(
+      CHAT_VIEW_TYPE,
+      EMPTY_TITLE,
+      vscode.ViewColumn.Active,
+      webviewOptions(this.options.extensionUri),
+    );
+    this.attach(panel, undefined);
+    return panel;
+  }
+
+  /** 開いていればそのタブを前に出し、無ければ記録から`column`へ開く。 */
+  reveal(id: string, column = vscode.ViewColumn.Active): void {
+    const current = this.open.get(id);
+    if (current !== undefined) {
+      current.reveal();
+      return;
+    }
+    const conversation = this.options.hub.open(id);
+    if (conversation === undefined) return;
+    this.attach(
+      vscode.window.createWebviewPanel(
+        CHAT_VIEW_TYPE,
+        conversation.info.title,
+        column,
+        webviewOptions(this.options.extensionUri),
+      ),
+      conversation,
+    );
+  }
+
+  /** VS Codeを開き直したとき、残っていたタブへ会話を戻す。 */
+  restore(panel: vscode.WebviewPanel, state: unknown): void {
+    panel.webview.options = webviewOptions(this.options.extensionUri);
+    const id = (state as { conversationId?: unknown } | undefined)?.conversationId;
+    if (typeof id === 'string' && this.open.has(id)) {
+      panel.dispose();
+      return;
+    }
+    this.attach(panel, typeof id === 'string' ? this.options.hub.open(id) : undefined);
+  }
+
+  private attach(panel: vscode.WebviewPanel, first: Conversation | undefined): void {
+    const { hub, extensionUri } = this.options;
+    let conversation: Conversation | undefined;
+    let stopListening: (() => void) | undefined;
+    let branch: string | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    let isReady = false;
+    let choice: { cli: CliId; mode: ChatMeta['mode'] } = { cli: 'claude', mode: 'default' };
+    const pending = new Map<string, Item>();
+
+    const post = (message: ToChat): void => void panel.webview.postMessage(message);
+    const cwd = (): string | undefined => conversation?.info.cwd ?? currentFolder();
+    const meta = (): ChatMeta => ({
+      ...(conversation === undefined ? {} : { conversationId: conversation.info.id }),
+      title: conversation?.info.title ?? EMPTY_TITLE,
+      cli: conversation?.info.cli ?? choice.cli,
+      mode: conversation?.info.mode ?? choice.mode,
+      status: conversation?.status ?? 'idle',
+      folder: folderName(cwd()),
+      ...(branch === undefined ? {} : { branch }),
+    });
+    const flush = (): void => {
+      timer = undefined;
+      const items = [...pending.values()];
+      pending.clear();
+      if (isReady) post({ type: 'patch', meta: meta(), items });
+    };
+    const onChange = (changed: Item[]): void => {
+      for (const item of changed) pending.set(item.id, item);
+      if (conversation !== undefined) panel.title = conversation.info.title;
+      timer ??= setTimeout(flush, FLUSH_MS);
+    };
+    const reset = (): void => {
+      pending.clear();
+      post({ type: 'reset', meta: meta(), items: conversation?.allItems ?? [], clis: this.clis() });
+    };
+    const bind = (next: Conversation): void => {
+      const { id } = next.info;
+      conversation = next;
+      this.open.set(id, panel);
+      stopListening = hub.listen(id, {
+        onChange,
+        onPlan: (version) => this.options.openPlan(id, version),
+      });
+      panel.title = next.info.title;
+    };
+    const updateBranch = (): void => {
+      const path = cwd();
+      if (path === undefined) return;
+      void readBranch(path).then((name) => {
+        if (name === branch) return;
+        branch = name;
+        onChange([]);
+      });
+    };
+    const send = (message: Extract<FromChat, { type: 'send' }>): void => {
+      if (conversation === undefined) {
+        const folder = currentFolder();
+        if (folder === undefined) {
+          post({ type: 'refused', text: '先にフォルダーを開く', draft: message.text });
+          return;
+        }
+        if (!hub.has(message.cli)) {
+          const text = `${CLI_NAMES[message.cli]}は、まだつながっていない`;
+          post({ type: 'refused', text, draft: message.text });
+          return;
+        }
+        choice = { cli: message.cli, mode: message.mode };
+        bind(hub.create(message.cli, folder));
+      }
+      updateBranch();
+      const refusal = conversation?.send(message.text, message.mode);
+      if (refusal !== undefined) post({ type: 'refused', text: refusal, draft: message.text });
+    };
+    const receive = (message: FromChat): void => {
+      switch (message.type) {
+        case 'ready':
+          isReady = true;
+          reset();
+          break;
+        case 'send':
+          send(message);
+          break;
+        case 'interrupt':
+          conversation?.interrupt();
+          break;
+        case 'answer': {
+          const refusal = conversation?.answer(message.itemId, message.answer);
+          if (refusal !== undefined) post({ type: 'refused', text: refusal });
+          break;
+        }
+        case 'redeliver':
+          conversation?.redeliver(message.itemId, message.send);
+          break;
+        case 'openPlan':
+          if (conversation) this.options.openPlan(conversation.info.id, message.version);
+          break;
+        case 'openLink':
+          void openLink(message.href, cwd());
+          break;
+      }
+    };
+
+    panel.webview.onDidReceiveMessage((raw: unknown) => {
+      const message = parseFromChat(raw);
+      if (message !== undefined) receive(message);
+    });
+    panel.onDidDispose(() => {
+      clearTimeout(timer);
+      if (conversation !== undefined) this.open.delete(conversation.info.id);
+      stopListening?.();
+    });
+    if (first !== undefined) bind(first);
+    updateBranch();
+    panel.webview.html = webviewHtml(panel.webview, extensionUri, 'chat');
+  }
+
+  private clis(): CliOption[] {
+    return (Object.keys(CLI_NAMES) as CliId[]).map((id) => ({
+      id,
+      name: CLI_NAMES[id],
+      ...(this.options.hub.has(id) ? {} : { blocked: 'まだつながっていない' }),
+    }));
+  }
+}

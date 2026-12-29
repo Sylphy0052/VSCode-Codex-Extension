@@ -1,0 +1,157 @@
+/* 見本（docs/design/rewrite-front-mock.html）の形を、VS Codeの配色で描く */
+:root {
+  --bg: var(--vscode-editor-background);
+  --surface: var(--vscode-editorWidget-background, rgb(128 128 128 / 12%));
+  --raise: var(--vscode-toolbar-hoverBackground, rgb(128 128 128 / 22%));
+  --text: var(--vscode-editor-foreground, var(--vscode-foreground));
+  --muted: var(--vscode-descriptionForeground);
+  --border: var(--vscode-panel-border, rgb(128 128 128 / 35%));
+  --ctl: var(--vscode-input-border, var(--vscode-contrastBorder, rgb(128 128 128 / 60%)));
+  --accent: var(--vscode-textLink-foreground);
+  --ok: var(--vscode-testing-iconPassed, #7fd18b);
+  --warn: var(--vscode-editorWarning-foreground, #f0c060);
+  --err: var(--vscode-errorForeground, #ff9c94);
+  --mono: var(--vscode-editor-font-family, monospace);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  color: var(--text);
+  background: var(--bg);
+  font-family: var(--vscode-font-family);
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+button,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button,
+select {
+  min-height: 30px;
+  padding: 3px 12px;
+  background: transparent;
+  border: 1px solid var(--ctl);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+button {
+  transition:
+    background 0.15s,
+    transform 0.15s var(--ease);
+}
+
+button:hover {
+  background: var(--raise);
+}
+
+button:active {
+  transform: scale(0.97);
+}
+
+button.primary {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  border-color: var(--vscode-button-background);
+}
+
+button.primary:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+
+button:disabled,
+button.primary:disabled {
+  color: var(--vscode-disabledForeground, var(--muted));
+  background: transparent;
+  border-color: var(--border);
+  cursor: not-allowed;
+  transform: none;
+}
+
+select {
+  background: var(--vscode-dropdown-background);
+  color: var(--vscode-dropdown-foreground);
+}
+
+textarea {
+  display: block;
+  width: 100%;
+  min-height: 64px;
+  max-height: 40vh;
+  padding: 8px 12px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--ctl);
+  border-radius: 4px;
+  resize: vertical;
+}
+
+textarea::placeholder {
+  color: var(--vscode-input-placeholderForeground);
+}
+
+:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.push {
+  margin-left: auto;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 12px;
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+.refused {
+  color: var(--err);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+body.vscode-reduce-motion *,
+body.vscode-reduce-motion *::before,
+body.vscode-reduce-motion *::after {
+  animation: none !important;
+  transition: none !important;
+}

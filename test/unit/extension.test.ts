@@ -1,55 +1,266 @@
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { activate } from '../../src/extension';
+import { startApp } from '../../src/host/app';
+import type { ToChat, ToPlan } from '../../src/shared/model';
+import * as mock from '../mocks/vscode';
+import { FakeProvider, itemsOf, temporaryDir } from './helpers';
 
 const manifest = JSON.parse(readFileSync('package.json', 'utf8')) as {
+  activationEvents: string[];
   contributes: { commands: { command: string }[] };
 };
+const PLAN = '## 結論\n索引を作る。\n## 進め方\n- 甲';
 
-function start(): Map<string, (...args: unknown[]) => unknown> {
-  const context = { extensionUri: vscode.Uri.file('/ext'), subscriptions: [] };
-  activate(context as unknown as vscode.ExtensionContext);
-  return new Map(
-    vi.mocked(vscode.commands.registerCommand).mock.calls.map(([name, run]) => [name, run]),
-  );
+let storage: string;
+let cli: FakeProvider;
+beforeEach(() => {
+  vi.clearAllMocks();
+  mock.panels.length = 0;
+  mock.serializers.clear();
+  storage = temporaryDir();
+  cli = new FakeProvider();
+  mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
+});
+
+function context(): vscode.ExtensionContext {
+  const subscriptions: { dispose(): unknown }[] = [];
+  onTestFinished(() => subscriptions.forEach((s) => s.dispose()));
+  return {
+    extensionUri: vscode.Uri.file('/ext'),
+    globalStorageUri: vscode.Uri.file(storage),
+    subscriptions,
+  } as unknown as vscode.ExtensionContext;
 }
+function start() {
+  const app = context();
+  startApp(app, new Map([['claude', cli]]));
+  return app;
+}
+function run(command: string): unknown {
+  const calls = vi.mocked(vscode.commands.registerCommand).mock.calls;
+  return calls.findLast(([name]) => name === command)?.[1]();
+}
+function openChat(): mock.FakePanel {
+  run('agentSessions.newChat');
+  const panel = mock.panels.at(-1);
+  if (panel === undefined) throw new Error('タブが無い');
+  panel.receive({ type: 'ready' });
+  return panel;
+}
+const send = (panel: mock.FakePanel, text: string, mode = 'default') =>
+  panel.receive({ type: 'send', text, cli: 'claude', mode });
+/** まとめて送る分が画面へ届くのを待って、いちばん新しい項目を返す。 */
+async function itemsIn(panel: mock.FakePanel) {
+  await new Promise((done) => setTimeout(done, 70));
+  const items = new Map(
+    (panel.posted as ToChat[]).flatMap((m) => ('items' in m ? m.items : [])).map((i) => [i.id, i]),
+  );
+  return [...items.values()];
+}
+const planPanel = () => mock.panels.find((p) => p.viewType === 'agentSessions.plan');
+const shownPlan = () =>
+  (planPanel()?.posted as ToPlan[]).flatMap((m) => (m.type === 'plan' ? m.plan : [])).at(-1);
 
 describe('拡張機能の起動', () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  it('package.jsonに載せたコマンドを全部登録する', () => {
-    const registered = start();
-    const declared = manifest.contributes.commands.map((c) => c.command);
-    expect([...registered.keys()].sort()).toEqual([...declared].sort());
+  it('package.jsonに載せたコマンドを全部登録し、残っていたタブを戻せる', () => {
+    activate(context());
+    const names = vi.mocked(vscode.commands.registerCommand).mock.calls.map(([name]) => name);
+    expect(names.sort()).toEqual(manifest.contributes.commands.map((c) => c.command).sort());
+    expect([...mock.serializers.keys()].map((type) => `onWebviewPanel:${type}`).sort()).toEqual(
+      [...manifest.activationEvents].sort(),
+    );
   });
 
   it('「新しい会話」は、呼ぶたびに会話のタブを1つ開く', () => {
-    const run = start().get('agentSessions.newChat');
-    run?.();
-    run?.();
-    const calls = vi.mocked(vscode.window.createWebviewPanel).mock.calls;
-    expect(calls.map(([type, title]) => [type, title])).toEqual([
+    start();
+    openChat();
+    openChat();
+    expect(mock.panels.map((p) => [p.viewType, p.title])).toEqual([
       ['agentSessions.chat', '新しい会話'],
       ['agentSessions.chat', '新しい会話'],
     ]);
   });
 
   it('画面から読めるファイルを、画面用の出力だけにする', () => {
-    start().get('agentSessions.newChat')?.();
+    start();
+    openChat();
     const options = vi.mocked(vscode.window.createWebviewPanel).mock.calls[0]?.[3];
     expect(options?.localResourceRoots?.map((uri) => uri.fsPath)).toEqual(['/ext/dist/webview']);
   });
 
   it('画面は、印の付いた自前のスクリプト以外を動かさず、外と通信しない', () => {
-    const panel = start().get('agentSessions.newChat')?.() as vscode.WebviewPanel;
-    const csp = /Content-Security-Policy" content="([^"]+)"/.exec(panel.webview.html)?.[1] ?? '';
+    start();
+    const { html } = openChat().webview;
+    const csp = /Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1] ?? '';
     const nonce = /script-src 'nonce-([^']+)'(;|$)/.exec(csp)?.[1];
     expect(csp).toContain("default-src 'none'");
     expect(csp).not.toMatch(/connect-src|img-src|frame-src/);
     expect(nonce).toBeTruthy();
-    expect(panel.webview.html.match(/<script[^>]*>/g)).toEqual([
+    expect(html.match(/<script[^>]*>/g)).toEqual([
       `<script nonce="${nonce}" src="https://webview.test/ext/dist/webview/chat.js">`,
     ]);
+  });
+});
+
+describe('会話の画面', () => {
+  it('送ると会話が始まり、応答が画面へ届く', async () => {
+    start();
+    const panel = openChat();
+    send(panel, '検索を速くして');
+    cli.emit({ type: 'text', id: 'm', text: '調べます', part: 'full' });
+    expect(cli.sent).toEqual([{ type: 'send', text: '検索を速くして', mode: 'default' }]);
+    expect((await itemsIn(panel)).map((i) => i.kind)).toEqual(['user', 'text']);
+    expect(panel.title).toBe('検索を速くして');
+  });
+
+  it.each([
+    [
+      'フォルダーが無い',
+      () => (mock.workspace.workspaceFolders = undefined),
+      'claude',
+      /フォルダー/,
+    ],
+    ['つながっていない', () => undefined, 'codex', /Codexは、まだつながっていない/],
+  ])('%sときは、書いた文を返して始めない', (_name, prepare, id, reason) => {
+    prepare();
+    start();
+    const panel = openChat();
+    panel.receive({ type: 'send', text: 'やって', cli: id, mode: 'default' });
+    const last = panel.posted.at(-1) as ToChat;
+    expect(last).toMatchObject({ type: 'refused', draft: 'やって' });
+    expect(last.type === 'refused' && last.text).toMatch(reason);
+    expect(cli.starts).toHaveLength(0);
+  });
+
+  it('形の違う知らせは捨てる', () => {
+    start();
+    const panel = openChat();
+    for (const bad of [
+      null,
+      'send',
+      { type: 'send', text: 1, cli: 'claude', mode: 'default' },
+      { type: 'send', text: 'x', cli: '__proto__', mode: 'default' },
+      { type: 'send', text: 'x', cli: 'claude', mode: 'bypass' },
+      { type: 'openPlan', version: '../1' },
+    ]) {
+      expect(() => panel.receive(bad)).not.toThrow();
+    }
+    expect(cli.starts).toHaveLength(0);
+  });
+
+  it('リンクは、Webとファイルだけを開く', () => {
+    start();
+    const panel = openChat();
+    panel.receive({ type: 'openLink', href: 'https://example.com/a' });
+    panel.receive({ type: 'openLink', href: 'src/a.ts:12' });
+    panel.receive({ type: 'openLink', href: 'command:workbench.action.quit' });
+    expect(mock.openExternal).toHaveBeenCalledTimes(1);
+    expect(mock.window.showTextDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ fsPath: `${storage}/src/a.ts` }),
+      expect.objectContaining({
+        selection: expect.objectContaining({ start: { line: 11, character: 0 } }),
+      }),
+    );
+    expect(mock.window.showWarningMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('タブを閉じるとCLIを止める', () => {
+    start();
+    const panel = openChat();
+    send(panel, '作業');
+    panel.dispose();
+    expect(cli.stops).toBe(1);
+  });
+});
+
+describe('計画の画面', () => {
+  function plan(): mock.FakePanel {
+    start();
+    const chat = openChat();
+    send(chat, '計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    planPanel()?.receive({ type: 'ready' });
+    return chat;
+  }
+
+  it('計画が届くと隣のタブで開き、そこで承認すると会話へ届く', async () => {
+    const chat = plan();
+    const view = shownPlan();
+    expect(view).toMatchObject({ version: 1, versions: [1], state: 'waiting' });
+    expect(view?.html).toContain('索引を作る。');
+    planPanel()?.receive({
+      type: 'answer',
+      itemId: view?.itemId,
+      answer: { kind: 'plan', approve: true, comment: '' },
+    });
+    expect(cli.sent.at(-1)).toMatchObject({ requestId: 'p1', answer: { approve: true } });
+    expect(shownPlan()?.state).toBe('approved');
+    expect(itemsOf(await itemsIn(chat), 'plan')[0]?.state).toBe('approved');
+  });
+
+  it('次の版が届くと、同じタブが新しい版に替わり、前の版も選べる', () => {
+    plan();
+    const itemId = shownPlan()?.itemId;
+    const answer = { kind: 'plan', approve: false, comment: '乙も' };
+    planPanel()?.receive({ type: 'answer', itemId, answer });
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: `${PLAN}\n- 乙` });
+    expect(mock.panels.filter((p) => p.viewType === 'agentSessions.plan')).toHaveLength(1);
+    expect(shownPlan()).toMatchObject({ version: 2, versions: [1, 2] });
+    planPanel()?.receive({ type: 'show', version: 1 });
+    expect(shownPlan()).toMatchObject({ version: 1, state: 'revised' });
+  });
+
+  it('開き直しても、承認待ちの計画と会話が戻る', async () => {
+    const app = start();
+    const chat = openChat();
+    send(chat, '計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    planPanel()?.receive({ type: 'ready' });
+    const before = shownPlan();
+    app.subscriptions.forEach((s) => void s.dispose());
+
+    mock.panels.length = 0;
+    start();
+    const { conversationId, version } = before ?? {};
+    const restored = new mock.FakePanel('agentSessions.plan', '');
+    mock.panels.push(restored);
+    await mock.serializers
+      .get('agentSessions.plan')
+      ?.deserializeWebviewPanel(restored, { conversationId, version });
+    restored.receive({ type: 'ready' });
+    expect(shownPlan()).toEqual(before);
+    const answer = { kind: 'plan', approve: true, comment: '' };
+    restored.receive({ type: 'answer', itemId: before?.itemId, answer });
+    expect(cli.sent.at(-1)).toMatchObject({
+      type: 'send',
+      text: expect.stringContaining('承認する'),
+    });
+  });
+
+  it.each([
+    [1, vscode.ViewColumn.Beside],
+    [2, 1],
+  ])('計画が%i列目にあるとき、会話は計画を隠さない列へ開く', async (at, expected) => {
+    const chat = plan();
+    chat.dispose();
+    const view = planPanel();
+    if (view !== undefined) view.viewColumn = at;
+    vi.mocked(vscode.window.createWebviewPanel).mockClear();
+    view?.receive({ type: 'openChat' });
+    const call = vi.mocked(vscode.window.createWebviewPanel).mock.calls[0];
+    expect(call?.[0]).toBe('agentSessions.chat');
+    expect(call?.[2]).toBe(expected);
+  });
+
+  it('過去の計画を選ぶと、同じ中身が開く', async () => {
+    plan();
+    const before = shownPlan();
+    planPanel()?.dispose();
+    mock.panels.length = 0;
+    await run('agentSessions.openPlan');
+    planPanel()?.receive({ type: 'ready' });
+    expect(shownPlan()?.html).toBe(before?.html);
   });
 });

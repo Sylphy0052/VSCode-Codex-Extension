@@ -1,0 +1,202 @@
+// @vitest-environment jsdom
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatMeta, FromChat, Item, ToChat } from '../../src/shared/model';
+import { App, type Saved } from '../../src/webview/chat/App';
+
+const meta: ChatMeta = {
+  title: '会話',
+  cli: 'claude',
+  mode: 'default',
+  status: 'idle',
+  folder: 'repo',
+};
+const clis = [
+  { id: 'claude', name: 'Claude Code' },
+  { id: 'codex', name: 'Codex', blocked: 'まだ' },
+] as const;
+
+let posted: FromChat[];
+let saved: Saved[];
+async function show(items: Item[], change: Partial<ChatMeta> = {}, state: Saved = {}) {
+  await act(() =>
+    render(
+      <App saved={state} post={(m) => void posted.push(m)} save={(s) => void saved.push(s)} />,
+      document.body,
+    ),
+  );
+  await receive({ type: 'reset', meta: { ...meta, ...change }, items, clis: [...clis] });
+}
+async function receive(data: ToChat) {
+  await act(() => void window.dispatchEvent(new MessageEvent('message', { data })));
+}
+const composer = () => document.querySelector<HTMLTextAreaElement>('.composer textarea');
+async function type(text: string) {
+  const box = composer();
+  if (box === null) throw new Error('入力欄が無い');
+  await act(() => {
+    box.value = text;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+async function press(init: KeyboardEventInit) {
+  await act(
+    () => void composer()?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ...init })),
+  );
+}
+async function click(label: string) {
+  const button = [...document.querySelectorAll('button')].find((b) => b.textContent === label);
+  if (button === undefined) throw new Error(`ボタンが無い: ${label}`);
+  await act(() => button.click());
+}
+const labels = () => [...document.querySelectorAll('button')].map((b) => b.textContent);
+
+beforeEach(() => {
+  render(null, document.body);
+  posted = [];
+  saved = [];
+  window.scrollTo = vi.fn();
+});
+
+describe('入力欄', () => {
+  it('Enterで送り、欄を空にする', async () => {
+    await show([]);
+    await type('検索を速くして');
+    await press({ key: 'Enter' });
+    expect(posted.at(-1)).toEqual({
+      type: 'send',
+      text: '検索を速くして',
+      cli: 'claude',
+      mode: 'default',
+    });
+    expect(composer()?.value).toBe('');
+  });
+
+  it.each([
+    ['変換の確定', { key: 'Enter', isComposing: true }],
+    ['改行', { key: 'Enter', shiftKey: true }],
+  ])('%sでは送らない', async (_name, init) => {
+    await show([]);
+    await type('けんさく');
+    await press(init);
+    expect(posted).toEqual([{ type: 'ready' }]);
+  });
+
+  it('作業中は送れず、中断できる', async () => {
+    await show([], { status: 'running' });
+    await type('次');
+    await press({ key: 'Enter' });
+    expect(posted).toEqual([{ type: 'ready' }]);
+    await click('中断する');
+    expect(posted.at(-1)).toEqual({ type: 'interrupt' });
+  });
+
+  it('送れなかった文は、理由と一緒に手元へ戻る', async () => {
+    await show([]);
+    await type('やって');
+    await press({ key: 'Enter' });
+    await receive({ type: 'refused', text: '先にフォルダーを開く', draft: 'やって' });
+    expect(composer()?.value).toBe('やって');
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('先にフォルダーを開く');
+  });
+
+  it('書きかけを残し、開き直すと戻る', async () => {
+    await show([]);
+    await type('書きかけ');
+    expect(saved.at(-1)).toMatchObject({ draft: '書きかけ' });
+    render(null, document.body);
+    await show([], {}, saved.at(-1));
+    expect(composer()?.value).toBe('書きかけ');
+  });
+
+  it('送り先を出す', async () => {
+    await show([], { folder: 'repo-a', branch: 'main' });
+    expect(document.querySelector('.dest')?.textContent).toBe(
+      '送り先: repo-a › main › Claude Code',
+    );
+  });
+});
+
+describe('経過', () => {
+  it('同じ項目は書き換え、新しい項目は後ろへ足す', async () => {
+    await show([{ id: 'a', kind: 'text', text: '調べ', done: false }]);
+    await receive({
+      type: 'patch',
+      meta,
+      items: [
+        { id: 'b', kind: 'text', text: '次', done: true },
+        { id: 'a', kind: 'text', text: '調べます', done: true },
+      ],
+    });
+    const texts = [...document.querySelectorAll('.markdown')].map((e) => e.textContent?.trim());
+    expect(texts).toEqual(['調べます', '次']);
+  });
+
+  it('AIの文のHTMLは文字として出し、リンクはVS Codeに渡す', async () => {
+    const text = '<img src=x onerror=alert(1)> [場所](src/a.ts:3) ![図](https://example.com/a.png)';
+    await show([{ id: 'a', kind: 'text', text, done: true }]);
+    expect(document.querySelector('img')).toBeNull();
+    await act(() => document.querySelector<HTMLAnchorElement>('.markdown a')?.click());
+    expect(posted.at(-1)).toEqual({ type: 'openLink', href: 'src/a.ts:3' });
+  });
+
+  it.each([
+    ['許可する', true],
+    ['許可しない', false],
+  ])('「%s」を押すと、その要求への返事になる', async (label, allow) => {
+    await show(
+      [{ id: 'p', kind: 'permission', title: 'Bash', detail: 'npm test', state: 'waiting' }],
+      { status: 'waiting' },
+    );
+    await click(label);
+    expect(posted.at(-1)).toEqual({
+      type: 'answer',
+      itemId: 'p',
+      answer: { kind: 'permission', allow },
+    });
+  });
+
+  it('答えた要求にはボタンを出さず、断った操作は実行していないと示す', async () => {
+    await show([{ id: 'p', kind: 'permission', title: 'Bash', detail: 'x', state: 'denied' }]);
+    expect(labels()).not.toContain('許可する');
+    expect(document.querySelector('.result')?.textContent).toMatch(/実行していない/);
+  });
+
+  it('質問は、全部に答えるまで送れない', async () => {
+    const questions = [
+      { id: 'q1', text: '色', options: [{ label: '赤' }, { label: '青' }], multiple: false },
+      { id: 'q2', text: '形', options: [], multiple: false },
+    ];
+    await show([{ id: 'q', kind: 'question', questions, state: 'waiting' }], { status: 'waiting' });
+    await click('赤');
+    await click('青');
+    await click('答える');
+    expect(posted).toEqual([{ type: 'ready' }]);
+    const other = document.querySelectorAll<HTMLTextAreaElement>('fieldset textarea')[1];
+    await act(() => {
+      if (other === undefined) return;
+      other.value = '丸';
+      other.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click('答える');
+    expect(posted.at(-1)).toMatchObject({ answer: { answers: { q1: ['青'], q2: ['丸'] } } });
+  });
+
+  it('計画の返事待ちでは、書いた文が指摘になると分かる', async () => {
+    const plan: Item = {
+      id: 'x',
+      kind: 'plan',
+      version: 2,
+      title: '検索',
+      summary: '索引',
+      changed: 3,
+      state: 'waiting',
+      delivery: 'none',
+    };
+    await show([plan], { status: 'waiting' });
+    expect(labels()).toContain('指摘を送る');
+    await click('計画を開く');
+    expect(posted.at(-1)).toEqual({ type: 'openPlan', version: 2 });
+  });
+});

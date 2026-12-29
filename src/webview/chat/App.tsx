@@ -1,8 +1,183 @@
-export function App() {
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import type { CliId, FromChat, Mode, ToChat } from '../../shared/model';
+import { ItemView } from './Items';
+import { reduce, type ChatView } from './state';
+
+export interface Saved {
+  conversationId?: string;
+  draft?: string;
+  cli?: CliId;
+  mode?: Mode;
+}
+export interface AppProps {
+  saved: Saved;
+  post(message: FromChat): void;
+  save(state: Saved): void;
+}
+
+const STATUS = {
+  idle: '',
+  running: '作業中',
+  waiting: '返事待ち',
+  failed: '止まった',
+  remote: '別のウィンドウが動かしている',
+} as const;
+/** 下の端からこれより近ければ、新しい内容に合わせて送る。 */
+const NEAR_BOTTOM = 80;
+
+export function App({ saved, post, save }: AppProps) {
+  const [view, setView] = useState<ChatView | undefined>(undefined);
+  const [draft, setDraft] = useState(saved.draft ?? '');
+  const [cli, setCli] = useState<CliId | undefined>(saved.cli);
+  const [mode, setMode] = useState<Mode>(saved.mode ?? 'default');
+  const isAtBottom = useRef(true);
+
+  useEffect(() => {
+    const receive = (event: MessageEvent<ToChat>): void => {
+      const message = event.data;
+      setView((current) => reduce(current, message));
+      // 送れなかった文を、書いた人の手元へ戻す
+      if (message.type === 'refused' && message.draft !== undefined) {
+        const { draft: back } = message;
+        setDraft((now) => (now === '' ? back : now));
+      }
+    };
+    const onScroll = (): void => {
+      const { scrollHeight, scrollTop, clientHeight } = document.documentElement;
+      isAtBottom.current = scrollHeight - scrollTop - clientHeight < NEAR_BOTTOM;
+    };
+    window.addEventListener('message', receive);
+    window.addEventListener('scroll', onScroll);
+    post({ type: 'ready' });
+    return () => {
+      window.removeEventListener('message', receive);
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (isAtBottom.current) window.scrollTo(0, document.documentElement.scrollHeight);
+  }, [view]);
+
+  const conversationId = view?.meta.conversationId;
+  useEffect(() => {
+    if (view === undefined) return;
+    save({
+      draft,
+      mode,
+      ...(conversationId === undefined ? {} : { conversationId }),
+      ...(cli === undefined ? {} : { cli }),
+    });
+  }, [view === undefined, conversationId, draft, cli, mode]);
+
+  // 承認で計画モードが終わるなど、本体の側で変わったモードに合わせる
+  const hostMode = conversationId === undefined ? undefined : view?.meta.mode;
+  useEffect(() => {
+    if (hostMode !== undefined) setMode(hostMode);
+  }, [hostMode]);
+
+  if (view === undefined) return <p class="loading muted">読み込み中</p>;
+  const { meta, items, clis } = view;
+  const usable = clis.find((c) => c.blocked === undefined)?.id;
+  const chosen = conversationId === undefined ? (cli ?? usable ?? meta.cli) : meta.cli;
+  const option = clis.find((c) => c.id === chosen);
+  const waitingPlan = items.some((i) => i.kind === 'plan' && i.state === 'waiting');
+  const waitingOther = items.some(
+    (i) => (i.kind === 'permission' || i.kind === 'question') && i.state === 'waiting',
+  );
+  const isBusy = meta.status === 'running' || (waitingOther && !waitingPlan);
+  const planBlocked = option?.planBlocked;
+  const sendMode: Mode = planBlocked === undefined ? mode : 'default';
+  const canSend =
+    draft.trim() !== '' && !isBusy && meta.status !== 'remote' && option?.blocked === undefined;
+
+  const send = (): void => {
+    if (!canSend) return;
+    isAtBottom.current = true;
+    setView({ meta, items, clis });
+    setDraft('');
+    post({ type: 'send', text: draft, cli: chosen, mode: sendMode });
+  };
+  const onKeyDown = (event: KeyboardEvent): void => {
+    // 変換の確定に使うEnterでは送らない
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229)
+      return;
+    event.preventDefault();
+    send();
+  };
+
   return (
-    <main class="empty">
-      <h1>新しい会話</h1>
-      <p>作り直し版の土台です。AIとの会話は、次の版から使えます。</p>
-    </main>
+    <div class="chat">
+      {items.length === 0 ? (
+        <main class="empty">
+          <h1>{meta.title}</h1>
+          <p class="muted">頼みたいことを下に書いて送る。</p>
+        </main>
+      ) : (
+        <main>
+          <ol class="talk" aria-live="polite">
+            {items.map((item) => (
+              <ItemView key={item.id} item={item} post={post} />
+            ))}
+          </ol>
+        </main>
+      )}
+      <footer class="composer">
+        <p class="small status" role="status">
+          {STATUS[meta.status]}
+        </p>
+        {view.refused !== undefined && (
+          <p class="refused" role="alert">
+            {view.refused}
+          </p>
+        )}
+        <textarea
+          aria-label={waitingPlan ? '計画への指摘' : '頼みたいこと'}
+          placeholder={waitingPlan ? '計画の直してほしい所を書く' : '頼みたいことを書く'}
+          value={draft}
+          onInput={(e) => setDraft(e.currentTarget.value)}
+          onKeyDown={onKeyDown}
+        />
+        <div class="row">
+          <select
+            aria-label="使うCLI"
+            value={chosen}
+            disabled={conversationId !== undefined}
+            onChange={(e) => setCli(e.currentTarget.value as CliId)}
+          >
+            {clis.map((c) => (
+              <option key={c.id} value={c.id} disabled={c.blocked !== undefined}>
+                {c.name}
+                {c.blocked === undefined ? '' : `（${c.blocked}）`}
+              </option>
+            ))}
+          </select>
+          <button
+            aria-pressed={sendMode === 'plan'}
+            disabled={planBlocked !== undefined || isBusy || waitingPlan}
+            title="変更の前に計画を出させ、承認してから進める"
+            onClick={() => setMode(mode === 'plan' ? 'default' : 'plan')}
+          >
+            先に計画を出す
+          </button>
+          <span class="small muted dest">
+            送り先: <b>{meta.folder}</b>
+            {meta.branch !== undefined && <> › {meta.branch}</>} › {option?.name}
+          </span>
+          {isBusy ? (
+            <button class="push" onClick={() => post({ type: 'interrupt' })}>
+              中断する
+            </button>
+          ) : (
+            <button class="primary push" disabled={!canSend} onClick={send}>
+              {waitingPlan ? '指摘を送る' : '送る'}
+            </button>
+          )}
+        </div>
+        {planBlocked !== undefined && (
+          <p class="small muted">計画モードは使えない: {planBlocked}</p>
+        )}
+      </footer>
+    </div>
   );
 }

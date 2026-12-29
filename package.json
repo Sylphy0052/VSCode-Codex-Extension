@@ -20,7 +20,10 @@
   "categories": [
     "Other"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "onWebviewPanel:agentSessions.chat",
+    "onWebviewPanel:agentSessions.plan"
+  ],
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
@@ -29,6 +32,11 @@
         "title": "新しい会話",
         "category": "Agent Sessions",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "agentSessions.openPlan",
+        "title": "過去の計画を開く",
+        "category": "Agent Sessions"
       }
     ]
   },
@@ -46,12 +54,14 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^22.10.2",
     "@types/vscode": "^1.90.0",
     "@vscode/vsce": "^3.9.2",
     "esbuild": "^0.28.1",
     "eslint": "^9.17.0",
     "jsdom": "^30.0.1",
+    "markdown-it": "^15.2.2",
     "playwright-core": "^1.66.1",
     "preact": "^11.2.0",
     "prettier": "^3.4.2",

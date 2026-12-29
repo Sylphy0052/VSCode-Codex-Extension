@@ -1,8 +1,6 @@
-import * as vscode from 'vscode';
-import { openChatPanel } from './host/chatPanel';
+import type * as vscode from 'vscode';
+import { startApp } from './host/app';
 
 export function activate(context: vscode.ExtensionContext): void {
-  context.subscriptions.push(
-    vscode.commands.registerCommand('agentSessions.newChat', () => openChatPanel(context)),
-  );
+  startApp(context, new Map());
 }

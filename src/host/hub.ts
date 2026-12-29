@@ -1,0 +1,98 @@
+import { randomUUID } from 'node:crypto';
+import type { AgentProvider } from '../core/agent';
+import { Conversation, type ConversationOptions } from '../core/conversation';
+import type { ConversationStore } from '../core/store';
+import type { CliId, Item } from '../shared/model';
+
+const POLL_MS = 1_000;
+
+export interface HubListener {
+  onChange(changed: Item[]): void;
+  onPlan?(version: number): void;
+}
+
+/** このウィンドウで開いている会話。同じ会話を2つ作らない。 */
+export class ConversationHub {
+  /** 拡張機能を起動するたびに変わる、このウィンドウの印。 */
+  private readonly owner = randomUUID();
+  private readonly live = new Map<string, Conversation>();
+  private readonly listeners = new Map<string, Set<HubListener>>();
+  private readonly timer: NodeJS.Timeout;
+
+  constructor(
+    readonly store: ConversationStore,
+    private readonly providers: ReadonlyMap<CliId, AgentProvider>,
+  ) {
+    this.timer = setInterval(() => this.poll(), POLL_MS);
+    this.timer.unref();
+  }
+
+  has(cli: CliId): boolean {
+    return this.providers.has(cli);
+  }
+
+  create(cli: CliId, cwd: string): Conversation {
+    // 番号は作った後に決まる。作っている間の変化は、開いた側が全部を読み直すので知らせなくてよい
+    const created: { id?: string } = {};
+    const conversation = Conversation.create(
+      { cli, cwd },
+      this.options(cli, () => created.id),
+    );
+    created.id = conversation.info.id;
+    this.live.set(created.id, conversation);
+    return conversation;
+  }
+
+  /** 開いていればそれを、無ければ記録から開いて返す。記録が無ければundefined。 */
+  open(id: string): Conversation | undefined {
+    const current = this.live.get(id);
+    if (current !== undefined) return current;
+    const cli = this.store.readMeta(id)?.cli;
+    if (cli === undefined) return undefined;
+    const conversation = Conversation.load(
+      id,
+      this.options(cli, () => id),
+    );
+    if (conversation !== undefined) this.live.set(id, conversation);
+    return conversation;
+  }
+
+  listen(id: string, listener: HubListener): () => void {
+    const all = this.listeners.get(id) ?? new Set();
+    this.listeners.set(id, all.add(listener));
+    return () => {
+      all.delete(listener);
+      if (all.size === 0) this.release(id);
+    };
+  }
+
+  dispose(): void {
+    clearInterval(this.timer);
+    for (const conversation of this.live.values()) conversation.dispose();
+    this.live.clear();
+  }
+
+  /** 見ている画面が無くなった会話を閉じる。 */
+  private release(id: string): void {
+    this.listeners.delete(id);
+    this.live.get(id)?.dispose();
+    this.live.delete(id);
+  }
+
+  private poll(): void {
+    for (const conversation of this.live.values()) conversation.poll();
+  }
+
+  private options(cli: CliId, id: () => string | undefined): ConversationOptions {
+    const each = (run: (listener: HubListener) => void): void => {
+      for (const listener of [...(this.listeners.get(id() ?? '') ?? [])]) run(listener);
+    };
+    return {
+      store: this.store,
+      provider: this.providers.get(cli),
+      owner: this.owner,
+      onChange: (changed) => each((listener) => listener.onChange(changed)),
+      onPlan: (version) => each((listener) => listener.onPlan?.(version)),
+    };
+  }
+}
