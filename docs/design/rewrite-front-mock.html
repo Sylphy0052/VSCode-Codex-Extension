@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Agent Sessions 画面の見本 第2版</title>
+    <title>Agent Sessions 画面の見本</title>
     <style>
       /* 実装では --vscode-* の変数に置き換える。ここではDark Modern / Light Modernに近い値を使う */
       :root {
@@ -1340,7 +1340,7 @@
   </div>
   <div class="composer"><div class="que"><span class="tag">送信待ち 1件</span><span>終わったら、計測の結果も載せて</span><button class="push">取り消す</button></div><label class="small muted" for="say">続けて頼む。「次に送る」は、今の手順が終わってから届きます</label><textarea id="say" placeholder="@でファイルを添える"></textarea>
    <div class="row" style="margin-top:8px"><button class="primary">次に送る</button><button>今すぐ割り込む</button><button>画像・選択範囲を添える</button>${sel('権限', ['変更の前に聞く', '編集は任せる', '計画だけ作る'])}${sel('モデル', ['自動（今は軽いモデル）', '手で選ぶ…'])}${sel('考える深さ', ['自動', '低い', 'ふつう', '高い'])}</div>
-   <div class="row" style="margin-top:12px;gap:24px">${meter('コンテキストの残り', 67, '67%')}${meter('利用枠（5時間）の残り', 58, '58%')}<span class="push small muted">送り先: ${w.repo} › ${w.br}</span></div></div></div>`;
+   <div class="row" style="margin-top:12px;gap:24px">${meter('コンテキストの残り', 67, '67%')}${meter('利用枠（5時間）の残り', 58, '58%')}${dest(w)}</div></div></div>`;
         }
 
         /* ---- 流れ ---- */
@@ -1502,7 +1502,7 @@
             [
               'サイドバー',
               '左の列。独自に描く',
-              '要対応（開いている全部のRepo）、このRepoの仕事、ほかのRepoの件数',
+              '要対応（開いている全部のRepo）、このRepoの仕事、ほかのRepoの件数、CLIの状態',
               '常に見える',
               '順1',
             ],
@@ -1537,7 +1537,7 @@
             [
               '計画',
               'エディターのタブ',
-              '計画の全文、前の版との差、過去の計画と結果',
+              '計画の全文、版の履歴と前の版との差、過去の計画と結果',
               '承認するとき',
               '順1',
             ],
