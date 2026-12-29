@@ -3,8 +3,17 @@ import type { FromPlan, PlanView, ToPlan } from '../../shared/model';
 
 export interface AppProps {
   post(message: FromPlan): void;
-  /** タブを開き直したとき、同じ計画へ戻るために残す。 */
-  save(state: { conversationId: string; version: number }): void;
+  /** 前に残した書きかけ。 */
+  drafts?: Drafts;
+  save(state: Saved): void;
+}
+/** 版ごとの、書きかけの指摘。前の版への指摘が、次の版へ送られないように分ける。 */
+type Drafts = Record<number, string>;
+/** タブを開き直したとき、同じ計画と書きかけへ戻るために残す。 */
+export interface Saved {
+  conversationId: string;
+  version: number;
+  drafts: Drafts;
 }
 
 const STATE = {
@@ -31,9 +40,9 @@ function useIsLight(): boolean {
   return isLight;
 }
 
-export function App({ post, save }: AppProps) {
+export function App({ post, save, drafts: first }: AppProps) {
   const [plan, setPlan] = useState<PlanView | undefined>(undefined);
-  const [comment, setComment] = useState('');
+  const [drafts, setDrafts] = useState<Drafts>(first ?? {});
   const [refused, setRefused] = useState<string | undefined>(undefined);
   const isLight = useIsLight();
 
@@ -47,8 +56,12 @@ export function App({ post, save }: AppProps) {
     return () => window.removeEventListener('message', receive);
   }, []);
   useEffect(() => {
-    if (plan !== undefined) save({ conversationId: plan.conversationId, version: plan.version });
+    setRefused(undefined);
   }, [plan?.version]);
+  useEffect(() => {
+    if (plan === undefined) return;
+    save({ conversationId: plan.conversationId, version: plan.version, drafts });
+  }, [plan?.version, drafts]);
 
   const html = useMemo(
     () => plan?.html.replace('data-theme="dark"', `data-theme="${isLight ? 'light' : 'dark'}"`),
@@ -58,6 +71,8 @@ export function App({ post, save }: AppProps) {
 
   const latest = plan.versions.at(-1);
   const isWaiting = plan.state === 'waiting';
+  const comment = drafts[plan.version] ?? '';
+  const setComment = (text: string): void => setDrafts({ ...drafts, [plan.version]: text });
   const answer = (approve: boolean): void => {
     setRefused(undefined);
     post({

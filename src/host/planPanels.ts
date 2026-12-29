@@ -18,6 +18,8 @@ export interface PlanPanelsOptions {
 interface OpenPlan {
   panel: vscode.WebviewPanel;
   show(version: number): void;
+  /** 新しい版が届いた。読んでいる途中の版は替えない。 */
+  arrive(version: number): void;
 }
 
 /** 計画のタブ。1つの会話につき1枚で、版は中で切り替える。 */
@@ -45,6 +47,16 @@ export class PlanPanels {
       webviewOptions(this.options.extensionUri),
     );
     this.attach(panel, conversation, version);
+  }
+
+  /** 新しい版が届いたとき。まだ開いていなければ開く。 */
+  arrive(conversationId: string, version: number): void {
+    const current = this.open.get(conversationId);
+    if (current === undefined) this.show(conversationId, version);
+    else {
+      current.arrive(version);
+      current.panel.reveal(undefined, true);
+    }
   }
 
   restore(panel: vscode.WebviewPanel, state: unknown): void {
@@ -107,12 +119,17 @@ export class PlanPanels {
       const column = panel.viewColumn ?? vscode.ViewColumn.One;
       this.options.openChat(id, column > 1 ? column - 1 : vscode.ViewColumn.Beside);
     };
+    // 返事をする前に新しい版が届いたら、替えずに知らせる。押す直前に替わると、読んでいない版を承認してしまう
+    const arrive = (next: number): void => {
+      if (this.view(conversation, version)?.state === 'superseded') update();
+      else show(next);
+    };
     const stopListening = this.options.hub.listen(id, {
       onChange: (changed) => {
         if (changed.some((item) => item.kind === 'plan')) update();
       },
     });
-    this.open.set(id, { panel, show });
+    this.open.set(id, { panel, show, arrive });
     panel.webview.onDidReceiveMessage((raw: unknown) => {
       const message = parseFromPlan(raw);
       if (message === undefined) return;

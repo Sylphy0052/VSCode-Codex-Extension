@@ -300,6 +300,43 @@ describe('2つのウィンドウ', () => {
     expect(cli.sent.filter((s) => s.type === 'answer')).toHaveLength(1);
   });
 
+  it('ほかのウィンドウの承認と新しい版が入れ違ったら、古い版への承認は開き直しても送らない', () => {
+    const a = begin();
+    a.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    const b = Conversation.load(a.info.id, options('window-b'));
+    b?.answer(plan(a).id, approve);
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: PLAN2 });
+    a.poll();
+    expect(itemsOf(a.allItems, 'notice').at(-1)?.text).toMatch(/第1版への返事は.*送っていない/);
+    const reopened = reopenAfterCrash(a, 'window-c');
+    expect(plan(reopened, 1).state).toBe('superseded');
+    expect(reopened.status).toBe('waiting');
+    expect(cli.sent).toHaveLength(1);
+  });
+
+  it('画面が古いウィンドウから、前の版を承認できない', () => {
+    const a = begin();
+    a.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    const b = Conversation.load(a.info.id, options('window-b'));
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: PLAN2 });
+    expect(b?.answer(plan(a, 1).id, approve)).toMatch(/新しい版/);
+    expect(new ConversationStore(root).readDecision(a.info.id, plan(a, 1).id)).toBeUndefined();
+  });
+
+  it('引き取られたことに気づく前に答えても、CLIへ送るのは新しい持ち主だけ', () => {
+    const a = begin();
+    a.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    const { id } = plan(a);
+    const b = reopenAfterCrash(a);
+    b.answer(id, approve);
+    a.answer(id, approve);
+    expect(a.status).toBe('remote');
+    expect(cli.sent.filter((s) => s.type === 'answer' || s.text.includes('承認'))).toHaveLength(1);
+  });
+
   it('ほかのウィンドウに引き取られたら、自分のCLIを止める', () => {
     const a = begin();
     a.send('作業', 'default');
@@ -368,6 +405,33 @@ describe('突然落ちた後', () => {
     expect(sends()[0]).toMatchObject({ text: expect.stringContaining(markerOf(plan(chat).id)) });
   });
 
+  it('古い版への返事が届いたか不明でも、新しい版が届いた後は送り直さない', async () => {
+    const before = planned();
+    before.answer(plan(before).id, revise('乙も'));
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    before.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: PLAN2 });
+    cli.sent.length = 0;
+    cli.delivery = 'missing';
+    const chat = reopenAfterCrash(before);
+    await settled();
+    chat.redeliver(plan(chat, 1).id, true);
+    await settled();
+    expect(cli.sent).toEqual([]);
+    expect(plan(chat, 1)).toMatchObject({ state: 'revised', delivery: 'none' });
+    expect(chat.status).toBe('waiting');
+  });
+
+  it('届いたかを確かめている間は、次の発言を受け付けない', async () => {
+    const before = planned();
+    before.answer(plan(before).id, approve);
+    cli.delivery = 'delivered';
+    const chat = reopenAfterCrash(before);
+    expect(chat.send('続けて', 'default')).toMatch(/確かめている/);
+    await settled();
+    expect(chat.send('続けて', 'default')).toBeUndefined();
+  });
+
   it('CLIが反応した後に落ちたら、送り直さず、途中で閉じたと知らせる', async () => {
     const before = planned();
     before.answer(plan(before).id, approve);
@@ -416,5 +480,25 @@ describe('認証情報', () => {
     expect(kept).not.toMatch(/fake0123|sk-ant/);
     // CLIには、利用者が書いたとおりに届く
     expect(cli.sent[0]).toMatchObject({ text: `鍵は ${FAKE_KEY}` });
+  });
+
+  it('質問の中の認証情報は伏せて残し、選んだ答えは元の文でCLIへ返す', () => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    const options = [{ label: `${FAKE_KEY} を使う`, description: FAKE_KEY }, { label: '使わない' }];
+    cli.emit({
+      type: 'question',
+      requestId: 'q1',
+      questions: [{ id: 'k', text: `${FAKE_KEY} でよいか`, options, multiple: false }],
+    });
+    const item = itemsOf(chat.allItems, 'question')[0];
+    expect(JSON.stringify(item)).not.toContain(FAKE_KEY);
+    const label = item?.questions[0]?.options[0]?.label ?? '';
+    chat.answer(item?.id ?? '', { kind: 'question', answers: { k: [label] } });
+    expect(cli.sent.at(-1)).toMatchObject({
+      answer: { answers: { k: [`${FAKE_KEY} を使う`] } },
+    });
+    const dir = join(root, 'conversations', chat.info.id);
+    expect(readFileSync(join(dir, 'items.jsonl'), 'utf8')).not.toContain(FAKE_KEY);
   });
 });

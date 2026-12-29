@@ -1,7 +1,12 @@
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { ConversationStore, OWNER_STALE_MS, type ConversationMeta } from '../../src/core/store';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  ConversationStore,
+  OWNER_CONFIRM_MS,
+  OWNER_STALE_MS,
+  type ConversationMeta,
+} from '../../src/core/store';
 import { temporaryDir } from './helpers';
 
 const meta: ConversationMeta = {
@@ -31,12 +36,12 @@ describe('会話の保存', () => {
     expect(store.readItems('c1')[0]).toMatchObject({ text: '全文' });
   });
 
-  it('最後の行が書きかけなら捨て、途中の行が壊れていたら黙って捨てずに投げる', () => {
+  it('書きかけで終わった行だけを失い、その後に足した項目も読める', () => {
     const good = JSON.stringify({ id: 'a', kind: 'user', text: 'x' });
     writeFileSync(file('items.jsonl'), `${good}\n{"id":"b"`);
     expect(store.readItems('c1')).toHaveLength(1);
-    writeFileSync(file('items.jsonl'), `{"id":"b"\n${good}\n`);
-    expect(() => store.readItems('c1')).toThrow();
+    store.appendItem('c1', { id: 'c', kind: 'user', text: '続き' });
+    expect(store.readItems('c1').map((i) => i.id)).toEqual(['a', 'c']);
   });
 
   it('フォルダーの外を指す番号を受け付けない', () => {
@@ -63,13 +68,30 @@ describe('会話を動かすウィンドウ', () => {
     expect(store.claimOwner('c1', 'b')).toBe(true);
   });
 
-  it('印が古くなったウィンドウから引き取る。前の持ち主は、更新で気づける', () => {
+  it('印が古いままなら、少し待ってから引き取る。前の持ち主は、更新で気づける', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => void vi.useRealTimers());
     store.claimOwner('c1', 'a');
     const old = new Date(Date.now() - OWNER_STALE_MS - 1000);
     utimesSync(file('owner.json'), old, old);
+    expect(store.claimOwner('c1', 'b')).toBe(false);
+    vi.advanceTimersByTime(OWNER_CONFIRM_MS);
     expect(store.claimOwner('c1', 'b')).toBe(true);
     expect(store.touchOwner('c1', 'a')).toBe(false);
     expect(store.touchOwner('c1', 'b')).toBe(true);
+  });
+});
+
+describe('引き取りの待ち', () => {
+  it('スリープから戻った持ち主が印を更新すれば、引き取らない', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => void vi.useRealTimers());
+    store.claimOwner('c1', 'a');
+    vi.advanceTimersByTime(3_600_000);
+    expect(store.claimOwner('c1', 'b')).toBe(false);
+    expect(store.touchOwner('c1', 'a')).toBe(true);
+    vi.advanceTimersByTime(OWNER_CONFIRM_MS);
+    expect(store.claimOwner('c1', 'b')).toBe(false);
   });
 });
 

@@ -212,6 +212,18 @@ describe('計画の画面', () => {
     expect(shownPlan()).toMatchObject({ version: 1, state: 'revised' });
   });
 
+  it('返事の前に新しい版が届いても、読んでいる版は替わらない', () => {
+    plan();
+    const itemId = shownPlan()?.itemId;
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: `${PLAN}\n- 乙` });
+    expect(shownPlan()).toMatchObject({ version: 1, versions: [1, 2], state: 'superseded' });
+    const answer = { kind: 'plan', approve: true, comment: '' };
+    planPanel()?.receive({ type: 'answer', itemId, answer });
+    expect(cli.sent).toHaveLength(1);
+    planPanel()?.receive({ type: 'show', version: 2 });
+    expect(shownPlan()).toMatchObject({ version: 2, state: 'waiting' });
+  });
+
   it('開き直しても、承認待ちの計画と会話が戻る', async () => {
     const app = start();
     const chat = openChat();

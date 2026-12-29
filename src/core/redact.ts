@@ -1,6 +1,7 @@
 /** 認証情報を伏せる。保存・切り詰め・HTML化の前の、切っていない全文に掛ける。 */
 export const REDACTED = '[伏せた認証情報]';
 
+// 届くたびに全文へ掛ける。繰り返しに上限を付け、長い文でも時間が文の長さに比例するようにする
 const RULES: [RegExp, string][] = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED],
   [
@@ -10,10 +11,10 @@ const RULES: [RegExp, string][] = [
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, REDACTED],
   [/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, REDACTED],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9+/_.=~-]{16,}/gi, `$1 ${REDACTED}`],
-  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/gi, `$1${REDACTED}@`],
+  [/(\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s:/@]{1,200}:)[^\s@/]{1,500}@/gi, `$1${REDACTED}@`],
   // 名前が認証情報で、値に数字を含む物。`tokenizer = ...` や `token: string` は残す
   [
-    /((?:api[_-]?key|secret|token|passw(?:or)?d|credential)["']?\s*[:=]\s*["']?)(?=[^\s"',;]*\d)[^\s"',;]{8,}/gi,
+    /((?:api[_-]?key|secret(?:accesskey)?|token|passw(?:or)?d|credentials?)(?:[_-][\w-]{0,40})?["']?\s{0,20}[:=]\s{0,20}["']?)(?=[^\s"',;]{0,500}\d)[^\s"',;]{8,}/gi,
     `$1${REDACTED}`,
   ],
 ];

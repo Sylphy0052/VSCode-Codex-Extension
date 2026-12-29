@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { CliId, FromChat, Mode, ToChat } from '../../shared/model';
-import { ItemView } from './Items';
+import { ItemView, type AnswerDraft } from './Items';
 import { reduce, type ChatView } from './state';
 
 export interface Saved {
@@ -8,6 +8,8 @@ export interface Saved {
   draft?: string;
   cli?: CliId;
   mode?: Mode;
+  /** 質問への書きかけの答え。 */
+  answers?: Record<string, AnswerDraft>;
 }
 export interface AppProps {
   saved: Saved;
@@ -30,6 +32,7 @@ export function App({ saved, post, save }: AppProps) {
   const [draft, setDraft] = useState(saved.draft ?? '');
   const [cli, setCli] = useState<CliId | undefined>(saved.cli);
   const [mode, setMode] = useState<Mode>(saved.mode ?? 'default');
+  const [answers, setAnswers] = useState(saved.answers ?? {});
   const isAtBottom = useRef(true);
 
   useEffect(() => {
@@ -65,10 +68,11 @@ export function App({ saved, post, save }: AppProps) {
     save({
       draft,
       mode,
+      answers,
       ...(conversationId === undefined ? {} : { conversationId }),
       ...(cli === undefined ? {} : { cli }),
     });
-  }, [view === undefined, conversationId, draft, cli, mode]);
+  }, [view === undefined, conversationId, draft, cli, mode, answers]);
 
   // 承認で計画モードが終わるなど、本体の側で変わったモードに合わせる
   const hostMode = conversationId === undefined ? undefined : view?.meta.mode;
@@ -117,7 +121,13 @@ export function App({ saved, post, save }: AppProps) {
         <main>
           <ol class="talk" aria-live="polite">
             {items.map((item) => (
-              <ItemView key={item.id} item={item} post={post} />
+              <ItemView
+                key={item.id}
+                item={item}
+                post={post}
+                draft={answers[item.id]}
+                onDraft={(id, next) => setAnswers((all) => ({ ...all, [id]: next }))}
+              />
             ))}
           </ol>
         </main>

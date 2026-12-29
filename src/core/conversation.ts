@@ -1,6 +1,13 @@
 /** 1つの会話。CLIからの出来事を画面の項目に変え、承認を1回だけ届け、全部を残す。 */
 import { randomUUID } from 'node:crypto';
-import { CLI_NAMES, type Answer, type Item, type Mode, type Status } from '../shared/model';
+import {
+  CLI_NAMES,
+  type Answer,
+  type Item,
+  type Mode,
+  type Question,
+  type Status,
+} from '../shared/model';
 import type { AgentAnswer, AgentEvent, AgentProvider, AgentSession } from './agent';
 import { renderPlan } from './plan/html';
 import { redact, redactAndCut } from './redact';
@@ -10,6 +17,7 @@ const MAX_OUTPUT = 20_000;
 const MAX_TITLE = 40;
 /** 中断を頼んでから、CLIが終わりを知らせるのを待つ時間。過ぎたらCLIごと止める。 */
 export const INTERRUPT_MS = 10_000;
+const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
 
 export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd'>;
 type ItemOf<K extends Item['kind']> = Extract<Item, { kind: K }>;
@@ -37,6 +45,10 @@ export class Conversation {
   private turn = 0;
   /** CLIが作業の途中か。計画の返事待ちは、CLIによって途中のことも、終わっていることもある。 */
   private isActive = false;
+  /** 伏せる前の質問。答えをCLIへ返すときだけ使い、保存しない。 */
+  private readonly questions = new Map<string, Question[]>();
+  /** 前の返事が届いたかを、CLIの記録で確かめている途中か。 */
+  private isVerifying = false;
   /** 届いている途中の本文。伏せる前の全文を持たないと、分かれて届いた認証情報を見落とす。 */
   private readonly partial = new Map<string, string>();
   private state: Status = 'idle';
@@ -88,7 +100,8 @@ export class Conversation {
 
   /** 発言を送る。計画への返事を待っている間は、計画への指摘として届ける。 */
   send(text: string, mode: Mode): Refusal {
-    if (this.state === 'remote') return '別のウィンドウがこの会話を動かしている';
+    if (!this.holdOwner()) return '別のウィンドウがこの会話を動かしている';
+    if (this.isVerifying) return '前の返事が届いたかを確かめている。少し待ってから送る';
     if (this.options.provider === undefined) {
       return `${CLI_NAMES[this.meta.cli]}は、まだつながっていない`;
     }
@@ -116,18 +129,15 @@ export class Conversation {
       return '答える相手が見つからない';
     }
     if (item.state !== 'waiting') return 'この要求には、もう答えている';
-    if (item.kind === 'plan' && item.version !== this.latestPlan()?.version) {
-      return '新しい版が届いている。最新の版に答える';
-    }
-    const kept: Answer =
-      answer.kind === 'plan' ? { ...answer, comment: redact(answer.comment) } : answer;
+    // 別のウィンドウで動いているときは、画面の版が古いことがある
+    if (item.kind === 'plan' && !this.isLatest(item)) return NEWER_PLAN;
     const { store } = this.options;
     const { isFirst } = store.decide(this.meta.id, itemId, {
-      answer: kept,
+      answer: keep(answer),
       decidedAt: new Date().toISOString(),
     });
     // 動かしているウィンドウが、記録を見つけて送る
-    if (this.state !== 'remote') this.applyDecision(itemId);
+    if (this.holdOwner()) this.applyDecision(itemId);
     return isFirst ? undefined : 'ほかの画面で先に決まっていた。その内容に従う';
   }
 
@@ -137,14 +147,7 @@ export class Conversation {
       this.pollRemote();
       return;
     }
-    if (!this.options.store.touchOwner(this.meta.id, this.options.owner)) {
-      // 長く止まっている間に、ほかのウィンドウが引き取った。両方で動かさない
-      this.isActive = false;
-      this.dropSession();
-      this.state = 'remote';
-      this.options.onChange([]);
-      return;
-    }
+    if (!this.holdOwner()) return;
     for (const item of this.items.values()) {
       if (!('state' in item) || item.state !== 'waiting') continue;
       if (this.options.store.readDecision(this.meta.id, item.id)) this.applyDecision(item.id);
@@ -154,7 +157,7 @@ export class Conversation {
   /** 届いたか確かめられなかった決定を、利用者の判断で送り直すか、届いた物として扱う。 */
   redeliver(itemId: string, shouldSend: boolean): void {
     const item = this.items.get(itemId);
-    if (item?.kind !== 'plan' || item.delivery !== 'unknown' || this.state === 'remote') return;
+    if (item?.kind !== 'plan' || item.delivery !== 'unknown' || !this.holdOwner()) return;
     if (shouldSend) this.verify(this.applyDecisionState(item, 'sending'), true);
     else this.confirm(item.id);
   }
@@ -179,6 +182,20 @@ export class Conversation {
     }
   }
 
+  /** 動かしているのがこのウィンドウか。ほかが引き取っていれば手放す。CLIへ送る前に必ず確かめる。 */
+  private holdOwner(): boolean {
+    if (this.state === 'remote') return false;
+    if (this.options.store.touchOwner(this.meta.id, this.options.owner)) return true;
+    // 長く止まっている間に引き取られた。記録は新しい持ち主の物なので、ここからは書かない
+    this.state = 'remote';
+    this.isActive = false;
+    this.unconfirmed = undefined;
+    clearTimeout(this.interruptTimer);
+    this.dropSession();
+    this.options.onChange([]);
+    return false;
+  }
+
   private restore(): void {
     this.expireRequests();
     for (const item of this.items.values()) {
@@ -198,6 +215,11 @@ export class Conversation {
   private recover(item: ItemOf<'plan'>): void {
     const { store } = this.options;
     const mark = store.deliveryMark(this.meta.id, item.id);
+    // 新しい版が届いた後に古い版への返事を送ると、見ていない版の作業が始まる
+    if (mark !== 'sent' && !this.isLatest(item)) {
+      if (item.delivery !== 'none') this.put({ ...item, delivery: 'none' });
+      return;
+    }
     if (mark === 'decided') {
       this.applyDecision(item.id);
       return;
@@ -219,15 +241,18 @@ export class Conversation {
         : provider
             .wasDelivered({ cwd: this.meta.cwd, ref, marker: markerOf(item.id), requestId })
             .catch(() => 'unknown' as const);
+    this.isVerifying = true;
     check
       .then((result) => {
+        this.isVerifying = false;
         const current = this.items.get(item.id);
-        if (current?.kind !== 'plan' || current.delivery !== 'sending') return;
+        if (current?.kind !== 'plan' || current.delivery !== 'sending' || !this.holdOwner()) return;
         if (result === 'delivered') {
           this.confirm(item.id);
           this.notice('info', '計画への返事は届いている。続けるときは「続けて」と送る');
-        } else if (result === 'missing' || shouldSendUnknown) this.deliverPlan(current);
-        else this.put({ ...current, delivery: 'unknown' });
+        } else if (result === 'missing' || shouldSendUnknown) {
+          this.deliverPlan(current, store.sendingAttempts(this.meta.id, item.id) + 1);
+        } else this.put({ ...current, delivery: 'unknown' });
       })
       .catch((error: unknown) => this.notice('error', `返事を送り直せない: ${String(error)}`));
   }
@@ -238,7 +263,7 @@ export class Conversation {
     const decision = this.options.store.readDecision(this.meta.id, itemId);
     if (item === undefined || decision === undefined) return;
     if (item.kind === 'plan') {
-      this.deliverPlan(this.applyDecisionState(item, 'none'));
+      this.deliverPlan(this.applyDecisionState(item, 'none'), 1);
       return;
     }
     const { answer } = decision;
@@ -248,7 +273,8 @@ export class Conversation {
       answer.kind !== 'plan' &&
       requestId !== undefined &&
       this.options.store.claimSending(this.meta.id, itemId, 1) &&
-      this.session?.answer(requestId, answer) === true;
+      this.session?.answer(requestId, this.toOriginal(itemId, answer)) === true;
+    this.questions.delete(itemId);
     if (item.kind === 'permission' && answer.kind === 'permission') {
       const state = !isSent ? 'expired' : answer.allow ? 'allowed' : 'denied';
       this.put({ ...item, state });
@@ -277,11 +303,10 @@ export class Conversation {
   }
 
   /** 計画への返事を届ける。要求が残っていれば答え、無ければ次の発言として送る。 */
-  private deliverPlan(item: ItemOf<'plan'>): void {
+  private deliverPlan(item: ItemOf<'plan'>, attempt: number): void {
     const { store } = this.options;
     const answer = store.readDecision(this.meta.id, item.id)?.answer;
-    if (answer?.kind !== 'plan') return;
-    const attempt = store.sendingAttempts(this.meta.id, item.id) + 1;
+    if (answer?.kind !== 'plan' || !this.isLatest(item)) return;
     if (!store.claimSending(this.meta.id, item.id, attempt)) return;
 
     const requestId = this.requests.get(item.id);
@@ -337,6 +362,7 @@ export class Conversation {
     this.session?.stop();
     this.session = undefined;
     this.requests.clear();
+    this.questions.clear();
     this.partial.clear();
     this.loseDelivery();
   }
@@ -359,14 +385,13 @@ export class Conversation {
           state: 'waiting',
         });
         break;
-      case 'question':
-        this.ask(event.requestId, {
-          id: randomUUID(),
-          kind: 'question',
-          questions: event.questions,
-          state: 'waiting',
-        });
+      case 'question': {
+        const id = randomUUID();
+        this.questions.set(id, event.questions);
+        const questions = event.questions.map(redactQuestion);
+        this.ask(event.requestId, { id, kind: 'question', questions, state: 'waiting' });
         break;
+      }
       case 'plan':
         this.onPlan(event);
         break;
@@ -438,9 +463,17 @@ export class Conversation {
       (n) => draw(n).html,
     );
     for (const item of this.items.values()) {
-      if (item.kind !== 'plan' || item.state !== 'waiting') continue;
+      if (item.kind !== 'plan') continue;
       this.requests.delete(item.id);
+      if (item.delivery === 'unknown') this.put({ ...item, delivery: 'none' });
+      if (item.state !== 'waiting') continue;
       this.put({ ...item, state: 'superseded' });
+      if (store.readDecision(this.meta.id, item.id) !== undefined) {
+        this.notice(
+          'info',
+          `第${item.version}版への返事は、新しい版と入れ違いになったので送っていない`,
+        );
+      }
     }
     this.ask(event.requestId, {
       id,
@@ -535,6 +568,21 @@ export class Conversation {
   private isWaiting(): boolean {
     return this.allItems.some((item) => 'state' in item && item.state === 'waiting');
   }
+  private isLatest(item: ItemOf<'plan'>): boolean {
+    return item.version === this.options.store.planVersions(this.meta.id).at(-1);
+  }
+  /** 伏せて見せた選択肢を、CLIが知っている元の文へ戻す。 */
+  private toOriginal<T extends Exclude<Answer, { kind: 'plan' }>>(itemId: string, answer: T): T {
+    const questions = this.questions.get(itemId);
+    if (answer.kind !== 'question' || questions === undefined) return answer;
+    const answers = Object.entries(answer.answers).map(([id, values]) => {
+      const options = questions.find((q) => q.id === id)?.options ?? [];
+      const restore = (value: string): string =>
+        options.find((o) => o.label === value || redact(o.label) === value)?.label ?? value;
+      return [id, values.map(restore)];
+    });
+    return { ...answer, answers: Object.fromEntries(answers) as Record<string, string[]> };
+  }
   private latestPlan(): ItemOf<'plan'> | undefined {
     return this.allItems.filter((item) => item.kind === 'plan').at(-1);
   }
@@ -580,4 +628,23 @@ function replyText(item: ItemOf<'plan'>, answer: Extract<Answer, { kind: 'plan' 
     ? `計画の第${item.version}版を承認する。計画のとおりに進める。`
     : `計画の第${item.version}版を差し戻す。まだ変更はせず、指摘を反映した計画を出し直す。`;
   return [head, answer.comment, markerOf(item.id)].filter((line) => line !== '').join('\n\n');
+}
+
+/** 残す形の答え。書かれた認証情報は伏せる。CLIへも伏せた形で届く。 */
+function keep(answer: Answer): Answer {
+  if (answer.kind === 'plan') return { ...answer, comment: redact(answer.comment) };
+  if (answer.kind === 'permission') return answer;
+  const answers = Object.entries(answer.answers).map(([id, values]) => [id, values.map(redact)]);
+  return { kind: 'question', answers: Object.fromEntries(answers) as Record<string, string[]> };
+}
+
+function redactQuestion(question: Question): Question {
+  return {
+    ...question,
+    text: redact(question.text),
+    options: question.options.map(({ label, description }) => ({
+      label: redact(label),
+      ...(description === undefined ? {} : { description: redact(description) }),
+    })),
+  };
 }

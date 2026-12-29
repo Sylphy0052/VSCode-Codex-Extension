@@ -25,6 +25,7 @@ export function startApp(
     extensionUri,
     hub,
     openPlan: (id, version) => plans.show(id, version),
+    onPlan: (id, version) => plans.arrive(id, version),
   });
   const restorer = (panels: ChatPanels | PlanPanels): vscode.WebviewPanelSerializer => ({
     deserializeWebviewPanel: (panel, state) => {

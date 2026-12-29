@@ -7,6 +7,8 @@ type Token = ReturnType<InstanceType<typeof MarkdownIt>['parse']>[number];
 type Marks = { previous?: Set<string>; changed: number };
 
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
+// `[注]: …` の形の行は、参照の定義として読むと画面から消える。書かれた文は全部見せる
+md.disable('reference');
 const escape = (text: string): string => md.utils.escapeHtml(text);
 const attr = (token: Token | undefined, name: string): string => String(token?.attrGet(name) ?? '');
 

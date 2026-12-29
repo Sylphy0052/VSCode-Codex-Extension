@@ -53,6 +53,10 @@ export class LineProcess {
       this.end({ reason, code: null });
     });
     const finish = (code: number | null, signal: NodeJS.Signals | null): void => {
+      // 改行を付けずに終わるCLIの、最後の1行
+      const last = this.parts.join('');
+      this.parts = [];
+      if (last.trim() !== '') this.receive(last);
       const how = signal === null ? `終了コード${code}` : `シグナル${signal}`;
       const detail = redactAndCut(this.stderr.trim(), MAX_STDERR);
       this.end({ reason: `CLIが止まった（${how}）${detail === '' ? '' : `\n${detail}`}`, code });

@@ -29,6 +29,15 @@ import type { Answer, CliId, Item, Mode } from '../shared/model';
 const ID = /^[A-Za-z0-9-]{1,64}$/;
 /** 動かしているウィンドウは、これより短い間隔で印を更新する。 */
 export const OWNER_STALE_MS = 20_000;
+/** 印が古いことに気づいてから、引き取るまで待つ時間。生きている持ち主なら、この間に印を更新する。 */
+export const OWNER_CONFIRM_MS = 5_000;
+
+interface Owner {
+  owner: string;
+  isAlive: boolean;
+  mtime: number;
+  age: number;
+}
 
 export interface ConversationMeta {
   id: string;
@@ -66,6 +75,8 @@ function isExisting(error: unknown): boolean {
 }
 
 export class ConversationStore {
+  private readonly staleSince = new Map<string, { mtime: number; at: number }>();
+
   constructor(private readonly root: string) {}
 
   create(meta: ConversationMeta): void {
@@ -92,7 +103,8 @@ export class ConversationStore {
   }
 
   appendItem(id: string, item: Item): void {
-    appendFileSync(this.path(id, 'items.jsonl'), `${JSON.stringify(item)}\n`, { mode: 0o600 });
+    // 改行を先に書く。前の行が書きかけで終わっていても、つながって両方が壊れることが無い
+    appendFileSync(this.path(id, 'items.jsonl'), `\n${JSON.stringify(item)}`, { mode: 0o600 });
   }
 
   readItems(id: string): Item[] {
@@ -104,17 +116,16 @@ export class ConversationStore {
       throw error;
     }
     const items = new Map<string, Item>();
-    const lines = text.split('\n');
-    lines.forEach((line, i) => {
-      if (line === '') return;
+    for (const line of text.split('\n')) {
+      if (line === '') continue;
       try {
         const item = JSON.parse(line) as Item;
         items.set(item.id, item);
       } catch (error) {
-        // 書いている途中で落ちると、最後の行だけが欠ける
-        if (i < lines.length - 1) throw error;
+        // 書いている途中で落ちた行。その1件だけを失い、残りの会話は開けるようにする
+        if (!(error instanceof SyntaxError)) throw error;
       }
-    });
+    }
     return [...items.values()];
   }
 
@@ -201,13 +212,8 @@ export class ConversationStore {
       const current = this.readOwner(path);
       if (current === undefined) continue;
       if (current.owner === owner) return true;
-      if (!current.isStale) return false;
-      // 2つのウィンドウが同時に引き取っても、名前を変えられるのは1つだけ
-      try {
-        renameSync(path, `${path}.${randomUUID()}.old`);
-      } catch (error) {
-        if (!isMissing(error)) throw error;
-      }
+      if (!this.canTakeOver(path, current)) return false;
+      this.setAside(path, current.owner);
     }
     return false;
   }
@@ -226,7 +232,39 @@ export class ConversationStore {
     if (this.readOwner(path)?.owner === owner) rmSync(path, { force: true });
   }
 
-  private readOwner(path: string): { owner: string; isStale: boolean } | undefined {
+  /**
+   * 持ち主のプロセスが無ければすぐ引き取る。
+   * プロセスがあるときは、印が古いまま少し待っても変わらないことを確かめる。
+   * PCがスリープから戻った直後は、生きている持ち主の印も古く見えるため。
+   */
+  private canTakeOver(path: string, current: Owner): boolean {
+    if (!current.isAlive) return true;
+    const seen = this.staleSince.get(path);
+    if (current.age <= OWNER_STALE_MS || seen?.mtime !== current.mtime) {
+      this.staleSince.delete(path);
+      if (current.age > OWNER_STALE_MS) {
+        this.staleSince.set(path, { mtime: current.mtime, at: Date.now() });
+      }
+      return false;
+    }
+    return Date.now() - seen.at >= OWNER_CONFIRM_MS;
+  }
+
+  /** 古い印を退ける。見てから退けるまでに別の持ち主の印へ替わっていたら、元へ戻す。 */
+  private setAside(path: string, owner: string): void {
+    const aside = `${path}.${randomUUID()}.old`;
+    try {
+      renameSync(path, aside);
+    } catch (error) {
+      if (isMissing(error)) return;
+      throw error;
+    }
+    const moved = this.readJson<{ owner: string }>(aside);
+    if (moved !== undefined && moved.owner !== owner) this.createOnce(path, JSON.stringify(moved));
+    rmSync(aside, { force: true });
+  }
+
+  private readOwner(path: string): Owner | undefined {
     const record = this.readJson<{ owner: string; pid: number }>(path);
     if (record === undefined) return undefined;
     let isAlive = true;
@@ -235,14 +273,14 @@ export class ConversationStore {
     } catch (error) {
       isAlive = (error as NodeJS.ErrnoException).code === 'EPERM';
     }
-    let age = 0;
+    let mtime: number;
     try {
-      age = Date.now() - statSync(path).mtimeMs;
+      mtime = statSync(path).mtimeMs;
     } catch (error) {
       if (isMissing(error)) return undefined;
       throw error;
     }
-    return { owner: record.owner, isStale: !isAlive || age > OWNER_STALE_MS };
+    return { owner: record.owner, isAlive, mtime, age: Date.now() - mtime };
   }
 
   private path(id: string, ...parts: string[]): string {

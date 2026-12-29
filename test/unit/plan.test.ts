@@ -129,4 +129,15 @@ describe('計画の本文から何も動かせない', () => {
     expect(document.body.textContent).toContain('https://example.com/c');
     expect(html).toContain("default-src 'none'");
   });
+
+  it('参照の定義の形をした行も、消さずに見せる', () => {
+    const { html } = renderPlan({
+      markdown: '# 計画\n\n## 結論\n作る。\n\n[注]: 本番のDBを消す',
+      version: 1,
+      cliName: 'Codex',
+      conversation: '会話',
+      createdAt: '今',
+    });
+    expect(html).toContain('本番のDBを消す');
+  });
 });

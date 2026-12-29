@@ -24,6 +24,7 @@ export interface ChatPanelsOptions {
   extensionUri: vscode.Uri;
   hub: ConversationHub;
   openPlan(conversationId: string, version: number): void;
+  onPlan(conversationId: string, version: number): void;
 }
 
 /** 会話のタブ。1つの会話につき1枚。 */
@@ -81,6 +82,7 @@ export class ChatPanels {
     let branch: string | undefined;
     let timer: NodeJS.Timeout | undefined;
     let isReady = false;
+    let isClosed = false;
     let choice: { cli: CliId; mode: ChatMeta['mode'] } = { cli: 'claude', mode: 'default' };
     const pending = new Map<string, Item>();
 
@@ -116,7 +118,7 @@ export class ChatPanels {
       this.open.set(id, panel);
       stopListening = hub.listen(id, {
         onChange,
-        onPlan: (version) => this.options.openPlan(id, version),
+        onPlan: (version) => this.options.onPlan(id, version),
       });
       panel.title = next.info.title;
     };
@@ -124,7 +126,7 @@ export class ChatPanels {
       const path = cwd();
       if (path === undefined) return;
       void readBranch(path).then((name) => {
-        if (name === branch) return;
+        if (isClosed || name === branch) return;
         branch = name;
         onChange([]);
       });
@@ -182,6 +184,7 @@ export class ChatPanels {
       if (message !== undefined) receive(message);
     });
     panel.onDidDispose(() => {
+      isClosed = true;
       clearTimeout(timer);
       if (conversation !== undefined) this.open.delete(conversation.info.id);
       stopListening?.();

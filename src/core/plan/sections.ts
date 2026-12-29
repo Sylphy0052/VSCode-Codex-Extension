@@ -106,7 +106,7 @@ function isCanonical(key: SectionKey, heading: string): boolean {
   return SECTIONS.some((section) => section.key === key && section.title === heading.trim());
 }
 
-const parser = new MarkdownIt({ html: false });
+const parser = new MarkdownIt({ html: false }).disable('reference');
 
 interface Heading {
   level: number;

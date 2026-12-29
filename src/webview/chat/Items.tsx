@@ -1,11 +1,24 @@
-import { useState } from 'preact/hooks';
 import type { Answer, FromChat, Item } from '../../shared/model';
 import { renderMarkdown } from './markdown';
 
 type Post = (message: FromChat) => void;
 type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
 
-export function ItemView({ item, post }: { item: Item; post: Post }) {
+/** 質問への書きかけの答え。タブを隠すと画面ごと消えるので、Appが残す。 */
+export interface AnswerDraft {
+  picked: Record<string, string[]>;
+  written: Record<string, string>;
+}
+const EMPTY_DRAFT: AnswerDraft = { picked: {}, written: {} };
+
+export interface ItemProps {
+  item: Item;
+  post: Post;
+  draft?: AnswerDraft | undefined;
+  onDraft(itemId: string, draft: AnswerDraft): void;
+}
+
+export function ItemView({ item, post, draft, onDraft }: ItemProps) {
   switch (item.kind) {
     case 'user':
       return (
@@ -20,24 +33,36 @@ export function ItemView({ item, post }: { item: Item; post: Post }) {
     case 'permission':
       return <PermissionItem item={item} post={post} />;
     case 'question':
-      return <QuestionItem item={item} post={post} />;
+      return (
+        <QuestionItem
+          item={item}
+          post={post}
+          draft={draft ?? EMPTY_DRAFT}
+          onDraft={(next) => onDraft(item.id, next)}
+        />
+      );
     case 'plan':
       return <PlanItem item={item} post={post} />;
     case 'notice':
       return (
         <li class={`msg notice ${item.level}`} role={item.level === 'error' ? 'alert' : undefined}>
-          <p>{item.text}</p>
+          <p>
+            {item.level === 'error' && <b>エラー: </b>}
+            {item.text}
+          </p>
         </li>
       );
   }
 }
 
 function TextItem({ item, post }: { item: Of<'text'>; post: Post }) {
-  // リンクは画面の中で移動させず、VS Codeに開かせる
+  // リンクは画面の中で移動させず、拡張機能の本体に開かせる。
+  // VS Codeの画面の側もリンクのクリックを拾って開くので、そこまで伝えない
   const onClick = (event: MouseEvent): void => {
     const link = (event.target as Element).closest('a');
     if (link === null) return;
     event.preventDefault();
+    event.stopPropagation();
     post({ type: 'openLink', href: link.getAttribute('href') ?? '' });
   };
   return (
@@ -106,9 +131,15 @@ function PermissionItem({ item, post }: { item: Of<'permission'>; post: Post }) 
   );
 }
 
-function QuestionItem({ item, post }: { item: Of<'question'>; post: Post }) {
-  const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const [written, setWritten] = useState<Record<string, string>>({});
+interface QuestionProps {
+  item: Of<'question'>;
+  post: Post;
+  draft: AnswerDraft;
+  onDraft(draft: AnswerDraft): void;
+}
+
+function QuestionItem({ item, post, draft, onDraft }: QuestionProps) {
+  const { picked, written } = draft;
   const isWaiting = item.state === 'waiting';
   const answerTo = (id: string): string[] => {
     const text = written[id]?.trim() ?? '';
@@ -121,8 +152,17 @@ function QuestionItem({ item, post }: { item: Of<'question'>; post: Post }) {
       : isMultiple
         ? [...now, label]
         : [label];
-    setPicked({ ...picked, [id]: next });
+    onDraft({
+      picked: { ...picked, [id]: next },
+      written: isMultiple ? written : { ...written, [id]: '' },
+    });
   };
+  const write = (id: string, text: string, isMultiple: boolean): void =>
+    onDraft({
+      // 1つだけ選ぶ質問では、自分で書いた答えと選んだ答えのどちらか1つにする
+      picked: isMultiple || text === '' ? picked : { ...picked, [id]: [] },
+      written: { ...written, [id]: text },
+    });
   const submit = (): void => {
     const answers = Object.fromEntries(item.questions.map((q) => [q.id, answerTo(q.id)]));
     const answer: Answer = { kind: 'question', answers };
@@ -154,7 +194,7 @@ function QuestionItem({ item, post }: { item: Of<'question'>; post: Post }) {
               aria-label="ほかの答え"
               placeholder="ほかの答えを書く"
               value={written[q.id] ?? ''}
-              onInput={(e) => setWritten({ ...written, [q.id]: e.currentTarget.value })}
+              onInput={(e) => write(q.id, e.currentTarget.value, q.multiple)}
             />
           )}
         </fieldset>

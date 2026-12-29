@@ -78,4 +78,10 @@ describe('CLIのプロセス', () => {
     await until(() => exits.length > 0);
     expect(exits[0]?.reason).toMatch(/見つからない/);
   });
+
+  it('改行を付けずに終わっても、最後の1行を受け取る', async () => {
+    const { messages, exits, until } = run(`process.stdout.write('{"last":1}')`);
+    await until(() => exits.length > 0);
+    expect(messages).toEqual([{ last: 1 }]);
+  });
 });

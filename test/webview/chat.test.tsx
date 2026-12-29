@@ -137,8 +137,13 @@ describe('経過', () => {
     const text = '<img src=x onerror=alert(1)> [場所](src/a.ts:3) ![図](https://example.com/a.png)';
     await show([{ id: 'a', kind: 'text', text, done: true }]);
     expect(document.querySelector('img')).toBeNull();
+    // VS Codeの画面の側も、windowまで伝わったリンクのクリックを開く
+    const leaked = vi.fn();
+    window.addEventListener('click', leaked);
     await act(() => document.querySelector<HTMLAnchorElement>('.markdown a')?.click());
+    window.removeEventListener('click', leaked);
     expect(posted.at(-1)).toEqual({ type: 'openLink', href: 'src/a.ts:3' });
+    expect(leaked).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -181,6 +186,24 @@ describe('経過', () => {
     });
     await click('答える');
     expect(posted.at(-1)).toMatchObject({ answer: { answers: { q1: ['青'], q2: ['丸'] } } });
+  });
+
+  it('1つだけ選ぶ質問は、後から書いた答えと選んだ答えのどちらか1つを送り、書きかけも残す', async () => {
+    const questions = [{ id: 'q1', text: '色', options: [{ label: '赤' }], multiple: false }];
+    const item: Item = { id: 'q', kind: 'question', questions, state: 'waiting' };
+    await show([item], { status: 'waiting' });
+    await click('赤');
+    const other = document.querySelector<HTMLTextAreaElement>('fieldset textarea');
+    await act(() => {
+      if (other === null) return;
+      other.value = '紫';
+      other.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const kept = saved.at(-1);
+    render(null, document.body);
+    await show([item], { status: 'waiting' }, kept);
+    await click('答える');
+    expect(posted.at(-1)).toMatchObject({ answer: { answers: { q1: ['紫'] } } });
   });
 
   it('計画の返事待ちでは、書いた文が指摘になると分かる', async () => {

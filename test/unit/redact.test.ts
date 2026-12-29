@@ -43,4 +43,16 @@ describe('認証情報を伏せる', () => {
     expect(out).not.toContain('sk-');
     expect(out).toMatch(/残り\d+文字を省いた/);
   });
+
+  it.each(['AWS_SECRET_ACCESS_KEY=', 'DB_PASSWORD_PROD=', 'secretAccessKey: '])(
+    '名前の途中に語がある物も伏せる: %s',
+    (name) => expect(redact(`${name}abcd1234efgh5678`)).not.toContain('1234'),
+  );
+
+  it('長い繰り返しでも、すぐ終わる', () => {
+    const started = performance.now();
+    redact('a.'.repeat(200_000));
+    redact('token='.repeat(60_000));
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
 });

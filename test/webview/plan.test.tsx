@@ -3,7 +3,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { FromPlan, PlanView } from '../../src/shared/model';
-import { App } from '../../src/webview/plan/App';
+import { App, type Saved } from '../../src/webview/plan/App';
 
 const plan: PlanView = {
   conversationId: 'c1',
@@ -16,9 +16,17 @@ const plan: PlanView = {
   place: 'repo',
 };
 let posted: FromPlan[];
+let saved: Saved | undefined;
 async function show(change: Partial<PlanView> = {}) {
   await act(() =>
-    render(<App post={(m) => void posted.push(m)} save={() => undefined} />, document.body),
+    render(
+      <App
+        post={(m) => void posted.push(m)}
+        drafts={saved?.drafts ?? {}}
+        save={(state) => void (saved = state)}
+      />,
+      document.body,
+    ),
   );
   const data = { type: 'plan', plan: { ...plan, ...change } };
   await act(() => void window.dispatchEvent(new MessageEvent('message', { data })));
@@ -31,6 +39,7 @@ beforeEach(() => {
   render(null, document.body);
   document.body.className = '';
   posted = [];
+  saved = undefined;
 });
 
 describe('計画の画面', () => {
@@ -83,5 +92,21 @@ describe('計画の画面', () => {
     document.body.className = 'vscode-light';
     await show();
     expect(frame()?.getAttribute('srcdoc')).toContain('data-theme="light"');
+  });
+
+  it('書きかけの指摘は版ごとに残し、次の版へは送らない', async () => {
+    const box = () => document.querySelector('textarea');
+    await show({ version: 1, versions: [1], itemId: 'i1' });
+    await act(() => {
+      const area = box();
+      if (area === null) return;
+      area.value = '第1版への指摘';
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    render(null, document.body);
+    await show({ version: 1, versions: [1], itemId: 'i1' });
+    expect(box()?.value).toBe('第1版への指摘');
+    await show({ version: 2 });
+    expect(box()?.value).toBe('');
   });
 });
