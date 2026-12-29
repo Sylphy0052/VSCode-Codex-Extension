@@ -102,7 +102,7 @@ export interface WorkHistorySessionRecord {
   trigger?: string | undefined;
   /** `issueStart`のときのIssue番号。`issue`は題名からも取るため、分けて持つ。 */
   startedIssue?: number | undefined;
-  /** 会話が属する系列のID（Issue #2935）。`turn`・`handoff`・`issueStart`・`merge`に載せる。 */
+  /** 会話が属する系列のID（系列の最初の会話のID。Issue #2935）。`turn`・`handoff`・`issueStart`・`merge`に載せる。 */
   lineageId?: string | undefined;
   /** `end`のときの理由。 */
   reason?: 'closed' | 'shutdown' | undefined;

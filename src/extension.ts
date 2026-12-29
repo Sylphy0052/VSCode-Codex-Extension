@@ -372,7 +372,6 @@ import { resumeAntigravity, SessionOpenings } from './view/sessionOpening';
 import type { HistoryBody } from './view/historyBodySearch';
 import { readRecordBody, readWholeRecord } from './view/historyRecord';
 import { HANDOFF_LEDGER_INDEX_FILE, HandoffLedger } from './view/handoffLedger';
-import { lineageIdOf } from './view/handoffLineage';
 import { collectIssueWork } from './view/issueWork';
 import { readStateDbThreads } from './codex/stateDbThreads';
 import {
@@ -442,6 +441,7 @@ import {
   backfillHandoffLinksFromWorkHistory,
   readRelationLinks,
   recordForkLinks,
+  lineageRootOf,
   recordHandoffLinks,
   recordMessageLink,
 } from './view/sessionLinks';
@@ -2646,8 +2646,6 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         localBaseUrl: session.localModel?.baseUrl,
         // 起動したskill（Issue #2173）。Codexは起動を見分けるイベントが無いので集まらない
         skills: state === undefined ? undefined : collectSkillUses(state.items),
-        // 着手とmerge（Issue #2935）。作業履歴に系列のIDと一緒に残す
-        issueWork: state === undefined ? undefined : collectIssueWork(state),
         // モデルの自動選択の履歴が増えたことを設定欄へ伝える（Issue #2761）
         autoModelAt: autoModel.store.lastRecordedAt(provider, session.threadId),
         pending:
@@ -3565,8 +3563,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           .getConfiguration('agent')
           .get<unknown>('missionControl.historyRetentionDays'),
       ),
+    issueWorkOf: (provider, threadId) => {
+      const state = (provider === 'codex' ? chat : claudeChat).getChatState(threadId);
+      return state === undefined ? undefined : collectIssueWork(state);
+    },
     lineageIdOf: (threadId) =>
-      lineageIdOf(context.globalStorageUri.fsPath, threadId, (message) => log.warn(message)),
+      lineageRootOf(context.globalStorageUri.fsPath, threadId, (message) => log.warn(message)),
   });
   void workHistory.pruneIfDue(true);
   stopWorkHistoryOnDeactivate = () => workHistory.stop();

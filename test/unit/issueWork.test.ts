@@ -2,11 +2,14 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ChatItem } from '../../src/appserver/chatState';
-import { collectIssueWork, detectIssueStarts } from '../../src/view/issueWork';
+import { collectIssueWork, detectIssueWork } from '../../src/view/issueWork';
 
 /** 着手（Issue番号つきのブランチの作成・切り替え）とmergeをコマンドから拾う（Issue #2935）。 */
 
-describe('detectIssueStarts', () => {
+describe('detectIssueWork', () => {
+  const startsIn = (command: string) =>
+    detectIssueWork(command).flatMap((w) => (w.kind === 'issueStart' ? [w.issue] : []));
+
   it.each([
     ['git branch -m feature/12/list', [12]],
     ['git branch -m worktree-list feature/12/list', [12]],
@@ -24,10 +27,16 @@ describe('detectIssueStarts', () => {
     ['git -C /repo worktree add -q -b feature/12/list /tmp/wt', [12]],
     [`/bin/bash -lc 'git switch -c feature/12/list'`, [12]],
     ['git fetch origin && git switch -c feature/12/a; git switch fix/34/b', [12, 34]],
-    ['git switch -c feature/12/a && git switch feature/12/a', [12]],
+    ['git switch -cfeature/12/list', [12]],
+    ['git switch --create=feature/12/list', [12]],
+    ['PAGER=cat timeout 30 git switch -c feature/12/list', [12]],
+    ['echo $((1<<n))\ngit switch -c feature/12/list', [12]],
+    ['cat <<A <<B\ngit switch -c a/1/x\nA\ngit switch -c a/2/x\nB\ngit switch -c a/3/x', [3]],
+    ['cat <<-A\ngit switch -c a/1/x\n\tA\ngit switch -c a/3/x', [3]],
+    ['cat <<<word\ngit switch -c a/1/x\nword', [1]],
     ['cat > a.md <<EOF\ngit switch -c feature/34/b\nEOF\ngit switch -c feature/12/a', [12]],
   ])('%s は着手', (command, issues) => {
-    expect(detectIssueStarts(command)).toEqual(issues);
+    expect(startsIn(command)).toEqual(issues);
   });
 
   it.each([
@@ -46,10 +55,31 @@ describe('detectIssueStarts', () => {
     'git worktree remove /tmp/feature/12/list',
     'git push -u origin feature/12/list',
     'git log feature/12/list',
-    'echo feature/12/list',
+    'echo git switch -c feature/12/list',
+    'git checkout docs/12/readme.md',
     "cat > a.md <<'EOF'\ngit switch -c feature/12/list\nEOF",
   ])('%s は着手ではない', (command) => {
-    expect(detectIssueStarts(command)).toEqual([]);
+    expect(startsIn(command)).toEqual([]);
+  });
+
+  it.each([
+    ['gh pr merge 5 --merge', 1],
+    ['glab mr merge 5 --yes', 1],
+    ['gh api -X PUT repos/o/r/pulls/5/merge', 1],
+    ['gh pr merge --help; gh pr merge 5 --merge', 1],
+    ['gh pr merge --help', 0],
+    ['gh pr merge 5 --disable-auto', 0],
+    ['gh pr view 5', 0],
+    ['echo gh pr merge 5', 0],
+    ["cat > a.md <<'EOF'\ngh pr merge 5 --merge\nEOF", 0],
+  ])('%s のmergeは%i件', (command, count) => {
+    expect(detectIssueWork(command)).toEqual(Array(count).fill({ kind: 'merge' }));
+  });
+
+  it('1つのコマンドに着手とmergeがあれば、書かれた順に返す', () => {
+    expect(
+      detectIssueWork('gh pr merge 5 --merge && git switch -c fix/12/a; gh pr merge 6 --merge'),
+    ).toEqual([{ kind: 'merge' }, { kind: 'issueStart', issue: 12 }, { kind: 'merge' }]);
   });
 });
 
@@ -63,11 +93,12 @@ describe('collectIssueWork', () => {
   ) => ({ id, kind, detail, status, text });
   const user = item('u', '', '', 'userMessage');
 
-  it('最後の発言より後に成功した着手とmergeを、実行した順に返す', () => {
+  it('直近の2ターンで成功した着手とmergeを、実行した順に返す', () => {
     const items = [
       item('old', 'git switch -c feature/1/old'),
       user,
       item('a', 'git switch -c feature/12/a'),
+      user,
       item('b', 'gh pr merge 5 --merge'),
       item('c', `bash -lc 'git switch -c fix/34/b'`, 'exit 0'),
     ];
@@ -93,11 +124,6 @@ describe('collectIssueWork', () => {
     expect(collectIssueWork({ busy: true, turnCompletionSeq: 0, items })?.events).toEqual([
       { itemId: 'a', kind: 'issueStart', issue: 12 },
     ]);
-  });
-
-  it('ファイルへ書いた文章の中のmergeは数えない', () => {
-    const items = [user, item('a', "cat > a.md <<'EOF'\ngh pr merge 5 --merge\nEOF")];
-    expect(collectIssueWork({ busy: true, turnCompletionSeq: 0, items })).toBeUndefined();
   });
 
   it('失敗・実行中のコマンドと、コマンドではない項目は数えない', () => {
@@ -129,8 +155,8 @@ describe('extension.tsの配線', () => {
   );
 
   it.each([
-    'issueWork: state === undefined ? undefined : collectIssueWork(state),',
-    'lineageIdOf: (threadId) => lineageIdOf(context.globalStorageUri.fsPath, threadId,',
+    "issueWorkOf: (provider, threadId) => { const state = (provider === 'codex' ? chat : claudeChat).getChatState(threadId); return state === undefined ? undefined : collectIssueWork(state); },",
+    'lineageIdOf: (threadId) => lineageRootOf(context.globalStorageUri.fsPath, threadId,',
     'workHistory.recordHandoff(provider, parentThreadId, childThreadId, detail);',
   ])('%s', (wiring) => {
     expect(source).toContain(wiring);

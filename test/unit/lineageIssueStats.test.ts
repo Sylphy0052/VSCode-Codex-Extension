@@ -81,6 +81,26 @@ describe('summarizeLineageIssues（Issue #2935）', () => {
     ]);
   });
 
+  it('引き継いだ元の会話で作業を再開したら、その後の待機と引き継ぎも数える', () => {
+    const rows = [
+      start(1),
+      handoff('t1'),
+      start(2, 't1'),
+      row('merge', 't1'),
+      row('turn', 't1'),
+      start(3, 't1'),
+      handoff('t1'),
+    ];
+    expect(summarizeLineageIssues(rows)[0]).toMatchObject({
+      issues: [
+        { issue: 1, handoffs: 1 },
+        { issue: 2, handoffs: 0 },
+        { issue: 3, handoffs: 1 },
+      ],
+      stopsBetweenIssues: 1,
+    });
+  });
+
   it('系列ごとに分け、時刻の順に数える。系列の無い記録と着手の無い系列は除く', () => {
     const rows = [start(1), row('merge'), row('turn'), start(2)];
     const result = summarizeLineageIssues([

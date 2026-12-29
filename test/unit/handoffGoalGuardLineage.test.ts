@@ -1,11 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { initialChatState, type ChatItem } from '../../src/appserver/chatState';
 import { passesHandoffGoalGuard } from '../../src/view/handoffGoalGuard';
-import { lineageIdOf, prepareHandoffReplay } from '../../src/view/handoffLineage';
-import { recordHandoffLinks } from '../../src/view/sessionLinks';
+import { lineageRootOf, recordHandoffLinks } from '../../src/view/sessionLinks';
 import { REFLEX_TIMEOUT, reflexAnswers, reflexStub } from '../helpers/reflexStub';
 
 /** 系列のIDの決め方と、照合のログへの記載（Issue #2935）。 */
@@ -24,39 +23,36 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const idOf = (sessionId: string) => lineageIdOf(dir, sessionId, () => undefined);
+const idOf = (sessionId: string) => lineageRootOf(dir, sessionId, () => undefined);
 
-describe('lineageIdOf', () => {
-  it('最初の会話の系列のIDは引き継ぐ前と後で変わらず、引き継ぎ先も同じ系列になる', async () => {
-    const before = await idOf('first');
-    const replay = await prepareHandoffReplay(
-      dir,
-      {
-        provider: 'claude',
-        sessionId: 'first',
-        transcriptPath,
-        trigger: { kind: 'compactBoundary' },
-        createdAt: new Date(),
-      },
-      () => undefined,
-    );
-    expect(replay?.ref.lineageId).toBe(before);
-    await recordHandoffLinks(dir, {
-      provider: 'claude',
-      parent: 'first',
-      child: 'next',
-      ...replay!.ref,
-    });
-    expect(await idOf('next')).toBe(before);
-    expect(await idOf('other')).not.toBe(before);
+const link = (parent: string, child: string, lineageId?: string) =>
+  recordHandoffLinks(dir, { provider: 'claude', parent, child, lineageId });
+
+describe('lineageRootOf', () => {
+  it('引き継ぎを何度重ねても、系列ファイルを作れなかった世代があっても、最初の会話のIDを返す', async () => {
+    expect(await idOf('first')).toBe('first');
+    await link('first', 'second', 'L1');
+    await link('second', 'third');
+    await link('third', 'fourth', 'L2');
+    expect(await Promise.all(['first', 'second', 'third', 'fourth'].map(idOf))).toEqual([
+      'first',
+      'first',
+      'first',
+      'first',
+    ]);
+    expect(await idOf('other')).toBe('other');
   });
 
-  it('親子の記録を読めなければ、別の系列とせずにundefinedを返す', async () => {
-    await mkdir(join(dir, 'handoff', 'sessions'), { recursive: true });
+  it('途中の記録を読めないときと、親子が循環しているときは、IDを決めずに警告する', async () => {
+    await link('broken', 'child');
     await writeFile(join(dir, 'handoff', 'sessions', 'broken.jsonl'), 'broken\n');
-    const warns: string[] = [];
-    expect(await lineageIdOf(dir, 'broken', (m) => warns.push(m))).toBeUndefined();
-    expect(warns).toHaveLength(1);
+    await link('x', 'y');
+    await link('y', 'x');
+    for (const id of ['child', 'x']) {
+      const warns: string[] = [];
+      expect(await lineageRootOf(dir, id, (m) => warns.push(m))).toBeUndefined();
+      expect(warns).toHaveLength(1);
+    }
   });
 });
 
@@ -108,12 +104,7 @@ describe('passesHandoffGoalGuardのログ', () => {
     ['止める', answer(0.1, 0.8, 0.1)],
     ['確かめられない', REFLEX_TIMEOUT],
   ])('%sときも、各行に着手の記録と同じ系列のIDを載せ、本文は載せない', async (_name, outcome) => {
-    await recordHandoffLinks(dir, {
-      provider: 'claude',
-      parent: 'first',
-      child: 'next',
-      lineageId: 'first',
-    });
+    await link('first', 'next');
     const lineageId = await idOf('next');
     expect(lineageId).toBe('first');
     const lines = await linesOf(outcome);

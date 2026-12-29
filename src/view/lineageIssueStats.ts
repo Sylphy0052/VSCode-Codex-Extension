@@ -31,6 +31,8 @@ function summarizeOne(lineageId: string, records: readonly LineageRecord[]): Lin
   let isWaiting = false;
   let stopsBetweenIssues = 0;
   for (const { event, threadId, startedIssue, trigger } of records) {
+    // 引き継いだ元の会話で利用者が作業を再開した。以後の待機と引き継ぎも数える
+    if (event === 'issueStart' || event === 'merge') handedOff.delete(threadId);
     if (event === 'merge') {
       isWaiting = false;
     } else if (event === 'turn') {

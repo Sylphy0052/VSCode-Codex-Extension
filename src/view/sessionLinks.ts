@@ -412,6 +412,35 @@ export async function readHandoffIn(
   return undefined;
 }
 
+/**
+ * 会話が属する引き継ぎ系列のID（Issue #2935）。引き継ぎの親を遡った、最初の会話のIDを使う。
+ *
+ * 系列ファイルのID（`lineageId`）は使わない。最初の引き継ぎまで決まらず、系列ファイルを作れなかった
+ * ときに途中で変わるため。記録を読めなければ、別の系列と取り違えないよう`undefined`を返す。
+ */
+export async function lineageRootOf(
+  baseDir: string,
+  sessionId: string,
+  logWarn: (message: string) => void,
+): Promise<string | undefined> {
+  const visited = new Set<string>();
+  let current = sessionId;
+  try {
+    while (!visited.has(current)) {
+      visited.add(current);
+      const parent = (await readHandoffIn(baseDir, current, 'inherit'))?.parent;
+      if (parent === undefined) {
+        return current;
+      }
+      current = parent;
+    }
+    logWarn('引き継ぎの親子の記録が循環しているため、会話の系列を確かめられませんでした');
+  } catch (e) {
+    logWarn(`会話の系列を確かめられませんでした: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return undefined;
+}
+
 export interface MessageLinkInput {
   sessionId: string;
   direction: 'out' | 'in';

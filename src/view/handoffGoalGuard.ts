@@ -3,7 +3,8 @@ import { truncateByCodePoint } from '../orchestrator/untrustedText';
 import { choiceAnswer, choiceProbability, describeReflexChoice } from '../reflex/reflexAnswer';
 import { judge, type ReflexJudgeDeps } from '../reflex/reflexJudge';
 import type { HandoffProvider, HandoffTrigger } from './handoff';
-import { type HumanUtterance, lineageIdOf, readHumanUtterances } from './handoffLineage';
+import { type HumanUtterance, readHumanUtterances } from './handoffLineage';
+import { lineageRootOf } from './sessionLinks';
 
 /**
  * 自動引き継ぎを始める直前に、残りの作業が利用者の依頼の中にあるかを確かめる（Issue #2735）。
@@ -322,7 +323,7 @@ async function traceWithLineage(input: HandoffGoalGuardInput): Promise<HandoffGo
   const lineageId =
     storageDir === undefined
       ? undefined
-      : await lineageIdOf(storageDir, sessionId, (message) => trace.warn(message));
+      : await lineageRootOf(storageDir, sessionId, (message) => trace.warn(message));
   const tag = `（系列 ${lineageId ?? '不明'} / 会話 ${sessionId}）`;
   return {
     ...input,

@@ -26,7 +26,6 @@ import {
 } from './pendingItem';
 import type { McChatUsageRow, McChildStatus } from '../webview/missionControl/protocol';
 import { readSharedChatUsage } from './missionControlChatUsage';
-import type { IssueWork } from './issueWork';
 import type { SessionActivityState } from './sessionActivity';
 import { isCompactThresholdPercent } from './compactThreshold';
 import { readAutoModelSession, type AutoModelSession } from '../autoModelStore';
@@ -115,8 +114,6 @@ export interface SharedSession {
    * テキストなので、読み手は1行へ畳んで文字列として表示するだけにする。古い版のファイルには無い。
    */
   skills?: SharedSkillUse[] | undefined;
-  /** 直前のターンの着手とmerge（Issue #2935）。作業履歴だけが読み、共有ファイルへは書かない。 */
-  issueWork?: IssueWork | undefined;
   /**
    * ローカル推論の接続先のURL（Issue #2435）。推論サーバーを使っている会話を、全ウィンドウで
    * 数えるのに使う。クラウドの会話と、古い版のウィンドウが書いたファイルには無い。

@@ -2,7 +2,6 @@ import type { ChatItem, ChatState } from '../appserver/chatState';
 import {
   commandWordLists,
   detectForgeOperations,
-  hasShortFlag,
   isLongOption,
   parseGitInvocation,
   programName,
@@ -37,17 +36,27 @@ function issueOfBranch(branch: string | undefined): number | undefined {
 
 const isPositional = (arg: string): boolean => !arg.startsWith('-');
 
-/** `-b <名前>`のように、フラグの次の語に書いたブランチ名。 */
-function branchAfterFlag(
+/** `-b <名前>`・`-b<名前>`・`--create=<名前>`のように、フラグの値に書いたブランチ名。 */
+function branchOfFlag(
   args: readonly string[],
   letters: string,
-  longOptions: readonly string[],
+  longOptions: readonly string[] = [],
 ): string | undefined {
-  const at = args.findIndex(
-    (arg) => hasShortFlag(arg, letters) || longOptions.some((full) => arg === full),
-  );
-  return at === -1 ? undefined : args[at + 1];
+  const short = new RegExp(`^-[A-Za-z]*?[${letters}](.*)$`);
+  for (const [i, arg] of args.entries()) {
+    const attached =
+      short.exec(arg)?.[1] ??
+      longOptions
+        .filter((full) => arg === full || arg.startsWith(`${full}=`))
+        .map((full) => arg.slice(full.length + 1))[0];
+    if (attached !== undefined) return attached === '' ? args[i + 1] : attached;
+  }
+  return undefined;
 }
+
+const isDetach = (arg: string): boolean => arg === '-d' || isLongOption(arg, '--detach');
+/** 拡張子で終わる語。`git checkout docs/12/a.md`は、切り替えではなくファイルの取り出しである。 */
+const FILE_LIKE = /\.[A-Za-z]\w*$/;
 
 /** `git branch`のうち、ブランチを作る・付け替える形で使うフラグ。ほかのフラグは一覧か削除である。 */
 const BRANCH_WRITE_FLAG = /^(?:-[mMcCfqt]+|--(?:move|copy|force|quiet|track|no-track))$/;
@@ -60,43 +69,80 @@ function startedBranch(words: readonly string[]): string | undefined {
   switch (subcommand) {
     case 'checkout':
     case 'switch': {
-      const created = branchAfterFlag(args, 'bBcC', ['--create', '--force-create', '--orphan']);
+      const created =
+        subcommand === 'checkout'
+          ? branchOfFlag(args, 'bB', ['--orphan'])
+          : branchOfFlag(args, 'cC', ['--create', '--force-create', '--orphan']);
       if (created !== undefined) return created;
       // `--`や2つ目の語があれば、ブランチの切り替えではなくファイルの取り出し
-      const isSwitch = !args.includes('--') && positional.length === 1;
-      return isSwitch && !args.some((arg) => isLongOption(arg, '--detach') || arg === '-d')
-        ? positional[0]
-        : undefined;
+      const target = positional.length === 1 ? positional[0] : undefined;
+      return target === undefined ||
+        args.includes('--') ||
+        args.some(isDetach) ||
+        (subcommand === 'checkout' && FILE_LIKE.test(target))
+        ? undefined
+        : target;
     }
     case 'branch':
       if (!args.every((arg) => isPositional(arg) || BRANCH_WRITE_FLAG.test(arg))) return undefined;
       return args.some((arg) => BRANCH_RENAME_FLAG.test(arg)) ? positional.at(-1) : positional[0];
-    case 'worktree': {
-      if (args[0] !== 'add' || args.some((arg) => isLongOption(arg, '--detach') || arg === '-d')) {
-        return undefined;
-      }
-      return branchAfterFlag(args, 'bB', []) ?? positional[2];
-    }
+    case 'worktree':
+      return args[0] !== 'add' || args.some(isDetach)
+        ? undefined
+        : (branchOfFlag(args.slice(1), 'bB') ?? positional[2]);
     default:
       return undefined;
   }
 }
 
-/** ヒアドキュメントの本文。ファイルへ書く文章の中のコマンド例を、実行したものと取り違えないよう除く。 */
-const HEREDOC_BODY = /(<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\2[^\n]*)\n(?:[\s\S]*?\n)??[ \t]*\3(?=\n|$)/g;
+const HEREDOC_MARK = /(?<![<\d])<<(-?)[ \t]*(['"]?)([A-Za-z_]\w*)\2/g;
 
-const withoutHeredocs = (command: string): string => command.replace(HEREDOC_BODY, '$1');
+/**
+ * ヒアドキュメントの本文を除く。ファイルへ書く文章の中のコマンド例を、実行したものと取り違えないため。
+ * 終わりの行が無い`<<`（算術のシフトなど）は、ヒアドキュメントと見なさない。
+ */
+function withoutHeredocs(command: string): string {
+  if (!command.includes('<<')) return command;
+  const lines = command.split('\n');
+  const lastLineOf = new Map(lines.map((line, i) => [line, i] as const));
+  const lastTabbedLineOf = new Map(lines.map((line, i) => [line.replace(/^\t+/, ''), i] as const));
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string;
+    kept.push(line);
+    for (const [, dash, , word = ''] of line.matchAll(HEREDOC_MARK)) {
+      const isEnd = (text: string) => (dash === '' ? text : text.replace(/^\t+/, '')) === word;
+      if (((dash === '' ? lastLineOf : lastTabbedLineOf).get(word) ?? -1) <= i) continue;
+      do i++;
+      while (!isEnd(lines[i] as string));
+    }
+  }
+  return kept.join('\n');
+}
 
-/** コマンドが着手したIssueの番号を、書かれた順に返す。 */
-export function detectIssueStarts(command: string): number[] {
-  const issues = commandWordLists(withoutHeredocs(command)).flatMap((words) =>
-    words.flatMap((word, i) => {
-      const issue =
-        programName(word) === 'git' ? issueOfBranch(startedBranch(words.slice(i + 1))) : undefined;
-      return issue === undefined ? [] : [issue];
-    }),
-  );
-  return [...new Set(issues)];
+/** 引数を実行せずに表示・検索するだけのコマンド。 */
+const TEXT_ONLY_PROGRAMS: ReadonlySet<string> = new Set(['echo', 'printf', 'grep', 'rg']);
+/** mergeしない`pr merge`（使い方の表示と、自動mergeの取り消し）。 */
+const NOT_MERGING = /^(?:--help|-h|--disable-auto)$/;
+
+type ParsedWork = Omit<IssueWorkEvent, 'itemId'>;
+
+/** コマンドの中の着手とmergeを、書かれた順に返す。 */
+export function detectIssueWork(command: string): ParsedWork[] {
+  return commandWordLists(withoutHeredocs(command)).flatMap((words): ParsedWork[] => {
+    const at = words.findIndex((word) => /^(?:git|gh|glab)$/.test(programName(word)));
+    if (at === -1 || TEXT_ONLY_PROGRAMS.has(programName(words[0] ?? ''))) return [];
+    const args = words.slice(at + 1);
+    if (programName(words[at] as string) === 'git') {
+      const issue = issueOfBranch(startedBranch(args));
+      return issue === undefined ? [] : [{ kind: 'issueStart', issue }];
+    }
+    const quoted = words.slice(at).map((word) => `'${word.replaceAll("'", `'\\''`)}'`);
+    return !args.some((arg) => NOT_MERGING.test(arg)) &&
+      detectForgeOperations(quoted.join(' ')).merge
+      ? [{ kind: 'merge' }]
+      : [];
+  });
 }
 
 type WorkItem = Pick<ChatItem, 'id' | 'kind' | 'detail' | 'status' | 'text'>;
@@ -123,30 +169,24 @@ function eventsOf(item: WorkItem): readonly IssueWorkEvent[] {
   }
   const known = parsedItems.get(item);
   if (known !== undefined) return known;
-  const events: IssueWorkEvent[] = [
-    // 1つのコマンドに両方あるときは、mergeしてから次へ移る順と見なす
-    ...(detectForgeOperations(withoutHeredocs(item.detail)).merge
-      ? [{ itemId: item.id, kind: 'merge' as const }]
-      : []),
-    ...detectIssueStarts(item.detail).map((issue) => ({
-      itemId: item.id,
-      kind: 'issueStart' as const,
-      issue,
-    })),
-  ];
+  const events = detectIssueWork(item.detail).map((work) => ({ itemId: item.id, ...work }));
   parsedItems.set(item, events);
   return events;
 }
 
-/** 直前のターン（最後の発言より後）の着手とmergeを集める。無ければ`undefined`。 */
+/** さかのぼるターンの数。着手の直後に次の発言が届いても、拾い落とさないよう1つ前まで見る。 */
+const TURNS_TO_SCAN = 2;
+
+/** 直近のターンの着手とmergeを集める。同じ操作を何度も返すので、`itemId`で重複を除いて使う。 */
 export function collectIssueWork(
   state: Pick<ChatState, 'busy' | 'turnCompletionSeq'> & { items: readonly WorkItem[] },
 ): IssueWork | undefined {
   const events: (readonly IssueWorkEvent[])[] = [];
-  for (let i = state.items.length - 1; i >= 0; i--) {
-    const item = state.items[i];
-    if (item === undefined || item.kind === 'userMessage') break;
-    events.push(eventsOf(item));
+  let turns = 0;
+  for (let i = state.items.length - 1; i >= 0 && turns < TURNS_TO_SCAN; i--) {
+    const item = state.items[i] as WorkItem;
+    if (item.kind === 'userMessage') turns += 1;
+    else events.push(eventsOf(item));
   }
   const flat = events.reverse().flat();
   return flat.length === 0
