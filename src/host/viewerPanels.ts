@@ -120,10 +120,12 @@ export class ViewerPanels {
       if (size > MAX_BYTES) {
         return { type: 'failed', path, text: `大きすぎて開けない（${Math.round(size / 1e6)}MB）` };
       }
+      // 空は、書き直しの初めに一度だけ見える形。続きが書かれたら、また読む
+      if (size === 0) return { type: 'failed', path, text: 'ファイルが空' };
       const html = await readFile(path, 'utf8');
       const after = await stat(path);
-      // 書いている途中。空のファイルも、これから書かれる物とみなす
-      if (html === '' || after.mtimeMs !== before.mtimeMs || after.size !== size) return undefined;
+      // 書いている途中
+      if (after.mtimeMs !== before.mtimeMs || after.size !== size) return undefined;
       const targets = this.targets(path, maker);
       const target = maker ?? this.findMaker(path, targets);
       const file: ViewerFile = {

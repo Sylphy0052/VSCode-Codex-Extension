@@ -64,6 +64,9 @@ describe('資料の画面', () => {
     await click('開く');
     expect(posted).toEqual([{ type: 'ready' }]);
     await act(() => void vi.advanceTimersByTime(1_000));
+    await fromFrame({ viewer: 'link', href: 'file:///etc/hosts' });
+    expect(button('開く')?.disabled).toBe(true);
+    await act(() => void vi.advanceTimersByTime(1_000));
     await click('開く');
     expect(posted.at(-1)).toEqual({ type: 'openLink', href: 'file:///etc/hosts' });
     vi.useRealTimers();

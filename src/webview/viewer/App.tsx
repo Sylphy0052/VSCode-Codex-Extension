@@ -29,7 +29,8 @@ export function App({ saved, post, save }: AppProps) {
     saved.isChosen === true ? saved.target : undefined,
   );
   const [selected, setSelected] = useState({ text: '', heading: '' });
-  const [link, setLink] = useState<string | undefined>(undefined);
+  // 同じリンクを押し直しても待ち直すよう、毎回新しい値にする
+  const [link, setLink] = useState<{ href: string } | undefined>(undefined);
   const [isLinkFresh, setIsLinkFresh] = useState(false);
   const isChosen = useRef(saved.isChosen === true);
   const [blocked, setBlocked] = useState<string[]>([]);
@@ -91,7 +92,7 @@ export function App({ saved, post, save }: AppProps) {
         setBlocked((all) => (all.includes(message.what) ? all : [...all, message.what]));
       } else {
         // 文書のスクリプトも送れるので、行き先を見せ、この画面のボタンを押したときだけ開く
-        setLink(message.href);
+        setLink({ href: message.href });
         setIsLinkFresh(true);
       }
     };
@@ -151,16 +152,16 @@ export function App({ saved, post, save }: AppProps) {
         {link !== undefined && (
           <p class="row outside" role="status">
             <span>
-              リンク先: <span class="mono">{link}</span>
+              リンク先: <span class="mono">{link.href}</span>
             </span>
             <button
               disabled={isLinkFresh}
               onClick={() => {
-                post({ type: 'openLink', href: link });
+                post({ type: 'openLink', href: link.href });
                 setLink(undefined);
               }}
             >
-              {/^https?:/i.test(link) ? 'ブラウザーで開く' : '開く'}
+              {/^https?:/i.test(link.href) ? 'ブラウザーで開く' : '開く'}
             </button>
             <button onClick={() => setLink(undefined)}>閉じる</button>
           </p>

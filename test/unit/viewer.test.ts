@@ -15,6 +15,8 @@ describe('応答に出てくる資料の場所', () => {
     ['https://example.com/index.html を参照', []],
     ['index.html.erb と a.htmlx と html', []],
     ['詳しくはreport.htmlを見る', ['report.html']],
+    ['報告書.html と 設計書v2.html', ['報告書.html', '設計書v2.html']],
+    ['[資料](調査.html)', ['調査.html']],
     ['**out/r.html**', ['out/r.html']],
     ['`src/*.html` を全部', []],
   ])('%s', (text, expected) => {
