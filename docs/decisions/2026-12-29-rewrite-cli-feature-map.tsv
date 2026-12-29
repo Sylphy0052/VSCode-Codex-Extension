@@ -70,7 +70,7 @@ P23	確認	AIからの質問への回答	毎日	Codex	できる	item/tool/reques
 P23	確認	AIからの質問への回答	毎日	Antigravity	できる	elicitation/create(clientCapabilities.elicitation.form)	acp.ts:171、https://antigravity.google/docs/ide/extensions/acp/ "Questions"	今回は未発生
 P24	確認	計画モード（本文を受け取り、承認の前に変更を止める）	毎日	Claude Code	できる	--permission-mode plan。ExitPlanModeのcan_use_toolで計画本文を受け取り承認を保留	claude --help; https://code.claude.com/docs/en/agent-sdk/typescript (ExitPlanMode / canUseTool); README.md:525	計画本文の入力項目名は型定義に無い（任意のキー）。-pでの本文受け取りは本調査で未実測（送信になる）
 P24	確認	計画モード（本文を受け取り、承認の前に変更を止める）	毎日	Codex	できる	turn/start sandboxPolicy=readOnly+approvalPolicy=never; collaborationMode=plan, item/plan/delta	src/appserver/planMode.ts:4-45; codex/ts/v2/TurnStartParams.ts:147; codex/ts/ServerNotification.ts	collaborationModeはexperimentalApiが要り、実行していない。planMode.tsの「設定するメソッドが無い」は0.179.0の型と合わない。変更を止める保証はsandbox側
-P24	確認	計画モード（本文を受け取り、承認の前に変更を止める）	毎日	Antigravity	拡張側で作る	set_mode plan、implementation_plan.mdのwrite_file引数から本文、承認UIと拒否は拡張側	実測 run2(本文取得)、run4/5/7(planでも承認要求)	計画専用の承認要求は無い。agy/plan-approval.md参照
+P24	確認	計画モード（本文を受け取り、承認の前に変更を止める）	毎日	Antigravity	拡張側で作る	set_mode plan、implementation_plan.mdのwrite_file引数から本文、承認UIと拒否は拡張側	実測 run2(本文取得)、run4/5/7(planでも承認要求)	計画専用の承認要求は無い
 P25	確認	計画へのコメント・差し戻し	毎日	Claude Code	できる	ExitPlanModeをdeny＋message（コメント本文）で返す	https://code.claude.com/docs/en/agent-sdk/typescript (PermissionResult)	行コメントのUIは拡張で作る
 P25	確認	計画へのコメント・差し戻し	毎日	Codex	拡張側で作る	コメントを次のturn/startで送る	codex/ts/v2/TurnStartParams.ts	計画への行コメント専用のメソッドは無い
 P25	確認	計画へのコメント・差し戻し	毎日	Antigravity	拡張側で作る	指摘を同じ会話へsession/promptで送る	実測 run3(同じ計画ファイルが改訂)	構造のあるコメントAPIは無い
