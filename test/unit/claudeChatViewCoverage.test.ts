@@ -42,6 +42,12 @@ import {
   updateSecondOpinionMaterial,
   type SecondOpinionPanelPort,
 } from '../../src/view/secondOpinionCommand';
+import {
+  FAILING_SELECTIONS,
+  MALFORMED_SELECTIONS,
+  SELECTION,
+  type AttachmentView,
+} from '../helpers/attachmentSelectionFixtures';
 import { __mock, ViewColumn, window as fakeWindow, type FakeWebviewPanel } from '../mocks/vscode';
 
 // skillの選択はReflex判定で実プロセスを起動するため、判定そのものだけ差し替える
@@ -733,6 +739,95 @@ describe('webviewメッセージの振り分け: 添付・ファイル・URL', (
     await manager.simulateWebviewMessage(id, { type: 'removeAttachment', id: added.id });
     expect(attachmentsOf()).toHaveLength(0);
   });
+
+  it('selectAttachmentで中身が差し替わり、resetAttachmentで戻る（Issue #2341）', async () => {
+    stubStartCapturing();
+    const manager = createManager();
+    const id = await openSession(manager);
+    const panel = __mock.lastCreatedPanel();
+    panel?.webview.simulateMessage({ type: 'ready' });
+    const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+    const selected = 'data:image/png;base64,iVBORw==';
+    const region = {
+      sourceWidth: 100,
+      sourceHeight: 100,
+      cropWidth: 50,
+      cropHeight: 100,
+      scale: 1,
+    };
+
+    await manager.simulateWebviewMessage(id, { type: 'attach', name: 'a.png', dataUrl });
+    await flush();
+    const attachmentOf = (): AttachmentView => {
+      const states = sentOfType(panel, 'state') as {
+        state: { attachments: AttachmentView[] };
+      }[];
+      return states[states.length - 1]!.state.attachments[0]!;
+    };
+    const attachmentId = attachmentOf().id;
+
+    await manager.simulateWebviewMessage(id, {
+      type: 'selectAttachment',
+      id: attachmentId,
+      dataUrl: selected,
+      region,
+    });
+    expect(attachmentOf()).toMatchObject({ dataUrl: selected });
+    expect(attachmentOf().note).toContain('範囲外の50%は送らない');
+
+    await manager.simulateWebviewMessage(id, { type: 'resetAttachment', id: attachmentId });
+    expect(attachmentOf()).toMatchObject({ dataUrl });
+    expect(attachmentOf().note).toBeUndefined();
+  });
+
+  /** 1枚添えて`selectAttachment`を送り、そのまま送信したときにCLIへ渡る画像を返す。 */
+  async function sendAfterSelection(overrides: Record<string, unknown>): Promise<unknown> {
+    stubStartCapturing();
+    const sendOrQueue = vi
+      .spyOn(ClaudeStreamSession.prototype, 'sendOrQueue')
+      .mockReturnValue('sent');
+    const manager = createManager();
+    const id = await openSession(manager);
+    const panel = __mock.lastCreatedPanel();
+    panel?.webview.simulateMessage({ type: 'ready' });
+    await manager.simulateWebviewMessage(id, {
+      type: 'attach',
+      name: 'a.png',
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    await flush();
+    const states = sentOfType(panel, 'state') as { state: { attachments: { id: string }[] } }[];
+    const attachmentId = states[states.length - 1]!.state.attachments[0]!.id;
+    await manager.simulateWebviewMessage(id, {
+      type: 'selectAttachment',
+      id: attachmentId,
+      ...SELECTION,
+      ...overrides,
+    });
+    await manager.simulateWebviewMessage(id, { type: 'send', text: '見て' });
+    await vi.waitFor(() => expect(sendOrQueue).toHaveBeenCalledTimes(1));
+    return sendOrQueue.mock.calls[0]?.[1];
+  }
+
+  it.each(FAILING_SELECTIONS)(
+    'selectAttachmentが%sなら警告し、元の画像を送る',
+    async (_name, overrides, reason) => {
+      expect(await sendAfterSelection(overrides)).toMatchObject([{ data: 'iVBORw0KGgo=' }]);
+      expect(__mock.messages.warnings).toEqual([
+        expect.stringContaining(`添付の範囲を変えられません: ${reason}`),
+      ]);
+    },
+  );
+
+  it.each(MALFORMED_SELECTIONS)(
+    'selectAttachmentの%sときは無視し、元の画像を送る',
+    async (_name, overrides) => {
+      expect(await sendAfterSelection(overrides)).toMatchObject([{ data: 'iVBORw0KGgo=' }]);
+      expect(__mock.messages.warnings).toEqual([]);
+      // 例外は画面のハンドラが捕まえてエラー表示にするので、エラーが出ていないことで確かめる
+      expect(__mock.messages.errors).toEqual([]);
+    },
+  );
 
   it('dropRejectedは警告を出すだけでセッションへは何も送らない', async () => {
     const { sessions } = stubStartCapturing();

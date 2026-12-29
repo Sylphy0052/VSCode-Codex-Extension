@@ -22,7 +22,7 @@ import {
 import type { ProviderId } from '../provider/id';
 import { DEFAULT_CHAT_DENSITY, densityBodyClass, type ChatDensity } from './density';
 import { DEFAULT_CHAT_SKIN, skinBodyClass, type ChatSkin } from './skin';
-import { AttachmentBox, dropRejectionReason } from '../provider/attachments';
+import { AttachmentBox, dropRejectionReason, parseAttachmentRegion } from '../provider/attachments';
 import { buildImageReply } from '../provider/imageRefs';
 import { FileMentionCatalog, filterFiles } from '../provider/fileMentions';
 import { addedLineRanges, type LineRange } from '../util/addedLineRanges';
@@ -91,6 +91,37 @@ export function addAttachment(box: AttachmentBox, name: unknown, dataUrl: unknow
   if ('reason' in added) {
     void vscode.window.showWarningMessage(`画像を添えられません: ${added.reason}`);
   }
+}
+
+/**
+ * 添付の範囲の選択と、元へ戻す操作（Issue #2341）。Codex画面・Claude Code画面で共有する。
+ * この2つのメッセージでなければ`false`。
+ */
+export function handleAttachmentSelection(
+  box: AttachmentBox,
+  message: Record<string, unknown>,
+): boolean {
+  const { type, id, dataUrl } = message;
+  if (type !== 'selectAttachment' && type !== 'resetAttachment') {
+    return false;
+  }
+  if (typeof id !== 'string') {
+    return true;
+  }
+  let failed: { reason: string } | undefined;
+  if (type === 'resetAttachment') {
+    failed = box.reset(id);
+  } else {
+    const region = parseAttachmentRegion(message['region']);
+    if (typeof dataUrl !== 'string' || region === undefined) {
+      return true;
+    }
+    failed = box.select(id, dataUrl, region);
+  }
+  if (failed !== undefined) {
+    void vscode.window.showWarningMessage(`添付の範囲を変えられません: ${failed.reason}`);
+  }
+  return true;
 }
 
 /**

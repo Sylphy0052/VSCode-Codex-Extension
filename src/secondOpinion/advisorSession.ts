@@ -84,6 +84,8 @@ export type AdvisorMaterialUpdateResult =
       revision: number;
       response: string;
       partialReason?: string | undefined;
+      /** 変更されているが、送っていないファイル（Issue #2341）。無ければ持たない。 */
+      notSentPaths?: readonly string[] | undefined;
     }
   | {
       ok: false;
@@ -97,9 +99,22 @@ export type AdvisorMaterialUpdateResult =
  * 実装は view 層が持つ（現在の作業ツリーからスナップショットを取り直す処理は `vscode` と
  * git に依存する）。ここでは「書き出せた場合に、その場所をAdvisorへ伝える」ことだけを行う。
  *
- * @returns 書き出した材料の、bundleのルートからの相対パス
+ * @returns 書き出した材料の、bundleのルートからの相対パス。送っていないファイルの名前を
+ *   添えるときは{@link AdvisorWrittenMaterial}で返す（本番の実装は、送るファイルを選んで
+ *   いなくてもこの形で返す。文字列は、パスだけを返す従来の形）
  */
-export type AdvisorMaterialWriter = (bundleDir: string, revision: number) => Promise<string>;
+export type AdvisorMaterialWriter = (
+  bundleDir: string,
+  revision: number,
+) => Promise<string | AdvisorWrittenMaterial>;
+
+/** 書き出した材料と、その世代で送っていないファイル（Issue #2341）。 */
+export interface AdvisorWrittenMaterial {
+  /** 書き出した材料の、bundleのルートからの相対パス。 */
+  path: string;
+  /** 変更されているが、送っていないファイル。送るファイルを選んでいない相談では持たない。 */
+  notSentPaths?: readonly string[] | undefined;
+}
 
 /** 閉じた理由。ログと会話へ残す文言に使う。 */
 export type AdvisorCloseReason =
@@ -345,8 +360,11 @@ export class AdvisorSession {
     // 材料の後始末を後回しにする
     this.updating = true;
     let materialPath: string;
+    let notSentPaths: readonly string[] | undefined;
     try {
-      materialPath = await write(bundle.dir, next);
+      const written = await write(bundle.dir, next);
+      materialPath = typeof written === 'string' ? written : written.path;
+      notSentPaths = typeof written === 'string' ? undefined : written.notSentPaths;
     } catch (e) {
       this.finishUpdating();
       return {
@@ -366,7 +384,7 @@ export class AdvisorSession {
     let result: AdvisorTurnResult;
     try {
       result = await this.runTurn(
-        buildMaterialUpdatePrompt(next, materialPath, this.options.afterTreeDir),
+        buildMaterialUpdatePrompt(next, materialPath, this.options.afterTreeDir, notSentPaths),
         signal,
         () => {
           // 材料が変われば、それ以前の相談から作った下書きは前提が違う。承認できる状態の
@@ -408,6 +426,7 @@ export class AdvisorSession {
       ok: true,
       revision: next,
       response: result.response,
+      ...(notSentPaths === undefined || notSentPaths.length === 0 ? {} : { notSentPaths }),
     };
   }
 

@@ -2,6 +2,7 @@ import { CHAT_INPUT_FOCUS_SOURCE } from './chatInputFocusScript';
 import type { ProviderId } from '../provider/id';
 import { COMPLETION_EVIDENCE_SOURCE } from './completionEvidenceScript';
 import { HIGHLIGHT_SOURCE } from './highlight';
+import { IMAGE_SELECT_SOURCE } from './imageSelectScript';
 import { MARKDOWN_PARSE_SOURCE } from './markdown';
 import { SEND_KEY_SOURCE, type SendOnMode } from './sendKey';
 import { MERGE_ITEMS_SOURCE } from './stateDelta';
@@ -745,6 +746,9 @@ export function chatScript(
    * ここでは highlightCode(lang, code) だけを使う。
    */
   ${HIGHLIGHT_SOURCE}
+
+  /* 添付画像の範囲の選択（Issue #2341）。実装は imageSelectScript.ts に置き、ここへ差し込む。 */
+  ${IMAGE_SELECT_SOURCE}
 
   /**
    * インライントークン列をDOMへ差し込む。HTML文字列を組み立ててDOMへ流し込むAPIは
@@ -2998,6 +3002,10 @@ export function chatScript(
     if (status.textContent !== text) status.textContent = text;
   }
 
+  /** 読み込めず範囲を選べなかった画像。状態を描き直しても理由が消えないよう控える。 */
+  const unreadableImages = new Set();
+  const UNREADABLE_IMAGE_NOTE = '読み込めないため範囲を選べません。全体を原寸で送る';
+
   /**
    * 送信前の添付。サムネイルを並べ、送る前に個別に取り消せるようにする。
    * 上限の判定は拡張機能側が持つ（両方に書くと片方だけ直したとき食い違う）。
@@ -3023,6 +3031,37 @@ export function chatScript(
       label.textContent = item.name + ' ・ ' + item.size;
       label.title = item.name;
       cell.appendChild(label);
+
+      // 何を送り、何を送らないかを常に出す（Issue #2341）
+      const note = document.createElement('span');
+      note.className = 'note';
+      note.textContent = unreadableImages.has(item.dataUrl)
+        ? UNREADABLE_IMAGE_NOTE
+        : item.note || '全体を原寸で送る';
+      cell.appendChild(note);
+
+      const select = document.createElement('button');
+      select.className = 'secondary';
+      if (item.note) {
+        select.textContent = '全体に戻す';
+        select.addEventListener('click', () => {
+          vscode.postMessage({ type: 'resetAttachment', id: item.id });
+        });
+      } else {
+        select.textContent = '範囲を選ぶ';
+        select.addEventListener('click', () => {
+          openImageSelector(
+            item,
+            (message) => vscode.postMessage(message),
+            () => {
+              unreadableImages.add(item.dataUrl);
+              note.setAttribute('role', 'alert');
+              note.textContent = UNREADABLE_IMAGE_NOTE;
+            },
+          );
+        });
+      }
+      cell.appendChild(select);
 
       const remove = document.createElement('button');
       remove.className = 'secondary';

@@ -23,6 +23,24 @@ export interface Attachment {
   data: string;
   /** 元データのバイト数。 */
   bytes: number;
+  /**
+   * 範囲を選んだ添付（Issue #2341）の、選ぶ前の中身。拡張機能側に残すだけで、CLIへは送らない。
+   */
+  original?: Pick<Attachment, 'mediaType' | 'data' | 'bytes'>;
+  /** 何を送って何を送らないかの表示。`original`があるときだけ持つ。 */
+  note?: string;
+}
+
+/** 画面で選んだ範囲（Issue #2341）。大きさはすべてピクセル。 */
+export interface AttachmentRegion {
+  /** 元の画像の大きさ。 */
+  sourceWidth: number;
+  sourceHeight: number;
+  /** 切り抜いた範囲の大きさ（縮小の前）。 */
+  cropWidth: number;
+  cropHeight: number;
+  /** 縮小の倍率。 */
+  scale: 1 | 0.5;
 }
 
 /** 受け付ける形式。ここに無いものは弾く。 */
@@ -103,6 +121,53 @@ export function checkRoom(existing: readonly Attachment[], next: Attachment): st
     return `合計 ${formatSize(MAX_TOTAL_BYTES)} までです（${formatSize(total)} になります）`;
   }
   return undefined;
+}
+
+/** 画像の1辺として受け付ける上限。表示の文へ載る値を抑えるためだけの上限。 */
+const MAX_IMAGE_SIDE = 100_000;
+
+/** 画面から届いた範囲を確かめる。画面の値は信用しないので、形と大小が合わなければ`undefined`。 */
+export function parseAttachmentRegion(value: unknown): AttachmentRegion | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { sourceWidth, sourceHeight, cropWidth, cropHeight, scale } = value as Record<
+    string,
+    unknown
+  >;
+  const isSide = (n: unknown, max: number): n is number =>
+    typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= max;
+  if (
+    !isSide(sourceWidth, MAX_IMAGE_SIDE) ||
+    !isSide(sourceHeight, MAX_IMAGE_SIDE) ||
+    !isSide(cropWidth, sourceWidth) ||
+    !isSide(cropHeight, sourceHeight) ||
+    (scale !== 1 && scale !== 0.5)
+  ) {
+    return undefined;
+  }
+  return { sourceWidth, sourceHeight, cropWidth, cropHeight, scale };
+}
+
+/** 選んだ範囲を、送る大きさと送らない割合の文にする。 */
+export function describeAttachmentRegion(region: AttachmentRegion): string {
+  const { sourceWidth, sourceHeight, cropWidth, cropHeight, scale } = region;
+  const side = (n: number): string => String(Math.max(1, Math.round(n * scale)));
+  const isCropped = cropWidth < sourceWidth || cropHeight < sourceHeight;
+  const action =
+    isCropped && scale !== 1
+      ? 'に切り抜き、縮小して送る'
+      : isCropped
+        ? 'に切り抜いて送る'
+        : scale === 1
+          ? 'を送る'
+          : 'に縮小して送る';
+  const outside = 1 - (cropWidth * cropHeight) / (sourceWidth * sourceHeight);
+  // 少しでも落とすなら「0%」と出さず、少しでも送るなら「100%」と出さない
+  const excluded = isCropped
+    ? `、範囲外の${String(Math.min(99, Math.max(1, Math.round(outside * 100))))}%は送らない`
+    : '';
+  return `${side(cropWidth)}×${side(cropHeight)}${action}（元は${String(sourceWidth)}×${String(sourceHeight)}${excluded}）`;
 }
 
 /**
@@ -231,6 +296,8 @@ export interface AttachmentView {
   /** `1.2MB` のような表示用の大きさ。 */
   size: string;
   dataUrl: string;
+  /** 範囲を選んだ添付の、送る内容と送らない内容（Issue #2341）。全体を送るときは無い。 */
+  note?: string;
 }
 
 /**
@@ -262,6 +329,49 @@ export class AttachmentBox {
     this.items = this.items.filter((a) => a.id !== id);
   }
 
+  /**
+   * 添付の中身を、選んだ範囲の画像へ差し替える（Issue #2341）。元の中身は{@link reset}で戻せる。
+   * 受け付けられなければ理由を返し、添付は変えない。
+   */
+  select(id: string, dataUrl: string, region: AttachmentRegion): { reason: string } | undefined {
+    const current = this.items.find((a) => a.id === id);
+    if (current === undefined) {
+      return { reason: '添付が見つかりません（送信か取り消しの後です）' };
+    }
+    const parsed = parseDataUrl(id, current.name, dataUrl);
+    if ('reason' in parsed) {
+      return parsed;
+    }
+    const { mediaType, data, bytes } = current.original ?? current;
+    return this.swap({
+      ...parsed.attachment,
+      original: { mediaType, data, bytes },
+      note: describeAttachmentRegion(region),
+    });
+  }
+
+  /** 範囲を選んだ添付を、選ぶ前の中身へ戻す。 */
+  reset(id: string): { reason: string } | undefined {
+    const current = this.items.find((a) => a.id === id);
+    if (current?.original === undefined) {
+      return undefined;
+    }
+    return this.swap({ id, name: current.name, ...current.original });
+  }
+
+  /** 同じidの添付を入れ替える。合計の上限を超えるなら変えない。 */
+  private swap(next: Attachment): { reason: string } | undefined {
+    const full = checkRoom(
+      this.items.filter((a) => a.id !== next.id),
+      next,
+    );
+    if (full !== undefined) {
+      return { reason: full };
+    }
+    this.items = this.items.map((a) => (a.id === next.id ? next : a));
+    return undefined;
+  }
+
   clear(): void {
     this.items = [];
   }
@@ -288,6 +398,7 @@ export class AttachmentBox {
       name: a.name,
       size: formatSize(a.bytes),
       dataUrl: toDataUrl(a),
+      ...(a.note === undefined ? {} : { note: a.note }),
     }));
   }
 }

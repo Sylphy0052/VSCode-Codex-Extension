@@ -7,7 +7,7 @@
  */
 
 import type { SecondOpinionCandidate } from './candidates';
-import { ARTIFACT_KIND_LABELS, type SecondOpinionArtifactKind } from './prompt';
+import { ARTIFACT_KIND_LABELS, codeSpan, type SecondOpinionArtifactKind } from './prompt';
 
 /**
  * 会話へ残す1項目の中身。`ChatItem` の `text` / `detail` / `status` にそのまま入る。
@@ -345,11 +345,18 @@ export function finishedMaterialUpdateDisplay(
   revision: number,
   response: string,
   partialReason?: string,
+  /** 変更されているが、送っていないファイル（Issue #2341）。 */
+  notSentPaths?: readonly string[],
 ): SecondOpinionDisplay {
+  const notSent =
+    notSentPaths === undefined || notSentPaths.length === 0
+      ? ''
+      : `${describeNotSentFiles(notSentPaths)}\n\n`;
   return {
     status: 'completed',
     text:
       `セカンドオピニオンのレビュー材料を更新しました（第${revision}世代）\n\n` +
+      notSent +
       `**相談相手の応答**\n\n${response}`,
     detail: [
       ...(partialReason === undefined ? [] : [`${partialReason}（ここまでの応答を残しています）`]),
@@ -357,6 +364,30 @@ export function finishedMaterialUpdateDisplay(
       describeFollowUpRun(candidate),
     ].join(' ・ '),
   };
+}
+
+/** 会話の項目に名前を出す、送っていないファイルの数の上限。超えた分は件数にまとめる。 */
+export const MAX_NOT_SENT_FILES_SHOWN = 10;
+
+/**
+ * 会話の項目へ出す、送っていないファイルの一覧（Issue #2341）。
+ *
+ * 相談の開始と材料の更新の両方で使う。送るファイルを選んだ相談では、選んだ後に増えた
+ * ファイルも送らないので、何を送っていないかを取得のたびに出す。
+ *
+ * 名前のバッククォートは`'`へ置き換える。画面のMarkdown（`view/markdown.ts`）は1個の
+ * バッククォートの囲みしか解さないので、残すと囲みの外へ出て、続きがリンクとして描かれる。
+ */
+export function describeNotSentFiles(paths: readonly string[]): string {
+  const shown = paths
+    .slice(0, MAX_NOT_SENT_FILES_SHOWN)
+    .map((p) => codeSpan(p.replace(/`/g, "'")))
+    .join('、');
+  const rest =
+    paths.length > MAX_NOT_SENT_FILES_SHOWN
+      ? `、ほか${String(paths.length - MAX_NOT_SENT_FILES_SHOWN)}件`
+      : '';
+  return `送っていないファイル（差分も内容も渡していません）: ${shown}${rest}`;
 }
 
 /** 材料の更新が失敗したときの表示。以後も前の世代の材料で相談は続けられる。 */

@@ -46,6 +46,11 @@ export interface WorkspaceSnapshot {
   /** 上限を超えて何かを落としたか。 */
   truncated: boolean;
   /**
+   * 変更されているが、送っていないファイル（Issue #2341）。内容と差分は材料に無い。利用者が
+   * 送る対象から外したファイルのほか、選んだ後に増えたファイルも入る。
+   */
+  notSentPaths?: readonly string[];
+  /**
    * 差分から丸ごと落としたファイル（Issue #926 H）。
    *
    * 落とした事実だけを `truncated` で伝えても、どのファイルを見ていないのかは伝わらない。
@@ -232,12 +237,13 @@ export const DEFAULT_SECOND_OPINION_TEMPLATE =
  * そこへ任意の文を混ぜ込まれる余地を残さない。
  *
  * 改行は空白へ潰す。インラインのコードスパンは改行を跨げず、跨いだ時点で囲みが壊れる。
+ * 単独の復帰（CR）と、行の区切りとして扱われるU+2028・U+2029も同じく潰す。
  *
  * CommonMarkの規則により、中身の先頭か末尾がバッククォートのときは内側へ空白を1つ入れる
  * 必要がある（入れないと囲みのバッククォートと連結して数が合わなくなる）。
  */
-function codeSpan(body: string): string {
-  const text = body.replace(/\r?\n/g, ' ');
+export function codeSpan(body: string): string {
+  const text = body.replace(/[\r\n\u2028\u2029]+/g, ' ');
   let longest = 0;
   for (const run of text.match(/`+/g) ?? []) {
     longest = Math.max(longest, run.length);
@@ -539,6 +545,32 @@ function diffOmissionSection(
   return lines.join('\n');
 }
 
+/** 送っていないファイルの名前の箇条書き（Issue #2341）。多いときは件数にまとめる。 */
+function notSentList(paths: readonly string[]): string[] {
+  const lines = paths.slice(0, MAX_DIFF_OMISSION_ENTRIES).map((p) => `- ${codeSpan(p)}`);
+  if (paths.length > MAX_DIFF_OMISSION_ENTRIES) {
+    lines.push(`- ほか${String(paths.length - MAX_DIFF_OMISSION_ENTRIES)}件`);
+  }
+  return lines;
+}
+
+/** 送っていないファイルの一覧（Issue #2341）。無ければ区画を置かない。 */
+function notSentSection(paths: readonly string[] | undefined): string | undefined {
+  if (paths === undefined || paths.length === 0) {
+    return undefined;
+  }
+  return [
+    '### 送っていないファイル',
+    '',
+    '変更されていますが、差分も内容も渡していません。**変更が無いとは読まないでください。**',
+    '利用者が送る対象から外したファイルに加えて、選んだ後に増えたファイルと、差分に入れられなかったファイルが入ります。',
+    '判断に必要なら「この部分は確認できていない」と明記してください。',
+    '材料を更新したときも、渡すのは利用者が選んだファイルだけです。',
+    '',
+    ...notSentList(paths),
+  ].join('\n');
+}
+
 /**
  * 差分の目次（Issue #1322 受入基準2）。
  *
@@ -622,7 +654,9 @@ function artifactSection(
         untrackedOmissions,
         untrackedTier(tier, untrackedFiles, thresholds),
       );
-      return untracked === undefined ? diffSection : `${diffSection}\n\n${untracked}`;
+      return [diffSection, untracked, notSentSection(artifact.snapshot.notSentPaths)]
+        .filter((section) => section !== undefined)
+        .join('\n\n');
     }
     case 'lastAssistantResponse':
       return `## 追加資料: 直近のエージェント応答\n\n${fence(artifact.response, '')}`;
@@ -843,6 +877,8 @@ export function buildMaterialUpdatePrompt(
   revision: number,
   materialPath: string,
   afterTreeDir?: string | undefined,
+  /** 変更されているが、送っていないファイル（Issue #2341）。 */
+  notSentPaths?: readonly string[] | undefined,
 ): string {
   const token = materialUpdateAckToken(revision);
   return [
@@ -858,6 +894,15 @@ export function buildMaterialUpdatePrompt(
       ? []
       : [
           `なお \`${afterTreeDir}/\` の写しは最初の押下時点のままで、この更新には追随していません。更新後の内容は \`${materialPath}/\` を根拠にしてください。`,
+        ]),
+    // 送るファイルを選んだ相談では、更新のたびに「いま送っていないファイル」を伝え直す。
+    // 最初の一覧のままだと、後から増えた変更が無いものとして読まれる（Issue #2341）
+    ...(notSentPaths === undefined || notSentPaths.length === 0
+      ? []
+      : [
+          '',
+          '次のファイルは変更されていますが、差分も内容も渡していません（利用者が送る対象から外したファイルなど）。変更が無いとは読まないでください。',
+          ...notSentList(notSentPaths),
         ]),
     '',
     '**以後はこちらを正本として扱ってください。** 最初に渡した材料と、それより前の更新は、更新前の状態として残してあります（何が変わったのかを読む用途にだけ使ってください）。',

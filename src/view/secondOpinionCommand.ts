@@ -51,6 +51,7 @@ import {
   cancelledMaterialUpdateDisplay,
   cancelledPartialSecondOpinionDisplay,
   cancelledSecondOpinionDisplay,
+  describeNotSentFiles,
   draftedHandoffDisplay,
   failedFollowUpDisplay,
   failedHandoffDisplay,
@@ -98,7 +99,11 @@ import {
   REVIEW_BUNDLE_AFTER_DIR,
   type ReviewBundle,
 } from '../secondOpinion/reviewBundle';
-import { captureWorkspaceSnapshot, type ReviewMaterial } from '../secondOpinion/snapshot';
+import {
+  captureWorkspaceSnapshot,
+  listSnapshotTargets,
+  type ReviewMaterial,
+} from '../secondOpinion/snapshot';
 import { summarizeConversation } from '../secondOpinion/summary';
 import type { SummaryRolloutDeps } from '../secondOpinion/summaryRollout';
 import { waitForParentIdle, type SecondOpinionParentPort } from '../secondOpinion/wait';
@@ -254,16 +259,44 @@ async function pickEffort(
   return picked?.effort;
 }
 
+/** 追加資料として選んだもの。 */
+interface ArtifactChoice {
+  artifactKind: SecondOpinionArtifactKind;
+  directReview: boolean;
+  /** 送るファイルを選ぶ手順へ進む（Issue #2341）。 */
+  chooseFiles?: boolean;
+}
+
+/** 追加資料の選択肢の1行。 */
+interface ArtifactChoiceItem extends ArtifactChoice {
+  label: string;
+  detail: string;
+}
+
 async function pickArtifactKind(
   summaryEnabled: boolean,
   canUseReviewEvidence: boolean,
-): Promise<{ artifactKind: SecondOpinionArtifactKind; directReview: boolean } | undefined> {
-  const choices = SECOND_OPINION_ARTIFACT_KINDS.map((kind) => ({
-    label: ARTIFACT_KIND_LABELS[kind],
-    detail: ARTIFACT_KIND_DETAILS[kind],
-    artifactKind: kind,
-    directReview: false,
-  }));
+): Promise<ArtifactChoice | undefined> {
+  const choices: ArtifactChoiceItem[] = SECOND_OPINION_ARTIFACT_KINDS.flatMap((kind) => {
+    const choice = {
+      label: ARTIFACT_KIND_LABELS[kind],
+      detail: ARTIFACT_KIND_DETAILS[kind],
+      artifactKind: kind,
+      directReview: false,
+    };
+    // 送るファイルを選ぶ手順は別の項目にし、そのまま送る手順は変えない（Issue #2341）
+    return kind === 'workspaceChanges'
+      ? [
+          choice,
+          {
+            ...choice,
+            label: `${choice.label}（送るファイルを選ぶ）`,
+            detail: '外したファイルがあるときは、会話の要約・記録と作業ツリーの写しを渡しません',
+            chooseFiles: true,
+          },
+        ]
+      : [choice];
+  });
   if (canUseReviewEvidence) {
     choices.push({
       label: '差分・受入基準・検証記録でレビュー',
@@ -334,12 +367,83 @@ async function collectDirectReviewEvidence(
   return JSON.stringify({ entries: evidence.entries, omitted: evidence.omitted });
 }
 
+/** 送るファイルの選択の結果（Issue #2341）。 */
+interface FileSelection {
+  /** 一覧を出した時点のコミット。選ぶ間にcommitされても、比べる相手を変えない。 */
+  baseCommit: string;
+  /**
+   * 送るファイル（リポジトリの最上位からのパス）。1件も外さなかったときは`undefined`で、
+   * 絞らずに送る（「作業ツリーの変更」をそのまま選んだときと同じ）。
+   */
+  include: readonly string[] | undefined;
+}
+
+/**
+ * 送るファイルを選ばせる（Issue #2341）。初めは全部を選んだ状態にし、残したものを返す。
+ * 取りやめた・一覧を取れない・1件も残らないときは`undefined`（相談を始めない）。
+ *
+ * 外したものではなく残したものを返すのは、選んだ後に増えたファイルや改名した先を、
+ * 選んでいないものとして扱うため。
+ */
+async function pickFilesToSend(
+  cwd: string,
+  git: GitCommandRunner,
+): Promise<FileSelection | undefined> {
+  const targets = await listSnapshotTargets(cwd, git);
+  if (!targets.ok) {
+    void vscode.window.showErrorMessage(`セカンドオピニオン: ${targets.reason}`);
+    return undefined;
+  }
+  // 追跡から外しただけのファイル（`git rm --cached`）は、追跡の変更と未追跡の両方に出る。
+  // 送るかどうかはパスで決まるので、1行にまとめる。2行に分けると、片方のチェックを外しても
+  // もう片方の行から中身が渡る
+  const tracked = new Set(targets.tracked);
+  const untracked = new Set(targets.untracked);
+  const items = [
+    ...targets.tracked.map((path) => ({
+      label: path,
+      ...(untracked.has(path) ? { description: '未追跡（追跡から外した）' } : {}),
+      path,
+      picked: true,
+    })),
+    ...targets.untracked
+      .filter((path) => !tracked.has(path))
+      .map((path) => ({ label: path, description: '未追跡', path, picked: true })),
+  ];
+  if (items.length === 0) {
+    void vscode.window.showErrorMessage(
+      'セカンドオピニオン: 作業ツリーに未コミットの変更がありません',
+    );
+    return undefined;
+  }
+  const picked = await vscode.window.showQuickPick(items, {
+    canPickMany: true,
+    ignoreFocusOut: true,
+    title: '送るファイルを選ぶ',
+    // 入力欄に収まる長さにする（全角で33字ほどから先は、選んだ件数の表示に隠れる）。
+    // 全部を残したときは絞らずに送るので、後から増えたファイルの扱いには条件を付ける
+    placeHolder: '1件でも外すと、後から増えたファイルも中身を渡しません',
+  });
+  if (picked === undefined) {
+    return undefined;
+  }
+  if (picked.length === 0) {
+    void vscode.window.showInformationMessage('送るファイルが選ばれていないため、相談を始めません');
+    return undefined;
+  }
+  return {
+    baseCommit: targets.baseCommit,
+    include: picked.length === items.length ? undefined : picked.map((item) => item.path),
+  };
+}
+
 async function captureArtifact(
   kind: SecondOpinionArtifactKind,
   cwd: string,
   port: SecondOpinionPanelPort,
   git: GitCommandRunner,
   directReview: boolean,
+  fileSelection?: FileSelection,
 ): Promise<CapturedArtifact | undefined> {
   if (kind === 'none') {
     return { artifact: { kind: 'none' } };
@@ -356,7 +460,13 @@ async function captureArtifact(
   }
   const captured = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Window, title: '変更のスナップショットを取得しています…' },
-    () => captureWorkspaceSnapshot(cwd, git, { reportIncomplete: directReview }),
+    () =>
+      captureWorkspaceSnapshot(cwd, git, {
+        reportIncomplete: directReview,
+        // 一覧を出した時点のコミットと比べる（選ぶ間にcommitされても対象がずれない）
+        ...(fileSelection === undefined ? {} : { baseCommit: fileSelection.baseCommit }),
+        ...(fileSelection?.include === undefined ? {} : { include: fileSelection.include }),
+      }),
   );
   if (!captured.ok) {
     void vscode.window.showErrorMessage(`セカンドオピニオン: ${captured.reason}`);
@@ -553,14 +663,16 @@ export async function startSecondOpinion(
             (directReview
               ? '判断が残っている点を入力してください'
               : config.summary.enabled
-                ? 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（背景として会話の要約を添えます。短い会話は記録そのものを添えます）'
+                ? 'chooseFiles' in selection && selection.chooseFiles === true
+                  ? 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（背景として会話の要約を添えます。短い会話は記録そのものを添えます。この後でファイルを外したときは、どちらも添えません）'
+                  : 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（背景として会話の要約を添えます。短い会話は記録そのものを添えます）'
                 : 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話の内容は渡りません）'),
           ...(directReview ? {} : { value: config.template }),
         });
   if (request === undefined || request.trim() === '') {
     return;
   }
-  const displayRequest = reconsider === undefined ? request : reconsiderLabel;
+  let displayRequest = reconsider === undefined ? request : reconsiderLabel;
   let reviewCriteria: string | undefined;
   if (directReview) {
     reviewCriteria = await vscode.window.showInputBox({
@@ -574,11 +686,26 @@ export async function startSecondOpinion(
   const before = reviewCriteria?.trim()
     ? await captureSourceIdentity(cwd).catch(() => undefined)
     : undefined;
-  const captured = await captureArtifact(artifactKind, cwd, port, git, directReview);
+  let fileSelection: FileSelection | undefined;
+  if ('chooseFiles' in selection && selection.chooseFiles === true) {
+    fileSelection = await pickFilesToSend(cwd, git);
+    if (fileSelection === undefined) {
+      return;
+    }
+  }
+  // 送るファイルを絞ったときは、差分以外の経路（写し・会話の要約と記録）でも中身を渡さない
+  const include = fileSelection?.include;
+  const captured = await captureArtifact(artifactKind, cwd, port, git, directReview, fileSelection);
   if (captured === undefined) {
     return;
   }
   const artifact = captured.artifact;
+  // 会話に残る項目にも、何を送らなかったかを出す。取得した時点の一覧を使うので、選ぶ間に
+  // 増えたファイルも入る
+  const notSent = artifact.kind === 'workspaceChanges' ? artifact.snapshot.notSentPaths : undefined;
+  if (notSent !== undefined && notSent.length > 0) {
+    displayRequest += `\n\n${describeNotSentFiles(notSent)}`;
+  }
 
   // 会話へ残す項目のidを、この実行の識別子（`runId`）としても使う（Issue #940）。停止操作は
   // 項目から押されるので、押された項目のidがそのまま「どの実行を止めるか」になる
@@ -632,7 +759,7 @@ export async function startSecondOpinion(
       cwd,
       git,
       captured,
-      config.afterTree,
+      config.afterTree && include === undefined,
       config.diffPresentation !== undefined,
       log,
     );
@@ -669,9 +796,12 @@ export async function startSecondOpinion(
       return;
     }
     noteAll((candidate) => pendingSecondOpinionDisplay(candidate, artifactKind, displayRequest));
-    // 要約は本体より先に作る（本体のプロンプトへ載せるため）。失敗しても本体は続ける
+    // 要約は本体より先に作る（本体のプロンプトへ載せるため）。失敗しても本体は続ける。
+    // 要約の元になる会話の記録には、AIが編集したファイルの差分の本文が入る。送るファイルを
+    // 絞ったときは、選んでいないファイルの中身が要約や記録から渡らないように、どちらも
+    // 作らず、渡さない（Issue #2341）
     const summary =
-      verification === undefined
+      verification === undefined && include === undefined
         ? await buildConversationSummary(port, host, config, log, controller.signal)
         : undefined;
     if (summary?.failure !== undefined) {
@@ -779,7 +909,7 @@ export async function startSecondOpinion(
         bundle,
         // 相談の途中で材料を最新へ更新する手段（Issue #975）。作業ツリーの変更を資料に
         // 選んだときだけ渡す（それ以外の資料には、更新すべき材料が無い）
-        materialWriterFor(cwd, git, captured, config.diffPresentation !== undefined, log),
+        materialWriterFor(cwd, git, captured, config.diffPresentation !== undefined, log, include),
         created.afterTreeDir,
       );
   } finally {
@@ -893,6 +1023,8 @@ function materialWriterFor(
    */
   wantUntracked: boolean,
   log: Logger,
+  /** 1世代目で選んだ、送るファイル（Issue #2341）。更新でも同じものだけを送る。 */
+  include: readonly string[] | undefined,
 ): AdvisorMaterialWriter | undefined {
   if (captured.artifact.kind !== 'workspaceChanges' || captured.material === undefined) {
     return undefined;
@@ -902,14 +1034,17 @@ function materialWriterFor(
   // 修正が材料から丸ごと消える
   const baseCommit = captured.artifact.snapshot.baseCommit;
   return async (bundleDir, revision) => {
-    const next = await captureWorkspaceSnapshot(cwd, git, { baseCommit });
+    const next = await captureWorkspaceSnapshot(cwd, git, {
+      baseCommit,
+      ...(include === undefined ? {} : { include }),
+    });
     if (!next.ok) {
       throw new Error(next.reason);
     }
     if (next.material === undefined) {
       throw new Error('現在の作業ツリーから材料を取得できませんでした');
     }
-    return appendReviewBundleRevision(bundleDir, revision, {
+    const path = await appendReviewBundleRevision(bundleDir, revision, {
       cwd,
       git,
       // 固定したコミットから読む。`base/` の内容は全世代で同じになるが、Advisorが
@@ -920,6 +1055,8 @@ function materialWriterFor(
       ...(wantUntracked ? { untrackedFiles: next.snapshot.untrackedFiles } : {}),
       log,
     });
+    // 送っていないファイルは更新のたびに数え直し、相談先と会話の項目の両方へ伝える
+    return { path, notSentPaths: next.snapshot.notSentPaths };
   };
 }
 
@@ -1185,6 +1322,7 @@ export async function updateSecondOpinionMaterial(
           result.revision,
           result.response,
           result.partialReason,
+          result.notSentPaths,
         ),
       );
       return;
