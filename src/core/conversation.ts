@@ -548,7 +548,7 @@ export class Conversation {
     const mode = answer.approve ? nextMode(this.meta) : 'plan';
     const item = this.talk.get(itemId);
     const planWork = answer.approve && item?.kind === 'plan' ? item.version : undefined;
-    this.updateMeta({ ...this.modesFor(mode), planWork, ended: undefined });
+    this.updateMeta({ mode, planWork, ended: undefined });
     const full = { ...answer, mode, choice: this.meta.choice };
     if (requestId !== undefined && this.session?.answer(requestId, full) === true) {
       this.isActive = true;
