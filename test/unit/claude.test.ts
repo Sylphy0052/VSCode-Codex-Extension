@@ -256,6 +256,8 @@ describe('Claude Codeへの返事', () => {
     sent.length = 0;
     session.send('続けて', 'plan');
     session.send('やって', 'default');
+    const { request_id } = sent.at(-1) ?? {};
+    receive({ type: 'control_response', response: { subtype: 'success', request_id } });
     expect(sent.map((m) => (m['request'] as Raw | undefined)?.['mode'] ?? m['type'])).toEqual([
       'user',
       'default',

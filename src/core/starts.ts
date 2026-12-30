@@ -1,7 +1,7 @@
 /** 次の会話の初めの値。CLIごとに、最後に選んだ権限・モデル・深さを残す。 */
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { isMode, type Choice, type CliId, type Start } from '../shared/model';
+import { isMode, type Choice, type CliId, type Mode, type Start } from '../shared/model';
 import { readJson, replace } from './files';
 
 const FIRST: Start = { mode: 'default', choice: {} };
@@ -19,9 +19,18 @@ export class StartBox {
     return { mode: saved.mode, choice: saved.choice };
   }
 
-  write(cli: CliId, start: Start): void {
+  /** モデルを選んでいなければ、前に選んだ物を残す。 */
+  write(cli: CliId, mode: Mode, choice: Choice = this.lastChoice(cli)): void {
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
-    replace(this.path(cli), JSON.stringify(start));
+    replace(this.path(cli), JSON.stringify({ mode, choice } satisfies Start));
+  }
+  private lastChoice(cli: CliId): Choice {
+    try {
+      return this.read(cli).choice;
+    } catch {
+      // 壊れていることは、会話のタブを開いたときに知らせてある。選び直した物で書き直す
+      return {};
+    }
   }
 
   private path(cli: CliId): string {

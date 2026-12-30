@@ -46,7 +46,7 @@ export type AgentEvent =
   | { type: 'end'; interrupted: boolean }
   | { type: 'failure'; message: string; /** CLIが止まり、もう送れない */ fatal: boolean };
 
-/** 計画への返事。textは、要求が残っていないときに次の発言として送る文。modeは、返事の後の権限。 */
+/** 計画への返事。textは、要求が残っていないときに次の発言として送る文。modeとchoiceは、返事の後の権限とモデル。 */
 export type AgentAnswer = Exclude<Answer, { kind: 'plan' }> | PlanAnswer;
 export interface PlanAnswer {
   kind: 'plan';
@@ -54,6 +54,7 @@ export interface PlanAnswer {
   comment: string;
   text: string;
   mode: Mode;
+  choice?: Choice | undefined;
 }
 
 export interface AgentSession {

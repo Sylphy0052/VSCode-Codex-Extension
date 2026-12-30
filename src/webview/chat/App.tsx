@@ -5,7 +5,6 @@ import {
   type CliId,
   type FromChat,
   type Mode,
-  type Start,
   type ToChat,
 } from '../../shared/model';
 import { ItemView } from './Items';
@@ -128,7 +127,9 @@ export function App({ saved, post, save }: AppProps) {
   const first = conversationId === undefined ? option?.start : meta;
   const wanted = mode ?? first?.mode ?? 'default';
   const sendMode: Mode = wanted === 'plan' && planBlocked !== undefined ? 'default' : wanted;
-  const sendChoice = (conversationId === undefined ? choice : undefined) ?? first?.choice ?? {};
+  /** 前の会話の続きなど、1度も選んでいなければundefined。CLIが使っている物のままにする。 */
+  const picked = (conversationId === undefined ? choice : undefined) ?? first?.choice;
+  const sendChoice = picked ?? {};
   const canSend = draft.trim() !== '' && option?.blocked === undefined;
 
   const give = (message: FromChat): void => {
@@ -140,17 +141,20 @@ export function App({ saved, post, save }: AppProps) {
   };
   const send = (): void =>
     give({ type: 'send', text: draft, cli: chosen, mode: sendMode, choice: sendChoice });
-  const choose = (next: Start): void => {
-    setMode(next.mode);
-    if (conversationId === undefined) setChoice(next.choice);
+  const choose = (nextMode: Mode, nextChoice = picked): void => {
+    const chosenNow = nextChoice === undefined ? {} : { choice: nextChoice };
+    setMode(nextMode);
+    if (conversationId === undefined) setChoice(nextChoice);
     setView({
       ...view,
       // 別のウィンドウへ頼むと、届くまで間がある。続けて選んだときに、先に選んだ物を消さない
-      meta: { ...meta, choice: next.choice },
+      meta: { ...meta, ...chosenNow },
       // CLIを替えて戻ったときも、今選んだ物から始める
-      clis: clis.map((c) => (c.id === chosen ? { ...c, start: next } : c)),
+      clis: clis.map((c) =>
+        c.id === chosen ? { ...c, start: { ...c.start, mode: nextMode, ...chosenNow } } : c,
+      ),
     });
-    post({ type: 'choose', cli: chosen, ...next });
+    post({ type: 'choose', cli: chosen, mode: nextMode, ...chosenNow });
   };
   const changeCli = (next: CliId): void => {
     setCli(next);
@@ -259,6 +263,7 @@ export function App({ saved, post, save }: AppProps) {
           {...{ cli: chosen, mode: sendMode, choice: sendChoice, planBlocked }}
           catalog={view.catalogs[chosen]}
           isPlanWaiting={waitingPlan}
+          isRunning={isRunning}
           onChoose={choose}
           onReload={() => post({ type: 'catalog', cli: chosen })}
         />

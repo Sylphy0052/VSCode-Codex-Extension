@@ -144,7 +144,7 @@ export class ChatPanels {
       title: conversation?.info.title ?? EMPTY_TITLE,
       cli: conversation?.info.cli ?? 'claude',
       mode: conversation?.info.mode ?? 'default',
-      choice: conversation?.info.choice ?? {},
+      ...(conversation?.info.choice === undefined ? {} : { choice: conversation.info.choice }),
       ...(conversation?.info.profile === undefined ? {} : { profile: conversation.info.profile }),
       status: conversation?.status ?? 'idle',
       ...(conversation?.queue === undefined ? {} : { queue: conversation.queue }),
@@ -220,9 +220,9 @@ export class ChatPanels {
       if (refusal !== undefined) post({ type: 'refused', text: refusal, draft: message.text });
     };
     const choose = ({ cli, mode, choice }: Extract<FromChat, { type: 'choose' }>): void => {
-      conversation?.choose(choice);
+      conversation?.choose(mode, choice);
       try {
-        hub.store.starts.write(cli, { mode, choice });
+        hub.store.starts.write(cli, mode, choice);
       } catch (error) {
         post({ type: 'refused', text: `次の会話の初めの値を残せなかった: ${reasonOf(error)}` });
       }

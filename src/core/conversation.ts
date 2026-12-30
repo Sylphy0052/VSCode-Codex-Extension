@@ -134,8 +134,11 @@ export class Conversation {
       takeBack: (direct, held) => this.sendQueue.takeBack(direct, held),
       tell: (id, text, mode) => this.sendQueue.tell(text, mode, id),
       editQueue: (op) => this.sendQueue.apply(op),
-      choose: (choice) => this.updateMeta({ choice }),
-      transmit,
+      choose: (mode, choice) => this.setChosen(mode, choice),
+      transmit: (text, mode, isResume) => {
+        this.setChosen(mode, undefined);
+        transmit(text, mode, isResume);
+      },
       interrupt: () => void this.interrupt(),
       reveal: () => options.onReveal?.(),
       redeliver: (itemId, shouldSend) => this.redeliver(itemId, shouldSend),
@@ -276,6 +279,7 @@ export class Conversation {
     }
     const direct = { id: randomUUID(), text, mode, createdAt: new Date().toISOString() };
     this.putUser({ id: direct.id, kind: 'user', text: redact(text) });
+    this.setChosen(mode, undefined);
     this.transmit(text, mode, this.plans.resumed(mode, isResume ?? isResuming(text)), direct);
     return undefined;
   }
@@ -299,10 +303,20 @@ export class Conversation {
     return undefined;
   }
 
-  /** モデルと深さを選ぶ。次に送る発言から効く。待ち行列に残っている指示にも効く。 */
-  choose(choice: Choice): void {
-    if (this.holdOwner()) this.updateMeta({ choice });
-    else this.outbox.post({ kind: 'choose', choice });
+  /**
+   * 権限と、選んでいればモデルと深さを変える。次に送る発言から効く。
+   * 待ち行列に残っている指示には、モデルと深さだけが効く。権限は、指示を入れたときの物を使う。
+   */
+  choose(mode: Mode, choice?: Choice): void {
+    if (this.holdOwner()) this.setChosen(mode, choice);
+    else this.outbox.post({ kind: 'choose', mode, ...(choice === undefined ? {} : { choice }) });
+  }
+  private setChosen(mode: Mode, choice: Choice | undefined): void {
+    this.updateMeta({ ...this.modesFor(mode), ...(choice === undefined ? {} : { choice }) });
+  }
+  /** 計画に入るときは、承認の後に戻る権限を覚えておく。 */
+  private modesFor(mode: Mode): Pick<ConversationMeta, 'mode' | 'workMode'> {
+    return { mode, workMode: mode === 'plan' ? nextMode(this.meta) : mode };
   }
 
   /** 別のウィンドウに頼んだ文を、届くまでこの画面に出す。 */
@@ -529,19 +543,23 @@ export class Conversation {
     this.settle();
   }
 
-  private replyToPlan(itemId: string, answer: Omit<PlanAnswer, 'mode'>): void {
+  private replyToPlan(itemId: string, answer: Omit<PlanAnswer, 'mode' | 'choice'>): void {
     const requestId = this.asks.take(itemId);
     const mode = answer.approve ? nextMode(this.meta) : 'plan';
     const item = this.talk.get(itemId);
     const planWork = answer.approve && item?.kind === 'plan' ? item.version : undefined;
-    this.updateMeta({ mode, planWork, ended: undefined });
-    if (requestId !== undefined && this.session?.answer(requestId, { ...answer, mode }) === true) {
+    this.updateMeta({ ...this.modesFor(mode), planWork, ended: undefined });
+    const full = { ...answer, mode, choice: this.meta.choice };
+    if (requestId !== undefined && this.session?.answer(requestId, full) === true) {
       this.isActive = true;
       this.settle();
     } else this.transmit(answer.text, mode, planWork);
   }
 
-  /** planWork: 承認した計画の作業を始めるか続けるなら、その版。 */
+  /**
+   * modeは、この発言だけの物。待ち行列の指示を送っても、その後に選んだ権限は変えない。
+   * planWork: 承認した計画の作業を始めるか続けるなら、その版。
+   */
   private transmit(text: string, mode: Mode, planWork: number | undefined, direct?: Direct): void {
     this.direct = direct;
     this.talk.startTurn();
@@ -549,7 +567,6 @@ export class Conversation {
     this.isUnasked = false;
     this.touch();
     this.updateMeta({
-      ...{ mode, workMode: mode === 'plan' ? nextMode(this.meta) : mode },
       ...{ planWork, ended: undefined, copiedAt: undefined },
     });
     this.settle();

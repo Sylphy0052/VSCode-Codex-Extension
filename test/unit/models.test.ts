@@ -70,9 +70,12 @@ describe('Claude Code', () => {
   ];
   const provider = claudeProvider({ command: () => 'claude', connect });
   let settings: Raw | undefined;
+  /** 切替の指示に、すぐ成功を返すか。 */
+  let isAccepted: boolean;
   /** CLIへ出した指示。起動の挨拶は除く。 */
   const requests = (): Raw[] =>
     sent
+      .filter((m) => m['type'] !== 'control_response')
       .map((m) => (m['type'] === 'user' ? { user: true } : (m['request'] as Raw)))
       .filter((r) => r['subtype'] !== 'initialize');
   const numberOf = (subtype: string): unknown =>
@@ -84,6 +87,7 @@ describe('Claude Code', () => {
     });
   beforeEach(() => {
     settings = { applied: { model: 'claude-opus-5-6', effort: 'medium' }, effective: {} };
+    isAccepted = true;
     reply = ({ request_id, request }) => {
       const subtype = (request as Raw | undefined)?.['subtype'];
       const response =
@@ -91,7 +95,9 @@ describe('Claude Code', () => {
           ? { models: MODELS }
           : subtype === 'get_settings'
             ? settings
-            : undefined;
+            : isAccepted && /^(set_|apply_)/.test(String(subtype))
+              ? {}
+              : undefined;
       if (response === undefined) return undefined;
       return { type: 'control_response', response: { subtype: 'success', request_id, response } };
     };
@@ -102,8 +108,10 @@ describe('Claude Code', () => {
     await settle();
     sent = [];
     session.send('1', 'default', { model: 'haiku', effort: 'low' });
+    await settle();
     session.send('2', 'default', { model: 'haiku', effort: 'low' });
     session.send('3', 'default', {});
+    await settle();
     expect(requests()).toEqual([
       { subtype: 'set_model', model: 'haiku' },
       { subtype: 'apply_flag_settings', settings: { effortLevel: 'low' } },
@@ -154,7 +162,50 @@ describe('Claude Code', () => {
     expect([kinds(), stops]).toEqual([[], 0]);
   });
 
+  it.each([
+    ['set_permission_mode', 'edit', undefined],
+    ['set_model', 'default', { model: 'haiku' }],
+    ['apply_flag_settings', 'default', { effort: 'low' }],
+  ] as const)('%sが通ってから、発言を渡す', (subtype, mode, choice) => {
+    isAccepted = false;
+    const session = start(provider, 'default');
+    session.send('1', mode, choice);
+    const users = () => requests().filter((r) => 'user' in r);
+    expect([users(), session.hasUnread?.(), session.tell('t', '追加')]).toEqual([[], true, false]);
+    respond(subtype, { subtype: 'success', response: {} });
+    expect(users()).toHaveLength(1);
+    expect(session.tell('t', '追加')).toBe(true);
+  });
+
+  it('権限の切替を断られたら、発言を渡さずに止める', () => {
+    isAccepted = false;
+    const session = start(provider, 'edit');
+    session.send('1', 'default');
+    respond('set_permission_mode', { subtype: 'error', error: '知らない' });
+    expect(events.at(-1)).toMatchObject({ type: 'failure', fatal: true });
+    expect(requests().filter((r) => 'user' in r)).toEqual([]);
+    expect([session.hasUnread?.(), stops]).toEqual([true, 1]);
+  });
+
+  it('設定のモデルへ戻したいのに設定を読めなければ、渡さずに止める', () => {
+    settings = undefined;
+    const session = start(provider, 'default', 's1');
+    session.send('続き', 'default', {});
+    respond('get_settings', { subtype: 'error', error: '壊れている' });
+    expect(events.at(-1)).toMatchObject({ message: expect.stringContaining('壊れている') });
+    expect(requests()).toEqual([{ subtype: 'get_settings' }]);
+    expect([session.hasUnread?.(), stops]).toEqual([true, 1]);
+  });
+
+  it('CLIが知らない権限へ移っていても、選んだ権限をはっきり指定し直す', () => {
+    const session = start(provider, 'default');
+    receive({ type: 'system', subtype: 'status', permissionMode: 'auto' });
+    session.send('1', 'default');
+    expect(requests()).toContainEqual({ subtype: 'set_permission_mode', mode: 'default' });
+  });
+
   it('使えないモデルは、理由を出して止める', () => {
+    isAccepted = false;
     const session = start(provider, 'default');
     session.send('1', 'default', { model: 'none' });
     respond('set_model', { subtype: 'error', error: "Model 'none' not found" });
@@ -188,14 +239,16 @@ describe('Claude Code', () => {
     ]);
   });
 
-  it('編集を任せる権限を、起動の引数と、途中の切替で渡す', () => {
+  it('編集を任せる権限を、起動の引数と、途中の切替で渡す', async () => {
     const session = start(provider, 'edit');
     expect(line.args).toEqual(expect.arrayContaining(['--permission-mode', 'acceptEdits']));
     receive({ type: 'system', subtype: 'init', permissionMode: 'acceptEdits' });
     sent = [];
     session.send('1', 'edit');
     session.send('2', 'default');
+    await settle();
     session.send('3', 'edit');
+    await settle();
     expect(requests()).toEqual([
       { user: true },
       { subtype: 'set_permission_mode', mode: 'default' },
@@ -205,21 +258,28 @@ describe('Claude Code', () => {
     ]);
   });
 
-  it('計画を承認すると、計画の前に選んでいた権限で進める', () => {
+  it('計画を承認すると、計画の前に選んでいた権限で進める', async () => {
     const session = start(provider, 'plan');
     receive({
       type: 'control_request',
       request_id: 'r',
       request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: {}, tool_use_id: 't' },
     });
-    session.answer('t', { kind: 'plan', approve: true, comment: '', text: '', mode: 'edit' });
+    const answer = { kind: 'plan', approve: true, comment: '', text: '', mode: 'edit' } as const;
+    session.answer('t', { ...answer, choice: { model: 'haiku' } });
+    // 計画を読んでいる間に選んだモデルへ、作業の前に替える
+    expect(requests().slice(-2)).toEqual([
+      { subtype: 'set_model', model: 'haiku' },
+      { subtype: 'get_settings' },
+    ]);
     const { response } = sent.at(-1)?.['response'] as Raw;
     expect(response).toMatchObject({
       behavior: 'allow',
       updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
     });
+    await settle();
     sent = [];
-    session.send('次', 'edit');
+    session.send('次', 'edit', { model: 'haiku' });
     expect(requests()).toEqual([{ user: true }]);
   });
 
@@ -455,6 +515,8 @@ describe('Antigravity', () => {
   const EFFORTS: Record<string, string[]> = { neon: ['low', 'high'], opus: ['low', 'medium'] };
   const PAIRS = ['neon-low', 'neon-high', 'neon-pro', 'opus-low', 'opus-medium'];
   let now: { model: string; effort: string };
+  /** 利用者の設定の深さ。 */
+  let ownEffort: string;
   const toOptions = (values: string[]): Raw[] => values.map((value) => ({ value, name: value }));
   const optionsNow = (): Raw[] => {
     const options = toOptions(['neon', 'neon-pro', 'opus']);
@@ -466,13 +528,14 @@ describe('Antigravity', () => {
   const resultOf = (method: unknown, params: Raw): Raw => {
     if (method === 'session/set_config_option') {
       const value = String(params['value']);
-      if (params['configId'] === 'model') now = { model: value, effort: 'medium' };
+      // モデルを変えても、そのモデルで選べる限り、前の深さを使い続ける（1.6.5で確かめた）
+      if (params['configId'] === 'model') now = { ...now, model: value };
       else now = { ...now, effort: value };
       return { configOptions: optionsNow() };
     }
     if (method !== 'session/new' && method !== 'session/load') return {};
     // 会話を開くたびに、利用者の設定の値へ戻る
-    now = { model: 'neon', effort: 'high' };
+    now = { model: 'neon', effort: ownEffort };
     return {
       sessionId: 's1',
       configOptions: optionsNow(),
@@ -503,7 +566,8 @@ describe('Antigravity', () => {
     await finish();
   };
   beforeEach(() => {
-    now = { model: 'neon', effort: 'high' };
+    ownEffort = 'high';
+    now = { model: 'neon', effort: ownEffort };
     reply = ({ id, method, params }) =>
       id === undefined || method === 'session/prompt'
         ? undefined
@@ -538,10 +602,25 @@ describe('Antigravity', () => {
       // 設定の値に戻す
       'mode=default',
       'model=neon',
-      'thought_level=high',
       'prompt',
     ]);
     expect(stops).toBe(0);
+  });
+
+  it('深さを選ぶのをやめたら、設定の深さへ戻す', async () => {
+    const session = start(provider, 'default');
+    await talk(session, 'default', { model: 'neon', effort: 'low' });
+    await talk(session, 'default', { model: 'neon' });
+    expect(asked()).toEqual(['thought_level=low', 'prompt', 'thought_level=high', 'prompt']);
+  });
+
+  it('ほかのモデルのまま深さを選ぶのをやめても、前の深さを残さない', async () => {
+    now = { model: 'neon', effort: 'medium' };
+    ownEffort = 'medium';
+    const session = start(provider, 'default');
+    await talk(session, 'default', { model: 'opus', effort: 'low' });
+    await talk(session, 'default', { model: 'opus' });
+    expect(asked().slice(-2)).toEqual(['thought_level=medium', 'prompt']);
   });
 
   it.each<[Choice, string[]]>([

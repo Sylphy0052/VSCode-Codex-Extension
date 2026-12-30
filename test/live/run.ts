@@ -374,7 +374,7 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.ok(first !== undefined && second !== undefined && first.id !== second.id);
     const seen: string[] = [];
     const ask = async (text: string, choice: Choice): Promise<void> => {
-      s.chat.choose(choice);
+      s.chat.choose('default', choice);
       s.send(text);
       await s.finish();
       const { profile } = s.chat.info;
@@ -458,14 +458,22 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     const plan = await s.plan(1);
     assert.equal(s.file('greeting.txt'), 'hello\n');
     const count = s.all('permission').length;
+    // 計画を読んでいる間に選び直したモデルで、作業を始める
+    const { models } = await live.catalog(s.cwd);
+    const planned = s.chat.info.profile?.model;
+    const other = models.find((m) => !planned?.includes(m.id) && m.efforts.length > 0);
+    assert.ok(other);
+    s.chat.choose('plan', { model: other.id });
     s.answerPlan(plan, true, '');
     await s.finish(false);
+    const { model: worked } = s.chat.info.profile ?? {};
+    assert.notEqual(worked, planned);
     const asked = s.all('permission').slice(count);
     s.log({ asked, profile: s.chat.info.profile });
     assert.equal(s.file('greeting.txt').trim(), 'bye');
     assert.equal(s.chat.info.mode, 'edit');
     assert.equal(s.chat.info.profile?.permission, before);
-    console.log(`     承認の後の権限: ${before}`);
+    console.log(`     承認の後の権限: ${before} / モデル: ${planned} → ${worked}`);
   },
 
   // CLIの側に残った会話を一覧から選び、前のやり取りを見て続ける

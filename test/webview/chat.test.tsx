@@ -548,6 +548,16 @@ describe('権限・モデル・深さ', () => {
     expect(posted.at(-1)).toMatchObject({ choice: { model: 'opus', effort: 'low' } });
   });
 
+  it('1度も選んでいない会話で権限だけを変えても、モデルを選んだことにしない', async () => {
+    const never: ChatMeta = { ...meta, conversationId: 'c' };
+    delete never.choice;
+    await act(() => render(<App saved={{}} post={post} save={() => undefined} />, document.body));
+    await receive({ type: 'reset', meta: { ...never, status: 'running' }, items: [], clis });
+    await pick('権限', 'edit');
+    expect(posted.at(-1)).toEqual({ type: 'choose', cli: 'claude', mode: 'edit' });
+    expect(text()).toContain('次に送る発言から効く。編集は任せる');
+  });
+
   it('承認で権限が変わると、欄も変わる。返事を待つ間は、権限を変えさせない', async () => {
     const plan: Item = {
       ...{ id: 'p', kind: 'plan', version: 1, title: '索引', summary: '', changed: 0 },

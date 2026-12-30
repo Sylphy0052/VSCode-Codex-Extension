@@ -105,6 +105,7 @@ PR9で測ったこと（Claude Code 2.1.358、Codex 0.179.0、Antigravity 1.6.5�
 - Antigravityの深さの候補は、今のモデルの分だけが`thought_level`に届く。ほかのモデルの分は、`models.availableModels`の番号の終わり（`-high`など）から読む。深さを選べないモデルでは`thought_level`が無い
 - Antigravityは、発言を送らなかった会話を一覧に残さない
 - Antigravityは、一時フォルダー（`TMPDIR`）の中の編集を、`default`でも`accept-edits`でも聞かずに行う。コマンドの前には、どちらでも聞く。`TMPDIR`が別の場所なら、`/tmp`の中の作業場所でも編集の前に聞く
+- Antigravityは、会話の途中でモデルを変えても、前に選んだ深さを使い続ける（設定の値には戻らない）
 - Codexの`turn/start`の`collaborationMode.mode`は、知らない名前を断る。編集を任せる権限でも`default`を渡し、範囲は`sandbox`で決める
 
 ## 脇道の質問

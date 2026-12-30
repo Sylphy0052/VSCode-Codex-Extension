@@ -87,8 +87,14 @@ class ClaudeSession implements AgentSession {
   private choice: Choice = NOT_CHOSEN;
   /** 利用者の設定で決まるモデル。選ぶのをやめたときに戻す。CLIの「default」は、設定のモデルではない。 */
   private ownModel: string | undefined;
-  /** 利用者の設定が分かるのを待っている発言。 */
-  private postponed: { id: string; go(): void } | undefined;
+  /** 設定を読めなかった理由。 */
+  private settingsError: string | undefined;
+  /** CLIが今使っている権限の名前。 */
+  private cliMode: string;
+  /** 権限・モデル・深さを変える指示のうち、結果がまだの物。 */
+  private readonly changes = new Set<string>();
+  /** 切替が通るのを待っている発言。 */
+  private postponed: { id: string; message: string; choice: Choice | undefined } | undefined;
   /** 最後に知らせた、答えたモデル。 */
   private model = '';
 
@@ -97,6 +103,7 @@ class ClaudeSession implements AgentSession {
     options: ClaudeOptions,
   ) {
     this.mode = start.mode;
+    this.cliMode = CLI_MODES[start.mode];
     const connect = options.connect ?? ((o) => new LineProcess(o));
     this.process = connect({
       command: findCommand(options.command()) ?? options.command(),
@@ -116,40 +123,56 @@ class ClaudeSession implements AgentSession {
   }
 
   send(message: string, mode: Mode, choice?: Choice): void {
-    if (mode !== this.mode) {
-      this.mode = mode;
-      this.control({ subtype: 'set_permission_mode', mode: CLI_MODES[mode] });
-    }
     this.isInterrupting = false;
+    this.mode = mode;
+    if (CLI_MODES[mode] !== this.cliMode) {
+      this.cliMode = CLI_MODES[mode];
+      this.change({ subtype: 'set_permission_mode', mode: this.cliMode });
+    }
     const id = randomUUID();
-    const go = (): void => {
-      this.choose(choice);
-      this.write(id, message, 'send');
-    };
-    // 再開すると、CLIは前に選んだモデルへ戻す。選ぶのをやめていれば、設定のモデルが分かってから送る
-    const mustWait = choice !== undefined && choice.model === undefined;
-    if (!mustWait || this.start.resume === undefined || this.ownModel !== undefined) {
-      go();
+    this.unread.set(id, 'send');
+    this.postponed = { id, message, choice };
+    this.advance();
+  }
+
+  /** 切替が全部通ってから、発言を渡す。先に渡すと、断られたときに前の権限やモデルで動き始める。 */
+  private advance(): void {
+    const { postponed } = this;
+    if (postponed === undefined) return;
+    if (this.needsOwnModel(postponed.choice)) {
+      if (this.settingsError !== undefined) {
+        this.fail(`Claude Codeの設定のモデルを読めないので止めた: ${this.settingsError}`);
+      }
       return;
     }
-    this.unread.set(id, 'send');
-    this.postponed = { id, go };
+    this.choose(postponed.choice);
+    if (this.changes.size > 0) return;
+    this.postponed = undefined;
+    this.write(postponed.id, postponed.message, 'send');
+  }
+
+  /** 再開した後の初めの1回か。CLIは前に選んだモデルへ戻しているので、選んでいなくても指定する。 */
+  private get isRestored(): boolean {
+    return this.start.resume !== undefined && this.choice === NOT_CHOSEN;
+  }
+  /** 設定のモデルへ戻したいが、それが何かをまだ知らないか。 */
+  private needsOwnModel(choice: Choice | undefined): boolean {
+    if (choice === undefined || choice.model !== undefined) return false;
+    return this.ownModel === undefined && (this.isRestored || this.choice.model !== undefined);
   }
 
   /** 前と違う物だけを変える。CLIは効かない深さにも成功を返すので、変えた後の値を聞き直す。 */
   private choose(choice: Choice | undefined): void {
     if (choice === undefined) return;
     const { model, effort } = choice;
-    // 再開した後の初めの1回は、CLIが前のモデルへ戻しているので、選んでいなくても指定する
-    const isRestored = this.start.resume !== undefined && this.choice === NOT_CHOSEN;
-    const isNewModel = isRestored || model !== this.choice.model;
+    const isNewModel = this.isRestored || model !== this.choice.model;
     const isNewEffort = effort !== this.choice.effort;
     this.choice = choice;
     if (isNewModel) {
-      this.control({ subtype: 'set_model', model: model ?? this.ownModel ?? 'default' });
+      this.change({ subtype: 'set_model', model: model ?? this.ownModel ?? 'default' });
     }
     if (isNewEffort) {
-      this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: effort ?? null } });
+      this.change({ subtype: 'apply_flag_settings', settings: { effortLevel: effort ?? null } });
     }
     if (isNewModel || isNewEffort) this.control({ subtype: 'get_settings' });
   }
@@ -161,13 +184,13 @@ class ClaudeSession implements AgentSession {
     this.ownModel ??=
       (this.start.resume === undefined ? text(applied['model']) : own) || own || 'default';
     this.start.emit({ type: 'profile', effort: text(applied['effort']) || undefined });
-    const { postponed } = this;
-    this.postponed = undefined;
-    postponed?.go();
+    this.advance();
   }
 
   /** 道具を使っている間なら次の区切りで、本文を書いている間なら次の応答で読まれる。 */
   tell(id: string, message: string): boolean {
+    // 前の発言を、まだ渡していない
+    if (this.postponed !== undefined) return false;
     return this.write(id, message, 'tell');
   }
 
@@ -203,6 +226,9 @@ class ClaudeSession implements AgentSession {
       case 'plan':
         if (!answer.approve) return deny(answer.text);
         this.mode = answer.mode;
+        this.cliMode = CLI_MODES[answer.mode];
+        // 計画を読んでいる間に選び直していれば、作業はそのモデルで始める
+        if (!this.needsOwnModel(answer.choice)) this.choose(answer.choice);
         return this.respond(requestId, {
           behavior: 'allow',
           updatedInput:
@@ -259,6 +285,10 @@ class ClaudeSession implements AgentSession {
     });
   }
 
+  /** 通るまで、次の発言を渡さない指示を出す。 */
+  private change(request: Raw): void {
+    this.changes.add(this.control(request));
+  }
   private control(request: Raw): string {
     const id = randomUUID();
     this.controls.set(id, text(request['subtype']));
@@ -332,13 +362,23 @@ class ClaudeSession implements AgentSession {
       return;
     }
     if (subtype === 'get_settings') {
-      // 読めなくても、作業には関わらない。待っている発言は送る
-      this.onSettings(record(response['response']));
+      if (response['subtype'] === 'error') {
+        // 設定のモデルへ戻すとき以外は、読めなくても作業には関わらない
+        this.settingsError = text(response['error']);
+        this.advance();
+      } else this.onSettings(record(response['response']));
       return;
     }
-    if (subtype === undefined || response['subtype'] !== 'error') return;
+    if (subtype !== undefined && response['subtype'] === 'error') {
+      this.fail(
+        `Claude Codeが指示（${subtype}）を受け付けなかったので止めた: ${text(response['error'])}`,
+      );
+      return;
+    }
+    if (this.changes.delete(id)) this.advance();
+  }
+  private fail(message: string): void {
     this.process.stop();
-    const message = `Claude Codeが指示（${subtype}）を受け付けなかったので止めた: ${text(response['error'])}`;
     this.start.emit({ type: 'failure', message, fatal: true });
   }
 
@@ -380,6 +420,7 @@ class ClaudeSession implements AgentSession {
     const model = message['subtype'] === 'init' ? text(message['model']) : '';
     if (typeof mode !== 'string') return;
     this.mode = modeOf(mode);
+    this.cliMode = mode;
     this.start.emit({ type: 'profile', permission: mode });
     this.onModel(model);
   }

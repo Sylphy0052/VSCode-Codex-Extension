@@ -18,8 +18,8 @@ export type RequestBody =
   /** 応答の途中へ、作業を止めずに伝える。 */
   | { kind: 'tell'; text: string; mode: Mode }
   | { kind: 'queue'; op: QueueOp }
-  /** モデルと深さを変える。 */
-  | { kind: 'choose'; choice: Choice }
+  /** 権限と、選んでいればモデルと深さを変える。 */
+  | { kind: 'choose'; mode: Mode; choice?: Choice }
   | { kind: 'interrupt' }
   /** 会話のタブを前に出す。 */
   | { kind: 'reveal' }

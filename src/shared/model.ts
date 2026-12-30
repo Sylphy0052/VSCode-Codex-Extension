@@ -34,7 +34,7 @@ export const MODE_SCOPES: Record<CliId, Record<Mode, string>> = {
   },
   codex: {
     default: '編集と、書き込みや通信をするコマンドの前に聞く。読むだけのコマンドは聞かない',
-    edit: '作業場所の中の編集とコマンドは聞かない。外への書き込みと通信の前には聞く',
+    edit: '作業場所の中の編集とコマンドは聞かない。外への書き込みと通信の前には聞く。Codexの設定で許した場所と通信は聞かない',
     plan: PLAN_SCOPE,
   },
   antigravity: {
@@ -339,7 +339,8 @@ export interface ChatMeta {
   title: string;
   cli: CliId;
   mode: Mode;
-  choice: Choice;
+  /** 1度も選んでいなければ無い。 */
+  choice?: Choice;
   profile?: Profile;
   status: Status;
   /** 1件も無ければ無い。 */
@@ -368,7 +369,7 @@ export type FromChat =
   /** choiceは、会話を始めるときだけ使う。始めた後はchooseで変える。 */
   | { type: 'send'; text: string; cli: CliId; mode: Mode; choice: Choice }
   /** 権限・モデル・深さを選んだ。モデルと深さは、次に送る発言から効く。 */
-  | { type: 'choose'; cli: CliId; mode: Mode; choice: Choice }
+  | { type: 'choose'; cli: CliId; mode: Mode; choice?: Choice }
   /** 選べるモデルを知りたい。 */
   | { type: 'catalog'; cli: CliId }
   /** 応答の途中へ、作業を止めずに伝える。 */

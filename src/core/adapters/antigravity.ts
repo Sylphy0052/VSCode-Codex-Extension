@@ -334,13 +334,8 @@ class AntigravitySession implements AgentSession {
     const own = (id: string): string => text(optionOf(this.ownSettings, id)?.['currentValue']);
     const model = this.choice?.model ?? own('model');
     await this.setOption(rpc, 'model', model);
-    // 選べる深さは、モデルで変わる。設定の深さは、設定のモデルの物
-    const isOwn = model === own('model');
-    await this.setOption(
-      rpc,
-      'thought_level',
-      this.choice?.effort ?? (isOwn ? own('thought_level') : ''),
-    );
+    // CLIは、モデルを変えても前に選んだ深さを使い続ける。選ぶのをやめたら、設定の深さへ戻す
+    await this.setOption(rpc, 'thought_level', this.choice?.effort ?? own('thought_level'));
     const now = (id: string): string => text(optionOf(this.settings, id)?.['currentValue']);
     this.start.emit({
       type: 'profile',

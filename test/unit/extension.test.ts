@@ -229,6 +229,9 @@ describe('会話の画面', () => {
     expect(cli.sent.at(-1)).toMatchObject({ mode: 'edit', choice: next });
     await itemsIn(panel);
     expect((panel.posted as ToChat[]).at(-1)).toMatchObject({ meta: { choice: next } });
+    // 権限だけを変えても、モデルの選択は残る
+    panel.receive({ type: 'choose', cli: 'claude', mode: 'default' });
+    panel.receive({ type: 'choose', cli: 'claude', mode: 'edit' });
     const clis = (openChat().posted as ToChat[]).flatMap((m) => (m.type === 'reset' ? m.clis : []));
     expect(clis.map(({ id, start }) => [id, start])).toEqual([
       ['claude', { mode: 'edit', choice: next }],
@@ -245,6 +248,11 @@ describe('会話の画面', () => {
     const posted = openChat().posted as ToChat[];
     expect(posted[0]).toMatchObject({ clis: [{ start: { mode: 'default', choice: {} } }, {}, {}] });
     expect(posted[1]).toMatchObject({ type: 'refused', text: expect.stringContaining('claude') });
+    // 選び直せば、読める記録に戻る
+    mock.panels.at(-1)?.receive({ type: 'choose', cli: 'claude', mode: 'edit' });
+    expect((openChat().posted as ToChat[])[0]).toMatchObject({
+      clis: [{ start: { mode: 'edit' } }, {}, {}],
+    });
   });
 
   it('モデルの候補は1度だけ読む。読めなければ理由を出し、次に頼まれたら読み直す', async () => {
@@ -865,6 +873,13 @@ describe('HTMLの資料の画面', () => {
       mode,
       text: expect.stringContaining('承認する'),
     });
+  });
+
+  it('会話で選んだだけで、まだ送っていない権限も、資料への指摘に効く', async () => {
+    const chat = await openFromChat('edit');
+    chat.receive({ type: 'choose', cli: 'claude', mode: 'default' });
+    reply(false, '短く');
+    expect(cli.sent.at(-1)).toMatchObject({ type: 'send', mode: 'default' });
   });
 
   it('会話が計画への返事を待っている間は、資料の承認を計画への返事にしない', async () => {

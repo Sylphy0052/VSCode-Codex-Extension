@@ -92,8 +92,9 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
     case 'choose': {
       const { cli, mode } = raw;
       const choice = parseChoice(raw['choice']);
-      if (!isCliId(cli) || !isMode(mode) || choice === undefined) return undefined;
-      return { type: 'choose', cli, mode, choice };
+      if (!isCliId(cli) || !isMode(mode)) return undefined;
+      if (raw['choice'] === undefined) return { type: 'choose', cli, mode };
+      return choice === undefined ? undefined : { type: 'choose', cli, mode, choice };
     }
     case 'catalog':
       return isCliId(raw['cli']) ? { type: 'catalog', cli: raw['cli'] } : undefined;
