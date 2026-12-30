@@ -111,9 +111,9 @@ export function isCutOff(meta: Readonly<ConversationMeta>): boolean {
   );
 }
 
-/** 終わりを残せないまま、作業か返事待ちが途切れたか。計画の返事待ちは、閉じている間も続く。 */
-export function isBroken(meta: Readonly<ConversationMeta>): boolean {
-  return isCutOff(meta) && !meta.waiting.some(({ kind }) => kind === 'plan');
+/** 計画の返事を待っているか。ほかの返事待ちと違い、動かすウィンドウが無い間も続く。 */
+export function isPlanWaiting({ waiting }: Pick<ConversationMeta, 'waiting'>): boolean {
+  return waiting.some(({ kind }) => kind === 'plan');
 }
 
 function isTime(value: unknown): value is string {

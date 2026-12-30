@@ -49,6 +49,7 @@ function reopen(chat: Conversation, owner: string): Conversation {
   if (opened === undefined) throw new Error('会話が無い');
   return opened;
 }
+const flowOf = (chat: Conversation) => join(root, 'conversations', chat.info.id, 'flow.jsonl');
 /** 動かしているウィンドウのプロセスが無くなったことにする。 */
 function kill(): void {
   vi.spyOn(process, 'kill').mockImplementation(() => {
@@ -164,6 +165,18 @@ describe('線の記録', () => {
     expect(last()).toEqual({ state: 'waiting', from: at(9) });
   });
 
+  it('計画と許可の両方を待っているときに閉じても、計画の返事待ちは続く', () => {
+    const chat = begin();
+    cli.emit({ type: 'plan', requestId: 'p', markdown: '# 題\n\n## 結論\n作る' }, DONE, ASK);
+    expect(chat.info.waiting.map(({ kind }) => kind).sort()).toEqual(['permission', 'plan']);
+    goTo(10);
+    chat.dispose();
+    goTo(12);
+    expect(bars()?.at(-1)).toEqual({ state: 'waiting', from: at(9) });
+    reopen(chat, 'b');
+    expect(bars()?.at(-1)).toEqual({ state: 'waiting', from: at(9) });
+  });
+
   it('止まった会話を開くだけでは、記録が増えない', () => {
     const chat = begin();
     cli.emit({ type: 'failure', message: '落ちた', fatal: true });
@@ -176,12 +189,50 @@ describe('線の記録', () => {
     expect(box.flow.bars(chat.info.id)).toBe(before);
   });
 
+  it('線の記録が壊れていても、途中で閉じた会話を開いて続けられる', () => {
+    const chat = begin();
+    chat.dispose();
+    appendFileSync(flowOf(chat), '\n{"at":"いつか","state":"未知"}');
+    const again = reopen(chat, 'b');
+    expect(again.isRemote).toBe(false);
+    expect(again.send('続けて', 'default')).toBeUndefined();
+    expect(again.status).toBe('running');
+  });
+
+  it('固まっている間に引き取られたウィンドウは、新しい持ち主の線を閉じない', () => {
+    const chat = begin();
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    goTo(10);
+    kill();
+    const other = reopen(chat, 'b');
+    other.send('続けて', 'default');
+    goTo(11);
+    chat.dispose();
+    expect(store().flow.bars(chat.info.id).at(-1)).toEqual({ state: 'running', from: at(10) });
+  });
+
+  it('線だけを書いて落ちても、次の作業と1本につながらない', () => {
+    const chat = begin();
+    cli.emit(DONE);
+    chat.dispose();
+    goTo(10);
+    appendFileSync(flowOf(chat), `\n{"at":"${new Date().toISOString()}","state":"running"}`);
+    goTo(15);
+    reopen(chat, 'b').send('次', 'default');
+    goTo(16);
+    cli.emit(DONE);
+    expect(bars()?.slice(1)).toEqual([
+      { state: 'running', from: at(10), to: at(10), how: 'lost' },
+      { state: 'running', from: at(15), to: at(16), how: 'done' },
+    ]);
+  });
+
   it('書きかけの行は捨て、形の違う行があれば読めない会話に数える', () => {
     const chat = begin();
     goTo(10);
     cli.emit(DONE);
     begin('ほかの作業');
-    const path = join(root, 'conversations', chat.info.id, 'flow.jsonl');
+    const path = flowOf(chat);
     appendFileSync(path, '\n{"at":"2026-12-30T1');
     expect(timeline()).toMatchObject({ unreadable: 0 });
     expect(rows()).toHaveLength(2);
@@ -336,8 +387,11 @@ describe('「全体」のタブ', () => {
 
     tab('chat').dispose();
     const chats = mock.panels.length;
-    tab('timeline').receive({ type: 'open', conversationId: 'unknown' });
+    // 出していない日の会話は、番号が届いても開かない
+    show(NEXT);
+    tab('timeline').receive({ type: 'open', conversationId: id });
     expect(mock.panels).toHaveLength(chats);
+    show();
     tab('timeline').receive({ type: 'open', conversationId: id });
     expect(mock.panels.at(-1)?.viewType).toBe('agentSessions.chat');
 

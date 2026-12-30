@@ -34,8 +34,8 @@ import { redact, redactAndCut } from './redact';
 import { keep } from './redactItems';
 import type { RequestBody, Undelivered } from './requests';
 import {
-  isBroken,
   isCutOff,
+  isPlanWaiting,
   nextMode,
   type ConversationMeta,
   type ConversationStore,
@@ -546,17 +546,20 @@ export class Conversation {
     this.freeze.end();
     this.dropSession();
     if (!this.isRemoteNow) {
-      if (isBroken(this.meta)) this.cutFlow();
-      this.options.store.releaseOwner(this.meta.id, this.options.owner);
+      const { store, owner } = this.options;
+      // 固まっている間に引き取られていたら、線は新しい持ち主の物なので触らない
+      if (store.touchOwner(this.meta.id, owner)) this.cutFlow(new Date().toISOString());
+      store.releaseOwner(this.meta.id, this.options.owner);
     }
   }
 
-  /** 作業の途中で手放した時刻を残す。残せなくても、最後に動いた時刻で補えるので、片付けは続ける。 */
-  private cutFlow(): void {
+  /** 動かすウィンドウが無くなった時刻で、続いている時間の線を閉じる。線の記録が壊れていても、会話は使えるようにする。 */
+  private cutFlow(at: string): void {
+    if (isPlanWaiting(this.meta)) return;
     try {
-      this.options.store.flow.cut(this.meta.id, new Date().toISOString());
+      this.options.store.flow.cut(this.meta.id, at);
     } catch {
-      // 上のとおり
+      // 壊れていることは、「全体」が読めない会話の数として出す
     }
   }
 
@@ -704,9 +707,7 @@ export class Conversation {
 
   /** lostAt: 前に動かしていたウィンドウが落ちた時刻。引き取ると印が替わるので、その前に見ておく。 */
   private restore(lostAt: string | undefined): void {
-    if (isBroken(this.meta)) {
-      this.options.store.flow.cut(this.meta.id, lostAt ?? this.meta.lastActiveAt);
-    }
+    this.cutFlow(lostAt ?? this.meta.lastActiveAt);
     const wasCutOff = isCutOff(this.meta);
     const wasFailed = this.meta.status === 'failed';
     this.asks.expire();

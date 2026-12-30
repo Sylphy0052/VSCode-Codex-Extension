@@ -135,9 +135,14 @@ it('読み直されたときは選んだ日へ戻り、今日を見ていれば�
 });
 
 it('0件・読めない会話・開いていないリポジトリ・読めない一覧を、分けて出す', async () => {
-  await show({ folders: [], hidden: 2, unreadable: 3 });
-  for (const part of ['この日に動いた仕事は無い', '2件ある', '読めない会話が3件']) {
-    expect(text()).toContain(part);
+  await show({ folders: [], hidden: 2 });
+  expect(text()).toContain('この日に動いた仕事は無い');
+  expect(text()).toContain('2件ある');
+  for (const hasConversations of [true, false]) {
+    const broken = { ...base, folders: [], unreadable: 3, hasConversations };
+    await receive({ type: 'timeline', timeline: broken });
+    expect(text()).toContain('読めない会話が3件');
+    expect(text()).not.toMatch(/仕事は無い|会話はまだ無い/);
   }
   await receive({ type: 'timeline', timeline: { ...base, folders: [], hasConversations: false } });
   await click('新しい会話を始める');

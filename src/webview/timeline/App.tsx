@@ -118,7 +118,8 @@ function Day({ timeline, now, post }: DayProps) {
   return (
     <>
       {folders.length === 0 ? (
-        <Empty timeline={timeline} post={post} />
+        // 読めない会話があるときは、仕事が無いとは言えない
+        unreadable === 0 && <Empty timeline={timeline} post={post} />
       ) : (
         <>
           <Axis timeline={timeline} />
