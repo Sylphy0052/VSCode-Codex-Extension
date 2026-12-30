@@ -15,8 +15,10 @@ export const RECONCILE_MS = 5_000;
 export interface HubListener {
   onChange(changed: Item[]): void;
   onPlan?(version: number): void;
-  /** 別のウィンドウへ頼んだことが、できなかった。返すのは、利用者に知らせたか。 */
-  onUndelivered?(failure: Undelivered): boolean;
+  /** 別のウィンドウへ頼んだことが、できなかった。 */
+  onUndelivered?(failure: Undelivered): void;
+  /** 同じことを、頼んだ本人かもしれない画面へ先に聞く。trueを返すと、ほかの画面には知らせない。 */
+  takeUndelivered?(failure: Undelivered): boolean;
   /** 利用者が会話を閉じた。 */
   onClose(): void;
 }
@@ -237,11 +239,11 @@ export class ConversationHub {
         if (opened !== undefined) this.hooks.onReveal(opened);
       },
       onUndelivered: (failure) => {
-        let isTold = false;
-        each((listener) => {
-          isTold = listener.onUndelivered?.(failure) === true || isTold;
-        });
-        if (isTold) return;
+        const all = [...(this.listeners.get(id() ?? '') ?? [])];
+        if (all.some((listener) => listener.takeUndelivered?.(failure) === true)) return;
+        const viewers = all.filter((listener) => listener.onUndelivered !== undefined);
+        for (const viewer of viewers) viewer.onUndelivered?.(failure);
+        if (viewers.length > 0) return;
         const { reason, draft } = failure;
         this.hooks.onUndelivered(this.live.get(id() ?? '')?.info.title ?? '', reason, draft);
       },

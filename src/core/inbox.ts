@@ -1,6 +1,7 @@
 /** ほかのウィンドウから届いた依頼を、会話を動かしているウィンドウが処理する。 */
 import type { ItemOf, Mode } from '../shared/model';
 import type { Courier, Letter } from './courier';
+import { isResuming } from './plan/delivery';
 import {
   ageOf,
   LATE,
@@ -136,7 +137,7 @@ export class Inbox {
 
   private letterOf(item: UserItem, request: RequestOf<'send'>): Letter {
     const { requests } = this.host.store;
-    const { id, text, mode, isResume = false } = request;
+    const { id, text, mode, isResume = isResuming(request.text) } = request;
     const marker = requestMarker(id);
     return {
       id,

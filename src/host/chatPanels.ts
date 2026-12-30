@@ -202,12 +202,11 @@ export class ChatPanels {
           const message = { text, ...(draft === undefined ? {} : { draft }) };
           if (panel.visible) {
             post({ type: 'refused', ...message });
-            return true;
+            return;
           }
           // 隠れた画面には届かないので、次に開いたときに戻す。開かずに閉じることもあるので、通知からも受け取れる
           held.push(message);
           this.options.warnUndelivered(next.info.title, text, draft);
-          return true;
         },
         onClose: () => panel.dispose(),
       });

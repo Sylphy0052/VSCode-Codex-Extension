@@ -13,7 +13,7 @@ import { LetterBox } from './letters';
 export const REQUEST_LIMIT_MS = 30_000;
 
 export type RequestBody =
-  /** isResume: 止まった作業の続きを頼む発言か。 */
+  /** isResume: 止まった作業の続きを頼む発言か。前の版のウィンドウからの依頼には無い。 */
   | { kind: 'send'; text: string; mode: Mode; isResume?: boolean }
   | { kind: 'interrupt' }
   /** 会話のタブを前に出す。 */

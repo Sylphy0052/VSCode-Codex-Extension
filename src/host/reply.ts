@@ -36,9 +36,11 @@ export class Reply {
         this.hasMoved ||= changed.some((item) => this.isMove(item));
         this.update();
       },
-      onUndelivered: (failure) => this.onUndelivered(failure),
+      takeUndelivered: (failure) => this.takeUndelivered(failure),
       onClose: () => {
-        if (!this.isSettled) this.set({ step: 'stopped' });
+        if (this.isSettled) return;
+        const reason = '届いたか確かめられない。CLIが反応する前に、会話を閉じた';
+        this.set(this.view.step === 'delivered' ? { step: 'stopped' } : { step: 'silent', reason });
       },
     });
   }
@@ -57,7 +59,7 @@ export class Reply {
     return this.finish(this.conversation.answer(itemId, answer));
   }
 
-  /** 止まった会話を続ける。できなければ理由を返す。 */
+  /** 止まった会話を続ける。欄は「続けるときに伝えること」なので、何を書いても続きとして送る。できなければ理由を返す。 */
   resume(text: string): string | undefined {
     const { status, info } = this.conversation;
     // 一覧を見てから押すまでに、動き出していることがある
@@ -91,7 +93,7 @@ export class Reply {
   }
 
   /** この返事のことなら受け取る。同じ会話へ頼んだ別のことは、ほかの画面か通知に任せる。 */
-  private onUndelivered({ id, body, reason }: Undelivered): boolean {
+  private takeUndelivered({ id, body, reason }: Undelivered): boolean {
     // 送れなかった発言は、会話の項目に残った理由から出す
     if (body.kind === 'send') return id === this.itemId;
     if (body.kind !== 'redeliver' || body.itemId !== this.itemId) return false;

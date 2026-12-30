@@ -103,16 +103,12 @@ export class PlanDelivery {
 
   /**
    * これから送る発言が、承認した計画の作業の続きなら、その版。
-   * 続きになるのは、直前の作業がその計画の物で、承認が届いているときだけ。
+   * 続きになるのは、直前の作業がその計画の物のときだけ。
+   * 承認が届いたか確かめられない間も続きとして扱う。一覧は、届いたと分かるまで結果を出さない。
    * 計画モードの発言は、止まった後の作り直しの相談で、続きではない。
    */
   resumed(mode: Mode, isResume: boolean): number | undefined {
-    const { id, planWork } = this.host.info();
-    if (!isResume || mode === 'plan' || planWork === undefined) return undefined;
-    const plan = this.host.plans().find(({ version }) => version === planWork);
-    const isDelivered =
-      plan !== undefined && this.host.store.decisions.mark(id, plan.id) === 'sent';
-    return isDelivered ? planWork : undefined;
+    return isResume && mode !== 'plan' ? this.host.info().planWork : undefined;
   }
 
   /** 終わった作業が承認した計画の物なら、どう終わったかを残す。残せなくても、会話は続ける。 */
