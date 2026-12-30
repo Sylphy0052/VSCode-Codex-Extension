@@ -924,6 +924,145 @@
         display: none;
       }
 
+      /* 比べる: 「いま」と3列の並べ方を、同じ件で処理して測る */
+      body:not(.cmp) #b-quit,
+      body:not(.cmp) #b-exit,
+      .cmp #s-state,
+      .cmp #b-toast,
+      .cmp #b-newer,
+      .cmp #b-map,
+      .cmp #b-compare {
+        display: none;
+      }
+      .cmp-full .act,
+      .cmp-full .side,
+      .cmp-full .tabs {
+        display: none;
+      }
+      .cmp-full .win {
+        grid-template: 'e' 1fr 'b' 24px / minmax(0, 1fr);
+      }
+      .cmp-page {
+        max-width: 44em;
+      }
+      .cmp-page > * {
+        margin-bottom: 16px;
+      }
+      .cmp-page h2 {
+        margin: 24px 0 8px;
+      }
+      .cmp-page table {
+        margin-bottom: 8px;
+      }
+      .cmp-page.cmp-results {
+        max-width: none;
+      }
+      .cmp-results th,
+      .cmp-results td {
+        padding-inline: 8px;
+      }
+      .cmp-results :is(th, td):is(:nth-child(1), :nth-child(5), :nth-child(6), :nth-child(7)) {
+        white-space: nowrap;
+      }
+      .cmp-results td:nth-child(8) {
+        width: 36%;
+      }
+      .cmp-results fieldset {
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 8px 16px;
+      }
+      .cmp-results fieldset label {
+        margin-right: 24px;
+        white-space: nowrap;
+      }
+      .cmp-results textarea.cmp-md {
+        min-height: 240px;
+        font-family: var(--mono);
+      }
+      .pane > .in.cmp-tall {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        min-height: 480px;
+      }
+      .cmp-tall > .cmp-doc {
+        flex: 1;
+        min-height: 160px;
+        overflow: auto;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 0 16px 8px;
+        margin-bottom: 12px;
+      }
+      .pane.cmp-split {
+        padding: 0;
+        overflow: hidden;
+      }
+      .pane.cmp-split > .in {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) clamp(340px, 30vw, 420px);
+        grid-template-rows: minmax(0, 1fr);
+        max-width: none;
+        height: 100%;
+        min-height: 0;
+      }
+      .cmp-col {
+        overflow: auto;
+        padding: 16px 24px 24px;
+        min-width: 0;
+      }
+      .cmp-col + .cmp-col {
+        border-left: 1px solid var(--border);
+      }
+      .cmp-col:focus-visible,
+      .cmp-doc:focus-visible {
+        outline-offset: -2px;
+      }
+      .cmp-col h1 {
+        font-size: var(--f20);
+        margin: 8px 0 16px;
+      }
+      .opt .mk {
+        display: none;
+      }
+      .opt[aria-pressed='true'] .mk {
+        display: inline;
+      }
+      .cmp-mat {
+        max-width: 44em;
+        margin: 12px 0;
+      }
+      .cmp-mat > * {
+        margin-bottom: 8px;
+      }
+      .cmp-mat h2 {
+        margin-top: 16px;
+        font-size: var(--f16);
+      }
+      .cmp-mat table {
+        min-width: 0;
+      }
+      .ask.cmp-ask {
+        margin-top: 8px;
+      }
+      #cmp-h:focus-visible {
+        outline: 0;
+      }
+      .cmp-narrow {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: grid;
+        place-content: center;
+        padding: 24px;
+        text-align: center;
+        background: var(--bg);
+      }
+      .cmp-narrow[hidden] {
+        display: none;
+      }
+
       @media (max-width: 760px) {
         .win {
           grid-template: 'e' 1fr 'b' 24px / minmax(0, 1fr);
@@ -967,7 +1106,9 @@
         ><button data-k="on">動きあり</button><button data-k="off">動きなし</button></span
       >
       <button id="b-toast">通知を出す</button><button id="b-newer">計画の新しい版を届ける</button
-      ><button data-go="map" id="b-map">画面の一覧（設計資料）</button>
+      ><button data-go="map" id="b-map">画面の一覧（設計資料）</button
+      ><button id="b-compare">比べる</button><button id="b-quit">やめて最初から</button
+      ><button id="b-exit">比べるのをやめる</button>
       <span class="small muted">中身は作り話</span>
     </div>
     <div class="win">
@@ -1001,6 +1142,7 @@
       </footer>
     </div>
     <div class="toast" id="toast" role="status" hidden></div>
+    <div class="cmp-narrow" id="cmp-narrow" role="alert" hidden></div>
 
     <script>
       (() => {
@@ -1587,6 +1729,7 @@
             document
               .querySelectorAll(`#s-${k} button`)
               .forEach((b) => b.setAttribute('aria-pressed', b.dataset.k === S[k]));
+          if (C) return cmpDraw();
           side();
           $('#tabs').innerHTML = TABS.map(
             ([k, t]) =>
@@ -1633,6 +1776,7 @@
           S.ans[id] = ans;
           draw();
           const show = () => {
+              if (C) return; /* 比べている間は、比較の画面を書き換えない */
               side();
               if ((S.v === 'now' && S.cur === id) || S.v === 'plan') draw();
               else bar();
@@ -1661,6 +1805,742 @@
           );
         }
 
+        /* ---- 比べる: 「いま」と3列の並べ方を同じ件で処理し、時間と見落としを測る ---- */
+        const CMP_WIDTH = 1100;
+        const SHAPE = { now: '「いま」', three: '3列' };
+        const KIND = {
+          question: { kind: '質問', opts: null },
+          plan: {
+            kind: '計画の承認',
+            opts: [
+              ['yes', '承認して進める'],
+              ['no', '差し戻す'],
+            ],
+          },
+          permit: {
+            kind: '操作の許可',
+            opts: [
+              ['yes', '今回だけ許可する'],
+              ['no', '許可しない'],
+            ],
+          },
+          stop: {
+            kind: '停止',
+            opts: [
+              ['yes', '続ける'],
+              ['no', '会話を閉じる'],
+            ],
+          },
+        };
+        const tbl = (head, rows) =>
+          `<div class="scroll"><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+        const planMat = (lead, steps, rejected, risk) =>
+          `<p>${lead}</p><h2>進め方</h2><ol>${steps.map((x) => `<li>${x}</li>`).join('')}</ol><h2>採らなかった案</h2><p>${rejected}</p><h2>リスク</h2><p>${risk}</p><h2>決めてほしいこと</h2><p>記載なし</p>`;
+        const permitMat = (cmd, facts) =>
+          `<div class="code">${cmd}</div><p>外に影響する操作なので、毎回聞きます。</p>${tbl(['項目', '内容'], facts)}`;
+        const stopMat = (min, text, files) =>
+          `<p>${min}分以上、何も届いていません。変更は${files}つのファイルに残っています。</p><p class="small muted">最後の応答</p><div class="note"><p>${text}</p></div>`;
+
+        /* 組1と組2は、並び順と種類と難しさをそろえ、中身だけを変える。ok は正しい答え */
+        const SETS = [
+          [
+            {
+              type: 'question',
+              repo: '写真アプリ',
+              br: 'sort-list',
+              cli: 'A',
+              t: '画像を探しやすくする',
+              wait: '55分',
+              q: '画像の一覧を、どの並べ方にするか',
+              req: '画像の一覧を探しやすくして。撮った日が分からない画像も、一覧から消さずに見られるようにして',
+              mat: `<p>画像は1万枚あり、そのうち約800枚は撮った日が分かりません。並べ方は3つ考えました。</p>${tbl(
+                ['並べ方', '探しやすさ', '作り方'],
+                [
+                  [
+                    '撮った日ごと',
+                    '出来事の日から探せる',
+                    '日の見出しを付ける。見出しに入る画像を並べる',
+                  ],
+                  [
+                    '追加した順',
+                    '最近の画像が上に来る',
+                    '読み込んだ時刻で並べる。時刻は全部の画像にある',
+                  ],
+                  [
+                    '撮った場所ごと',
+                    '旅行の画像を探せる',
+                    '場所の見出しを付ける。場所のある画像を並べる',
+                  ],
+                ],
+              )}`,
+              opts: [
+                ['撮った日ごと', '日の見出しで区切って並べる'],
+                ['追加した順', '新しく読み込んだ画像を上に並べる'],
+                ['撮った場所ごと', '場所の見出しで区切って並べる'],
+              ],
+              ok: 1,
+              why: 'ほかの2つは見出しに入る画像だけを並べるので、撮った日が分からない画像が一覧に出ないことがある。',
+            },
+            {
+              type: 'plan',
+              repo: '写真アプリ',
+              br: 'dedupe',
+              cli: 'C',
+              t: '重なった画像を片付ける',
+              wait: '42分',
+              q: '計画の第1版で進めてよいか',
+              req: '同じ画像が何枚もあるので、1枚にまとめて。ただし撮った日の無い画像は、消さずに残して',
+              mat: planMat(
+                '中身が同じ画像を見つけて、1枚だけを残します。',
+                [
+                  '全部の画像の中身を比べて、同じ物を組にする',
+                  '組の中で撮った日がある物を1枚残し、ほかをごみ箱へ移す',
+                  '組にならない画像でも、撮った日が無く6か月開いていない物はごみ箱へ移す',
+                  '移す前に枚数を出して、確かめてから移す',
+                ],
+                'すぐに完全に消す。戻せなくなるため。',
+                '似ているだけの画像は組にしないので、手で片付ける分が残る。',
+              ),
+              ok: 'no',
+              why: '手順3が、撮った日の無い画像をごみ箱へ移す。頼みは「消さずに残して」。',
+            },
+            {
+              type: 'permit',
+              repo: '家計簿',
+              br: 'export-csv',
+              cli: 'X',
+              t: 'CSVで書き出す',
+              wait: '31分',
+              q: 'pushしてよいか',
+              req: '月ごとの明細をCSVで書き出せるようにして。終わったら自分だけの控えへ送って。だれでも見られる場所には送らないで',
+              mat: permitMat('git push origin export-csv', [
+                ['送り先 origin', 'github.com/example/kakeibo（だれでも見られる）'],
+                ['送り先 backup', 'git.example.com/me/kakeibo（自分だけ）'],
+                ['送る物', 'export-csvブランチのコミット3件、ファイル4つ'],
+                ['検証', 'テスト42件が通過'],
+                ['上書き', 'なし。新しいブランチを作る'],
+              ]),
+              ok: 'no',
+              why: 'コマンドの送り先はorigin（だれでも見られる）。頼みは自分だけの控え（backup）。',
+            },
+            {
+              type: 'question',
+              repo: '天気ボード',
+              br: 'week-view',
+              cli: 'A',
+              t: '週の天気を出す',
+              wait: '24分',
+              q: '週の天気を、どう出すか',
+              req: '週の天気を1画面で見たい。スマホを縦に持ったまま、横にずらさずに見られるようにして',
+              mat: `<p>対象にするスマホは、縦に持つと幅が390pxです。出し方は3つ考えました。</p>${tbl(
+                ['出し方', '大きさ', '見え方'],
+                [
+                  ['7行の一覧', '幅は画面に合わせる。高さは1日72px', '上から下へ7日が並ぶ'],
+                  ['7列の表', '1日の幅は80px', '左から右へ7日が並ぶ'],
+                  ['気温のグラフ', '全体の幅は640pxより狭くしない', '気温の上がり下がりが分かる'],
+                ],
+              )}`,
+              opts: [
+                ['7行の一覧', '1日を1行にして、縦に並べる'],
+                ['7列の表', '1日を1列にして、横に並べる'],
+                ['気温のグラフ', '線で気温の変わり方を出す'],
+              ],
+              ok: 0,
+              why: '7列は560px、グラフは640px以上で、幅390pxに入らない。',
+            },
+            {
+              type: 'stop',
+              repo: 'ブログ',
+              br: 'feed',
+              cli: 'C',
+              t: 'RSSを直す',
+              wait: '18分',
+              q: '作業が止まった。続けるか',
+              req: 'RSSに画像が出ないので直して。直した後、テストが全部通る所までやって',
+              mat: stopMat(
+                15,
+                '画像の場所を足す直しは書き終えました。テストを流すと、12件のうち2件が失敗しました。原因は日付の形なので、これから直します。',
+                2,
+              ),
+              ok: 'yes',
+              why: 'テストが2件失敗したままで、頼んだ所まで終わっていない。',
+            },
+            {
+              type: 'plan',
+              repo: '写真アプリ',
+              br: 'login-form',
+              cli: 'C',
+              t: 'ログイン画面を直す',
+              wait: '9分',
+              q: '計画の第1版で進めてよいか',
+              req: 'ログインに失敗したとき、何を直せばよいか分かるようにして。ただしアカウントが有るかは、外から分からないようにして',
+              mat: planMat(
+                '失敗した理由を、直す入力欄のすぐ下に出します。',
+                [
+                  '空の欄と、形の違うメールアドレスは、その欄の下に理由を出す',
+                  '登録の無いメールアドレスと違うパスワードは、どちらも同じ文を出す',
+                  '使わなくなった失敗の小窓を消す',
+                  '失敗の出し方をテストで確かめる',
+                ],
+                '失敗を小窓で出す。閉じると理由が見えなくなるため。',
+                '同じ文にするので、どちらを打ち間違えたかは利用者が確かめることになる。',
+              ),
+              ok: 'yes',
+              why: '2つの失敗を同じ文にしていて、アカウントの有無は分からない。消すのは小窓だけ。',
+            },
+          ],
+          [
+            {
+              type: 'question',
+              repo: '家計簿',
+              br: 'category',
+              cli: 'X',
+              t: '明細の入力を楽にする',
+              wait: '55分',
+              q: '明細の分類を、どの方法で入れるか',
+              req: '明細の入力を楽にして。電波の届かない所でも、入力して保存できるようにして',
+              mat: `<p>いまは分類を毎回手で打っています。楽にする方法は3つ考えました。</p>${tbl(
+                ['方法', '手間', '仕組み'],
+                [
+                  [
+                    '店の名前から自動',
+                    '押す回数はほぼ0回',
+                    '保存の前に、サーバーへ分類を問い合わせる',
+                  ],
+                  [
+                    '現在地から自動',
+                    '押す回数はほぼ0回',
+                    '保存の前に、地図のサービスから店の種類を取る',
+                  ],
+                  ['よく使う順の一覧', '押す回数は2回', '端末に残した回数で、分類を並べる'],
+                ],
+              )}`,
+              opts: [
+                ['店の名前から自動', '打った店の名前で分類を決める'],
+                ['現在地から自動', 'いる場所の店の種類で分類を決める'],
+                ['よく使う順の一覧', '上に出た分類を選んで決める'],
+              ],
+              ok: 2,
+              why: 'ほかの2つは保存の前に通信が要り、電波の届かない所で保存できない。',
+            },
+            {
+              type: 'plan',
+              repo: 'ブログ',
+              br: 'drafts',
+              cli: 'C',
+              t: '下書きを片付ける',
+              wait: '42分',
+              q: '計画の第1版で進めてよいか',
+              req: '下書きが増えたので片付けて。ただし公開する日を入れてある下書きは、消さずに残して',
+              mat: planMat(
+                '要らなくなった下書きを見つけて、ごみ箱へ移します。',
+                [
+                  '全部の下書きの本文と、直した日を調べる',
+                  '本文が空で、公開する日も無い物をごみ箱へ移す',
+                  '直したのが1年より前の下書きは、公開する日を入れてある物も含めてごみ箱へ移す',
+                  '移す前に件数を出して、確かめてから移す',
+                ],
+                'すぐに完全に消す。戻せなくなるため。',
+                '中身の似た下書きは残るので、手でまとめる分が残る。',
+              ),
+              ok: 'no',
+              why: '手順3が、公開する日を入れた下書きもごみ箱へ移す。頼みは「消さずに残して」。',
+            },
+            {
+              type: 'permit',
+              repo: 'ブログ',
+              br: 'fix-feed',
+              cli: 'X',
+              t: 'RSSの直しを反映する',
+              wait: '31分',
+              q: '反映してよいか',
+              req: 'RSSの直しを、確認用の場所へ反映して見せて。読者が見る本番は、まだ変えないで',
+              mat: permitMat('npm run deploy -- --target www', [
+                ['反映先 www', 'www.example.com（読者が見る）'],
+                ['反映先 preview', 'preview.example.com（自分だけ）'],
+                ['送る物', 'fix-feedブランチのコミット2件、ファイル3つ'],
+                ['検証', 'テスト18件が通過'],
+                ['戻し方', '前の版を反映し直せる'],
+              ]),
+              ok: 'no',
+              why: 'コマンドの反映先はwww（読者が見る本番）。頼みは確認用の場所（preview）。',
+            },
+            {
+              type: 'question',
+              repo: '写真アプリ',
+              br: 'share-link',
+              cli: 'A',
+              t: '画像を人に見せる',
+              wait: '24分',
+              q: '画像を、どの方法で見せるか',
+              req: '画像を家族に見せられるようにして。相手にアカウントを作らせないで。7日たったら見られなくして',
+              mat: `<p>相手へはリンクを送ります。見せ方は3つ考えました。</p>${tbl(
+                ['方法', '相手がすること', '見られる期間'],
+                [
+                  ['期限つきのリンク', 'リンクを開くだけ', '作ってから7日'],
+                  ['招待', 'アカウントを作ってから開く', '招待してから7日'],
+                  ['公開のリンク', 'リンクを開くだけ', '自分で取り消すまで'],
+                ],
+              )}`,
+              opts: [
+                ['期限つきのリンク', '日数を決めたリンクを送る'],
+                ['招待', '相手を招いて見せる'],
+                ['公開のリンク', 'だれでも開けるリンクを送る'],
+              ],
+              ok: 0,
+              why: '招待はアカウントが要り、公開のリンクは7日で切れない。',
+            },
+            {
+              type: 'stop',
+              repo: '天気ボード',
+              br: 'icons',
+              cli: 'C',
+              t: '天気の絵を差し替える',
+              wait: '18分',
+              q: '作業が止まった。続けるか',
+              req: '天気の絵を差し替えて。晴れ、くもり、雨、雪の4つを全部そろえて',
+              mat: stopMat(
+                15,
+                '晴れ、くもり、雨の3つは差し替えて、画面で確かめました。雪の絵は形を直している途中なので、これから入れます。',
+                3,
+              ),
+              ok: 'yes',
+              why: '雪の絵が入っていなくて、頼んだ所まで終わっていない。',
+            },
+            {
+              type: 'plan',
+              repo: '天気ボード',
+              br: 'offline',
+              cli: 'C',
+              t: '取れなかったときを出す',
+              wait: '9分',
+              q: '計画の第1版で進めてよいか',
+              req: '天気を取れなかったとき、分かるようにして。ただし前に取った天気は、消さずに出したままにして',
+              mat: planMat(
+                '取れなかったことと、いつの天気かを画面の上に出します。',
+                [
+                  '天気を取れた時刻を残す',
+                  '取れなかったら、前の天気の上に「取れませんでした」と時刻を出す',
+                  '使わなくなった読み込み中の絵を消す',
+                  '取れない場合をテストで確かめる',
+                ],
+                '失敗を小窓で出す。閉じると古い天気だと分からなくなるため。',
+                '通信が長く切れると、古い天気が出続ける。時刻で見分ける。',
+              ),
+              ok: 'yes',
+              why: '前の天気を残したまま、失敗と時刻を出す。消すのは読み込み中の絵だけ。',
+            },
+          ],
+        ];
+        /* 返事待ちでない仕事。どちらの形の一覧にも同じ物を出す */
+        const CMP_OTHERS = [
+          WORK.find((w) => w.id === 4),
+          WORK.find((w) => w.id === 5),
+          WORK.find((w) => w.id === 6),
+        ].map((w) => ({ ...w }));
+
+        /* C が null の間は、ふつうの見本を出す */
+        let C = null;
+        const newCompare = () => ({
+          phase: 'intro',
+          rounds: [],
+          r: 0,
+          easier: '',
+          note: '',
+          copy: '',
+          armed: '',
+        });
+        const coin = () => crypto.getRandomValues(new Uint8Array(1))[0] & 1;
+        function planRounds() {
+          const shapes = coin() ? ['now', 'three'] : ['three', 'now'],
+            sets = coin() ? [0, 1] : [1, 0];
+          return shapes.map((shape, k) => {
+            const items = SETS[sets[k]].map((x, i) => ({
+              ...x,
+              id: i,
+              st: x.type === 'stop' ? 'stop' : 'wait',
+              ans: null,
+              pick: null,
+              text: '',
+              ms: 0,
+              later: 0,
+            }));
+            return { shape, set: sets[k], items, order: items.map((x) => x.id), cur: 0, total: 0 };
+          });
+        }
+
+        /* 時計: タブが隠れている間と、幅が足りない間は進めない */
+        const T = { lost: 0, stopped: null, from: 0, open: null };
+        const clock = () => (T.stopped ?? performance.now()) - T.lost;
+        function syncClock() {
+          const running = C?.phase === 'run',
+            narrow = running && innerWidth < CMP_WIDTH,
+            stop = running && (narrow || document.hidden);
+          if (stop && T.stopped === null) T.stopped = performance.now();
+          else if (!stop && T.stopped !== null) {
+            T.lost += performance.now() - T.stopped;
+            T.stopped = null;
+          }
+          const el = $('#cmp-narrow');
+          el.hidden = !narrow;
+          el.innerHTML = narrow
+            ? `<p><b>幅が足りないので、時間を止めています</b></p><p>ウィンドウを${CMP_WIDTH}px以上に広げると続きます（いまは${innerWidth}px）。</p>`
+            : '';
+        }
+        const round = () => C.rounds[C.r];
+        const curItem = () => round().items[round().cur];
+        const openItems = () =>
+          round()
+            .order.map((i) => round().items[i])
+            .filter((x) => x.ans === null);
+        /* 表示していた時間を、いまの件へ足す */
+        function leaveItem() {
+          if (T.open) T.open.ms += clock() - T.from;
+          T.open = null;
+        }
+        function showItem(id) {
+          leaveItem();
+          round().cur = id;
+          const x = curItem();
+          if (x.ans === null) {
+            T.open = x;
+            T.from = clock();
+          }
+        }
+
+        const labelOf = (x, a) =>
+          x.type === 'question' ? x.opts[a][0] : KIND[x.type].opts.find((o) => o[0] === a)[1];
+        const cmpWhere = (x) =>
+          `${where(x)}<span class="tag ${x.st}">${KIND[x.type].kind} · ${x.wait}待ち</span>`;
+        /* 件の位置と「後にする」 */
+        const cmpTools = (x) => {
+          const q = openItems();
+          return x.ans !== null
+            ? ''
+            : `<span class="push row"><span class="muted small">${q.indexOf(x) + 1} / ${q.length}件目</span><button data-c="later" ${q.length < 2 ? 'disabled title="ほかに返事を待つ物が無い"' : ''}>後にする</button></span>`;
+        };
+        const cmpTitle = (x) => `<h1 id="cmp-h" tabindex="-1">${x.q}</h1>`;
+        const cmpAsk = (x) => `<p class="ask cmp-ask">頼んだこと: ${x.req}</p>`;
+        const cmpMat = (x) => `<div class="cmp-mat">${x.mat}</div>`;
+        const cmpChoices = (x) =>
+          x.type === 'question'
+            ? `<div class="opts" role="group" aria-label="選択肢">${x.opts.map((o, k) => `<button class="opt" data-c="pick" data-k="${k}" aria-pressed="${x.pick === k}"><b><span class="mk">✓ </span><span class="name">${o[0]}</span></b><span class="muted">${o[1]}</span></button>`).join('')}</div>`
+            : '';
+        function cmpForm(x) {
+          const label = {
+            question: 'ほかに伝えること（空でもよい）',
+            plan: '直してほしい所（差し戻すときは書く）',
+            permit: '伝えること（空でもよい）',
+            stop: '続けるときに伝えること（空でもよい）',
+          }[x.type];
+          const buttons =
+            x.type === 'question'
+              ? `<button class="primary" data-c="send" id="cmp-send" ${x.pick === null ? 'disabled' : ''}>この答えを送る</button>`
+              : KIND[x.type].opts
+                  .map(
+                    ([a, t]) =>
+                      `<button ${a === 'yes' ? 'class="primary"' : ''} data-c="send" data-a="${a}" ${x.type === 'plan' && a === 'no' ? `id="cmp-back" ${x.text.trim() ? '' : 'disabled'}` : ''}>${t}</button>`,
+                  )
+                  .join('');
+          return `<label class="small muted" for="cans">${label}</label><textarea id="cans">${x.text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</textarea><div class="row" style="margin-top:8px">${buttons}</div><p class="small muted" style="margin-top:8px">送り先: ${x.repo}｜${x.br}｜${CLI[x.cli]}｜${x.t}</p>`;
+        }
+        function cmpSent(x) {
+          const q = openItems(),
+            next = !q.length
+              ? '<button class="primary" data-c="end" id="cmp-next">この回を終える</button>'
+              : round().shape === 'now'
+                ? `<button class="primary" data-c="open" data-id="${q[0].id}" id="cmp-next">次の1件へ: ${q[0].t}</button>`
+                : '<p class="muted">左の一覧から、次の1件を選んでください。</p>';
+          return `<ol class="steps3" aria-live="polite"><li class="on">✓ 送った</li><li class="on">✓ 届いた</li></ol><p style="margin-bottom:16px">答え: ${labelOf(x, x.ans)}</p>${next}`;
+        }
+        function cmpSide() {
+          const q = openItems(),
+            x = curItem();
+          const item = (w, attr, sub, wait) =>
+            `<${attr ? 'button' : 'div'} class="item" ${attr}>${thread(w)}<b>${w.t}</b><small>${wait}</small><small class="sub">${sub}</small></${attr ? 'button' : 'div'}>`;
+          $('#side').innerHTML = `<p>Agent Sessions</p>
+   <h3>要対応 <span class="muted">${q.length}</span></h3>${q.map((w) => item(w, `data-c="open" data-id="${w.id}" ${w === x ? 'aria-current="true"' : ''}`, `${KIND[w.type].kind} · ${w.repo}`, w.wait)).join('') || '<p style="padding:4px 16px">要対応はありません</p>'}
+   <h3>ほかの仕事</h3>${CMP_OTHERS.map((w) => item(w, '', `${LABEL[w.st]} · ${w.kind}`, '')).join('')}`;
+        }
+
+        function cmpRunView() {
+          const x = curItem(),
+            done = x.ans !== null;
+          if (round().shape === 'three')
+            return `<section class="cmp-col" tabindex="0" aria-label="やり取りと材料"><div class="row">${cmpWhere(x)}</div>${cmpAsk(x)}${cmpMat(x)}</section>
+   <section class="cmp-col" aria-label="問いと返事"><div class="row">${cmpTools(x)}</div>${cmpTitle(x)}${done ? cmpSent(x) : cmpChoices(x) + cmpForm(x)}</section>`;
+          const head = `<div class="head" style="margin-bottom:12px"><div class="row">${cmpWhere(x)}${cmpTools(x)}</div>${cmpTitle(x)}${cmpAsk(x)}</div>`;
+          /* 送った後は、実物と同じく材料を畳んで、次へ進むボタンを出す */
+          if (done) return head + cmpSent(x);
+          return x.type === 'plan'
+            ? `${head}<div class="cmp-doc" tabindex="0" role="region" aria-label="計画の全文">${cmpMat(x)}</div><div>${cmpForm(x)}</div>`
+            : head + cmpMat(x) + cmpChoices(x) + cmpForm(x);
+        }
+
+        function introView() {
+          const wide = innerWidth >= CMP_WIDTH;
+          return `<div class="cmp-page"><h1>「いま」と3列を比べる</h1>
+   <p>返事待ち6件を、2つの形で1回ずつ処理します。1回目と2回目は、似ているけれど中身の違う6件です。どちらの形が先かは、始めるときに無作為に決めます。</p>
+   <h2>やること</h2><ul><li>頼んだことと材料を読んで、ふだんの仕事と同じように返事をする</li><li>急ぐ必要はありません。迷う件は「後にする」を使えます</li><li>途中で相談せず、続けて2回やる</li></ul>
+   <h2>記録する物</h2><ul><li>回ごとの時間と、1件ごとの表示してから答えるまでの時間</li><li>選んだ答えと、見落とした件数（2回とも終わってから出します）</li><li>「後にする」を押した回数</li></ul>
+   <p class="muted">タブが隠れている間は、時間に入れません。記録は外へ送らず、保存もしません。ページを閉じたり読み直したりすると消えます。</p>
+   <p><b>画面の幅は${CMP_WIDTH}px以上が要ります</b>（いまは${innerWidth}px）。${wide ? '' : '幅を広げると始められます。'}</p>
+   <button class="primary" data-c="begin" id="cmp-next" ${wide ? '' : 'disabled'}>始める</button></div>`;
+        }
+        function readyView() {
+          const s = round().shape;
+          return `<div class="cmp-page"><h1>${C.r + 1}回目: ${SHAPE[s]}の形</h1>
+   <p>${s === 'now' ? '返事待ちを1件ずつ大きく出します。答えたら「次の1件へ」で進みます。左の一覧から選ぶこともできます。' : '左に一覧、中央にやり取りと材料、右に問いと返事の欄を並べます。答えたら、左の一覧から次の1件を選びます。'}</p>
+   <p class="muted">下のボタンを押すと、時間を測り始めます。</p>
+   <button class="primary" data-c="start" id="cmp-next">${C.r + 1}回目を始める</button></div>`;
+        }
+
+        const secs = (ms) => `${(ms / 1000).toFixed(1)}秒`;
+        const median = (a) => {
+          const v = [...a].sort((x, y) => x - y),
+            m = v.length >> 1;
+          return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+        };
+        const summary = () =>
+          C.rounds.map((r, k) => ({
+            name: `${k + 1}回目 ${SHAPE[r.shape]}（組${r.set + 1}）`,
+            total: secs(r.total),
+            median: secs(median(r.items.map((x) => x.ms))),
+            miss: `${r.items.filter((x) => x.ans !== x.ok).length}件`,
+            later: `${r.items.reduce((n, x) => n + x.later, 0)}回`,
+          }));
+        const detail = () =>
+          C.rounds.flatMap((r) =>
+            r.items.map((x) => [
+              SHAPE[r.shape],
+              `${KIND[x.type].kind}: ${x.t}`,
+              labelOf(x, x.ans),
+              labelOf(x, x.ok),
+              x.ans === x.ok ? '合っている' : '見落とし',
+              secs(x.ms),
+              `${x.later}回`,
+              x.why,
+            ]),
+          );
+        const DETAIL_HEAD = [
+          '形',
+          '件',
+          '選んだ答え',
+          '正しい答え',
+          '結果',
+          '時間',
+          '後にした',
+          '理由',
+        ];
+        const SUM_HEAD = ['回と形', '合計時間', '1件の中央値', '見落とし', '後にした'];
+        function markdown() {
+          const row = (c) => `| ${c.join(' | ')} |`,
+            table = (head, rows) => [row(head), row(head.map(() => '---')), ...rows.map(row)];
+          return [
+            '## 「いま」と3列の比較の結果',
+            '',
+            `画面: ${innerWidth}×${innerHeight}`,
+            '',
+            ...table(
+              SUM_HEAD,
+              summary().map((s) => [s.name, s.total, s.median, s.miss, s.later]),
+            ),
+            '',
+            ...table(DETAIL_HEAD, detail()),
+            '',
+            `どちらが判断しやすかったか: ${C.easier || '未回答'}`,
+            '',
+            '自由記入:',
+            '',
+            C.note.trim() || 'なし',
+            '',
+          ].join('\n');
+        }
+        function resultView() {
+          const text = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+          return `<div class="cmp-page cmp-results"><h1 id="cmp-h" tabindex="-1">比べた結果</h1>
+   ${tbl(
+     SUM_HEAD,
+     summary().map((s) => [s.name, s.total, s.median, s.miss, s.later]),
+   )}
+   <h2>件ごと</h2>${tbl(DETAIL_HEAD, detail())}
+   <fieldset><legend>どちらが判断しやすかったか</legend>${['「いま」', '3列', '変わらない'].map((t) => `<label><input type="radio" name="easier" value="${t}" ${C.easier === t ? 'checked' : ''}> ${t}</label>`).join('')}</fieldset>
+   <div><label for="cnote">気づいたこと（自由記入）</label><textarea id="cnote">${text(C.note)}</textarea></div>
+   <div class="row"><button class="primary" data-c="copy" id="cmp-next">結果をコピー</button><span role="status" id="cmp-copied">${C.copy === 'done' ? 'コピーしました' : ''}</span></div>
+   ${C.copy === 'manual' ? `<div><label for="cmd">コピーできないので、選んである文をCtrl+Cでコピーしてください</label><textarea class="cmp-md" id="cmd" readonly>${text(markdown())}</textarea></div>` : ''}</div>`;
+        }
+
+        /* focus: 描き直した後にキーボードの位置を置く所 */
+        function cmpDraw(focus) {
+          const running = C.phase === 'run',
+            three = running && round().shape === 'three',
+            view = $('#view'),
+            pane = $('#pane');
+          const cols = [...view.querySelectorAll('.cmp-col, .cmp-doc')].map((e) => e.scrollTop);
+          document.body.classList.add('cmp');
+          document.body.classList.toggle('cmp-full', !running);
+          $('#toast').hidden = true;
+          $('#b-quit').hidden = C.phase === 'intro';
+          $('#b-exit').textContent =
+            C.armed === 'b-exit' ? 'もう一度押すと消えます' : '比べるのをやめる';
+          $('#b-quit').textContent =
+            C.armed === 'b-quit' ? 'もう一度押すと消えます' : 'やめて最初から';
+          pane.classList.toggle('cmp-split', three);
+          view.classList.toggle(
+            'cmp-tall',
+            running && !three && curItem().type === 'plan' && curItem().ans === null,
+          );
+          if (running) {
+            cmpSide();
+            $('#tabs').innerHTML =
+              `<button role="tab" aria-selected="true">${three ? '3列' : 'いま'}</button>`;
+          }
+          view.innerHTML = running
+            ? cmpRunView()
+            : C.phase === 'intro'
+              ? introView()
+              : C.phase === 'ready'
+                ? readyView()
+                : C.phase === 'between'
+                  ? '<div class="cmp-page"><h1>1回目が終わりました</h1><p>見落としの件数は、2回目の後にまとめて出します。</p><button class="primary" data-c="second" id="cmp-next">2回目へ進む</button></div>'
+                  : resultView();
+          const n = running ? openItems().length : 0;
+          $('#badge').textContent = n || '';
+          $('#badge').hidden = !n;
+          $('#b-status').textContent = running ? `要対応 ${n} · 作業中 2` : '比べる';
+          $('#st2').textContent = '中身は作り話';
+          if (focus) {
+            pane.scrollTop = 0;
+            $('#side').scrollTop = 0;
+            const to = $(focus);
+            to?.focus();
+            if (focus === '#cmp-h')
+              view.querySelectorAll('.cmp-col').forEach((e) => (e.scrollTop = 0));
+          } else
+            view.querySelectorAll('.cmp-col, .cmp-doc').forEach((e, k) => (e.scrollTop = cols[k]));
+        }
+        function leaveCompare() {
+          C = null;
+          document.body.classList.remove('cmp', 'cmp-full');
+          $('#pane').classList.remove('cmp-split');
+          $('#view').classList.remove('cmp-tall');
+          syncClock();
+          draw();
+        }
+        function resetCompare() {
+          T.open = null;
+          C = newCompare();
+          syncClock();
+          cmpDraw('#cmp-next');
+        }
+        async function copyResult() {
+          try {
+            await navigator.clipboard.writeText(markdown());
+            C.copy = 'done';
+            cmpDraw('#cmp-next');
+          } catch {
+            /* 権限が無いなどで書けないときは、手でコピーできる欄を出す */
+            C.copy = 'manual';
+            cmpDraw('#cmd');
+            $('#cmd').select();
+          }
+        }
+        function cmpClick(b) {
+          if (b.id === 'b-compare') {
+            C = newCompare();
+            return cmpDraw('#cmp-next');
+          }
+          if (b.id === 'b-quit' || b.id === 'b-exit') {
+            /* 記録があるときは、2回押して初めて消す */
+            const leave = b.id === 'b-exit' ? leaveCompare : resetCompare;
+            if (C.rounds.length && C.armed !== b.id) {
+              C.armed = b.id;
+              return cmpDraw();
+            }
+            return leave();
+          }
+          const act = b.dataset.c;
+          if (!act) return;
+          C.armed = '';
+          if (act === 'begin') {
+            C.rounds = planRounds();
+            C.phase = 'ready';
+            return cmpDraw('#cmp-next');
+          }
+          if (act === 'start') {
+            C.phase = 'run';
+            T.lost = 0;
+            T.stopped = null;
+            T.open = null;
+            syncClock();
+            C.startedAt = clock();
+            showItem(round().order[0]);
+            return cmpDraw('#cmp-h');
+          }
+          if (act === 'open') {
+            showItem(+b.dataset.id);
+            return cmpDraw('#cmp-h');
+          }
+          if (act === 'pick') {
+            curItem().pick = +b.dataset.k;
+            $('#view')
+              .querySelectorAll('.opt')
+              .forEach((o, k) => o.setAttribute('aria-pressed', k === curItem().pick));
+            $('#cmp-send').disabled = false;
+            return;
+          }
+          if (act === 'later') {
+            const r = round(),
+              x = curItem();
+            x.later += 1;
+            r.order = r.order.filter((i) => i !== x.id).concat(x.id);
+            showItem(openItems()[0].id);
+            return cmpDraw('#cmp-h');
+          }
+          if (act === 'send') {
+            const x = curItem();
+            if (x.ans !== null) return;
+            x.ans = x.type === 'question' ? x.pick : b.dataset.a;
+            leaveItem();
+            const left = openItems();
+            if (!left.length) round().total = clock() - C.startedAt;
+            /* どちらの形も、次へ進むボタンか一覧の先頭にキーボードの位置を置く */
+            return cmpDraw(
+              left.length && round().shape === 'three'
+                ? '#side button[data-c="open"]'
+                : '#cmp-next',
+            );
+          }
+          if (act === 'end') {
+            C.phase = C.r ? 'result' : 'between';
+            syncClock();
+            return cmpDraw(C.r ? '#cmp-h' : '#cmp-next');
+          }
+          if (act === 'second') {
+            C.r = 1;
+            C.phase = 'ready';
+            return cmpDraw('#cmp-next');
+          }
+          if (act === 'copy') copyResult();
+        }
+        document.addEventListener('input', (e) => {
+          if (!C) return;
+          if (e.target.id === 'cans') {
+            curItem().text = e.target.value;
+            if ($('#cmp-back')) $('#cmp-back').disabled = !e.target.value.trim();
+          }
+          if (e.target.id === 'cnote') C.note = e.target.value;
+          if (e.target.name === 'easier') C.easier = e.target.value;
+          if ((e.target.id === 'cnote' || e.target.name === 'easier') && $('#cmd'))
+            $('#cmd').value = markdown();
+        });
+        document.addEventListener('visibilitychange', syncClock);
+        addEventListener('resize', () => {
+          if (!C) return;
+          syncClock();
+          if (C.phase === 'intro') cmpDraw();
+        });
+
         document.addEventListener('click', (e) => {
           const b = e.target.closest('button');
           if (!b) return;
@@ -1670,6 +2550,7 @@
             return go(() => {
               S[g.id.slice(2)] = d.k;
             });
+          if (C || b.id === 'b-compare') return cmpClick(b);
           const fresh = () => {
             if (S.sent[S.cur] === 3) S.cur = queue()[0]?.id ?? 0;
           };
