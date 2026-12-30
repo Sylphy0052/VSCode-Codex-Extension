@@ -1,5 +1,5 @@
 /** CLIごとの違いを閉じ込める境目。会話の側は、CLIの種類を知らずにこの形だけを使う。 */
-import type { Answer, CliId, Mode, Profile, Question } from '../shared/model';
+import type { Answer, Catalog, Choice, CliId, Mode, Profile, Question } from '../shared/model';
 import type { PastList, PastRecord, PastSession } from './past';
 
 /** CLIから届く出来事は、この12種だけ。 */
@@ -28,6 +28,8 @@ export type AgentEvent =
       /** CLIが確認を求めた理由と、その種類。CLIが言わなければ無い */
       reason?: string;
       reasonType?: string;
+      /** 計画の承認を待つ間の要求か */
+      isPlanning?: boolean;
     }
   | { type: 'question'; requestId: string; questions: Question[] }
   | { type: 'plan'; requestId: string; markdown: string }
@@ -44,17 +46,20 @@ export type AgentEvent =
   | { type: 'end'; interrupted: boolean }
   | { type: 'failure'; message: string; /** CLIが止まり、もう送れない */ fatal: boolean };
 
-/** 計画への返事。textは、要求が残っていないときに次の発言として送る文。 */
+/** 計画への返事。textは、要求が残っていないときに次の発言として送る文。modeとchoiceは、返事の後の権限とモデル。 */
 export type AgentAnswer = Exclude<Answer, { kind: 'plan' }> | PlanAnswer;
 export interface PlanAnswer {
   kind: 'plan';
   approve: boolean;
   comment: string;
   text: string;
+  mode: Mode;
+  choice?: Choice | undefined;
 }
 
 export interface AgentSession {
-  send(text: string, mode: Mode): void;
+  /** 権限とモデルが前と違えば、変えてから送る。choiceが無ければ、CLIが使っている物のままにする。 */
+  send(text: string, mode: Mode, choice?: Choice): void;
   /**
    * 応答の途中へ、作業を止めずに伝える。CLIが読んだら、同じ番号のtoldを返す。
    * 応答が終わるまでに読んだと分からない物は、toldを返さないことがある。今は渡せなければfalse。
@@ -88,6 +93,8 @@ export interface AgentProvider {
   /** 計画モードを使えないときの理由。 */
   planBlocked?(): string | undefined;
   start(options: AgentStart): AgentSession;
+  /** 選べるモデル。読めなければ投げる。CLIの側に会話は残さない。 */
+  catalog(cwd: string): Promise<Catalog>;
   /**
    * CLIの記録に、決めた内容が残っているか。markerは送った文に入れた印、requestIdは答えた要求の番号（次の発言として送った物には無い）。
    * 確かめる手段が無いか、記録を読めなければunknownを返す。

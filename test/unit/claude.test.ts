@@ -171,7 +171,13 @@ describe('Claude Codeの応答', () => {
 describe('Claude Codeへの返事', () => {
   const plan = { plan: '# 直す\n手順', planFilePath: '/p.md' };
   const answer = (approve: boolean, comment: string) =>
-    session.answer('toolu_1', { kind: 'plan', approve, comment, text: `文:${comment}` });
+    session.answer('toolu_1', {
+      kind: 'plan',
+      approve,
+      comment,
+      text: `文:${comment}`,
+      mode: 'default',
+    });
 
   it('計画の差し戻しは、指摘を付けて断る', () => {
     receive(ask('ExitPlanMode', plan));
@@ -250,6 +256,8 @@ describe('Claude Codeへの返事', () => {
     sent.length = 0;
     session.send('続けて', 'plan');
     session.send('やって', 'default');
+    const { request_id } = sent.at(-1) ?? {};
+    receive({ type: 'control_response', response: { subtype: 'success', request_id } });
     expect(sent.map((m) => (m['request'] as Raw | undefined)?.['mode'] ?? m['type'])).toEqual([
       'user',
       'default',
@@ -290,7 +298,13 @@ describe('計画中の制限', () => {
     receive(hook('Write', { file_path: '/work/a.ts' }));
     expect(decision()).toBe('deny');
     receive(ask('ExitPlanMode', { plan: '計画' }));
-    session.answer('toolu_1', { kind: 'plan', approve: true, comment: '', text: '' });
+    session.answer('toolu_1', {
+      kind: 'plan',
+      approve: true,
+      comment: '',
+      text: '',
+      mode: 'default',
+    });
     receive(hook('Write', { file_path: '/work/a.ts' }, 'default'));
     expect(reply()).toEqual({});
   });
@@ -466,7 +480,8 @@ it('Claude Codeが返したモデルと権限を知らせる', () => {
   receive({ ...init, permissionMode: 'default' });
   receive({ type: 'system', subtype: 'status', permissionMode: 'plan' });
   expect(profiles).toEqual([
-    { type: 'profile', permission: 'default', model: 'opus' },
+    { type: 'profile', permission: 'default' },
+    { type: 'profile', model: 'opus' },
     { type: 'profile', permission: 'plan' },
   ]);
 });

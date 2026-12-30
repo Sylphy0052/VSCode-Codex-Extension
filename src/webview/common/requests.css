@@ -80,3 +80,9 @@ button[aria-pressed='true'] {
     box-shadow: 0 0 0 10px transparent;
   }
 }
+
+/* 計画を承認する前に動く操作の注意 */
+.early {
+  margin-top: 8px;
+  font-weight: 600;
+}

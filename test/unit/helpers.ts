@@ -10,7 +10,7 @@ import type {
   AgentStart,
 } from '../../src/core/agent';
 import { newestItems, newestSessions, type PastItem, type PastSession } from '../../src/core/past';
-import type { CliId, Item, Mode } from '../../src/shared/model';
+import type { Catalog, Choice, CliId, Item, Mode } from '../../src/shared/model';
 
 export function temporaryDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'agent-sessions-'));
@@ -19,7 +19,7 @@ export function temporaryDir(): string {
 }
 
 export type Sent =
-  | { type: 'send'; text: string; mode: Mode }
+  | { type: 'send'; text: string; mode: Mode; choice?: Choice }
   | { type: 'tell'; id: string; text: string }
   | { type: 'answer'; requestId: string; answer: AgentAnswer };
 
@@ -52,7 +52,11 @@ export class FakeProvider implements AgentProvider {
     this.starts.push(options);
     options.onSession(`session-${this.starts.length}`);
     return {
-      send: (text, mode) => void this.sent.push({ type: 'send', text, mode }),
+      send: (text, mode, choice) =>
+        void this.sent.push({
+          ...{ type: 'send', text, mode },
+          ...(choice === undefined ? {} : { choice }),
+        }),
       tell: (id, text) => {
         if (this.canTell) this.sent.push({ type: 'tell', id, text });
         return this.canTell;
@@ -77,6 +81,17 @@ export class FakeProvider implements AgentProvider {
         return this.title();
       },
     };
+  }
+
+  /** 選べるモデルと、読まれた回数。 */
+  models: Catalog = { models: [] };
+  catalogError: Error | undefined;
+  readonly cataloged: string[] = [];
+  catalog(cwd: string): Promise<Catalog> {
+    this.cataloged.push(cwd);
+    return this.catalogError === undefined
+      ? Promise.resolve(this.models)
+      : Promise.reject(this.catalogError);
   }
 
   /** いちばん新しいCLIから届いたことにする。 */

@@ -7,7 +7,7 @@ import { OverviewWatch, readOverview, type Overview } from '../core/overview';
 import type { Undelivered } from '../core/requests';
 import type { ConversationStore } from '../core/store';
 import type { WindowPlace } from '../core/windows';
-import type { CliId, Item } from '../shared/model';
+import type { Catalog, Choice, CliId, Item } from '../shared/model';
 
 const POLL_MS = 1_000;
 /** 知らせが届かなくても、全部の会話の記録を読み直す間隔。 */
@@ -49,6 +49,8 @@ export class ConversationHub {
   private readonly signal: SignalWatch;
   private readonly overview: OverviewWatch;
   private readonly viewers = new Set<OverviewViewer>();
+  /** 読んだ、選べるモデル。CLIと作業場所ごと。読むのに数秒かかる。 */
+  private readonly catalogs = new Map<string, Promise<Catalog>>();
   private place: WindowPlace = { folders: [] };
   private isDisposed = false;
 
@@ -129,11 +131,11 @@ export class ConversationHub {
     };
   }
 
-  create(cli: CliId, cwd: string): Conversation {
+  create(cli: CliId, cwd: string, choice?: Choice): Conversation {
     // 番号は作った後に決まる。作っている間の変化は、開いた側が全部を読み直すので知らせなくてよい
     const created: { id?: string } = {};
     const conversation = Conversation.create(
-      { cli, cwd },
+      { cli, cwd, ...(choice === undefined ? {} : { choice }) },
       this.options(cli, () => created.id),
     );
     created.id = conversation.info.id;
@@ -153,6 +155,19 @@ export class ConversationHub {
     );
     if (conversation !== undefined) this.live.set(id, conversation);
     return conversation;
+  }
+
+  /** 選べるモデル。CLIを使えないか、読めなければ投げる。読めなかったときは、次に頼まれたら読み直す。 */
+  async catalog(cli: CliId, cwd: string): Promise<Catalog> {
+    const key = JSON.stringify([cli, cwd]);
+    const reading = this.catalogs.get(key) ?? this.usable(cli).catalog(cwd);
+    this.catalogs.set(key, reading);
+    try {
+      return await reading;
+    } catch (error) {
+      if (this.catalogs.get(key) === reading) this.catalogs.delete(key);
+      throw error;
+    }
   }
 
   /** CLIの側に残っている前の会話。CLIを使えないか、読めなければ投げる。 */

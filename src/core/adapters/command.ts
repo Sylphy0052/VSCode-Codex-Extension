@@ -37,3 +37,11 @@ export function findCommand(command: string): string | undefined {
   }
   return undefined;
 }
+
+/** Claude Codeの中から起動したVS Codeでも、入れ子とみなされないようにする。 */
+export function claudeEnv(): NodeJS.ProcessEnv {
+  const entries = Object.entries(hostEnv).filter(
+    ([name]) => name !== 'CLAUDECODE' && name !== 'CLAUDE_CODE_ENTRYPOINT',
+  );
+  return Object.fromEntries(entries);
+}

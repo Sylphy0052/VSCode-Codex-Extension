@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   CLI_NAMES,
   type Answer,
+  type Choice,
   type Item,
   type ItemOf,
   type Mode,
@@ -22,7 +23,13 @@ import { mergeProfile } from './profile';
 import { redact, redactAndCut } from './redact';
 import { keep } from './redactItems';
 import type { RequestBody, Undelivered } from './requests';
-import { isCutOff, type ConversationMeta, type ConversationStore, type EndKind } from './store';
+import {
+  isCutOff,
+  nextMode,
+  type ConversationMeta,
+  type ConversationStore,
+  type EndKind,
+} from './store';
 import { Talk } from './talk';
 import { askTitle, firstTitle } from './title';
 import { runningTool, waitingRequests } from './waiting';
@@ -39,7 +46,7 @@ const ANSWER_FIRST = '先に、許可か質問に答える';
 const NEWER_REQUEST = '計画が届いている。読んでから、計画への指摘として送る';
 const OTHER_OWNER = '別のウィンドウがこの会話を動かしている';
 
-export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd'>;
+export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd' | 'choice'>;
 
 export interface ConversationOptions {
   store: ConversationStore;
@@ -127,6 +134,7 @@ export class Conversation {
       takeBack: (direct, held) => this.sendQueue.takeBack(direct, held),
       tell: (id, text, mode) => this.sendQueue.tell(text, mode, id),
       editQueue: (op) => this.sendQueue.apply(op),
+      choose: (mode, choice) => this.setChosen(mode, choice),
       transmit,
       interrupt: () => void this.interrupt(),
       reveal: () => options.onReveal?.(),
@@ -176,6 +184,7 @@ export class Conversation {
       cwd: start.cwd,
       title: '新しい会話',
       mode: 'default',
+      ...(start.choice === undefined ? {} : { choice: start.choice }),
       createdAt,
       running: false,
       status: 'idle',
@@ -257,6 +266,8 @@ export class Conversation {
       // 依頼はファイルに残るので、認証情報を伏せてから渡す
       const shown = redact(text);
       const how = isResume === undefined ? {} : { isResume };
+      // 発言は後から送り直すことがある。その間に選び直した権限を戻さないよう、選んだことは別に伝える
+      if (mode !== this.meta.mode) this.choose(mode);
       this.showPosted({ kind: 'send', text: shown, mode, ...how }, text);
       return undefined;
     }
@@ -267,6 +278,7 @@ export class Conversation {
     }
     const direct = { id: randomUUID(), text, mode, createdAt: new Date().toISOString() };
     this.putUser({ id: direct.id, kind: 'user', text: redact(text) });
+    this.setChosen(mode, undefined);
     this.transmit(text, mode, this.plans.resumed(mode, isResume ?? isResuming(text)), direct);
     return undefined;
   }
@@ -288,6 +300,22 @@ export class Conversation {
     if (op.op !== 'save') this.outbox.post({ kind: 'queue', op });
     else this.outbox.post({ kind: 'queue', op: { ...op, text: redact(op.text) } }, op.text);
     return undefined;
+  }
+
+  /**
+   * 権限と、選んでいればモデルと深さを変える。次に送る発言から効く。
+   * 待ち行列に残っている指示には、モデルと深さだけが効く。権限は、指示を入れたときの物を使う。
+   */
+  choose(mode: Mode, choice?: Choice): void {
+    if (this.holdOwner()) this.setChosen(mode, choice);
+    else this.outbox.post({ kind: 'choose', mode, ...(choice === undefined ? {} : { choice }) });
+  }
+  private setChosen(mode: Mode, choice: Choice | undefined): void {
+    this.updateMeta({ ...this.modesFor(mode), ...(choice === undefined ? {} : { choice }) });
+  }
+  /** 計画に入るときは、承認の後に戻る権限を覚えておく。 */
+  private modesFor(mode: Mode): Pick<ConversationMeta, 'mode' | 'workMode'> {
+    return { mode, workMode: mode === 'plan' ? nextMode(this.meta) : mode };
   }
 
   /** 別のウィンドウに頼んだ文を、届くまでこの画面に出す。 */
@@ -514,29 +542,35 @@ export class Conversation {
     this.settle();
   }
 
-  private replyToPlan(itemId: string, answer: PlanAnswer): void {
+  private replyToPlan(itemId: string, answer: Omit<PlanAnswer, 'mode' | 'choice'>): void {
     const requestId = this.asks.take(itemId);
-    const mode = answer.approve ? 'default' : 'plan';
+    const mode = answer.approve ? nextMode(this.meta) : 'plan';
     const item = this.talk.get(itemId);
     const planWork = answer.approve && item?.kind === 'plan' ? item.version : undefined;
     this.updateMeta({ mode, planWork, ended: undefined });
-    if (requestId !== undefined && this.session?.answer(requestId, answer) === true) {
+    const full = { ...answer, mode, choice: this.meta.choice };
+    if (requestId !== undefined && this.session?.answer(requestId, full) === true) {
       this.isActive = true;
       this.settle();
     } else this.transmit(answer.text, mode, planWork);
   }
 
-  /** planWork: 承認した計画の作業を始めるか続けるなら、その版。 */
+  /**
+   * modeは、この発言だけの物。待ち行列の指示を送っても、その後に選んだ権限は変えない。
+   * planWork: 承認した計画の作業を始めるか続けるなら、その版。
+   */
   private transmit(text: string, mode: Mode, planWork: number | undefined, direct?: Direct): void {
     this.direct = direct;
     this.talk.startTurn();
     this.isActive = true;
     this.isUnasked = false;
     this.touch();
-    this.updateMeta({ mode, planWork, ended: undefined, copiedAt: undefined });
+    this.updateMeta({
+      ...{ planWork, ended: undefined, copiedAt: undefined },
+    });
     this.settle();
     try {
-      this.startSession(mode).send(text, mode);
+      this.startSession(mode).send(text, mode, this.meta.choice);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.handle({ type: 'failure', message, fatal: true });

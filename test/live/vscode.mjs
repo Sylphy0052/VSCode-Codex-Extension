@@ -92,8 +92,8 @@ try {
     }
   };
   const idle = async () => (await chat.locator('.composer .status').innerText()).trim() === '';
-  await chat.locator('.composer select').selectOption(cli);
-  await chat.getByRole('button', { name: '先に計画を出す' }).click();
+  await chat.getByLabel('使うCLI').selectOption(cli);
+  await chat.getByLabel('権限').selectOption('plan');
   await box().fill(REQUEST);
   await box().press('Enter');
 

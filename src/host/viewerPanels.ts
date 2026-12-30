@@ -2,6 +2,7 @@ import { unwatchFile, watchFile } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { basename, dirname, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
+import { nextMode } from '../core/store';
 import { viewerMessage } from '../core/viewer/message';
 import { htmlPaths } from '../shared/htmlPaths';
 import type { FromViewer, Item, ToViewer, ViewerFile, ViewerTarget } from '../shared/model';
@@ -185,7 +186,8 @@ export class ViewerPanels {
       const text = '送り先の会話は、計画への返事を待っている。先に計画の画面で答える';
       return { type: 'refused', text };
     }
-    const { cwd, mode } = conversation.info;
+    const { info } = conversation;
+    const { cwd } = info;
     const near = relative(cwd, path);
     const text = viewerMessage(
       near.startsWith('..') ? path : near,
@@ -193,7 +195,7 @@ export class ViewerPanels {
       message.comment,
     );
     const before = conversation.queue?.entries.length ?? 0;
-    const refusal = conversation.send(text, message.approve ? 'default' : mode);
+    const refusal = conversation.send(text, message.approve ? nextMode(info) : info.mode);
     if (refusal !== undefined) return { type: 'refused', text: refusal };
     const isQueued = (conversation.queue?.entries.length ?? 0) > before;
     return { type: 'sent', ...(isQueued ? { isQueued } : {}) };

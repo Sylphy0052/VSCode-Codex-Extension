@@ -14,6 +14,7 @@ const plan: PlanView = {
   delivery: 'none',
   itemId: 'i2',
   place: 'repo',
+  nextMode: 'edit',
 };
 let posted: FromPlan[];
 let saved: Saved | undefined;
@@ -47,6 +48,11 @@ describe('計画の画面', () => {
     await show();
     expect(frame()?.getAttribute('sandbox')).toBe('');
     expect(frame()?.getAttribute('srcdoc')).toBe(plan.html);
+  });
+
+  it('承認の後の権限を出す', async () => {
+    await show();
+    expect(document.body.textContent).toContain('承認の後の権限: 編集は任せる');
   });
 
   it('枠の中から届いた知らせでは、承認にならない', async () => {

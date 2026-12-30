@@ -4,12 +4,13 @@ import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { env as hostEnv } from 'node:process';
-import type { Mode, Question } from '../../shared/model';
+import type { Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { PLAN_ALTERNATIVE, PLAN_GUIDE, PLAN_ONLY_ELSEWHERE } from '../plan/guide';
 import { missingReason, findCommand } from './command';
 import { answerText } from './answerText';
 import { greetCodex, listCodex, readCodex } from './codexHistory';
+import { catalogCodex, pickModel, readModels, type CodexModels } from './codexModels';
 import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
 import { list, record, text, toReason, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
@@ -43,6 +44,7 @@ export function codexProvider(options: CodexOptions): AgentProvider {
     id: 'codex',
     blocked: () => missingReason(options.command()),
     start: (start) => new CodexSession(start, options),
+    catalog: (cwd) => catalogCodex(options, cwd),
     wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),
     listPast: (folders) => listCodex(options, folders),
     readPast: (past) => readCodex(options, past),
@@ -116,24 +118,12 @@ const SANDBOXES: Record<string, string> = {
   workspaceWrite: 'workspace-write',
   dangerFullAccess: 'danger-full-access',
 };
-/**
- * 計画の後に続けるときの設定。会話には計画中の範囲が残るので、はっきり指定する。
- * 利用者の設定は層と信頼の有無で決まり方が変わるので、残らない会話を1つ開いて、Codexが決めた値を使う。
- */
-async function ownSettings(rpc: Rpc, cwd: string, config: Raw): Promise<Raw> {
-  const own = await rpc.call('thread/start', {
-    cwd,
-    ephemeral: true,
-    config: { mcp_servers: serversOff(config), features: { plugins: false, apps: false } },
-  });
-  const profile = text(record(own['activePermissionProfile'])['id']);
-  const sandbox = SANDBOXES[text(record(own['sandbox'])['type'])];
-  if (profile === '' && sandbox === undefined) throw new Error('利用者の権限の設定を読めない');
-  return {
-    approvalPolicy: own['approvalPolicy'],
-    ...(profile === '' ? { sandbox } : { permissions: profile }),
-  };
-}
+/** 計画のほかの権限で、聞かずに動ける範囲。範囲の外へ出る操作は、利用者に聞く。 */
+const RANGES: Record<Exclude<Mode, 'plan'>, string> = {
+  default: 'read-only',
+  edit: 'workspace-write',
+};
+const ASK = 'on-request';
 
 interface Waiting {
   id: RequestId;
@@ -162,7 +152,13 @@ class CodexSession implements AgentSession {
   private ref: string | undefined;
   /** 会話を開き終えるまで待つための物。モードが変わるたびに作り直す。 */
   private opened: Promise<void>;
+  /** 次の発言に付けるモデルと深さ。 */
   private model: Raw = {};
+  private choice: Choice | undefined;
+  /** 選べるモデルと、利用者の設定の値。会話を開くたびに読む。 */
+  private models: CodexModels | undefined;
+  /** 発言に付けたか、Codexが知らせたモデルと深さ。使えない名前でも知らせてくるので、答え始めるまで画面に出さない。 */
+  private unconfirmed: { model: string; effort: string | undefined } | undefined;
   /** 題を付けるための、残らない会話。 */
   private naming: Naming | undefined;
   /** プロセスを作り直すたびに進める。前のプロセスから遅れて届いた物と、要求の番号の重なりを見分ける。 */
@@ -202,9 +198,10 @@ class CodexSession implements AgentSession {
     return this.isUnsent;
   }
 
-  send(message: string, mode: Mode): void {
+  send(message: string, mode: Mode, choice?: Choice): void {
     this.isInterrupting = false;
     this.isUnsent = true;
+    this.choice = choice;
     if (mode !== this.mode) {
       // 計画中だけの制限は会話を開くときに決まるので、同じ会話を開き直す
       this.mode = mode;
@@ -422,32 +419,41 @@ class CodexSession implements AgentSession {
     if (this.mode === 'plan' && active !== PLAN_PROFILE) {
       throw new Error(`計画中に変更を止める設定が効かなかった。${PLAN_ALTERNATIVE}`);
     }
-    this.model = { model: opened['model'], reasoning_effort: opened['reasoningEffort'] ?? null };
-    this.ref = text(record(opened['thread'])['id']);
     const range = active || SANDBOXES[text(record(opened['sandbox'])['type'])];
     const policy = opened['approvalPolicy'];
     const permission = [range, typeof policy === 'string' ? policy : ''].filter(Boolean).join('・');
-    const model = text(opened['model']);
-    this.start.emit({ type: 'profile', permission, ...(model === '' ? {} : { model }) });
+    if (this.mode !== 'plan' && permission !== `${RANGES[this.mode]}・${ASK}`) {
+      throw new Error(`選んだ権限にならなかった（今は${permission}）。ほかの権限を選ぶ`);
+    }
+    this.models = await readModels(rpc, config);
+    this.model = { model: opened['model'], reasoning_effort: opened['reasoningEffort'] ?? null };
+    this.ref = text(record(opened['thread'])['id']);
+    this.start.emit({ type: 'profile', permission });
   }
 
   private async permissions(rpc: Rpc, config: Raw): Promise<Raw> {
-    const { cwd } = this.start;
-    if (this.mode === 'plan') {
-      const [found] = list((await rpc.call('hooks/list', { cwds: [cwd] }))['data']);
-      return planSettings(config, approversOf(found));
-    }
-    return this.ref === undefined ? {} : ownSettings(rpc, cwd, config);
+    if (this.mode !== 'plan') return { approvalPolicy: ASK, sandbox: RANGES[this.mode] };
+    const [found] = list((await rpc.call('hooks/list', { cwds: [this.start.cwd] }))['data']);
+    return planSettings(config, approversOf(found));
   }
 
   private async startTurn(message: string): Promise<void> {
     this.plan = undefined;
     try {
+      // 1度も選んでいない会話は、Codexが使っている物のまま続ける
+      if (this.choice !== undefined && this.models !== undefined) {
+        this.model = pickModel(this.models, this.choice);
+      }
+      this.unconfirmed = {
+        model: text(this.model['model']),
+        effort: text(this.model['reasoning_effort']) || undefined,
+      };
       await this.rpc.call('turn/start', {
         threadId: this.ref,
         input: [{ type: 'text', text: message, text_elements: [] }],
         collaborationMode: {
-          mode: this.mode,
+          // 編集を任せるかは、会話を開くときの範囲で決めてある。Codexのモードには無い
+          mode: this.mode === 'plan' ? 'plan' : 'default',
           settings: { ...this.model, developer_instructions: null },
         },
       });
@@ -493,6 +499,15 @@ class CodexSession implements AgentSession {
     // 下位のエージェントは別の会話として届く。細かい経過は出さない
     if (params['threadId'] !== this.ref) return;
     switch (method) {
+      case 'thread/settings/updated': {
+        const now = record(params['threadSettings']);
+        const effort = text(now['effort']) || undefined;
+        this.unconfirmed = { model: text(now['model']), effort };
+        break;
+      }
+      case 'model/rerouted':
+        this.start.emit({ type: 'profile', model: text(params['toModel']) });
+        break;
       case 'turn/started':
         this.onTurn(text(record(params['turn'])['id']));
         break;
@@ -527,12 +542,20 @@ class CodexSession implements AgentSession {
     }
   }
 
+  /** モデルが答え始めた。 */
+  private confirmModel(): void {
+    const { unconfirmed } = this;
+    this.unconfirmed = undefined;
+    if (unconfirmed !== undefined) this.start.emit({ type: 'profile', ...unconfirmed });
+  }
+
   private onItem(item: Raw, isDone: boolean): void {
     const id = text(item['id']);
     if (item['type'] === 'userMessage') {
       this.onTold(text(item['clientId']), true);
       return;
     }
+    this.confirmModel();
     if (item['type'] === 'agentMessage') {
       const questions = toAsides(item);
       if (questions.length > 0) {
@@ -627,7 +650,8 @@ class CodexSession implements AgentSession {
     }
     this.pending.set(key, { id, method, params });
     const reason = toReason(text(params['reason']));
-    this.start.emit({ type: 'permission', requestId: key, ...shown, ...reason });
+    const planning = this.mode === 'plan' ? { isPlanning: true } : {};
+    this.start.emit({ type: 'permission', requestId: key, ...shown, ...reason, ...planning });
   }
 }
 

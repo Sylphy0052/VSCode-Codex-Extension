@@ -1,0 +1,96 @@
+/** Claude Codeで選べるモデル。会話は始めず、起動の返事だけを読む（2.1.358で確かめた形）。 */
+import { randomUUID } from 'node:crypto';
+import type { Catalog, ModelOption } from '../../shared/model';
+import { LineProcess } from '../lineProcess';
+import type { ClaudeOptions } from './claude';
+import { claudeEnv, findCommand } from './command';
+import { isRecord, pageOf, record, text, type Raw } from './raw';
+
+const LIMIT_MS = 30_000;
+/** CLIが「選ばない」を表すのに使う名前。 */
+const UNSET = 'default';
+
+/** フックを動かすと、開くたびに利用者の道具が動き、数秒遅くなる。 */
+const ARGS = [
+  '--print',
+  ...['--input-format', 'stream-json'],
+  ...['--output-format', 'stream-json'],
+  '--verbose',
+  '--no-session-persistence',
+  ...['--settings', JSON.stringify({ disableAllHooks: true })],
+];
+
+export async function catalogClaude(options: ClaudeOptions, cwd: string): Promise<Catalog> {
+  const [greeting, settings] = await ask(options, cwd, ['initialize', 'get_settings']);
+  return toCatalog(record(greeting), text(record(record(settings)['applied'])['model']));
+}
+
+/** own: 選ばないときに使われるモデル。利用者の設定で決まり、CLIの「default」とは違うことがある。 */
+export function toCatalog(greeting: Raw, own: string): Catalog {
+  const all = pageOf(greeting, 'models');
+  const models = all.filter((model) => model['value'] !== UNSET).map(toOption);
+  const unset = all.find((m) => m['value'] !== UNSET && isNamed(m, own));
+  if (unset === undefined) return { models, ...(own === '' ? {} : { unset: bare(own) }) };
+  const { name, efforts } = toOption(unset);
+  return { models, unset: { name, efforts } };
+}
+
+const bare = (name: string): { name: string; efforts: string[] } => ({ name, efforts: [] });
+const isNamed = (model: Raw, id: string): boolean =>
+  model['value'] === id || model['resolvedModel'] === id;
+
+function toOption(model: Raw): ModelOption {
+  const [id, note, levels] = [
+    text(model['value']),
+    text(model['description']),
+    model['supportedEffortLevels'],
+  ];
+  return {
+    id,
+    name: text(model['displayName']) || id,
+    ...(note === '' ? {} : { note }),
+    efforts: model['supportsEffort'] === true && Array.isArray(levels) ? levels.map(String) : [],
+  };
+}
+
+/** 指示を順に出し、返事を同じ順で返す。 */
+function ask(options: ClaudeOptions, cwd: string, subtypes: string[]): Promise<Raw[]> {
+  return new Promise((resolve, reject) => {
+    const answers = new Map<string, Raw>();
+    const ids: string[] = subtypes.map(() => randomUUID());
+    const connect = options.connect ?? ((o) => new LineProcess(o));
+    const finish = (act: () => void): void => {
+      clearTimeout(timer);
+      process.stop();
+      act();
+    };
+    const timer = setTimeout(
+      () => finish(() => reject(new Error('Claude Codeが時間内に返事をしなかった'))),
+      LIMIT_MS,
+    );
+    const process = connect({
+      command: findCommand(options.command()) ?? options.command(),
+      args: ARGS,
+      cwd,
+      environment: claudeEnv(),
+      onMessage: (message) => {
+        const response = isRecord(message) ? record(message['response']) : {};
+        const id = text(response['request_id']);
+        if (!ids.includes(id)) return;
+        if (response['subtype'] === 'error') {
+          finish(() => reject(new Error(text(response['error']) || '理由は不明')));
+          return;
+        }
+        answers.set(id, record(response['response']));
+        if (answers.size === ids.length) {
+          finish(() => resolve(ids.map((each) => record(answers.get(each)))));
+        }
+      },
+      onExit: ({ reason }) => finish(() => reject(new Error(reason))),
+    });
+    subtypes.forEach((subtype, index) => {
+      const request = { subtype };
+      process.send({ type: 'control_request', request_id: ids[index] ?? '', request });
+    });
+  });
+}

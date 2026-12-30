@@ -17,6 +17,7 @@ const UNDONE: Record<RequestBody['kind'], string> = {
   send: '別のウィンドウへ送れなかった',
   tell: '別のウィンドウへ送れなかった',
   queue: '待ち行列を変えられなかった',
+  choose: 'モデルと深さを変えられなかった',
   interrupt: '中断できなかった',
   reveal: '動かしているウィンドウを前に出せなかった',
   redeliver: '送り直せなかった',
@@ -37,6 +38,8 @@ interface Waiting {
 
 export class Outbox {
   private readonly waiting = new Map<string, Waiting>();
+  /** 最後に頼んだ時刻。 */
+  private lastAt = 0;
 
   constructor(private readonly host: OutboxHost) {}
 
@@ -55,7 +58,9 @@ export class Outbox {
     );
     if (same !== undefined) return same[0];
     const id = randomUUID();
-    const createdAt = new Date().toISOString();
+    // 受け取る側は時刻の順に扱う。同じ時刻だと、選び直した権限より先に発言が届くことがある
+    this.lastAt = Math.max(Date.now(), this.lastAt + 1);
+    const createdAt = new Date(this.lastAt).toISOString();
     store.requests.post(this.host.conversationId(), { ...body, id, createdAt });
     this.waiting.set(id, { body, postedAt: Date.now(), draft });
     store.changes.send();

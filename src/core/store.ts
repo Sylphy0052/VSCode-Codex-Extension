@@ -10,6 +10,7 @@
  *                      queue/        待ち行列から送った物と、応答の途中へ伝えた物の印（letters.ts）
  *                      notices/      利用者へ知らせた印（notices.ts）
  *                      owner.json    会話を動かしているウィンドウ（marks.ts）
+ * starts/<CLI>.json                   次の会話の初めの値（starts.ts）
  * windows/<ウィンドウ>.json           開いているウィンドウ（windows.ts）
  * signal/changed                      記録が変わった知らせ（changes.ts）
  */
@@ -26,6 +27,7 @@ import {
   isCliId,
   STATUS_NAMES,
   type Answer,
+  type Choice,
   type CliId,
   type Item,
   type Mode,
@@ -40,6 +42,7 @@ import { assertId, isId, LetterBox } from './letters';
 import { Marks } from './marks';
 import { NoticeBox } from './notices';
 import { RequestBox } from './requests';
+import { StartBox } from './starts';
 import { WindowList } from './windows';
 
 /** interrupted: 利用者が止めた。failed: CLIの側の失敗で止まった。lost: 動かしていたウィンドウが落ちた。 */
@@ -52,6 +55,10 @@ export interface ConversationMeta {
   /** 題が、まだ依頼の1行目のままか。替えるのは1回だけなので、替えようとした時に消す。 */
   isFirstTitle?: boolean | undefined;
   mode: Mode;
+  /** 計画の前に選んでいた権限。計画を承認した後は、これで進める。 */
+  workMode?: Mode | undefined;
+  /** 選んだモデルと深さ。1度も選んでいなければ無く、CLIが使っている物のままにする。 */
+  choice?: Choice | undefined;
   createdAt: string;
   /** CLIの側の会話の番号。 */
   sessionRef?: string;
@@ -75,6 +82,10 @@ export interface ConversationMeta {
   ended?: { at: string; how: EndKind } | undefined;
   /** 利用者が閉じたか。その後に、利用者かCLIが動くと戻る。 */
   closed: boolean;
+}
+/** 計画を承認した後の権限。計画の途中でなければ、今の権限。 */
+export function nextMode({ mode, workMode }: Pick<ConversationMeta, 'mode' | 'workMode'>): Mode {
+  return mode === 'plan' ? (workMode ?? 'default') : mode;
 }
 /** 終わらないまま、動かすウィンドウが無くなったか。計画の返事待ちだけは、開き直しても続けられる。 */
 export function isCutOff(meta: Readonly<ConversationMeta>): boolean {
@@ -127,11 +138,13 @@ export class ConversationStore {
   readonly notices = new NoticeBox((id) => this.path(id, 'notices'));
   readonly windows: WindowList;
   readonly changes: ChangeSignal;
+  readonly starts: StartBox;
   private readonly marks = new Marks();
 
   constructor(private readonly root: string) {
     this.windows = new WindowList(join(root, 'windows'), this.marks);
     this.changes = new ChangeSignal(join(root, 'signal'));
+    this.starts = new StartBox(join(root, 'starts'));
   }
 
   create(meta: ConversationMeta): void {

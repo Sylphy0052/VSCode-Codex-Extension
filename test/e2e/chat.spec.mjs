@@ -28,7 +28,7 @@ export default {
     const url = `http://127.0.0.1:${outside.http}`;
     const code = await open({ replay: true, vars: { AS_OUTSIDE: url } });
     const chat = await startChat(code);
-    await chat.getByRole('button', { name: '先に計画を出す' }).click();
+    await chat.getByLabel('権限').selectOption('plan');
     await say(chat, '検索を速くして');
 
     const plan = await code.frame('.plan textarea');
@@ -77,6 +77,43 @@ export default {
     outside.close();
   },
 
+  '権限・モデル・深さを途中で変えると次の発言から効き、次の会話もそこから始まる': async (
+    open,
+    shot,
+  ) => {
+    const code = await open({ replay: true });
+    const chat = await startChat(code);
+    const box = (frame, label) => frame.getByLabel(label, { exact: true });
+    const values = (frame) =>
+      Promise.all(['権限', 'モデル', '考える深さ'].map((label) => box(frame, label).inputValue()));
+    await box(chat, 'モデル').selectOption('opus');
+    await box(chat, '考える深さ').selectOption('high');
+    await shot('chat-settings');
+    await say(chat, '1つ目');
+    await chat
+      .getByText('CLIが返した設定: モデル claude-opus · 深さ high · 権限 default')
+      .waitFor();
+    await box(chat, '権限').selectOption('edit');
+    // Haikuでは選べない深さなので、CLIの設定に戻る
+    await box(chat, 'モデル').selectOption('haiku');
+    await chat.getByText('編集は任せる: ').waitFor();
+    await say(chat, '2つ目');
+    await chat.getByText('モデル claude-haiku · 権限 edit').waitFor();
+    await shot('chat-settings-changed');
+    const sent = code.received().filter((r) => r.send);
+    assert.deepEqual(
+      sent.map((r) => [r.mode, r.choice]),
+      [
+        ['default', { model: 'opus', effort: 'high' }],
+        ['edit', { model: 'haiku' }],
+      ],
+    );
+    await code.command('View: Close All Editors');
+    const next = await startChat(code);
+    await next.locator('option', { hasText: 'Haiku' }).waitFor({ state: 'attached' });
+    assert.deepEqual(await values(next), ['edit', 'haiku', '']);
+  },
+
   '確認の理由を見せ、許可しないと答えが届く': async (open, shot) => {
     const code = await open({ replay: true });
     const chat = await startChat(code);
@@ -122,7 +159,7 @@ export default {
   '承認待ちのまま落ちても、過去の計画から承認できる': async (open) => {
     const before = await open({ replay: true });
     const chat = await startChat(before);
-    await chat.getByRole('button', { name: '先に計画を出す' }).click();
+    await chat.getByLabel('権限').selectOption('plan');
     await say(chat, '検索を速くして');
     await before.frame('.plan textarea');
     await before.crash();

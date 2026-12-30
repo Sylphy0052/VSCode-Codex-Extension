@@ -1,14 +1,14 @@
 /** Claude Code。1つの会話につき1つのプロセスを、1行ずつのJSONで動かす（2.1.358で確かめた形）。 */
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { env as hostEnv } from 'node:process';
-import type { Mode, Question } from '../../shared/model';
+import type { Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { LineProcess, type LineProcessOptions } from '../lineProcess';
 import { PLAN_GUIDE } from '../plan/guide';
+import { catalogClaude } from './claudeCatalog';
 import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { describeTool, guardPlan, isPlanFile, type Input } from './claudeTools';
-import { findCommand, missingReason } from './command';
+import { claudeEnv, findCommand, missingReason } from './command';
 import { isRecord, list, record, showInput, text, toReason, type Raw } from './raw';
 
 type Transport = Pick<LineProcess, 'send' | 'stop'>;
@@ -20,6 +20,11 @@ export interface ClaudeOptions {
 }
 
 const GUARD = 'plan-guard';
+const NOT_CHOSEN: Choice = {};
+const CLI_MODES: Record<Mode, string> = { default: 'default', edit: 'acceptEdits', plan: 'plan' };
+/** CLIが返した権限の名前から。知らない名前でも、計画中でないことだけは分かる。 */
+const modeOf = (name: string): Mode =>
+  name === 'plan' ? 'plan' : name === 'acceptEdits' ? 'edit' : 'default';
 /** 画面では別の形で見せるか、見せても意味が無い道具。 */
 const HIDDEN = new Set(['ExitPlanMode', 'EnterPlanMode', 'AskUserQuestion', 'ToolSearch']);
 /** 後で動く予約を作る道具。 */
@@ -30,6 +35,7 @@ export function claudeProvider(options: ClaudeOptions): AgentProvider {
     id: 'claude',
     blocked: () => missingReason(options.command()),
     start: (start) => new ClaudeSession(start, options),
+    catalog: (cwd) => catalogClaude(options, cwd),
     wasDelivered: ({ ref, marker, requestId }) => wasDelivered(ref, marker, requestId),
     listPast: listClaude,
     readPast: ({ ref }) => readClaude(ref),
@@ -50,7 +56,7 @@ export function claudeArgs(start: Pick<AgentStart, 'mode' | 'resume'>): string[]
     ...['--append-system-prompt', `計画モードでの決まり:\n${PLAN_GUIDE}`],
     ...(start.resume === undefined ? ['--session-id', randomUUID()] : ['--resume', start.resume]),
     // 再開すると前のモードが戻るので、いつも指定する
-    ...['--permission-mode', start.mode],
+    ...['--permission-mode', CLI_MODES[start.mode]],
   ];
 }
 
@@ -77,18 +83,35 @@ class ClaudeSession implements AgentSession {
   private readonly schedules = new Set<string>();
   /** 応答の途中か。裏の作業が終わると、発言を送らなくても始まる。 */
   private isResponding = false;
+  /** CLIへ頼んだモデルと深さ。 */
+  private choice: Choice = NOT_CHOSEN;
+  /** 利用者の設定で決まるモデル。選ぶのをやめたときに戻す。CLIの「default」は、設定のモデルではない。 */
+  private ownModel: string | undefined;
+  /** 起動したときに、設定を聞いた指示。 */
+  private readonly firstSettings: string;
+  /** 設定を読めなかった理由。 */
+  private settingsError: string | undefined;
+  /** CLIが今使っている権限の名前。 */
+  private cliMode: string;
+  /** 権限・モデル・深さを変える指示のうち、結果がまだの物。 */
+  private readonly changes = new Set<string>();
+  /** 切替が通るのを待っている発言。 */
+  private postponed: { id: string; message: string; choice: Choice | undefined } | undefined;
+  /** 最後に知らせた、答えたモデル。 */
+  private model = '';
 
   constructor(
     private readonly start: AgentStart,
     options: ClaudeOptions,
   ) {
     this.mode = start.mode;
+    this.cliMode = CLI_MODES[start.mode];
     const connect = options.connect ?? ((o) => new LineProcess(o));
     this.process = connect({
       command: findCommand(options.command()) ?? options.command(),
       args: claudeArgs(start),
       cwd: start.cwd,
-      environment: cleanEnv(),
+      environment: claudeEnv(),
       onMessage: (message) => {
         if (isRecord(message)) this.receive(message);
       },
@@ -98,19 +121,81 @@ class ClaudeSession implements AgentSession {
       subtype: 'initialize',
       hooks: { PreToolUse: [{ hookCallbackIds: [GUARD] }] },
     });
+    this.firstSettings = this.control({ subtype: 'get_settings' });
   }
 
-  send(message: string, mode: Mode): void {
-    if (mode !== this.mode) {
-      this.mode = mode;
-      this.control({ subtype: 'set_permission_mode', mode });
-    }
+  send(message: string, mode: Mode, choice?: Choice): void {
     this.isInterrupting = false;
-    this.write(randomUUID(), message, 'send');
+    this.mode = mode;
+    if (CLI_MODES[mode] !== this.cliMode) {
+      this.cliMode = CLI_MODES[mode];
+      this.change({ subtype: 'set_permission_mode', mode: this.cliMode });
+    }
+    const id = randomUUID();
+    this.unread.set(id, 'send');
+    this.postponed = { id, message, choice };
+    this.advance();
+  }
+
+  /** 切替が全部通ってから、発言を渡す。先に渡すと、断られたときに前の権限やモデルで動き始める。 */
+  private advance(): void {
+    const { postponed } = this;
+    if (postponed === undefined) return;
+    if (this.needsOwnModel(postponed.choice)) {
+      if (this.settingsError !== undefined) {
+        this.fail(`Claude Codeの設定のモデルを読めないので止めた: ${this.settingsError}`);
+      }
+      return;
+    }
+    this.choose(postponed.choice);
+    if (this.changes.size > 0) return;
+    this.postponed = undefined;
+    this.write(postponed.id, postponed.message, 'send');
+  }
+
+  /** 再開した後の初めの1回か。CLIは前に選んだモデルへ戻しているので、選んでいなくても指定する。 */
+  private get isRestored(): boolean {
+    return this.start.resume !== undefined && this.choice === NOT_CHOSEN;
+  }
+  /** 設定のモデルへ戻したいが、それが何かをまだ知らないか。 */
+  private needsOwnModel(choice: Choice | undefined): boolean {
+    if (choice === undefined || choice.model !== undefined) return false;
+    return this.ownModel === undefined && (this.isRestored || this.choice.model !== undefined);
+  }
+
+  /** 前と違う物だけを変える。CLIは効かない深さにも成功を返すので、変えた後の値を聞き直す。 */
+  private choose(choice: Choice | undefined): void {
+    if (choice === undefined) return;
+    const { model, effort } = choice;
+    const isNewModel = this.isRestored || model !== this.choice.model;
+    const isNewEffort = effort !== this.choice.effort;
+    this.choice = choice;
+    if (isNewModel) {
+      this.change({ subtype: 'set_model', model: model ?? this.ownModel ?? 'default' });
+    }
+    if (isNewEffort) {
+      this.change({ subtype: 'apply_flag_settings', settings: { effortLevel: effort ?? null } });
+    }
+    if (isNewModel || isNewEffort) this.control({ subtype: 'get_settings' });
+  }
+
+  /** isFirst: 何も変えないうちに聞いた物か。変えた後の値からは、設定のモデルが分からない。 */
+  private onSettings(settings: Raw, isFirst: boolean): void {
+    const applied = record(settings['applied']);
+    const own = text(record(settings['effective'])['model']);
+    // 続きから始めたときに効いているのは、前に選んだモデル
+    if (isFirst) {
+      const now = this.start.resume === undefined ? text(applied['model']) : '';
+      this.ownModel = now || own || 'default';
+    }
+    this.start.emit({ type: 'profile', effort: text(applied['effort']) || undefined });
+    this.advance();
   }
 
   /** 道具を使っている間なら次の区切りで、本文を書いている間なら次の応答で読まれる。 */
   tell(id: string, message: string): boolean {
+    // 前の発言を、まだ渡していない
+    if (this.postponed !== undefined) return false;
     return this.write(id, message, 'tell');
   }
 
@@ -145,15 +230,24 @@ class ClaudeSession implements AgentSession {
       }
       case 'plan':
         if (!answer.approve) return deny(answer.text);
-        this.mode = 'default';
-        return allow(
-          answer.comment === ''
-            ? input
-            : {
-                ...input,
-                plan: `${text(input['plan'])}\n\n## 承認に添えられた言葉\n${answer.comment}`,
-              },
-        );
+        this.mode = answer.mode;
+        this.cliMode = CLI_MODES[answer.mode];
+        // 計画を読んでいる間に選び直していれば、作業はそのモデルで始める
+        if (!this.needsOwnModel(answer.choice)) this.choose(answer.choice);
+        return this.respond(requestId, {
+          behavior: 'allow',
+          updatedInput:
+            answer.comment === ''
+              ? input
+              : {
+                  ...input,
+                  plan: `${text(input['plan'])}\n\n## 承認に添えられた言葉\n${answer.comment}`,
+                },
+          // 何も言わないと、CLIは計画に入る前の権限へ戻す
+          updatedPermissions: [
+            { type: 'setMode', mode: CLI_MODES[answer.mode], destination: 'session' },
+          ],
+        });
     }
   }
 
@@ -163,6 +257,13 @@ class ClaudeSession implements AgentSession {
 
   interrupt(): void {
     this.isInterrupting = true;
+    if (this.postponed !== undefined) {
+      const { id } = this.postponed;
+      this.postponed = undefined;
+      this.onCancelled(id);
+      // 裏の作業の終わりなどで、CLIが自分から始めた応答が動いていれば、それも止める
+      if (!this.isResponding && this.unread.size === 0) return;
+    }
     // 読んでいない発言が残っていると、CLIは中断した後に、その発言で作業を再開する
     for (const id of this.unread.keys()) {
       this.cancels.set(this.control({ subtype: 'cancel_async_message', message_uuid: id }), id);
@@ -190,6 +291,10 @@ class ClaudeSession implements AgentSession {
     });
   }
 
+  /** 通るまで、次の発言を渡さない指示を出す。 */
+  private change(request: Raw): void {
+    this.changes.add(this.control(request));
+  }
   private control(request: Raw): string {
     const id = randomUUID();
     this.controls.set(id, text(request['subtype']));
@@ -262,9 +367,24 @@ class ClaudeSession implements AgentSession {
       if (record(response['response'])['cancelled'] === true) this.onCancelled(cancelled);
       return;
     }
-    if (subtype === undefined || response['subtype'] !== 'error') return;
+    if (subtype === 'get_settings') {
+      if (response['subtype'] === 'error') {
+        // 設定のモデルへ戻すとき以外は、読めなくても作業には関わらない
+        this.settingsError = text(response['error']);
+        this.advance();
+      } else this.onSettings(record(response['response']), id === this.firstSettings);
+      return;
+    }
+    if (subtype !== undefined && response['subtype'] === 'error') {
+      this.fail(
+        `Claude Codeが指示（${subtype}）を受け付けなかったので止めた: ${text(response['error'])}`,
+      );
+      return;
+    }
+    if (this.changes.delete(id)) this.advance();
+  }
+  private fail(message: string): void {
     this.process.stop();
-    const message = `Claude Codeが指示（${subtype}）を受け付けなかったので止めた: ${text(response['error'])}`;
     this.start.emit({ type: 'failure', message, fatal: true });
   }
 
@@ -305,8 +425,18 @@ class ClaudeSession implements AgentSession {
     const mode = message['permissionMode'];
     const model = message['subtype'] === 'init' ? text(message['model']) : '';
     if (typeof mode !== 'string') return;
-    this.mode = mode === 'plan' ? 'plan' : 'default';
-    this.start.emit({ type: 'profile', permission: mode, ...(model === '' ? {} : { model }) });
+    this.mode = modeOf(mode);
+    this.cliMode = mode;
+    this.start.emit({ type: 'profile', permission: mode });
+    this.onModel(model);
+  }
+
+  /** 混雑などで、CLIが別のモデルに替えて答えることがある。 */
+  private onModel(model: string): void {
+    // CLIが自分で作った文には、`<synthetic>`と付く
+    if (model === '' || model === this.model || model.startsWith('<')) return;
+    this.model = model;
+    this.start.emit({ type: 'profile', model });
   }
 
   private onStream(event: Raw): void {
@@ -323,6 +453,7 @@ class ClaudeSession implements AgentSession {
   /** 応答は塊ごとに届く。途中の文と同じ番号を付けて、全文で置き換える。 */
   private onAssistant(message: Raw): void {
     const messageId = text(message['id']);
+    this.onModel(text(message['model']));
     if (messageId !== this.message.id) this.message = { id: messageId, blocks: 0 };
     for (const block of list(message['content'])) {
       const id = `${messageId}:${this.message.blocks}`;
@@ -392,6 +523,7 @@ class ClaudeSession implements AgentSession {
         requestId: id,
         title,
         detail: name === 'Bash' && why !== '' ? `# ${why}\n${shown}` : shown,
+        ...(this.mode === 'plan' ? { isPlanning: true } : {}),
         ...toReason(text(request['decision_reason']), text(request['decision_reason_type'])),
       });
     }
@@ -450,14 +582,6 @@ function toQuestion(raw: Raw, index: number): Question {
       ...(text(option['description']) === '' ? {} : { description: text(option['description']) }),
     })),
   };
-}
-
-/** Claude Codeの中から起動したVS Codeでも、入れ子とみなされないようにする。 */
-function cleanEnv(): NodeJS.ProcessEnv {
-  const entries = Object.entries(hostEnv).filter(
-    ([name]) => name !== 'CLAUDECODE' && name !== 'CLAUDE_CODE_ENTRYPOINT',
-  );
-  return Object.fromEntries(entries);
 }
 
 /** CLIの会話の記録に、送った文の印か、要求への結果が残っているか。 */

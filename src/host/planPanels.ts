@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { Conversation } from '../core/conversation';
 import { planHtml } from '../core/plan/stored';
+import { nextMode } from '../core/store';
 import { CLI_NAMES, type PlanView, type ToPlan } from '../shared/model';
 import { parseFromPlan } from '../shared/parse';
 import type { ConversationHub } from './hub';
@@ -146,6 +147,7 @@ export class PlanPanels {
       delivery: item.delivery,
       itemId: item.id,
       place: `${folderName(cwd)}｜${CLI_NAMES[cli]}｜${title}`,
+      nextMode: nextMode(conversation.info),
     };
   }
 }

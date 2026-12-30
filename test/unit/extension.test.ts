@@ -60,7 +60,7 @@ function openChat(): mock.FakePanel {
   return panel;
 }
 const send = (panel: mock.FakePanel, text: string, mode = 'default') =>
-  panel.receive({ type: 'send', text, cli: 'claude', mode });
+  panel.receive({ type: 'send', text, cli: 'claude', mode, choice: {} });
 /** まとめて送る分が画面へ届くのを待って、いちばん新しい項目を返す。 */
 async function itemsIn(panel: mock.FakePanel) {
   await new Promise((done) => setTimeout(done, 70));
@@ -103,7 +103,7 @@ describe('拡張機能の起動', () => {
     onTestFinished(() => settings.mockRestore());
     activate(context());
     const panel = openChat();
-    panel.receive({ type: 'send', cli: 'claude', mode: 'default', text: '頼む' });
+    panel.receive({ type: 'send', cli: 'claude', mode: 'default', text: '頼む', choice: {} });
     expect((panel.posted as ToChat[]).at(-1)).toMatchObject({
       type: 'refused',
       text: expect.stringContaining('/no/such/claude'),
@@ -170,7 +170,9 @@ describe('会話の画面', () => {
     const panel = openChat();
     send(panel, '検索を速くして');
     cli.emit({ type: 'text', id: 'm', text: '調べます', part: 'full' });
-    expect(cli.sent).toEqual([{ type: 'send', text: '検索を速くして', mode: 'default' }]);
+    expect(cli.sent).toEqual([
+      { type: 'send', text: '検索を速くして', mode: 'default', choice: {} },
+    ]);
     expect((await itemsIn(panel)).map((i) => i.kind)).toEqual(['user', 'text']);
     expect(panel.title).toBe('検索を速くして');
   });
@@ -187,7 +189,7 @@ describe('会話の画面', () => {
     prepare();
     start();
     const panel = openChat();
-    panel.receive({ type: 'send', text: 'やって', cli: id, mode: 'default' });
+    panel.receive({ type: 'send', text: 'やって', cli: id, mode: 'default', choice: {} });
     const last = panel.posted.at(-1) as ToChat;
     expect(last).toMatchObject({ type: 'refused', draft: 'やって' });
     expect(last.type === 'refused' && last.text).toMatch(reason);
@@ -200,14 +202,81 @@ describe('会話の画面', () => {
     for (const bad of [
       null,
       'send',
-      { type: 'send', text: 1, cli: 'claude', mode: 'default' },
-      { type: 'send', text: 'x', cli: '__proto__', mode: 'default' },
-      { type: 'send', text: 'x', cli: 'claude', mode: 'bypass' },
+      { type: 'send', text: 1, cli: 'claude', mode: 'default', choice: {} },
+      { type: 'send', text: 'x', cli: '__proto__', mode: 'default', choice: {} },
+      { type: 'send', text: 'x', cli: 'claude', mode: 'bypass', choice: {} },
+      { type: 'send', text: 'x', cli: 'claude', mode: 'default' },
+      { type: 'send', text: 'x', cli: 'claude', mode: 'default', choice: { model: 1 } },
+      { type: 'choose', cli: 'claude', mode: 'default', choice: { effort: '' } },
+      { type: 'choose', cli: 'claude', mode: 'bypass', choice: {} },
       { type: 'openPlan', version: '../1' },
     ]) {
       expect(() => panel.receive(bad)).not.toThrow();
     }
     expect(cli.starts).toHaveLength(0);
+  });
+
+  it('選んだ権限とモデルは、次の発言から効き、次の会話の初めの値になる', async () => {
+    start();
+    const panel = openChat();
+    const choice = { model: 'opus', effort: 'high' };
+    panel.receive({ type: 'send', text: '1つ目', cli: 'claude', mode: 'default', choice });
+    expect(cli.sent.at(-1)).toMatchObject({ choice });
+    cli.emit({ type: 'end', interrupted: false });
+    const next = { model: 'haiku' };
+    panel.receive({ type: 'choose', cli: 'claude', mode: 'edit', choice: next });
+    send(panel, '2つ目', 'edit');
+    expect(cli.sent.at(-1)).toMatchObject({ mode: 'edit', choice: next });
+    await itemsIn(panel);
+    expect((panel.posted as ToChat[]).at(-1)).toMatchObject({ meta: { choice: next } });
+    // 権限だけを変えても、モデルの選択は残る
+    panel.receive({ type: 'choose', cli: 'claude', mode: 'default' });
+    panel.receive({ type: 'choose', cli: 'claude', mode: 'edit' });
+    const clis = (openChat().posted as ToChat[]).flatMap((m) => (m.type === 'reset' ? m.clis : []));
+    expect(clis.map(({ id, start }) => [id, start])).toEqual([
+      ['claude', { mode: 'edit', choice: next }],
+      ['codex', { mode: 'default', choice: {} }],
+      ['antigravity', { mode: 'default', choice: {} }],
+    ]);
+  });
+
+  it('前に選んだ設定の記録が壊れていれば、知らせて、毎回聞く権限から始める', () => {
+    start();
+    openChat().receive({ type: 'choose', cli: 'claude', mode: 'edit', choice: {} });
+    const folder = join(storage, 'v2', 'starts');
+    writeFileSync(join(folder, 'claude.json'), '{"mode":"bypass","choice":{}}');
+    const posted = openChat().posted as ToChat[];
+    expect(posted[0]).toMatchObject({ clis: [{ start: { mode: 'default', choice: {} } }, {}, {}] });
+    expect(posted[1]).toMatchObject({ type: 'refused', text: expect.stringContaining('claude') });
+    // 選び直せば、読める記録に戻る
+    mock.panels.at(-1)?.receive({ type: 'choose', cli: 'claude', mode: 'edit' });
+    expect((openChat().posted as ToChat[])[0]).toMatchObject({
+      clis: [{ start: { mode: 'edit' } }, {}, {}],
+    });
+  });
+
+  it('モデルの候補は1度だけ読む。読めなければ理由を出し、次に頼まれたら読み直す', async () => {
+    start();
+    const ask = async (panel: mock.FakePanel, id = 'claude') => {
+      panel.receive({ type: 'catalog', cli: id });
+      await new Promise((done) => setTimeout(done, 0));
+      return (panel.posted as ToChat[]).findLast((m) => m.type === 'catalog');
+    };
+    cli.catalogError = new Error('ログインしていない');
+    const panel = openChat();
+    expect(await ask(panel)).toEqual({
+      ...{ type: 'catalog', cli: 'claude' },
+      problem: 'ログインしていない',
+    });
+    cli.catalogError = undefined;
+    cli.models = { models: [{ id: 'opus', name: 'Opus', efforts: ['low'] }] };
+    const read = { type: 'catalog', cli: 'claude', catalog: cli.models };
+    expect(await ask(panel)).toEqual(read);
+    expect(await ask(openChat())).toEqual(read);
+    expect(cli.cataloged).toEqual([storage, storage]);
+    expect(await ask(panel, 'codex')).toMatchObject({ problem: 'まだつながっていない' });
+    mock.workspace.workspaceFolders = undefined;
+    expect(await ask(panel)).toMatchObject({ problem: '先にフォルダーを開く' });
   });
 
   it('リンクは、Webとファイルだけを開く', () => {
@@ -618,14 +687,23 @@ describe('変化の知らせ', () => {
 });
 
 describe('計画の画面', () => {
-  function plan(): mock.FakePanel {
+  function plan(before?: string): mock.FakePanel {
     start();
     const chat = openChat();
+    if (before !== undefined) {
+      send(chat, '直して', before);
+      cli.emit({ type: 'end', interrupted: false });
+    }
     send(chat, '計画して', 'plan');
     cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
     planPanel()?.receive({ type: 'ready' });
     return chat;
   }
+
+  it.each([undefined, 'edit'])('計画の前の権限(%s)を、承認の後の権限として出す', (before) => {
+    plan(before);
+    expect(shownPlan()?.nextMode).toBe(before ?? 'default');
+  });
 
   it('計画が届くと隣のタブで開き、そこで承認すると会話へ届く', async () => {
     const chat = plan();
@@ -786,13 +864,22 @@ describe('HTMLの資料の画面', () => {
     expect(posted().at(-1)).toEqual({ type: 'sent', isQueued: true });
   });
 
-  it('承認すると、計画モードを終えて進める', async () => {
-    await openFromChat();
+  it.each(['default', 'edit'])('承認すると、計画モードを終え、前の権限%sで進める', async (mode) => {
+    const chat = await openFromChat(mode);
+    send(chat, '次は計画して', 'plan');
+    cli.emit({ type: 'end', interrupted: false });
     reply(true, '');
     expect(cli.sent.at(-1)).toMatchObject({
-      mode: 'default',
+      mode,
       text: expect.stringContaining('承認する'),
     });
+  });
+
+  it('会話で選んだだけで、まだ送っていない権限も、資料への指摘に効く', async () => {
+    const chat = await openFromChat('edit');
+    chat.receive({ type: 'choose', cli: 'claude', mode: 'default' });
+    reply(false, '短く');
+    expect(cli.sent.at(-1)).toMatchObject({ type: 'send', mode: 'default' });
   });
 
   it('会話が計画への返事を待っている間は、資料の承認を計画への返事にしない', async () => {

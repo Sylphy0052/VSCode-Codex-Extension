@@ -10,13 +10,73 @@ export function isCliId(value: unknown): value is CliId {
   return typeof value === 'string' && Object.hasOwn(CLI_NAMES, value);
 }
 
-/** plan: 変更をせずに計画だけを出す。default: 操作のたびにCLIの設定に従って許可を求める。 */
-export type Mode = 'plan' | 'default';
+/**
+ * 権限の選び方。default: 変更の前に毎回聞く。edit: 作業場所の編集は聞かずに任せる。
+ * plan: 変更をせずに計画だけを出し、承認の後は、計画の前に選んでいた権限で進める。
+ */
+export type Mode = 'default' | 'edit' | 'plan';
+export const MODE_NAMES: Record<Mode, string> = {
+  default: '毎回聞く',
+  edit: '編集は任せる',
+  plan: '先に計画を出す',
+};
+export function isMode(value: unknown): value is Mode {
+  return typeof value === 'string' && Object.hasOwn(MODE_NAMES, value);
+}
+const PLAN_SCOPE = '承認するまで変更しない。承認の後は、計画の前に選んでいた権限で進める';
+/** 選んだ権限で、実際に許す範囲。 */
+export const MODE_SCOPES: Record<CliId, Record<Mode, string>> = {
+  claude: {
+    default:
+      '編集とコマンドの前に聞く。読むだけの操作と、Claude Codeの設定で許可した操作は聞かない',
+    edit: '作業場所の編集と、mkdirなどのファイル操作は聞かない。ほかのコマンドの前には聞く',
+    plan: PLAN_SCOPE,
+  },
+  codex: {
+    default: '編集と、書き込みや通信をするコマンドの前に聞く。読むだけのコマンドは聞かない',
+    edit: '作業場所の中の編集とコマンドは聞かない。外への書き込みと通信の前には聞く。Codexの設定で許した場所と通信は聞かない',
+    plan: PLAN_SCOPE,
+  },
+  antigravity: {
+    default:
+      '編集とコマンドの前に聞く。一時フォルダーの中の編集と、Antigravityの設定で許可した操作は聞かない',
+    edit: '作業場所と一時フォルダーの編集は聞かない。コマンドの前には聞く',
+    plan: PLAN_SCOPE,
+  },
+};
 
 /** CLIが返した、今の設定。言い方はCLIのまま。頼んだだけの値は入れない。 */
 export interface Profile {
   model?: string;
+  /** モデルが、CLIが指定として受け付けただけの値か。実際に答えたモデルは、まだ分からない。 */
+  isModelAsked?: boolean;
   permission?: string;
+  /** 考える深さ。選べないモデルではundefined。 */
+  effort?: string | undefined;
+}
+
+/** 利用者が選んだモデルと、考える深さ。無い物は、CLIの設定に任せる。 */
+export interface Choice {
+  model?: string;
+  effort?: string;
+}
+export interface ModelOption {
+  id: string;
+  name: string;
+  note?: string;
+  /** このモデルで選べる深さ。選べなければ空。 */
+  efforts: string[];
+}
+/** 選べるモデル。 */
+export interface Catalog {
+  models: ModelOption[];
+  /** 選ばないときに使われるモデル。分からなければ無い。 */
+  unset?: Pick<ModelOption, 'name' | 'efforts'>;
+}
+/** 次の会話の初めの値。CLIごとに、最後に選んだ物。 */
+export interface Start {
+  mode: Mode;
+  choice: Choice;
 }
 
 /** 作業中のまま何も届かないとき、応答なしとみなすまでの時間。 */
@@ -65,6 +125,8 @@ export type Item =
       /** CLIが確認を求めた理由と、その種類 */
       reason?: string;
       reasonType?: string;
+      /** 計画の承認を待つ間の要求か。許可すると、承認の前に動く。 */
+      isPlanning?: boolean;
       state: 'waiting' | 'allowed' | 'denied' | 'expired';
     }
   | {
@@ -222,6 +284,8 @@ export interface NowCard {
   item?: ItemOf<'permission' | 'question' | 'plan'>;
   /** 計画の全文。 */
   html?: string;
+  /** 計画を承認した後の権限。 */
+  nextMode?: Mode;
   /** 止まる前の、最後の応答とエラー。 */
   lastText?: string;
   error?: string;
@@ -266,6 +330,7 @@ export interface CliOption {
   blocked?: string;
   /** 計画モードを使えないときの理由。 */
   planBlocked?: string;
+  start: Start;
 }
 
 export interface ChatMeta {
@@ -274,6 +339,8 @@ export interface ChatMeta {
   title: string;
   cli: CliId;
   mode: Mode;
+  /** 1度も選んでいなければ無い。 */
+  choice?: Choice;
   profile?: Profile;
   status: Status;
   /** 1件も無ければ無い。 */
@@ -293,11 +360,18 @@ export type Answer =
 export type ToChat =
   | { type: 'reset'; meta: ChatMeta; items: Item[]; clis: CliOption[] }
   | { type: 'patch'; meta: ChatMeta; items: Item[] }
-  | { type: 'refused'; text: string; draft?: string };
+  | { type: 'refused'; text: string; draft?: string }
+  /** problem: 候補を読めなかった理由。 */
+  | { type: 'catalog'; cli: CliId; catalog?: Catalog; problem?: string };
 
 export type FromChat =
   | { type: 'ready' }
-  | { type: 'send'; text: string; cli: CliId; mode: Mode }
+  /** choiceは、会話を始めるときだけ使う。始めた後はchooseで変える。 */
+  | { type: 'send'; text: string; cli: CliId; mode: Mode; choice: Choice }
+  /** 権限・モデル・深さを選んだ。モデルと深さは、次に送る発言から効く。 */
+  | { type: 'choose'; cli: CliId; mode: Mode; choice?: Choice }
+  /** 選べるモデルを知りたい。 */
+  | { type: 'catalog'; cli: CliId }
   /** 応答の途中へ、作業を止めずに伝える。 */
   | { type: 'tell'; text: string; mode: Mode }
   | { type: 'queue'; op: QueueOp }
@@ -319,6 +393,8 @@ export interface PlanView {
   itemId: string;
   /** 送り先。承認のボタンのそばに出す。 */
   place: string;
+  /** 承認した後の権限。 */
+  nextMode: Mode;
 }
 export type ToPlan = { type: 'plan'; plan: PlanView } | { type: 'refused'; text: string };
 export type FromPlan =

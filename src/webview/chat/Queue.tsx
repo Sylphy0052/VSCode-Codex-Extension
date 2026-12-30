@@ -1,4 +1,10 @@
-import type { FromChat, HoldReason, QueueEntry, QueueView } from '../../shared/model';
+import {
+  MODE_NAMES,
+  type FromChat,
+  type HoldReason,
+  type QueueEntry,
+  type QueueView,
+} from '../../shared/model';
 
 /** 止めている理由と、このまま待っても送らないこと。後から入れた指示も一緒に止まる。 */
 const HELD: Record<HoldReason, string> = {
@@ -108,7 +114,7 @@ function Waiting({ entry, canTell, isFirst, isLast, canEdit, onEdit, post }: Wai
   return (
     <>
       <p class="queued" title={text}>
-        {mode === 'plan' && <span class="tag">先に計画</span>}
+        {mode !== 'default' && <span class="tag">{MODE_NAMES[mode]}</span>}
         {text}
       </p>
       {isMasked === true && (

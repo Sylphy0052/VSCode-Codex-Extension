@@ -489,6 +489,38 @@ describe('別のウィンドウの会話への、発言の外の依頼', () => {
     expect(failures).toEqual([]);
   });
 
+  it('モデルを選ぶと、動かしているウィンドウの次の発言から効く', () => {
+    const { owner, other } = pair();
+    const choice = { model: 'haiku', effort: 'low' };
+    other.choose('edit', choice);
+    other.send('続き', 'edit');
+    expect(owner.info.choice).toBeUndefined();
+    owner.poll();
+    expect(cli.sent.at(-1)).toMatchObject({ type: 'send', mode: 'edit', choice });
+    other.poll();
+    expect(other.info).toMatchObject({ mode: 'edit', choice });
+    // 権限だけを変えても、モデルの選択は消えない
+    other.choose('default');
+    owner.poll();
+    expect(owner.info).toMatchObject({ mode: 'default', choice });
+    expect(failures).toEqual([]);
+  });
+
+  it('同じ時刻に続けて選んで送っても、選んだ順に効く', () => {
+    const { owner, other } = pair();
+    const models = Array.from({ length: 8 }, (_, i) => `m${i}`);
+    for (const model of models) other.choose('default', { model });
+    other.send('続き', 'edit');
+    owner.poll();
+    expect(cli.sent.at(-1)).toMatchObject({ type: 'send', choice: { model: 'm7' } });
+    // 送った発言の権限は、次からも使う
+    expect(owner.info.mode).toBe('edit');
+    // 受け取った側で待ち行列に入っても同じ
+    other.send('その次', 'plan');
+    owner.poll();
+    expect(owner.info).toMatchObject({ mode: 'plan', workMode: 'edit' });
+  });
+
   it('前に出すよう頼むと、動かしているウィンドウだけが受ける', () => {
     const { owner, other } = pair();
     other.reveal();

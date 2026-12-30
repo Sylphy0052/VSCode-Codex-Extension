@@ -903,3 +903,105 @@ describe('認証情報', () => {
     expect(cli.sent.at(-1)).toMatchObject({ answer: { answers: { k: [second] } } });
   });
 });
+
+describe('モデルと権限の切替', () => {
+  const sends = () =>
+    cli.sent.flatMap((s) => (s.type === 'send' ? [[s.text, s.mode, s.choice]] : []));
+  const end = () => cli.emit({ type: 'end', interrupted: false });
+
+  it('選んだモデルは次の発言から効き、待ち行列の指示にも、開き直した後にも効く', () => {
+    const first = { model: 'opus', effort: 'low' };
+    const chat = Conversation.create({ cli: 'claude', cwd: '/work', choice: first }, options());
+    chat.send('1つ目', 'default');
+    chat.send('2つ目', 'edit');
+    chat.choose('default', { model: 'haiku' });
+    expect(sends()).toEqual([['1つ目', 'default', first]]);
+    end();
+    expect(sends()).toHaveLength(2);
+    expect(sends()[1]?.[0]).toMatch(/^2つ目/);
+    expect(sends()[1]?.slice(1)).toEqual(['edit', { model: 'haiku' }]);
+    end();
+    chat.choose('default', {});
+    chat.dispose();
+    const opened = Conversation.load(chat.info.id, options());
+    opened?.send('3つ目', 'default');
+    expect(sends()[2]).toEqual(['3つ目', 'default', {}]);
+  });
+
+  it.each([
+    ['要求が残っていれば、答えと一緒に', true],
+    ['要求が消えていれば、次の発言で', false],
+  ])('計画を承認すると、計画の前に選んでいた権限で進める。%s渡す', (_name, isOpen) => {
+    const chat = begin();
+    chat.send('直して', 'edit');
+    end();
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    // 差し戻しても、計画の前の権限は忘れない
+    chat.answer(plan(chat).id, revise('枚数を書いて'));
+    expect(cli.sent.at(-1)).toMatchObject({ answer: { approve: false, mode: 'plan' } });
+    expect(chat.info.mode).toBe('plan');
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: PLAN2 });
+    if (!isOpen) cli.open.clear();
+    chat.answer(plan(chat).id, approve);
+    expect(cli.sent.at(-1)).toMatchObject(
+      isOpen
+        ? { type: 'answer', answer: { approve: true, mode: 'edit' } }
+        : { type: 'send', mode: 'edit' },
+    );
+    expect(chat.info.mode).toBe('edit');
+  });
+
+  it('待ち行列の指示は入れたときの権限で送り、その後に選んだ権限は変えない', () => {
+    const chat = begin();
+    chat.send('1つ目', 'edit');
+    chat.send('2つ目', 'edit');
+    chat.choose('default');
+    end();
+    expect(sends()[1]?.[1]).toBe('edit');
+    expect(chat.info.mode).toBe('default');
+  });
+
+  it('権限だけを選んでも、モデルを選んだことにしない', () => {
+    const chat = begin();
+    chat.choose('edit');
+    expect(chat.info).toMatchObject({ mode: 'edit' });
+    chat.send('頼む', 'edit');
+    expect(sends()).toEqual([['頼む', 'edit', undefined]]);
+  });
+
+  it('計画の前に選んだだけで送っていない権限と、計画を待つ間に選んだモデルで進める', () => {
+    const chat = begin();
+    chat.send('直して', 'edit');
+    end();
+    chat.choose('default');
+    chat.choose('plan');
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    chat.choose('plan', { model: 'haiku' });
+    chat.answer(plan(chat).id, approve);
+    expect(cli.sent.at(-1)).toMatchObject({
+      answer: { approve: true, mode: 'default', choice: { model: 'haiku' } },
+    });
+  });
+
+  it('計画を作っている間に選んだ権限は、差し戻した後の承認にも効く', () => {
+    const chat = begin();
+    chat.send('計画して', 'plan');
+    chat.choose('edit');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    chat.answer(plan(chat).id, revise('短く'));
+    expect(chat.info.mode).toBe('plan');
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: PLAN2 });
+    chat.answer(plan(chat).id, approve);
+    expect(cli.sent.at(-1)).toMatchObject({ answer: { approve: true, mode: 'edit' } });
+  });
+
+  it('計画から始めた会話は、承認の後も毎回聞く', () => {
+    const chat = begin();
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    chat.answer(plan(chat).id, approve);
+    expect(cli.sent.at(-1)).toMatchObject({ answer: { approve: true, mode: 'default' } });
+  });
+});

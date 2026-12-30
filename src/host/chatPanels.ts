@@ -7,6 +7,7 @@ import {
   type CliOption,
   type FromChat,
   type Item,
+  type Start,
   type ToChat,
 } from '../shared/model';
 import { parseFromChat } from '../shared/parse';
@@ -132,7 +133,6 @@ export class ChatPanels {
     let timer: NodeJS.Timeout | undefined;
     let isReady = false;
     let isClosed = false;
-    let choice: { cli: CliId; mode: ChatMeta['mode'] } = { cli: 'claude', mode: 'default' };
     const pending = new Map<string, Item>();
     /** 画面が隠れている間に、送れなかったと分かった文。 */
     const held: { text: string; draft?: string }[] = [];
@@ -142,8 +142,9 @@ export class ChatPanels {
     const meta = (): ChatMeta => ({
       ...(conversation === undefined ? {} : { conversationId: conversation.info.id }),
       title: conversation?.info.title ?? EMPTY_TITLE,
-      cli: conversation?.info.cli ?? choice.cli,
-      mode: conversation?.info.mode ?? choice.mode,
+      cli: conversation?.info.cli ?? 'claude',
+      mode: conversation?.info.mode ?? 'default',
+      ...(conversation?.info.choice === undefined ? {} : { choice: conversation.info.choice }),
       ...(conversation?.info.profile === undefined ? {} : { profile: conversation.info.profile }),
       status: conversation?.status ?? 'idle',
       ...(conversation?.queue === undefined ? {} : { queue: conversation.queue }),
@@ -163,8 +164,11 @@ export class ChatPanels {
       timer ??= setTimeout(flush, FLUSH_MS);
     };
     const reset = (): void => {
+      const problems: string[] = [];
       pending.clear();
-      post({ type: 'reset', meta: meta(), items: conversation?.allItems ?? [], clis: this.clis() });
+      const clis = this.clis((text) => problems.push(text));
+      post({ type: 'reset', meta: meta(), items: conversation?.allItems ?? [], clis });
+      for (const text of problems) post({ type: 'refused', text });
     };
     const bind = (next: Conversation): void => {
       const { id } = next.info;
@@ -209,15 +213,39 @@ export class ChatPanels {
           post({ type: 'refused', text, draft: message.text });
           return;
         }
-        choice = { cli: message.cli, mode: message.mode };
-        bind(hub.create(message.cli, folder));
+        bind(hub.create(message.cli, folder, message.choice));
       }
       updateBranch();
       const refusal = conversation?.send(message.text, message.mode);
       if (refusal !== undefined) post({ type: 'refused', text: refusal, draft: message.text });
     };
+    const choose = ({ cli, mode, choice }: Extract<FromChat, { type: 'choose' }>): void => {
+      conversation?.choose(mode, choice);
+      try {
+        hub.store.starts.write(cli, mode, choice);
+      } catch (error) {
+        post({ type: 'refused', text: `次の会話の初めの値を残せなかった: ${reasonOf(error)}` });
+      }
+    };
+    const sendCatalog = (cli: CliId): void => {
+      const folder = cwd();
+      if (folder === undefined) {
+        post({ type: 'catalog', cli, problem: '先にフォルダーを開く' });
+        return;
+      }
+      hub.catalog(cli, folder).then(
+        (catalog) => post({ type: 'catalog', cli, catalog }),
+        (error: unknown) => post({ type: 'catalog', cli, problem: reasonOf(error) }),
+      );
+    };
     const receive = (message: FromChat): void => {
       switch (message.type) {
+        case 'choose':
+          choose(message);
+          break;
+        case 'catalog':
+          sendCatalog(message.cli);
+          break;
         case 'ready':
           isReady = true;
           reset();
@@ -284,11 +312,24 @@ export class ChatPanels {
     panel.webview.html = webviewHtml(panel.webview, extensionUri, 'chat');
   }
 
-  private clis(): CliOption[] {
+  private clis(onProblem: (text: string) => void): CliOption[] {
+    const { hub } = this.options;
+    const startOf = (id: CliId): Start => {
+      try {
+        return hub.store.starts.read(id);
+      } catch (error) {
+        onProblem(reasonOf(error));
+        return { mode: 'default', choice: {} };
+      }
+    };
     return (Object.keys(CLI_NAMES) as CliId[]).map((id) => ({
       id,
       name: CLI_NAMES[id],
-      ...this.options.hub.limits(id),
+      ...hub.limits(id),
+      start: startOf(id),
     }));
   }
 }
+
+const reasonOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);

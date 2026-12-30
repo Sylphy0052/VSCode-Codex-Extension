@@ -26,7 +26,7 @@ export interface PlanHost {
   put(item: PlanItem): void;
   notice(level: 'info' | 'error', text: string): void;
   /** 要求が残っていれば答え、無ければ次の発言として送る。 */
-  reply(itemId: string, answer: PlanAnswer): void;
+  reply(itemId: string, answer: Omit<PlanAnswer, 'mode' | 'choice'>): void;
   /** 前の版の要求には、もう答えない。 */
   forget(itemId: string): void;
   /** 承認した計画の作業が終わった。 */

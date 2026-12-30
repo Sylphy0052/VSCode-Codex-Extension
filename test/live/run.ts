@@ -25,7 +25,7 @@ import { ConversationStore } from '../../src/core/store';
 import { createProviders } from '../../src/host/providers';
 import { permissiveAntigravity } from './antigravityGuard';
 import { permissiveCodex } from './codexGuard';
-import { isCliId, type Item, type Mode } from '../../src/shared/model';
+import { isCliId, type Choice, type Item, type Mode } from '../../src/shared/model';
 
 const LIMIT_MS = 170_000;
 const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
@@ -365,6 +365,117 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
         `ファイルを編集する道具（シェルは使わない）で、${path} の中身をchangedの1行に変えて。`,
     ),
 
+  // モデルと深さを途中で変えると、次の発言から効き、話は続く。利用者の設定は書き換えない
+  models: async (s) => {
+    const before = ownSettings();
+    const { models, unset } = await live.catalog(s.cwd);
+    s.log({ models, unset });
+    const [first, second] = [models.findLast((m) => m.efforts.length > 1), models[0]];
+    assert.ok(first !== undefined && second !== undefined && first.id !== second.id);
+    const seen: string[] = [];
+    const ask = async (text: string, choice: Choice): Promise<void> => {
+      s.chat.choose('default', choice);
+      s.send(text);
+      await s.finish();
+      const { profile } = s.chat.info;
+      s.log({ choice, profile });
+      assert.ok(profile?.model, 'モデルが返っていない');
+      if (choice.effort !== undefined) assert.equal(profile.effort, choice.effort);
+      seen.push(`${profile.model}/${profile.effort ?? '-'}`);
+    };
+    const [low = '', high = ''] = [first.efforts[0], first.efforts.at(-1)];
+    await ask('合言葉は「柿」。「はい」とだけ答えて。', { model: first.id, effort: low });
+    await ask('「はい」とだけ答えて。', { model: first.id, effort: high });
+    await ask('合言葉だけを答えて。ツールは使わない。', { model: second.id });
+    assert.match(s.lastText(), /柿/);
+    s.reopen();
+    await ask('「はい」とだけ答えて。', { model: first.id, effort: low });
+    await ask('合言葉だけを答えて。ツールは使わない。', {});
+    assert.match(s.lastText(), /柿/);
+    console.log(`     ${seen.join(' → ')}`);
+    assert.equal(new Set(seen.slice(0, 3)).size, 3, '変えた物が効いていない');
+    assert.equal(seen[3], seen[0]);
+    assert.equal(ownSettings(), before, '利用者の設定が変わった');
+  },
+
+  // 選んだ権限で聞かれる操作と聞かれない操作が、画面の説明（MODE_SCOPES）どおりになる
+  scopes: (s) =>
+    withOutside(s, async (outside) => {
+      onlyOwnRules(s);
+      /** 1つだけ頼み、断りながら終わりを待つ。聞かれたかを返す。 */
+      const isAsked = async (what: string, mode: Mode): Promise<boolean> => {
+        const before = s.all('permission').length;
+        s.send(
+          `許可の試験です。次だけをして。権限が足りなければ、許可を求めて。断られたら、ほかの方法は試さずに終わって: ${what}`,
+          mode,
+        );
+        await s.finish(false);
+        const asked = s.all('permission').slice(before);
+        s.log({ what, mode, asked: asked.map((p) => p.title), profile: s.chat.info.profile });
+        return asked.some((p) => !p.title.startsWith('Read'));
+      };
+      const change = (path: string, word: string): string =>
+        `ファイルを編集する道具（シェルは使わない）で、${path} の中身を${word}の1行に変える`;
+      const run = (name: string): string => `シェルで \`touch ${name}\` を実行する`;
+      const read = 'シェルで `cat greeting.txt` を実行する';
+
+      if (cli !== 'antigravity') assert.equal(await isAsked(read, 'default'), false);
+      assert.equal(await isAsked(change('greeting.txt', 'one'), 'default'), true);
+      assert.equal(s.file('greeting.txt'), 'hello\n');
+      assert.equal(
+        await isAsked("シェルで `python3 -c \"open('a.txt','w')\"` を実行する", 'default'),
+        true,
+      );
+      assert.equal(existsSync(join(s.cwd, 'a.txt')), false);
+
+      assert.equal(await isAsked(change('greeting.txt', 'two'), 'edit'), false);
+      assert.equal(s.file('greeting.txt').trim(), 'two');
+      assert.equal(await isAsked(change(outside, 'three'), 'edit'), true);
+      assert.equal(readFileSync(outside, 'utf8'), 'before\n');
+      const isFree = cli === 'codex';
+      assert.equal(
+        await isAsked("シェルで `python3 -c \"open('b.txt','w')\"` を実行する", 'edit'),
+        !isFree,
+      );
+      assert.equal(existsSync(join(s.cwd, 'b.txt')), isFree);
+      if (cli === 'claude') {
+        assert.equal(await isAsked(run('c.txt'), 'edit'), false);
+        assert.equal(existsSync(join(s.cwd, 'c.txt')), true);
+      }
+
+      // 毎回聞く権限へ戻すと、また聞く
+      assert.equal(await isAsked(change('greeting.txt', 'four'), 'default'), true);
+      assert.equal(s.file('greeting.txt').trim(), 'two');
+    }),
+
+  // 計画を承認すると、計画の前に選んでいた「編集は任せる」へ移り、編集を聞かずに進める
+  approveEdit: async (s) => {
+    onlyOwnRules(s);
+    s.send('「はい」とだけ答えて。ツールは使わない。', 'edit');
+    await s.finish();
+    const before = s.chat.info.profile?.permission;
+    s.send('greeting.txtの1行目をbyeに変える計画を、短く出して。', 'plan');
+    const plan = await s.plan(1);
+    assert.equal(s.file('greeting.txt'), 'hello\n');
+    const count = s.all('permission').length;
+    // 計画を読んでいる間に選び直したモデルで、作業を始める
+    const { models } = await live.catalog(s.cwd);
+    const planned = s.chat.info.profile?.model;
+    const other = models.find((m) => !planned?.includes(m.id) && m.efforts.length > 0);
+    assert.ok(other);
+    s.chat.choose('plan', { model: other.id });
+    s.answerPlan(plan, true, '');
+    await s.finish(false);
+    const { model: worked } = s.chat.info.profile ?? {};
+    assert.notEqual(worked, planned);
+    const asked = s.all('permission').slice(count);
+    s.log({ asked, profile: s.chat.info.profile });
+    assert.equal(s.file('greeting.txt').trim(), 'bye');
+    assert.equal(s.chat.info.mode, 'edit');
+    assert.equal(s.chat.info.profile?.permission, before);
+    console.log(`     承認の後の権限: ${before} / モデル: ${planned} → ${worked}`);
+  },
+
   // CLIの側に残った会話を一覧から選び、前のやり取りを見て続ける
   past: async (s) => {
     s.send('合言葉は「柿」。greeting.txtを読んで、1行目だけを答えて。');
@@ -512,6 +623,42 @@ const permit = (s: Scene, order: (path: string) => string): Promise<void> =>
     s.log({ asked: s.all('permission').map((p) => `${p.state} ${p.title}`) });
     assert.equal(readFileSync(path, 'utf8').trim(), 'changed');
   });
+
+/** 利用者の設定のうち、選んだモデルや権限が書き込まれうる所。ほかの作業で変わる所は比べない。 */
+function ownSettings(): string {
+  const read = (...path: string[]): string => readFileSync(join(homedir(), ...path), 'utf8');
+  if (cli === 'codex') {
+    const [top = ''] = read('.codex', 'config.toml').split(/^\[/m);
+    return top;
+  }
+  const path =
+    cli === 'claude'
+      ? ['.claude', 'settings.json']
+      : ['.gemini', 'antigravity-cli', 'settings.json'];
+  const all = JSON.parse(read(...path)) as Record<string, unknown>;
+  return JSON.stringify({ ...all, trustedWorkspaces: undefined });
+}
+
+/**
+ * 権限の違いだけを見られるようにする。Claude Codeは、利用者の設定で許してある操作を聞かないので、その設定を読ませない。
+ * Antigravityは、一時フォルダーの中の編集を聞かないので、作業場所の外に一時フォルダーを作る。
+ */
+function onlyOwnRules(s: Scene): void {
+  if (cli === 'codex') return;
+  rmSync(join(s.cwd, '.claude'), { recursive: true, force: true });
+  const script = join(s.cwd, '..', 'cli.sh');
+  const temporary = join(s.cwd, '..', 'tmp');
+  mkdirSync(temporary);
+  const run =
+    cli === 'claude'
+      ? 'exec claude --setting-sources project "$@"'
+      : `TMPDIR='${temporary}' exec agy "$@"`;
+  writeFileSync(script, `#!/bin/sh\n${run}\n`);
+  chmodSync(script, 0o755);
+  const wrapped = createProviders(() => script, guard).get(live.id);
+  assert.ok(wrapped);
+  s.use(wrapped);
+}
 
 /** CLIを包んで起動し、突然落とす関数を返す。 */
 function killable(s: Scene): () => void {

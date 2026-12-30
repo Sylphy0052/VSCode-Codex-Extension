@@ -70,7 +70,7 @@ function begin(text: string): mock.FakePanel {
   const panel = mock.panels.at(-1);
   if (panel === undefined) throw new Error('タブが無い');
   panel.receive({ type: 'ready' });
-  panel.receive({ type: 'send', text, cli: 'claude', mode: 'default' });
+  panel.receive({ type: 'send', text, cli: 'claude', mode: 'default', choice: {} });
   return panel;
 }
 const settle = () => vi.advanceTimersByTime(RECONCILE_MS);

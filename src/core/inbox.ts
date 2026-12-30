@@ -1,5 +1,5 @@
 /** ほかのウィンドウから届いた依頼を、会話を動かしているウィンドウが処理する。 */
-import type { HoldReason, ItemOf, Mode, QueueOp } from '../shared/model';
+import type { Choice, HoldReason, ItemOf, Mode, QueueOp } from '../shared/model';
 import type { Courier, Letter } from './courier';
 import { isResuming } from './plan/delivery';
 import {
@@ -43,6 +43,8 @@ export interface InboxHost {
   tell(id: string, text: string, mode: Mode): string | undefined;
   /** 待ち行列を操作する。できなければ理由を返す。 */
   editQueue(op: QueueOp): string | undefined;
+  /** 権限と、選んでいればモデルと深さを変える。 */
+  choose(mode: Mode, choice: Choice | undefined): void;
   /** isResume: 止まった作業の続きか。 */
   transmit(text: string, mode: Mode, isResume: boolean): void;
   interrupt(): void;
@@ -153,6 +155,9 @@ export class Inbox {
       }
       case 'queue':
         return this.host.editQueue(request.op);
+      case 'choose':
+        this.host.choose(request.mode, request.choice);
+        return undefined;
       case 'interrupt':
         this.host.interrupt();
         return undefined;
