@@ -13,6 +13,14 @@ export function lengthSince(from: string, now: number): string {
   return `${Math.floor(passed / DAY)}日`;
 }
 
+/** かかった時間。 */
+export function duration(ms: number): string {
+  if (ms < MINUTE) return '1分未満';
+  const hours = Math.floor(ms / HOUR);
+  const minutes = Math.floor((ms % HOUR) / MINUTE);
+  return [hours > 0 ? `${hours}時間` : '', minutes > 0 ? `${minutes}分` : ''].join('');
+}
+
 const TICK_MS = 30_000;
 
 /** 今の時刻。待った時間の表示を進めるために、定期に変わる。 */

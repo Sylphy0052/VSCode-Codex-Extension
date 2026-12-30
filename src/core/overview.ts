@@ -36,7 +36,7 @@ function see(store: ConversationStore, meta: ConversationMeta): SeenConversation
   );
   const status = statusOf(meta, waiting.length > 0, owner !== undefined);
   if (owner !== undefined) return { ...meta, waiting, status, owner, isAbandoned: false };
-  return { ...meta, waiting, status, isAbandoned: store.isAbandoned(meta.id) };
+  return { ...meta, waiting, status, isAbandoned: store.abandonedAt(meta.id) !== undefined };
 }
 
 function statusOf(

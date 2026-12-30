@@ -8,10 +8,9 @@ import {
   type FromSidebar,
   type ToSidebar,
   type WorkRow,
-  type WorkState,
 } from '../../shared/model';
 import { lengthSince, useNow } from '../common/ago';
-import { KINDS } from '../common/names';
+import { KINDS, STATES } from '../common/names';
 import { Thread } from './Thread';
 
 export interface Saved {
@@ -23,15 +22,6 @@ export interface AppProps {
   post(message: FromSidebar): void;
   save(state: Saved): void;
 }
-
-const STATES: Record<WorkState, string> = {
-  idle: '終わった',
-  running: '作業中',
-  long: '長い処理',
-  waiting: '返事待ち',
-  failed: '止まった',
-  stalled: '応答なし',
-};
 
 export function App({ saved, post, save }: AppProps) {
   const [state, setState] = useState<ToSidebar | undefined>(undefined);
@@ -76,6 +66,9 @@ export function App({ saved, post, save }: AppProps) {
           記録が壊れていて読めない会話が{board.unreadable}件ある。ほかの会話は使える
         </p>
       )}
+      <p class="note">
+        <button onClick={() => post({ type: 'openTimeline' })}>1日の流れを見る（全体）</button>
+      </p>
       <Clis board={board} post={post} />
     </>
   );

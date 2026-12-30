@@ -245,6 +245,9 @@ export const STATUS_NAMES: Record<Status, string> = {
   failed: '止まった',
 };
 
+/** interrupted: 利用者が止めた。failed: CLIの側の失敗で止まった。lost: 動かしていたウィンドウが落ちたか、閉じた。 */
+export type EndKind = 'done' | 'interrupted' | 'failed' | 'lost';
+
 /** 待ち行列の1件。応答が終わると、先頭から1件ずつ送る。 */
 export interface QueueEntry {
   id: string;
@@ -333,9 +336,63 @@ export interface Board {
   /** このウィンドウで開いているフォルダーの名前。無ければ、会話を始められない。 */
   here: string[];
 }
+/** 時間の線の1本。時刻はUnix時刻（ミリ秒）。 */
+export interface FlowBar {
+  state: 'running' | 'waiting';
+  from: number;
+  /** まだ続いていれば無い。 */
+  to?: number;
+  /** 作業がここで終わったなら、その終わり方。返事待ちに変わっただけなら無い。 */
+  how?: EndKind;
+}
+/** 画面に出す1日。日の境は、画面を見ている人の時計で決める。 */
+export interface DaySpan {
+  from: number;
+  to: number;
+}
+export interface TimelineRow {
+  conversationId: string;
+  title: string;
+  cli: CliId;
+  /** この日に掛かる線。古い順。日の外へ出る分は切ってある。 */
+  bars: FlowBar[];
+  /** 前の日から続いている。 */
+  isFromBefore: boolean;
+  /** 次の日へ続いている。 */
+  isToNext: boolean;
+  /** 線がまだ続いているときの、今の状態。 */
+  state?: WorkState;
+}
+export interface TimelineFolder {
+  path: string;
+  name: string;
+  /** このウィンドウで開いているか。 */
+  isHere: boolean;
+  rows: TimelineRow[];
+}
+export interface Timeline extends DaySpan {
+  folders: TimelineFolder[];
+  /** VS Codeで開いていないリポジトリにある、この日の仕事の数。 */
+  hidden: number;
+  /** 記録が壊れていて読めない会話の数。 */
+  unreadable: number;
+  /** 要対応の件数。 */
+  attention: number;
+  hasFolder: boolean;
+  /** この日に限らず、会話が1件でもあるか。 */
+  hasConversations: boolean;
+}
+export type ToTimeline =
+  { type: 'timeline'; timeline: Timeline } | { type: 'failed'; text: string };
+export type FromTimeline =
+  | { type: 'newChat' | 'openFolder' | 'openNow' }
+  /** この日を出す。開いたときと、日を替えたときに届く。 */
+  | ({ type: 'show' } & DaySpan)
+  | { type: 'open'; conversationId: string };
+
 export type ToSidebar = { type: 'board'; board: Board } | { type: 'failed'; text: string };
 export type FromSidebar =
-  | { type: 'ready' | 'newChat' | 'openFolder' | 'pick' | 'openClis' }
+  | { type: 'ready' | 'newChat' | 'openFolder' | 'pick' | 'openClis' | 'openTimeline' }
   | { type: 'open' | 'close'; conversationId: string }
   /** 要対応の1件を「いま」に出す。 */
   | { type: 'answer'; key: string }
@@ -398,7 +455,7 @@ export type ToNow =
   | { type: 'failed'; text: string }
   | { type: 'refused'; text: string };
 export type FromNow =
-  | { type: 'ready' | 'newChat' | 'openFolder' }
+  | { type: 'ready' | 'newChat' | 'openFolder' | 'openTimeline' }
   /** keyの1件へ移る。 */
   | { type: 'show'; key: string }
   /** 今出している1件への操作。keyが今の物と違えば、受け付けない。 */

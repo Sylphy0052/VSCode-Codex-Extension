@@ -175,6 +175,15 @@ describe('サイドバーの画面', () => {
     }
   });
 
+  it('「全体」を開くボタンは、要対応だけにしても残る', async () => {
+    for (const onlyWaiting of [false, true]) {
+      posted = [];
+      await show({}, { onlyWaiting });
+      await click('1日の流れを見る（全体）');
+      expect(posted.at(-1)).toEqual({ type: 'openTimeline' });
+    }
+  });
+
   it('使えないCLIの理由と、読めない会話の数は、要対応だけにしても残る', async () => {
     const blocked = [{ name: 'Codex', reason: 'codex が見つからない' }];
     await show({ blocked, unreadable: 2 }, { onlyWaiting: true });

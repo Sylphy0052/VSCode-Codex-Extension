@@ -104,7 +104,7 @@ interface Seen {
   isHere: boolean;
 }
 
-function stateOf(conversation: SeenConversation, now: number, wokeAt = 0): WorkState {
+export function stateOf(conversation: SeenConversation, now: number, wokeAt = 0): WorkState {
   if (conversation.status !== 'running') return conversation.status;
   const last = Math.max(Date.parse(conversation.lastActiveAt), wokeAt);
   if (now - last < STALL_MS) return 'running';

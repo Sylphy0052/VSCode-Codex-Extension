@@ -4,6 +4,7 @@ import {
   CLI_NAMES,
   type Answer,
   type Choice,
+  type EndKind,
   type Item,
   type ItemOf,
   type Mode,
@@ -34,10 +35,10 @@ import { keep } from './redactItems';
 import type { RequestBody, Undelivered } from './requests';
 import {
   isCutOff,
+  isPlanWaiting,
   nextMode,
   type ConversationMeta,
   type ConversationStore,
-  type EndKind,
 } from './store';
 import type { Base } from './snapshot';
 import { Talk } from './talk';
@@ -262,8 +263,8 @@ export class Conversation {
     if (meta === undefined) return undefined;
     const conversation = new Conversation(meta, options);
     conversation.talk.load(options.store.readItems(id));
-    const isAbandoned = options.store.isAbandoned(id);
-    if (options.store.claimOwner(id, options.owner)) conversation.restore(isAbandoned);
+    const lostAt = options.store.abandonedAt(id);
+    if (options.store.claimOwner(id, options.owner)) conversation.restore(lostAt);
     else {
       conversation.isRemoteNow = true;
       conversation.readRecord();
@@ -545,7 +546,20 @@ export class Conversation {
     this.freeze.end();
     this.dropSession();
     if (!this.isRemoteNow) {
-      this.options.store.releaseOwner(this.meta.id, this.options.owner);
+      const { store, owner } = this.options;
+      // 固まっている間に引き取られていたら、線は新しい持ち主の物なので触らない
+      if (store.touchOwner(this.meta.id, owner)) this.cutFlow(new Date().toISOString());
+      store.releaseOwner(this.meta.id, this.options.owner);
+    }
+  }
+
+  /** 動かすウィンドウが無くなった時刻で、続いている時間の線を閉じる。線の記録が壊れていても、会話は使えるようにする。 */
+  private cutFlow(at: string): void {
+    if (isPlanWaiting(this.meta)) return;
+    try {
+      this.options.store.flow.cut(this.meta.id, at);
+    } catch {
+      // 壊れていることは、「全体」が読めない会話の数として出す
     }
   }
 
@@ -691,8 +705,9 @@ export class Conversation {
     if (now - last >= REST_MS) this.dropSession();
   }
 
-  /** isAbandoned: 前に動かしていたウィンドウが落ちたか。引き取ると印が替わるので、その前に見ておく。 */
-  private restore(isAbandoned: boolean): void {
+  /** lostAt: 前に動かしていたウィンドウが落ちた時刻。引き取ると印が替わるので、その前に見ておく。 */
+  private restore(lostAt: string | undefined): void {
+    this.cutFlow(lostAt ?? this.meta.lastActiveAt);
     const wasCutOff = isCutOff(this.meta);
     const wasFailed = this.meta.status === 'failed';
     this.asks.expire();
@@ -705,7 +720,7 @@ export class Conversation {
     this.settle();
     if (wasCutOff) this.plans.finish('stopped');
     // 落ちた時刻で残す。引き取る前に知らせた物と、同じ1件とみなすため
-    if (wasCutOff && isAbandoned && this.meta.ended === undefined) {
+    if (wasCutOff && lostAt !== undefined && this.meta.ended === undefined) {
       this.meta = { ...this.meta, ended: { at: this.meta.lastActiveAt, how: 'lost' } };
       this.updateMeta({});
     }
@@ -1061,11 +1076,11 @@ export class Conversation {
       .readItems(this.meta.id)
       .filter((item) => JSON.stringify(item) !== JSON.stringify(this.talk.get(item.id)));
     this.talk.load(changed);
-    const isAbandoned = store.isAbandoned(this.meta.id);
+    const lostAt = store.abandonedAt(this.meta.id);
     if (store.claimOwner(this.meta.id, owner)) {
       this.isRemoteNow = false;
       this.state = 'idle';
-      this.restore(isAbandoned);
+      this.restore(lostAt);
       this.options.onChange(this.allItems);
     } else if (changed.length > 0 || seen() !== before) {
       this.options.onChange(changed);
@@ -1099,6 +1114,9 @@ export class Conversation {
 
   private setStatus(status: Status): void {
     this.state = status;
+    const how = this.isActive ? undefined : this.meta.ended?.how;
+    const mark = { at: new Date().toISOString(), state: status, how };
+    this.options.store.flow.turn(this.meta.id, this.meta.status, mark);
     this.updateMeta({
       running: this.isActive,
       status,

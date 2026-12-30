@@ -17,6 +17,7 @@ import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
 import { Sidebar, SIDEBAR_VIEW_ID } from './sidebar';
 import { commandOf } from './providers';
 import { createStatusBar } from './statusBar';
+import { TIMELINE_VIEW_TYPE, TimelinePanel } from './timelinePanel';
 import { VIEWER_VIEW_TYPE, ViewerPanels } from './viewerPanels';
 
 /** 旧版と同じ保存先なので、専用のフォルダーだけへ書き、旧版のファイルには触れない。 */
@@ -78,15 +79,25 @@ export function startApp(
     diffs,
     watch,
     newChat: () => chats.create(),
+    openTimeline: () => timeline.show(),
     openChat: (id) => chats.reveal(id),
     closeChat: (id) => chats.close(id),
     warnUndelivered: (...notice) => void warnUndelivered(...notice),
+  });
+  const timeline = new TimelinePanel({
+    extensionUri,
+    hub,
+    watch,
+    newChat: () => chats.create(),
+    openChat: (id) => chats.reveal(id),
+    openNow: () => now.show(),
   });
   const clis = new CliPanel({ extensionUri, hub, command });
   const sidebar = new Sidebar({
     extensionUri,
     watch,
     openClis: () => clis.show(),
+    openTimeline: () => timeline.show(),
     newChat: () => chats.create(),
     pickChat,
     openChat: (id) => chats.reveal(id),
@@ -137,6 +148,7 @@ export function startApp(
     vscode.commands.registerCommand('agentSessions.attachSelection', () => chats.attachSelection()),
     vscode.commands.registerCommand('agentSessions.openPlan', () => history.show()),
     vscode.commands.registerCommand('agentSessions.openNow', () => now.show()),
+    vscode.commands.registerCommand('agentSessions.openTimeline', () => timeline.show()),
     vscode.commands.registerCommand('agentSessions.openHtml', openHtml),
     vscode.commands.registerCommand('agentSessions.openClis', () => clis.show()),
     vscode.window.registerWebviewPanelSerializer(CHAT_VIEW_TYPE, restorer(chats)),
@@ -144,6 +156,7 @@ export function startApp(
     vscode.window.registerWebviewPanelSerializer(PLANS_VIEW_TYPE, restorer(history)),
     vscode.window.registerWebviewPanelSerializer(CLIS_VIEW_TYPE, restorer(clis)),
     vscode.window.registerWebviewPanelSerializer(NOW_VIEW_TYPE, restorer(now)),
+    vscode.window.registerWebviewPanelSerializer(TIMELINE_VIEW_TYPE, restorer(timeline)),
     vscode.window.registerWebviewPanelSerializer(VIEWER_VIEW_TYPE, restorer(viewers)),
   );
 }

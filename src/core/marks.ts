@@ -60,10 +60,10 @@ export class Marks {
     return current === undefined || this.isGone(path, current) ? undefined : current.owner;
   }
 
-  /** 印だけが残り、持ち主が居ないか。 */
-  isAbandoned(path: string): boolean {
+  /** 印だけが残り、持ち主が居なければ、最後に生きていた時刻。 */
+  abandonedAt(path: string): number | undefined {
     const current = this.read(path);
-    return current !== undefined && this.isGone(path, current);
+    return current !== undefined && this.isGone(path, current) ? current.mtime : undefined;
   }
 
   /**

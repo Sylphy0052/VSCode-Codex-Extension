@@ -260,7 +260,10 @@ describe('「いま」の画面', () => {
     await show(undefined, { count: 0 });
     expect(text()).toContain('返事を待つ物は無い');
     expect(button('新しい会話を始める')).toBeUndefined();
+    await click('全体を見る');
+    expect(posted.at(-1)).toEqual({ type: 'openTimeline' });
     await show(undefined, { count: 0, hasConversations: false });
+    expect(button('全体を見る')).toBeUndefined();
     await click('新しい会話を始める');
     expect(posted.at(-1)).toEqual({ type: 'newChat' });
     await show(undefined, { count: 0, hasConversations: false, hasFolder: false });
