@@ -3,7 +3,7 @@
  * CLIの計画モードは変更を止めない。自動承認や許可のルールがあると、承認の前でも変更が通る（1.6.4で確かめた）。
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { replace } from '../files';
 import { record, text, type Raw } from './raw';
 import { isReadCommand } from './readOnly';
@@ -20,6 +20,8 @@ const REASON = 'The plan is not approved yet. Do not change anything until the u
 
 const FROZEN_REASON =
   'The user has not answered the plan yet. Do not retry or use other tools. End your turn and wait.';
+/** 置き場は、CLIには作業場所の1つに見える。「編集は任せる」では、書き換えが聞かれずに通る（1.6.6で確かめた）。 */
+const OWN_REASON = 'This folder belongs to the extension. Do not use it.';
 const ASK_REASON = 'Answer only from the conversation so far. Tools are not available.';
 
 /** 計画などの成果物の置き場の中か。 */
@@ -78,7 +80,10 @@ export const frozenFile = fileOf('frozen');
  */
 function isFrozen(folder: string, conversation: string): boolean {
   const path = frozenFile(folder, conversation);
-  if (!existsSync(path)) return false;
+  return existsSync(path) && isOwnerAlive(path);
+}
+/** 印を置いたプロセスが動いているか。印の中に番号が書いてある。 */
+export function isOwnerAlive(path: string): boolean {
   try {
     process.kill(Number.parseInt(readFileSync(path, 'utf8'), 10), 0);
     return true;
@@ -115,6 +120,20 @@ export function writeHooks(
   replace(join(folder, '.agents', 'hooks.json'), JSON.stringify(hooks, null, 2));
 }
 
+/** 引数のどこかに、見張りの置き場か、その中の場所があるか。 */
+function touches(value: unknown, folder: string): boolean {
+  if (typeof value === 'string') {
+    if (value.includes(folder)) return true;
+    if (!isAbsolute(value)) return false;
+    const inside = relative(folder, resolve(value));
+    // Windowsの別のドライブでは、絶対パスになる
+    return !inside.startsWith('..') && !isAbsolute(inside);
+  }
+  return typeof value === 'object' && value !== null
+    ? Object.values(value).some((each) => touches(each, folder))
+    : false;
+}
+
 /** 標準入力の内容への答え。deniesAll: 質問の間で、全部の道具を断る。 */
 export function respond(input: string, folder: string, deniesAll = false): Raw {
   const hook = record(JSON.parse(input));
@@ -129,9 +148,10 @@ export function respond(input: string, folder: string, deniesAll = false): Raw {
   if (deniesAll) return { decision: 'deny', reason: ASK_REASON };
   if (conversation !== '') {
     if (isFrozen(folder, conversation)) return { decision: 'deny', reason: FROZEN_REASON };
-    if (existsSync(releasedFile(folder, conversation))) return {};
   }
   const call = record(hook['toolCall']);
+  if (touches(call['args'], folder)) return { decision: 'deny', reason: OWN_REASON };
+  if (conversation !== '' && existsSync(releasedFile(folder, conversation))) return {};
   const decision = guardCall(
     text(call['name']),
     record(call['args']),

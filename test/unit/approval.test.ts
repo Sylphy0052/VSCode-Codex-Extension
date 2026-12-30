@@ -157,6 +157,111 @@ describe('ふつうの会話での計画の承認', () => {
     expect(plan()?.state).toBe('waiting');
   });
 
+  it('前の応答から動き続けるコマンドの終わりと、承認のツール自身の終わりでは止めない', async () => {
+    begin();
+    cli.emit({ type: 'tool', id: 'old', title: 'npm test', status: 'running' });
+    cli.emit({ type: 'tool', id: 'past', title: 'ls', status: 'done' });
+    end(false);
+    chat.send('続けて', 'edit');
+    await ask();
+    cli.emit({ type: 'tool', id: 'old', title: 'npm test', status: 'done' });
+    cli.emit({ type: 'tool', id: 'ask', title: '承認', status: 'done', isApproval: true });
+    expect(cli.stops).toBe(0);
+    // 前の応答で終わった番号は、もう使わない
+    cli.emit({ type: 'tool', id: 'past', title: 'ls', status: 'done' });
+    expect(cli.stops).toBe(1);
+  });
+
+  it('応答が終わっても、裏の作業が残る間は、決めた返事を送らない', async () => {
+    begin();
+    await ask();
+    decide(true);
+    cli.isWorking = true;
+    end();
+    await vi.advanceTimersByTimeAsync(SETTLE_MS * 3);
+    chat.poll();
+    expect(sends()).toHaveLength(1);
+    cli.isWorking = false;
+    await settled();
+    expect(sends()).toHaveLength(2);
+  });
+
+  it('裏の作業が止まらずにCLIごと止めたら、その後で返事を送る', async () => {
+    begin();
+    await ask();
+    decide(true);
+    cli.isWorking = true;
+    end();
+    await settled();
+    cli.emit({ type: 'failure', message: '止まらない', fatal: true });
+    expect(sends()).toHaveLength(1);
+    await settled();
+    expect(sends()).toHaveLength(2);
+    expect(cli.starts).toHaveLength(2);
+  });
+
+  it('待つ間にAIが自分から始めた応答は、止まるまで返事を送らず、利用者の中断とは扱わない', async () => {
+    begin();
+    await ask();
+    end();
+    await settled();
+    cli.emit({ type: 'begin' });
+    decide(true);
+    chat.poll();
+    expect(sends()).toHaveLength(1);
+    end();
+    expect(notices()).not.toContain('中断した');
+    chat.poll();
+    expect(sends()).toHaveLength(2);
+  });
+
+  it('止めている途中の中断は、もう止めていると知らせる', async () => {
+    begin();
+    await ask();
+    chat.interrupt();
+    expect(cli.interrupts).toBe(0);
+    expect(notices()).toContain('もう止めている途中');
+  });
+
+  it('止めている途中に閉じたら、中断として残し、別のウィンドウの物とは扱わない', async () => {
+    begin();
+    await ask();
+    chat.close();
+    await settled();
+    expect(store.readMeta(chat.info.id)).toMatchObject({ closed: true });
+    expect(store.readMeta(chat.info.id)?.ended?.how).toBe('interrupted');
+    expect(chat.isRemote).toBe(false);
+  });
+
+  it('止めている途中にほかのウィンドウが引き取り、また戻っても、返事を送れる', async () => {
+    begin();
+    await ask();
+    const { id } = chat.info;
+    store.releaseOwner(id, 'a');
+    expect(store.claimOwner(id, 'b')).toBe(true);
+    chat.poll();
+    expect(chat.isRemote).toBe(true);
+    await settled();
+    store.releaseOwner(id, 'b');
+    chat.poll();
+    expect(chat.isRemote).toBe(false);
+    decide(true);
+    chat.poll();
+    expect(sends()).toHaveLength(2);
+  });
+
+  it('本文の計画で、見張りが無くCLIごと止めたら、失敗の記録を残して返事を待つ', async () => {
+    cli.onFreeze = () => cli.emit({ type: 'failure', message: '見張りが無い', fatal: true });
+    begin();
+    cli.emit({ type: 'text', id: 't', text: ASKED, part: 'full' });
+    end(false);
+    await settled();
+    expect(plan()?.state).toBe('waiting');
+    expect(chat.info.ended?.how).toBe('failed');
+    decide(true);
+    expect(sends()).toHaveLength(2);
+  });
+
   it('ツールを呼び忘れて本文で承認を求めたら、本文を計画にする。認証情報は伏せる', async () => {
     begin();
     cli.emit({ type: 'text', id: 't', text: `${ASKED}\n${FAKE_KEY}`, part: 'full' });
@@ -198,6 +303,8 @@ describe('本文の計画の見分け', () => {
       ['## 実装計画\n- 直す\n- 試す', 'この内容で進めていいですか？'],
     ],
     ['英語', ['## Plan\n1. Fix\n2. Test\n\nShall I proceed?']],
+    ['計画の承認待ち', ['## 手順\n1. 直す\n2. 試す\n\nこの計画の承認待ちです。']],
+    ['着手に要る', ['## 計画\n1. 直す\n2. 試す\n\n着手には承認が必要です。']],
   ])('計画とみなす: %s', (_, texts) =>
     expect(forgottenPlan(said(...texts))).toBe(texts.join('\n\n')),
   );
@@ -213,6 +320,14 @@ describe('本文の計画の見分け', () => {
       ['## 計画との差\n- 直した\n- 試した\n\n承認を求めた計画から変えた所は無い。'],
     ],
     ['手順が無い', ['この計画で進めてよいですか？']],
+    [
+      'ほかの人の承認を待っている報告',
+      ['## 今後の手順\n- マージする\n- 配る\n\nPRはレビューの承認待ちです。'],
+    ],
+    [
+      'ほかの作業に要る承認の報告',
+      ['## 今後の手順\n- マージする\n- 配る\n\nデプロイには管理者の承認が必要です。'],
+    ],
     ['終わった報告', ['## 計画との差\n- 直した\n- 試した\n\n承認された計画のとおりに終えた。']],
     ['計画の話ではない', ['変えた所:\n- a.txt\n- b.txt\n\nコミットしてよいですか？']],
     ['途中で触れただけ', [`${ASKED}\n\n答えを受けて直した。\n全部通った。\n残りは無い。`]],
@@ -240,6 +355,13 @@ describe('AIが開く資料', () => {
     mkdirSync(join(work, 'dir.html'));
     utimesSync(join(work, 'a.txt'), 1, 1);
     const refused = [join(outside, 'x.html'), 'link.html', 'a.txt', 'dir.html', ''];
+    writeFileSync(join(work, 'real.html'), 'x');
+    symlinkSync(join(work, 'real.html'), join(work, 'inner.html'));
+    // 開いた後にリンクの先を差し替えても、確かめたファイルのまま
+    expect(findDocument('inner.html', work)).toEqual({ path: join(work, 'real.html') });
+    expect(findDocument(`/${join(work, 'real.html')}`, work)).toEqual({
+      refusal: 'ほかの機械の資料は開けない',
+    });
     for (const path of refused) expect(findDocument(path, work), path).toHaveProperty('refusal');
   });
 });

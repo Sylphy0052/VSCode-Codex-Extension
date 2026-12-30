@@ -19,7 +19,10 @@ function isInside(folder: string, real: string): boolean {
 /** 開いてよい資料の絶対パスか、断る理由。開いてよいのは、会話の作業場か一時フォルダーの中だけ。 */
 export function findDocument(path: string, cwd: string): { path: string } | { refusal: string } {
   if (path === '') return { refusal: 'pathに、HTMLファイルの場所を書く' };
-  const full = resolve(cwd, fromWslPath(path));
+  const local = fromWslPath(path);
+  // Windowsでは、確かめるだけで、その名前のサーバーへ利用者の認証を送る
+  if (/^[\\/]{2}/.test(local)) return { refusal: 'ほかの機械の資料は開けない' };
+  const full = resolve(cwd, local);
   let real: string;
   try {
     real = realpathSync(full);
@@ -32,5 +35,6 @@ export function findDocument(path: string, cwd: string): { path: string } | { re
   }
   const isHtml = [full, real].every((each) => /\.html?$/i.test(each));
   if (!isHtml || !statSync(real).isFile()) return { refusal: '開けるのは、HTMLのファイルだけ' };
-  return { path: full };
+  // リンクのまま開くと、後で先を差し替えられる
+  return { path: real };
 }

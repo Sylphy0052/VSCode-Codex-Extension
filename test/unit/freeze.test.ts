@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { antigravityProvider } from '../../src/core/adapters/antigravity';
@@ -186,6 +186,9 @@ describe('Claude Codeを止める', () => {
 });
 
 describe('Codexを止める', () => {
+  /** フックが、Codexの一覧に出るか。 */
+  let isListed: boolean;
+  beforeEach(() => void (isListed = true));
   /** 起動の引数で渡したフックのコマンド。 */
   const command = (): string =>
     JSON.parse(/command=("(?:[^"\\]|\\.)*")/.exec(line.args.join(' '))?.[1] ?? '""') as string;
@@ -242,7 +245,7 @@ describe('Codexを止める', () => {
             {
               hooks: [
                 { key: 'other', command: 'true', currentHash: 'x' },
-                { key: 'own', command: command(), currentHash: 'hash1' },
+                ...(isListed ? [{ key: 'own', command: command(), currentHash: 'hash1' }] : []),
               ],
               errors: [],
             },
@@ -335,6 +338,43 @@ describe('Codexを止める', () => {
     });
     await pass();
     expect(called('turn/interrupt')).toContainEqual({ threadId: 'child', turnId: 'turn-later' });
+  });
+
+  it('フックが一覧に無ければ、返事が渡るのを待たずに、CLIごと止める', async () => {
+    isListed = false;
+    const session = await open();
+    session.freeze();
+    expect(failures()).toEqual([]);
+    await pass(1);
+    expect(failures()).toEqual([expect.stringContaining(UNGUARDED)]);
+  });
+
+  it('確かめないまま待つ間に応答が始まったら、CLIごと止める', async () => {
+    const session = await open();
+    receive(note('turn/completed', { turn: { id: 'turn1', status: 'completed' } }));
+    session.freeze();
+    expect(failures()).toEqual([]);
+    receive(note('turn/started', { turn: { id: 'turn2' } }));
+    expect(failures()).toEqual([expect.stringContaining(UNGUARDED)]);
+  });
+
+  it('承認のツールの出来事に、その印を付ける', async () => {
+    await open();
+    receive(approved);
+    expect(events.find((event) => event.type === 'tool')).toMatchObject({ isApproval: true });
+  });
+
+  it('落ちたウィンドウの古い印だけを片付ける', async () => {
+    const dead = spawnSync('true').pid;
+    const put = (name: string, pid: number, isOld: boolean): void => {
+      writeFileSync(join(folder, name), String(pid));
+      if (isOld) utimesSync(join(folder, name), 1, 1);
+    };
+    put('frozen-codex-dead', dead, true);
+    put('frozen-codex-new', dead, false);
+    put('frozen-codex-alive', process.pid, true);
+    await open();
+    expect(readdirSync(folder).sort()).toEqual(['frozen-codex-alive', 'frozen-codex-new']);
   });
 
   it('フックが動いたことを確かめられなければ、CLIごと止める', async () => {
@@ -443,6 +483,24 @@ describe('Antigravityを止める', () => {
     expect([decide('s1'), decide('sub')]).toEqual([undefined, undefined]);
   });
 
+  it('ふつうの会話でも、見張りの置き場には触らせない', async () => {
+    await open();
+    const decideFor = (args: Raw): unknown =>
+      respond(
+        JSON.stringify({
+          ...{ hookEventName: 'PreToolUse', conversationId: 's1' },
+          toolCall: { name: 'write_file', args },
+        }),
+        folder,
+      )['decision'];
+    const hooks = join(folder, '.agents/hooks.json');
+    expect(decideFor({ Path: hooks })).toBe('deny');
+    expect(decideFor({ Path: `/work/../${hooks}` })).toBe('deny');
+    expect(decideFor({ Edits: [{ Path: folder }] })).toBe('deny');
+    expect(decideFor({ CommandLine: `echo x > ${hooks}` })).toBe('deny');
+    expect(decideFor({ Path: '/work/a', Content: 'x' })).toBeUndefined();
+  });
+
   it('待っている許可と、後から来た許可を断る', async () => {
     const session = await open();
     receive(ask(70, 't1'), ask(71, 'sub:t2'));
@@ -459,6 +517,7 @@ describe('Antigravityを止める', () => {
     session.freeze();
     expect(count('session/cancel')).toBe(0);
     approved();
+    expect(events.find((event) => event.type === 'tool')).toMatchObject({ isApproval: true });
     expect(count('session/cancel')).toBe(1);
     await finish();
     await pass(STOP_WAIT_MS);

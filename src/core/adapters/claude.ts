@@ -383,6 +383,9 @@ class ClaudeSession implements AgentSession {
     }
   }
 
+  isWorking(): boolean {
+    return this.isResponding || this.tasks.length > 0;
+  }
   backgroundCount(): number | undefined {
     return this.schedules.size > 0 ? undefined : this.tasks.length + (this.isResponding ? 1 : 0);
   }

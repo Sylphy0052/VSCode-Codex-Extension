@@ -58,6 +58,8 @@ const NO_PLAN_IMAGES = '計画への指摘に画像は付けられない。画�
 const NO_PLAN_COMMAND = '計画への返事を待っている間は、`/`コマンドを動かせない。先に計画へ答える';
 const OTHER_OWNER = '別のウィンドウがこの会話を動かしている';
 const PLAN_MODE = '計画モードの間は使えない。計画モードの出し方で、計画を出す';
+const ALREADY_STOPPING =
+  '計画への返事を待つため、もう止めている途中。返事の後に始まる作業は、始まってから中断する';
 const FORGOTTEN =
   'AIが承認のツールを使わずに、本文で計画の承認を求めた。本文から計画を作り、答えるまで変更を止めておく';
 
@@ -224,6 +226,7 @@ export class Conversation {
       info,
       items: () => this.allItems,
       notice: (level, text) => this.talk.notice(level, text),
+      isWorking: () => this.session?.isWorking() === true,
       holdOwner: () => this.holdOwner(),
       onStopped: () => this.applyPlanDecision(),
     });
@@ -476,8 +479,11 @@ export class Conversation {
       this.onEnd(true);
       return;
     }
-    // 計画を出した後なら、もう止めている途中
-    if (this.session === undefined || !this.isActive || this.freeze.isStopping) return;
+    if (this.session === undefined || !this.isActive) return;
+    if (this.freeze.isStopping) {
+      this.talk.notice('info', ALREADY_STOPPING);
+      return;
+    }
     // 終わりがこの場で届くことがある。後からタイマーを張ると、次の作業を止めてしまう
     this.limitStop();
     this.session.interrupt();
@@ -496,6 +502,7 @@ export class Conversation {
   /** 利用者が閉じた。途中の作業を止め、閉じたと残す。承認待ちの計画は、開き直せば答えられる。 */
   close(): Refusal {
     if (!this.holdOwner()) return OTHER_OWNER;
+    this.freeze.end();
     this.dropSession();
     this.onEnd(true);
     // 許可と質問は、応答が終わった後に下位のエージェントから届くこともある
@@ -510,6 +517,7 @@ export class Conversation {
   dispose(): void {
     this.courier.stopChecking();
     clearTimeout(this.interruptTimer);
+    this.freeze.end();
     this.dropSession();
     if (!this.isRemoteNow) {
       this.options.store.releaseOwner(this.meta.id, this.options.owner);
@@ -528,6 +536,7 @@ export class Conversation {
     this.courier.abandon();
     this.isActive = false;
     clearTimeout(this.interruptTimer);
+    this.freeze.end();
     this.dropSession();
     this.readRecord();
     this.options.onChange([]);
@@ -704,7 +713,7 @@ export class Conversation {
     this.touch();
     if (item.kind === 'plan') {
       // 止めている途中に送ると、前の作業と混ざる。止まったら送る
-      if (!this.freeze.isStopping) this.plans.apply(item);
+      if (!this.freeze.isStopping && !(this.freeze.isOn && this.isActive)) this.plans.apply(item);
       return;
     }
     const { answer } = decision;
@@ -945,8 +954,7 @@ export class Conversation {
     this.asks.expire();
     this.talk.finish(isInterrupted ? 'failed' : 'done');
     // 計画への返事を待つために止めた物は、利用者の中断とは分ける
-    const isFrozen = this.freeze.isStopping;
-    const isCut = isInterrupted && !isFrozen;
+    const isCut = isInterrupted && !this.freeze.isOn;
     if (isCut) {
       const { leftover } = this;
       const rest = leftover === undefined ? '' : `。${leftover}。止めるには、会話を閉じる`;
@@ -956,10 +964,13 @@ export class Conversation {
     this.sendQueue.settle();
     // 自分から始めた応答は、承認した作業の続きとは限らない
     if (!this.isUnasked) this.plans.finish(isInterrupted ? 'stopped' : 'done');
-    if (isFrozen) void this.freeze.check();
+    const hadSession = this.session !== undefined;
+    if (this.freeze.isStopping) void this.freeze.check();
     else if (!isInterrupted) this.catchForgotten();
+    // 見張りが無くてCLIごと止めたら、失敗の記録を残す
+    const isLost = hadSession && this.session === undefined;
     // 次の指示を続けて送るなら、まだ終わりとして知らせない
-    if (!this.sendQueue.isMoving) this.markEnd(isCut ? 'interrupted' : 'done');
+    if (!this.sendQueue.isMoving && !isLost) this.markEnd(isCut ? 'interrupted' : 'done');
     this.settle();
     if (!isCut) this.startRename();
     this.sendQueue.next();

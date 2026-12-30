@@ -16,6 +16,8 @@ export interface FreezeHost {
   info(): Readonly<ConversationMeta>;
   items(): Item[];
   notice(level: 'info' | 'error', text: string): void;
+  /** 応答か、裏の作業が残っているか。 */
+  isWorking(): boolean;
   /** このウィンドウが今も動かしているか。 */
   holdOwner(): boolean;
   /** 止まった。待たせていた返事を送れる。 */
@@ -35,8 +37,8 @@ interface Frozen {
 
 export class PlanFreeze {
   private frozen: Frozen | undefined;
-  /** 今の応答で届いた道具の番号。止めた後に始まった道具と見分ける。 */
-  private readonly known = new Set<string>();
+  /** 止める前に届いた道具の番号と、動いているか。止めた後に始まった道具と見分ける。 */
+  private known = new Map<string, boolean>();
   /** 確かめるたびに進める。前に始めた確認の結果は使わない。 */
   private round = 0;
 
@@ -51,7 +53,8 @@ export class PlanFreeze {
   }
 
   startTurn(): void {
-    this.known.clear();
+    // 裏のコマンドは、応答をまたいで動き続ける
+    this.known = new Map([...this.known].filter(([, isRunning]) => isRunning));
   }
 
   begin(start: Omit<Frozen, 'isStopping'>): void {
@@ -66,9 +69,11 @@ export class PlanFreeze {
   }
 
   /** 止めた後に始まった道具が、断られずに動いたか。 */
-  isLeak({ id, status }: Extract<AgentEvent, { type: 'tool' }>): boolean {
-    if (this.frozen === undefined) this.known.add(id);
-    return this.frozen !== undefined && status === 'done' && !this.known.has(id);
+  isLeak({ id, status, isApproval }: Extract<AgentEvent, { type: 'tool' }>): boolean {
+    if (this.frozen === undefined) this.known.set(id, status === 'running');
+    // 承認のツールの始まりは、呼び出しより後に届くことがある
+    if (this.frozen === undefined || isApproval === true) return false;
+    return status === 'done' && !this.known.has(id);
   }
 
   /** 応答が終わったか、CLIを止めた。変わったファイルを確かめてから、返事を送れるようにする。 */
@@ -78,14 +83,17 @@ export class PlanFreeze {
     this.frozen = frozen;
     this.round += 1;
     const { round } = this;
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, SETTLE_MS).unref();
-    });
-    if (round !== this.round) return;
+    // 止まらない作業が残れば、接続部がCLIごと止める。その失敗の知らせで、ここをやり直す
+    do {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, SETTLE_MS).unref();
+      });
+      if (round !== this.round) return;
+    } while (this.host.isWorking());
     const said = await this.report(frozen);
     if (round !== this.round || !this.host.holdOwner()) return;
-    if (said !== undefined) this.host.notice(said.level, said.text);
     this.frozen = { ...frozen, isStopping: false };
+    if (said !== undefined) this.host.notice(said.level, said.text);
     this.host.onStopped();
   }
 

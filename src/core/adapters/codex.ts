@@ -224,7 +224,7 @@ class CodexSession implements AgentSession {
     this.freezer = new Freezer(options.folder, {
       call: (method, params) => this.rpc.call(method, params),
       threads: () => [...(this.ref === undefined ? [] : [this.ref]), ...this.agents.keys()],
-      isWorking: () => this.turnId !== undefined || this.working.size > 0,
+      isWorking: () => this.isWorking(),
       interrupt: () => {
         if (this.turnId !== undefined || this.isHeld) this.interrupt();
       },
@@ -376,6 +376,9 @@ class CodexSession implements AgentSession {
     this.rpc.stop();
   }
 
+  isWorking(): boolean {
+    return this.turnId !== undefined || this.working.size > 0;
+  }
   backgroundCount(): number {
     return this.working.size;
   }
@@ -709,6 +712,7 @@ class CodexSession implements AgentSession {
       id,
       ...shown,
       ...pathsOf(edits),
+      ...(isApproval ? { isApproval } : {}),
       ...(isDone && output !== undefined ? { output } : {}),
       status: !isDone ? 'running' : isFailed ? 'failed' : 'done',
     });

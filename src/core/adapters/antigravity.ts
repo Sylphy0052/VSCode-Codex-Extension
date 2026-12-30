@@ -287,7 +287,7 @@ class AntigravitySession implements AgentSession {
     }
     this.interrupt();
     this.waitFrozen(STOP_WAIT_MS, () => {
-      if (this.asked !== undefined || this.working.size > 0) this.fail(new Error(STILL_WORKING));
+      if (this.isWorking()) this.fail(new Error(STILL_WORKING));
     });
   }
   private unfreeze(): void {
@@ -317,6 +317,9 @@ class AntigravitySession implements AgentSession {
     if (this.ref !== undefined) rmSync(this.seen(), { force: true });
   }
 
+  isWorking(): boolean {
+    return this.asked !== undefined || this.working.size > 0;
+  }
   backgroundCount(): number | undefined {
     return this.hasUntrackable ? undefined : this.working.size;
   }
@@ -693,6 +696,7 @@ class AntigravitySession implements AgentSession {
       id,
       ...shown,
       ...pathsOf(edits),
+      ...(isApproval ? { isApproval } : {}),
       ...(output === '' ? {} : { output }),
       status: !isDone ? 'running' : status === 'failed' || hasBadExit(update) ? 'failed' : 'done',
     });

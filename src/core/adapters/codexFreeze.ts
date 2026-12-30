@@ -4,8 +4,9 @@
  * 親の応答を中断しても、下位のエージェントと実行中のコマンドは止まらないので、別に止める。
  */
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isOwnerAlive } from './antigravityGuard';
 import { list, record, text, type Raw } from './raw';
 import { REPLY_WAIT_MS, STILL_WORKING, STOP_WAIT_MS, SWEEP_MS, UNGUARDED } from './speaking';
 
@@ -20,6 +21,23 @@ const DENIAL = JSON.stringify({
     permissionDecisionReason: REASON,
   },
 });
+
+const MARK = 'frozen-codex-';
+const OLD_MS = 24 * 60 * 60 * 1000;
+
+/** ウィンドウが落ちて残った印を片付ける。動いているウィンドウの印と、新しい印は残す。 */
+function sweepMarks(folder: string): void {
+  for (const name of readdirSync(folder).filter((each) => each.startsWith(MARK))) {
+    const path = join(folder, name);
+    try {
+      const isOld = Date.now() - statSync(path).mtimeMs > OLD_MS;
+      if (isOld && !isOwnerAlive(path)) rmSync(path, { force: true });
+    } catch (error) {
+      // ほかのウィンドウが先に消した
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+}
 
 export interface FreezerHost {
   call(method: string, params: Raw): Promise<Raw>;
@@ -36,6 +54,8 @@ export class Freezer {
   private readonly mark: string;
   private readonly command: string;
   private isFrozen = false;
+  /** 会話を開くとき、フックがCodexの一覧に無かった。 */
+  private isMissing = false;
   /** フックが動いたのを見たか。CLIを起動し直すたびに確かめる。 */
   private isSeen = false;
   private timer: NodeJS.Timeout | undefined;
@@ -47,7 +67,8 @@ export class Freezer {
     private readonly host: FreezerHost,
   ) {
     mkdirSync(folder, { recursive: true });
-    this.mark = join(folder, `frozen-codex-${randomUUID()}`);
+    sweepMarks(folder);
+    this.mark = join(folder, `${MARK}${randomUUID()}`);
     const path = `'${this.mark.replaceAll("'", `'\\''`)}'`;
     this.command = `cat >/dev/null; if [ -e ${path} ]; then printf '%s' '${DENIAL}'; fi`;
   }
@@ -65,6 +86,7 @@ export class Freezer {
   /** 会話を開くときに渡す、フックの設定。利用者の設定ファイルは変えない。見つからなければ渡さない。 */
   hooks(found: readonly Raw[]): Raw {
     const own = found.find((hook) => hook['command'] === this.command);
+    this.isMissing = own === undefined;
     if (own === undefined) return {};
     const handler = { type: 'command', command: this.command, timeout: HOOK_LIMIT_S };
     return {
@@ -88,15 +110,17 @@ export class Freezer {
     } else if (method === 'turn/started') {
       this.turns.set(id, text(record(params['turn'])['id']));
       // 下位のエージェントが、返事を待つ間に自分から始めた
-      if (this.isFrozen) void this.stopAll();
+      if (this.isFrozen && !this.isSeen) this.host.fail(UNGUARDED);
+      else if (this.isFrozen) void this.stopAll();
     } else if (method === 'turn/completed') this.turns.delete(id);
   }
 
   begin(): void {
-    writeFileSync(this.mark, '');
+    writeFileSync(this.mark, String(process.pid));
     this.isFrozen = true;
     // ツールの返事の前に中断すると、承認のツールも取り消される
-    if (this.host.isWorking()) this.wait(REPLY_WAIT_MS, () => this.halt());
+    const isMissing = this.isMissing && !this.isSeen;
+    if (this.host.isWorking()) this.wait(isMissing ? 0 : REPLY_WAIT_MS, () => this.halt());
     else this.halt();
   }
 
