@@ -19,7 +19,7 @@ export function startApp(
   const store = new ConversationStore(vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath);
   const hub = new ConversationHub(store, providers, {
     onReveal: (id) => chats.reveal(id),
-    onUndelivered: (title, reason, draft) => void warnUndelivered(`「${title}」: ${reason}`, draft),
+    onUndelivered: (...notice) => void warnUndelivered(...notice),
   });
   hub.announce(windowPlace());
   const plans = new PlanPanels({
@@ -32,6 +32,7 @@ export function startApp(
     hub,
     openPlan: (id, version) => plans.show(id, version),
     onPlan: (id, version) => plans.arrive(id, version),
+    warnUndelivered: (...notice) => void warnUndelivered(...notice),
     openHtml: (path, id) => viewers.show(path, id),
   });
   const viewers = new ViewerPanels({
@@ -65,10 +66,17 @@ export function startApp(
   );
 }
 
-/** 戻す先の画面がもう無いので、書いた文はコピーで受け取ってもらう。 */
-async function warnUndelivered(text: string, draft: string | undefined): Promise<void> {
+/** 画面が見えていないので、書いた文はコピーで受け取ってもらう。 */
+async function warnUndelivered(
+  title: string,
+  reason: string,
+  draft: string | undefined,
+): Promise<void> {
   const copy = '書いた文をコピー';
-  const picked = await vscode.window.showWarningMessage(text, ...(draft ? [copy] : []));
+  const picked = await vscode.window.showWarningMessage(
+    `「${title}」: ${reason}`,
+    ...(draft ? [copy] : []),
+  );
   if (picked === copy && draft !== undefined) await vscode.env.clipboard.writeText(draft);
 }
 

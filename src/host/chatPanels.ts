@@ -28,6 +28,8 @@ export interface ChatPanelsOptions {
   openPlan(conversationId: string, version: number): void;
   onPlan(conversationId: string, version: number): void;
   openHtml(path: string, conversationId: string | undefined): void;
+  /** 送れなかったことを、画面の外で知らせる。 */
+  warnUndelivered(title: string, reason: string, draft: string | undefined): void;
 }
 
 /** 会話のタブ。1つの会話につき1枚。 */
@@ -199,9 +201,9 @@ export class ChatPanels {
             post({ type: 'refused', ...message });
             return;
           }
-          // 隠れた画面には届かないので、次に開いたときに戻す
+          // 隠れた画面には届かないので、次に開いたときに戻す。開かずに閉じることもあるので、通知からも受け取れる
           held.push(message);
-          void vscode.window.showWarningMessage(`「${next.info.title}」: ${text}`);
+          this.options.warnUndelivered(next.info.title, text, draft);
         },
         onClose: () => panel.dispose(),
       });

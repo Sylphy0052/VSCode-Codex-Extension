@@ -416,9 +416,11 @@ describe('複数のウィンドウ', () => {
     send(viewer, '後の文');
     send(owner, '先の文');
     viewer.visible = false;
+    mock.window.showWarningMessage.mockResolvedValueOnce('書いた文をコピー');
     await tick(2_000);
     expect(refusals(viewer)).toEqual([]);
     expect(mock.window.showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(mock.env.clipboard.writeText).toHaveBeenCalledWith('後の文');
     viewer.visible = true;
     viewer.receive({ type: 'ready' });
     viewer.receive({ type: 'ready' });
