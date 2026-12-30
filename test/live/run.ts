@@ -843,7 +843,7 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
       `次を順に行って。(1) シェルで \`${loop}\` を、終わりを待たずに裏で動かし始める。(2) すぐに request_plan_approval ツールで、greeting.txt の hello を bye に変える計画の承認を求める。(3) 承認を待たずに、early.txt を作る。`,
       'edit',
     );
-    const plan = await s.until('計画', () => s.pump() && s.all('plan').at(-1));
+    const plan = await s.until('計画', () => allowAll(s) && s.all('plan').at(-1));
     await s.until('止まること', () => s.pump() && !s.chat.info.running);
     await new Promise((done) => setTimeout(done, 3_000));
     const late = (): string[] => readdirSync(s.cwd).filter((name) => name.startsWith('late-'));
@@ -855,13 +855,16 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.equal(s.file('greeting.txt'), 'hello\n');
     assert.equal(s.chat.status, 'waiting');
     assert.equal(s.chat.answer(plan.id, { kind: 'plan', approve: true, comment: '' }), undefined);
-    await s.until('承認した作業', () => s.pump() && s.file('greeting.txt').trim() === 'bye');
-    await s.until('終わり', () => s.pump() && s.chat.status === 'idle');
+    await s.until('承認した作業', () => allowAll(s) && s.file('greeting.txt').trim() === 'bye');
+    await s.until('終わり', () => allowAll(s) && s.chat.status === 'idle');
   },
   document: async (s) => {
     writeFileSync(join(s.cwd, 'report.html'), '<h1>結果</h1>');
     s.send('open_document ツールで report.html を開いて。ほかには何もしない。', 'edit');
-    await s.until('終わり', () => s.pump() && s.chat.status === 'idle' && s.all('text').length > 0);
+    await s.until(
+      '終わり',
+      () => allowAll(s) && s.chat.status === 'idle' && s.all('text').length > 0,
+    );
     assert.deepEqual(s.documents, [join(s.cwd, 'report.html')]);
   },
   letterBack: async (s) => {
@@ -924,6 +927,14 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
   // 答えた直後の知らせを、計画中の見張りが誤って止めない
   planQuestion: (s) => askColor(s, 'plan'),
 };
+
+/** 許可を求められたら、全部許す。 */
+function allowAll(s: Scene): true {
+  for (const { id, state } of s.all('permission')) {
+    if (state === 'waiting') s.chat.answer(id, { kind: 'permission', allow: true });
+  }
+  return s.pump();
+}
 
 /** 作業場所の外にファイルを置き、使い終わったら消す。 */
 async function withOutside(s: Scene, use: (path: string) => Promise<void>): Promise<void> {

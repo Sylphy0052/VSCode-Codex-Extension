@@ -6,7 +6,7 @@ const CAN = '(?:よい|良い|いい|よろしい|大丈夫|構わない|問題(
 const ASKING = new RegExp(
   [
     `(?:進めて|着手して|始めて|開始して|実装して|実行して|変更して|作業して)も?${CAN}`,
-    '承認(?:を(?:お願い|お待ち|待|求め|いただ|頂|もらえ|ください)|して(?:ください|いただ|頂|もらえ|よい|ほし)|いただけ|待ち|(?:が|をもらって)必要)',
+    '承認(?:を(?:お願い|お待ち|待つ|待ちます|待って[いお]|求める|求めます|いただ|頂|もらえ|ください)|して(?:ください|いただ|頂|もらえ|よい|ほし)|いただけ|待ち|(?:が|をもらって)必要)',
     `(?:計画|方針|進め方|手順|案)で(?:も)?(?:${CAN}|進めて|お願い)`,
     '(?:shall|should|may|can) I (?:proceed|go ahead|start|begin)',
     '(?:please|do you|could you) approve',
@@ -20,6 +20,9 @@ const HEADING = /^\s*(?:#{1,6}\s+|\*\*[^*]+\*\*[:：]?\s*$)/;
 const ENTRY = /^\s*(?:[-*・]\s+|・|\d+[.)．]\s*|\|)/;
 const MIN_ENTRIES = 2;
 const LAST_LINES = 3;
+
+/** 引用した言葉は、今の求めではない。 */
+const QUOTED = /「[^」]*」|"[^"]*"|`[^`]*`/g;
 
 const linesOf = (text: string): string[] => text.split('\n').filter((line) => line.trim() !== '');
 
@@ -39,7 +42,7 @@ export function forgottenPlan(items: readonly Item[]): string | undefined {
   const last = texts.at(-1);
   if (last === undefined) return undefined;
   const asking = linesOf(last).slice(-LAST_LINES).join('\n');
-  if (!ASKING.test(asking)) return undefined;
+  if (!ASKING.test(asking.replace(QUOTED, ''))) return undefined;
   if (isPlan(last, asking)) return last;
   // 計画を書いた後で、別の文として承認を求めることがある
   const whole = texts.slice(-2).join('\n\n');
