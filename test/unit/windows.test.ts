@@ -506,6 +506,31 @@ describe('別のウィンドウの会話への、発言の外の依頼', () => {
     expect(failures).toEqual([]);
   });
 
+  it('CLIを止めるよう頼むと、動かしているウィンドウが止め、止まってから知らせる', () => {
+    const { owner, other } = pair();
+    owner.send('長い作業', 'default');
+    other.poll();
+    const onHalted = vi.fn();
+    other.halt(onHalted);
+    other.poll();
+    expect(onHalted).not.toHaveBeenCalled();
+    owner.poll();
+    expect(cli.stops).toBe(1);
+    other.poll();
+    expect(onHalted.mock.calls).toEqual([[undefined]]);
+    expect(owner.info.closed).toBe(false);
+  });
+
+  it('CLIを止める依頼を受け付けられなければ、理由を知らせる', () => {
+    const { other } = pair();
+    const onHalted = vi.fn();
+    other.halt(onHalted);
+    vi.advanceTimersByTime(REQUEST_LIMIT_MS);
+    other.poll();
+    expect(onHalted.mock.calls).toEqual([[expect.stringContaining('受け付けなかった')]]);
+    expect(cli.stops).toBe(0);
+  });
+
   it('モデルを選ぶと、動かしているウィンドウの次の発言から効く', () => {
     const { owner, other } = pair();
     const choice = { model: 'haiku', effort: 'low' };

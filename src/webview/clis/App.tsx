@@ -17,7 +17,12 @@ const LOGINS: Record<LoginState, string> = {
   out: 'ログインしていない',
   unknown: 'ログインを確かめられない',
 };
-const STATES: Record<AffectedChat['state'], string> = { running: '作業中', waiting: '返事待ち' };
+const STATES: Record<AffectedChat['state'], string> = {
+  running: '作業中',
+  waiting: '返事待ち',
+  background: '裏の作業中',
+  unsure: '裏の作業が残っているかを確かめられない',
+};
 
 export function App({ post }: { post: Post }) {
   const [clis, setClis] = useState<CliView[] | undefined>(undefined);
@@ -47,7 +52,7 @@ export function App({ post }: { post: Post }) {
       </header>
       {failure !== undefined && (
         <p class="refused" role="alert">
-          止まる会話を確かめられないので、ログアウトしていない: {failure}
+          ログアウトしていない。{failure}
         </p>
       )}
       {clis.map((view) => (
@@ -157,7 +162,8 @@ interface LogoutProps {
   onLogout(seen: string[]): void;
 }
 /** 「やめる」を初めの選択にする。 */
-function Logout({ confirm: { cli, chats, isChanged }, onCancel, onLogout }: LogoutProps) {
+function Logout({ confirm, onCancel, onLogout }: LogoutProps) {
+  const { cli, chats, isChanged, unreadable } = confirm;
   const cancel = useRef<HTMLButtonElement>(null);
   useEffect(() => cancel.current?.focus(), []);
   const title = `${CLI_NAMES[cli]}からログアウトする前の確認`;
@@ -171,8 +177,11 @@ function Logout({ confirm: { cli, chats, isChanged }, onCancel, onLogout }: Logo
       }}
     >
       {isChanged && <p class="refused">確かめている間に、止まる会話が増えた</p>}
+      {unreadable > 0 && (
+        <p class="refused">記録を読めない会話が{unreadable}件ある。止まるかは、確かめられない</p>
+      )}
       {chats.length === 0 ? (
-        <p>動いている会話と、返事待ちの会話は無い</p>
+        <p>{unreadable > 0 && 'ほかには、'}動いている会話と、返事待ちの会話は無い</p>
       ) : (
         <>
           <p>ログアウトすると、これらは止まります</p>

@@ -2,7 +2,7 @@
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { beforeEach, expect, it } from 'vitest';
-import type { CliView, FromClis, ToClis } from '../../src/shared/model';
+import type { AffectedChat, CliView, FromClis, ToClis } from '../../src/shared/model';
 import { App } from '../../src/webview/clis/App';
 
 let posted: FromClis[];
@@ -81,7 +81,7 @@ it('ログアウトは、止まる会話を見せて確かめる。初めの選�
   await show(view());
   await click('ログアウト');
   expect(posted.at(-1)).toEqual({ type: 'askLogout', cli: 'claude' });
-  await send({ type: 'confirm', cli: 'claude', chats, isChanged: false });
+  await send({ type: 'confirm', cli: 'claude', chats, isChanged: false, unreadable: 0 });
   expect(text()).toContain('ログアウトすると、これらは止まります');
   for (const part of ['検索を直す', '作業中｜repo', '索引を作る', '返事待ち｜web'])
     expect(text()).toContain(part);
@@ -89,7 +89,7 @@ it('ログアウトは、止まる会話を見せて確かめる。初めの選�
   await click('やめる');
   expect(document.querySelector('[role=alertdialog]')).toBeNull();
   expect(posted.at(-1)).toEqual({ type: 'askLogout', cli: 'claude' });
-  await send({ type: 'confirm', cli: 'claude', chats, isChanged: false });
+  await send({ type: 'confirm', cli: 'claude', chats, isChanged: false, unreadable: 0 });
   await click('ログアウトする');
   expect(posted.at(-1)).toEqual({ type: 'logout', cli: 'claude', seen: ['a', 'b'] });
   expect(document.querySelector('[role=alertdialog]')).toBeNull();
@@ -97,10 +97,10 @@ it('ログアウトは、止まる会話を見せて確かめる。初めの選�
 
 it('止まる会話が増えたら知らせ、初めの選択を「やめる」へ戻す。0件なら無いと出す', async () => {
   await show(view());
-  await send({ type: 'confirm', cli: 'claude', chats: [], isChanged: false });
+  await send({ type: 'confirm', cli: 'claude', chats: [], isChanged: false, unreadable: 0 });
   expect(text()).toContain('動いている会話と、返事待ちの会話は無い');
   await act(() => button('ログアウトする')?.focus());
-  await send({ type: 'confirm', cli: 'claude', chats, isChanged: true });
+  await send({ type: 'confirm', cli: 'claude', chats, isChanged: true, unreadable: 0 });
   expect(text()).toContain('止まる会話が増えた');
   expect(document.activeElement?.textContent).toBe('やめる');
   await act(
@@ -114,8 +114,24 @@ it('止まる会話が増えたら知らせ、初めの選択を「やめる」�
 
 it('会話を確かめられなければ、確認を閉じて理由を出す', async () => {
   await show(view());
-  await send({ type: 'confirm', cli: 'claude', chats, isChanged: false });
+  await send({ type: 'confirm', cli: 'claude', chats, isChanged: false, unreadable: 0 });
   await send({ type: 'failed', text: '読めない' });
   expect(document.querySelector('[role=alertdialog]')).toBeNull();
   expect(document.querySelector('[role=alert]')?.textContent).toContain('読めない');
+});
+
+it('裏の作業と、記録を読めない会話も知らせる。読めない会話があるときは、無いと言い切らない', async () => {
+  await show(view());
+  const chat = { title: '題', folder: 'repo' };
+  const chats: AffectedChat[] = [
+    { ...chat, id: 'a', state: 'background' },
+    { ...chat, id: 'b', state: 'unsure' },
+  ];
+  await send({ type: 'confirm', cli: 'claude', chats, isChanged: false, unreadable: 0 });
+  expect(text()).toContain('裏の作業中｜repo');
+  expect(text()).toContain('裏の作業が残っているかを確かめられない｜repo');
+  expect(text()).not.toContain('読めない会話');
+  await send({ type: 'confirm', cli: 'claude', chats: [], isChanged: false, unreadable: 2 });
+  expect(text()).toContain('記録を読めない会話が2件ある');
+  expect(text()).toContain('ほかには、動いている会話と、返事待ちの会話は無い');
 });

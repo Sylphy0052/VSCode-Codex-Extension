@@ -597,12 +597,21 @@ export interface AffectedChat {
   id: string;
   title: string;
   folder: string;
-  state: 'running' | 'waiting';
+  /** background: 裏の作業だけが残っている。unsure: 残っているかを確かめられない。 */
+  state: 'running' | 'waiting' | 'background' | 'unsure';
 }
 export type ToClis =
   | { type: 'clis'; clis: CliView[] }
   /** isChanged: 前に見せた後に、止まる会話が増えた。 */
-  | { type: 'confirm'; cli: CliId; chats: AffectedChat[]; isChanged: boolean }
+  | {
+      type: 'confirm';
+      cli: CliId;
+      chats: AffectedChat[];
+      isChanged: boolean;
+      /** 記録を読めず、止まるかが分からない会話の数。 */
+      unreadable: number;
+    }
+  /** ログアウトしなかった理由。 */
   | { type: 'failed'; text: string };
 export type FromClis =
   | { type: 'ready' | 'refresh' }

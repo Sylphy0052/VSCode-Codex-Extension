@@ -11,11 +11,13 @@ import {
 import { claudeEnv, findCommand } from './adapters/command';
 import { record } from './adapters/raw';
 import { shownIn } from './board';
-import type { Overview } from './overview';
-import { redactAndCut } from './redact';
+import type { Overview, SeenConversation } from './overview';
+import { REDACTED, redactAndCut } from './redact';
 
 /** 返事の無いCLIを待つ上限。 */
 export const PROBE_MS = 15_000;
+/** 止める合図に応じないCLIを、強く止めるまでの時間。 */
+const KILL_MS = 1_000;
 const MAX_REASON = 300;
 
 export interface CommandResult {
@@ -43,7 +45,8 @@ const COMMANDS: Record<CliId, Commands> = {
     login: ['auth', 'login'],
     logout: ['auth', 'logout'],
     read: ({ output }) => {
-      const found = parse(output);
+      // 警告が前後に付くことがある
+      const found = parse(/\{[\s\S]*\}/.exec(output)?.[0] ?? '');
       if (typeof found?.['loggedIn'] !== 'boolean') return undefined;
       if (!found['loggedIn']) return { login: 'out' };
       const by = found['authMethod'];
@@ -67,7 +70,7 @@ const COMMANDS: Record<CliId, Commands> = {
     logout: ['logout'],
     read: ({ code, output }) => {
       // メールアドレスも出るが、画面には出さない
-      const by = /^Signed in as .*\(([^()]+)\)\.?\s*$/m.exec(output)?.[1];
+      const by = /^Signed in as .*\(([^()@]+)\)\.?\s*$/m.exec(output)?.[1];
       if (code === 0) return { login: 'in', ...(by === undefined ? {} : { loginBy: by }) };
       return /not signed in/i.test(output) ? { login: 'out' } : undefined;
     },
@@ -129,12 +132,13 @@ export const runCommand = (
   args: readonly string[],
   limitMs = PROBE_MS,
 ): Promise<CommandResult> =>
-  new Promise((resolve) => {
-    execFile(
+  new Promise<CommandResult>((resolve) => {
+    const child = execFile(
       path,
       [...args],
       { env: claudeEnv(), timeout: limitMs, encoding: 'utf8' },
       (error, stdout, stderr) => {
+        clearTimeout(timer);
         const output = [stdout, stderr].filter((each) => each.trim() !== '').join('\n');
         if (error === null) resolve({ code: 0, output });
         else if (error.killed === true) resolve({ output: '時間内に返事が無い' });
@@ -142,10 +146,18 @@ export const runCommand = (
         else resolve({ output: error.message });
       },
     );
-  });
+    const timer = setTimeout(() => child.kill('SIGKILL'), limitMs + KILL_MS);
+    // 起動の仕方によっては、その場で投げる
+  }).catch((error: unknown) => ({ output: String(error) }));
+
+/** ログインの状態には、メールアドレスと、一部を伏せたキーも出る。 */
+const hidden = (text: string): string =>
+  text
+    .replace(/[^\s"'<>()]+@[^\s"'<>()]+/g, '[伏せたメールアドレス]')
+    .replace(/\bsk-\S+/g, REDACTED);
 
 const reasonOf = ({ code, output }: CommandResult): string => {
-  const said = redactAndCut(output.trim(), MAX_REASON);
+  const said = redactAndCut(hidden(output.trim()), MAX_REASON);
   return code === undefined ? said : `終了コード ${code}${said === '' ? '' : `: ${said}`}`;
 };
 
@@ -186,12 +198,24 @@ export async function readCli(
 export const loginArgs = (cli: CliId, kind: 'login' | 'logout'): readonly string[] =>
   COMMANDS[cli][kind];
 
-/** ログアウトで止まる会話。このCLIで動いている物と、返事待ちの物を、全部のウィンドウから集める。 */
+function stateOf({
+  status,
+  owner,
+  background,
+}: SeenConversation): AffectedChat['state'] | undefined {
+  if (status === 'running' || status === 'waiting') return status;
+  // 動かすウィンドウが無ければ、裏の作業も残っていない
+  if (owner === undefined || background === undefined) return undefined;
+  return background === 'some' ? 'background' : 'unsure';
+}
+
+/** ログアウトで止まる会話。動いている物・返事待ちの物・裏の作業が残る物を、全部のウィンドウから集める。 */
 export function affectedBy(overview: Overview, cli: CliId, folders: string[]): AffectedChat[] {
   const { nameOf } = shownIn(overview, folders);
-  return overview.conversations.flatMap(({ id, title, cwd, status, closed, ...rest }) => {
-    if (rest.cli !== cli || closed || (status !== 'running' && status !== 'waiting')) return [];
-    return [{ id, title, folder: nameOf(cwd), state: status }];
+  return overview.conversations.flatMap((meta) => {
+    const state = stateOf(meta);
+    if (meta.cli !== cli || meta.closed || state === undefined) return [];
+    return [{ id: meta.id, title: meta.title, folder: nameOf(meta.cwd), state }];
   });
 }
 

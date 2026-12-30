@@ -22,6 +22,8 @@ export type RequestBody =
   /** 権限と、選んでいればモデルと深さを変える。 */
   | { kind: 'choose'; mode: Mode; choice?: Choice }
   | { kind: 'interrupt' }
+  /** 会話を閉じずに、CLIだけを止める。 */
+  | { kind: 'halt' }
   /** 会話のタブを前に出す。 */
   | { kind: 'reveal' }
   /** 届いたか分からない物を、送り直すか、届いたことにする。 */

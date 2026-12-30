@@ -9,9 +9,11 @@ import {
   runCommand,
   type CommandResult,
 } from '../../src/core/cliInfo';
+import { Conversation } from '../../src/core/conversation';
+import type { SeenConversation } from '../../src/core/overview';
 import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
-import { CliPanel } from '../../src/host/cliPanel';
+import { CliPanel, type CliPanelOptions } from '../../src/host/cliPanel';
 import { ConversationHub } from '../../src/host/hub';
 import type { CliId, ToClis } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
@@ -101,6 +103,33 @@ describe('CLIの版とログインを読む', () => {
     expect(PROBE_MS).toBeLessThanOrEqual(15_000);
   });
 
+  it('止める合図に応じないCLIも、上限の少し後に止める', async () => {
+    const path = script(`trap '' TERM; while :; do sleep 0.05; done`);
+    expect(await runCommand(path, [], 100)).toEqual({ output: '時間内に返事が無い' });
+  });
+
+  it('起動がその場で投げても、返事として返す', async () => {
+    // NULの入った引数は、起動する前に投げる
+    expect(await runCommand('/bin/sh', ['\0'])).toMatchObject({
+      output: expect.stringContaining('null bytes'),
+    });
+  });
+
+  it('警告が付いても、ログインの状態を読む', async () => {
+    const output = `${IN.claude.output}\nWARNING: update available`;
+    expect(await read('claude', { code: 0, output })).toMatchObject({ login: 'in', problems: [] });
+  });
+
+  it('読めない返事の理由にも、ログインの方法にも、メールアドレスと一部を伏せたキーを出さない', async () => {
+    const output = '{"user":"a@example.com"} key sk-pr***abcd';
+    const { problems } = await read('claude', { code: 0, output });
+    expect(problems.join()).toContain('[伏せたメールアドレス]');
+    expect(problems.join()).not.toMatch(/example|abcd/);
+    const named = await read('antigravity', { code: 0, output: 'Signed in as A (a@example.com).' });
+    expect(named.login).toBe('in');
+    expect(JSON.stringify(named)).not.toContain('example.com');
+  });
+
   it('理由に混じった認証情報は、長さで切る前に伏せる', async () => {
     const output = `${'x'.repeat(290)} ${FAKE_KEY}`;
     const { problems } = await read('claude', { code: 2, output });
@@ -117,13 +146,16 @@ describe('「CLIの管理」のタブ', () => {
   let path: string;
   let status: CommandResult | Promise<CommandResult>;
   let clis: CliPanel;
+  let shared: CliPanelOptions;
+  let root: string;
 
   beforeEach(() => {
     mock.panels.length = 0;
     mock.terminals.length = 0;
     mock.terminalListeners.length = 0;
     vi.mocked(vscode.commands.executeCommand).mockClear();
-    store = new ConversationStore(temporaryDir());
+    root = temporaryDir();
+    store = new ConversationStore(root);
     [cli, codex] = [new FakeProvider('claude'), new FakeProvider('codex')];
     hub = new ConversationHub(
       store,
@@ -135,13 +167,14 @@ describe('「CLIの管理」のタブ', () => {
     );
     path = script('exit 0');
     status = { code: 0, output: '{"loggedIn":true,"authMethod":"claude.ai"}' };
-    clis = new CliPanel({
+    shared = {
       extensionUri: vscode.Uri.file('/ext'),
       hub,
       command: (each) => (each === 'claude' ? path : '/none/cli'),
       run: (_path, args) =>
         Promise.resolve(args[0] === '--version' ? { code: 0, output: '1.2.3' } : status),
-    });
+    };
+    clis = new CliPanel(shared);
   });
   afterEach(() => {
     clis.dispose();
@@ -164,6 +197,8 @@ describe('「CLIの管理」のタブ', () => {
     panel().receive({ type: 'ready' });
     await isRead();
   }
+  const loggedOut = () =>
+    vi.waitFor(() => expect(mock.terminals).toHaveLength(1), { timeout: 5_000 });
   function begin(provider: CliId, title: string): string {
     const chat = hub.create(provider, '/work/repo');
     // 見ている画面が無い会話は、応答が終わると手放される
@@ -247,9 +282,115 @@ describe('「CLIの管理」のタブ', () => {
     begin('codex', 'Codexの作業');
     await open();
     panel().receive({ type: 'logout', cli: 'claude', seen: [id] });
-    expect(cli.interrupts).toBe(1);
-    expect(codex.interrupts).toBe(0);
+    await loggedOut();
+    expect(cli.stops).toBe(1);
+    expect(codex.stops).toBe(0);
     expect(mock.terminals.map(({ options }) => options['shellArgs'])).toEqual([['auth', 'logout']]);
+    expect(hub.isOpen(id), '会話まで閉じた').toBe(true);
+  });
+
+  it('応答が終わった後の計画の返事待ちも止める。計画は残り、後から承認できる', async () => {
+    const id = begin('claude', '計画');
+    cli.emit(
+      { type: 'plan', requestId: 'p', markdown: '# 題\n\n足す' },
+      { type: 'end', interrupted: false },
+    );
+    await open();
+    panel().receive({ type: 'askLogout', cli: 'claude' });
+    expect(last('confirm')?.chats).toMatchObject([{ id, state: 'waiting' }]);
+    panel().receive({ type: 'logout', cli: 'claude', seen: [id] });
+    await loggedOut();
+    expect(cli.stops).toBe(1);
+    const plan = hub.open(id)?.allItems.find(({ kind }) => kind === 'plan');
+    hub.open(id)?.answer(plan?.id ?? '', { kind: 'plan', approve: true, comment: '' });
+    await vi.waitFor(() => expect(cli.starts).toHaveLength(2));
+  });
+
+  it.each([
+    [2, 'background'],
+    [undefined, 'unsure'],
+  ] as const)('応答の後に残る裏の作業（%s件）も、並べて止める', async (count, state) => {
+    const id = begin('claude', '裏で動かす');
+    cli.emit({ type: 'end', interrupted: false });
+    cli.background = count;
+    hub.open(id)?.poll();
+    await open();
+    panel().receive({ type: 'askLogout', cli: 'claude' });
+    expect(last('confirm')?.chats).toMatchObject([{ id, state }]);
+    panel().receive({ type: 'logout', cli: 'claude', seen: [id] });
+    await loggedOut();
+    expect(cli.stops).toBe(1);
+  });
+
+  it('別のウィンドウの会話は、そのウィンドウが止めるまで待つ', async () => {
+    const id = begin('claude', '向こうの作業');
+    const here = new ConversationHub(new ConversationStore(root), new Map([['claude', cli]]), {
+      ...{ onReveal: vi.fn(), onUndelivered: vi.fn(), openDocument: vi.fn() },
+    });
+    onTestFinished(() => here.dispose());
+    clis.dispose();
+    clis = new CliPanel({ ...shared, hub: here });
+    await open();
+    let stopsAtLogout: number | undefined;
+    vi.mocked(vscode.window.createTerminal).mockImplementationOnce((options) => {
+      stopsAtLogout = cli.stops;
+      const terminal = { options, show: vi.fn() };
+      mock.terminals.push(terminal as never);
+      return terminal as never;
+    });
+    panel().receive({ type: 'logout', cli: 'claude', seen: [id] });
+    await loggedOut();
+    expect(stopsAtLogout, '止まる前にログアウトした').toBe(1);
+  });
+
+  it('止めている間にもう1度押しても、ログアウトは1回だけ動かす', async () => {
+    const id = begin('claude', '作業');
+    await open();
+    panel().receive({ type: 'logout', cli: 'claude', seen: [id] });
+    panel().receive({ type: 'logout', cli: 'claude', seen: [id] });
+    await loggedOut();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(mock.terminals).toHaveLength(1);
+  });
+
+  it('止められない会話があれば、ログアウトせずに理由を出す', async () => {
+    const id = begin('claude', '作業');
+    await open();
+    vi.spyOn(Conversation.prototype, 'halt').mockImplementationOnce((done) => done?.('応じない'));
+    panel().receive({ type: 'logout', cli: 'claude', seen: [id] });
+    await vi.waitFor(() => expect(last('failed')?.text).toBe('「作業」を止められない: 応じない'));
+    expect(mock.terminals).toHaveLength(0);
+  });
+
+  it('止めている間に別の作業が始まったら、ログアウトせずに見せ直す', async () => {
+    const id = begin('claude', '作業');
+    await open();
+    let later = '';
+    vi.spyOn(Conversation.prototype, 'halt').mockImplementationOnce((done) => {
+      hub.open(id)?.halt();
+      later = begin('claude', '後から');
+      done?.(undefined);
+    });
+    panel().receive({ type: 'logout', cli: 'claude', seen: [id] });
+    await vi.waitFor(() => expect(last('confirm')?.chats.map((c) => c.id)).toEqual([later]));
+    expect(last('confirm')).toMatchObject({ isChanged: true });
+    expect(mock.terminals).toHaveLength(0);
+  });
+
+  it('実行ファイルが無くなっていたら、会話を止めずに知らせる', async () => {
+    begin('codex', '作業');
+    await open();
+    panel().receive({ type: 'logout', cli: 'codex', seen: [] });
+    expect(last('failed')?.text).toContain('Codexの実行ファイルが見つからない');
+    expect(codex.stops).toBe(0);
+  });
+
+  it('記録を読めない会話の数を、確認に添える', async () => {
+    const id = begin('claude', '作業');
+    await open();
+    writeFileSync(join(root, 'conversations', id, 'meta.json'), '{');
+    panel().receive({ type: 'askLogout', cli: 'claude' });
+    expect(last('confirm')).toMatchObject({ chats: [], unreadable: 1 });
   });
 
   it('見せた後に止まる会話が増えたら、ログアウトせずに見せ直す', async () => {
@@ -270,7 +411,8 @@ describe('「CLIの管理」のタブ', () => {
     });
     panel().receive({ type: 'askLogout', cli: 'claude' });
     panel().receive({ type: 'logout', cli: 'claude', seen: [] });
-    expect(last('failed')?.text).toBe('読めない');
+    expect(last('failed')?.text).toBe('止まる会話を確かめられない: 読めない');
+    expect(panel().posted.filter((each) => (each as ToClis).type === 'failed')).toHaveLength(2);
     expect(mock.terminals).toHaveLength(0);
   });
 
@@ -298,6 +440,22 @@ describe('「CLIの管理」のタブ', () => {
     };
     expect(read(false)).toEqual([id]);
     expect(read(true)).toEqual([]);
+  });
+
+  it('動かすウィンドウが無くなった会話は、裏の作業の印が残っていても数えない', () => {
+    const id = begin('claude', '作業');
+    hub.readAll({
+      onChange: (all) => {
+        const [seen] = all.conversations;
+        if (seen === undefined) throw new Error('会話が無い');
+        const { owner, ...lost } = { ...seen, status: 'idle', background: 'some' } as const;
+        const count = (each: SeenConversation) =>
+          affectedBy({ ...all, conversations: [each] }, 'claude', []).map((chat) => chat.id);
+        expect(count({ ...lost, owner: owner ?? '' })).toEqual([id]);
+        expect(count(lost)).toEqual([]);
+      },
+      onError: (text) => expect.fail(text),
+    });
   });
 });
 

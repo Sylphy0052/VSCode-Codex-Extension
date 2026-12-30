@@ -1,6 +1,12 @@
 import * as vscode from 'vscode';
 import { affectedBy, loginArgs, nameOfTerminal, readCli, type RunCommand } from '../core/cliInfo';
-import { CLI_NAMES, type CliId, type CliInfo, type ToClis } from '../shared/model';
+import {
+  CLI_NAMES,
+  type AffectedChat,
+  type CliId,
+  type CliInfo,
+  type ToClis,
+} from '../shared/model';
 import { parseFromClis } from '../shared/parse';
 import type { ConversationHub } from './hub';
 import { webviewHtml, webviewOptions } from './webviewHtml';
@@ -16,6 +22,7 @@ export interface CliPanelOptions {
   run?: RunCommand;
 }
 
+const UNREADABLE = '止まる会話を確かめられない';
 const CLIS = Object.keys(CLI_NAMES) as CliId[];
 const foldersHere = (): string[] =>
   (vscode.workspace.workspaceFolders ?? []).map(({ uri }) => uri.fsPath);
@@ -27,6 +34,8 @@ export class CliPanel implements vscode.Disposable {
   private infos = new Map<CliId, CliInfo>();
   /** 読むたびに進める。前に始めた読み込みの結果は使わない。 */
   private round = 0;
+  /** ログアウトの前に、会話を止めている途中のCLI。 */
+  private readonly leaving = new Set<CliId>();
   /** ログインとログアウトで開いたターミナル。閉じたら状態を読み直す。 */
   private readonly terminals = new Set<vscode.Terminal>();
   private readonly watch = vscode.window.onDidCloseTerminal((closed) => {
@@ -83,7 +92,7 @@ export class CliPanel implements vscode.Disposable {
           this.confirm(message.cli);
           break;
         case 'logout':
-          this.logout(message.cli, message.seen);
+          void this.logout(message.cli, message.seen);
           break;
         case 'openSetting':
           void vscode.commands.executeCommand(
@@ -139,28 +148,74 @@ export class CliPanel implements vscode.Disposable {
         this.post({
           type: 'confirm',
           ...{ cli, isChanged, chats: affectedBy(overview, cli, foldersHere()) },
+          unreadable: overview.unreadable.length,
         }),
       // 影響を示せないまま、ログアウトへ進ませない
-      onError: (text) => this.post({ type: 'failed', text }),
+      onError: (text) => this.fail(`${UNREADABLE}: ${text}`),
     });
   }
 
-  private logout(cli: CliId, seen: string[]): void {
+  private fail(text: string): void {
+    this.post({ type: 'failed', text });
+  }
+
+  /** 見せた会話を全部止め、止まったと確かめてからログアウトする。 */
+  private async logout(cli: CliId, seen: string[]): Promise<void> {
+    if (this.infos.get(cli)?.path === undefined) {
+      this.fail(`${CLI_NAMES[cli]}の実行ファイルが見つからない`);
+      return;
+    }
+    if (this.leaving.has(cli)) return;
+    this.leaving.add(cli);
+    try {
+      const chats = this.affected(cli);
+      if (chats.some(({ id }) => !seen.includes(id))) {
+        this.confirm(cli, true);
+        return;
+      }
+      // 動いたまま資格情報を消すと、途中で失敗した作業になる
+      const refusals = await Promise.all(chats.map((chat) => this.halt(chat)));
+      const refusal = refusals.find((each) => each !== undefined);
+      if (refusal !== undefined) {
+        this.fail(refusal);
+        return;
+      }
+      // 止めている間に、始まった作業があるかもしれない。計画の返事待ちは、止めた後も残る
+      const isBusy = this.affected(cli).some(
+        ({ id, state }) => state !== 'waiting' || !seen.includes(id),
+      );
+      if (isBusy) this.confirm(cli, true);
+      else this.runInTerminal(cli, 'logout');
+    } catch (error) {
+      this.fail(`${UNREADABLE}: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.leaving.delete(cli);
+    }
+  }
+
+  /** 読めなければ投げる。 */
+  private affected(cli: CliId): AffectedChat[] {
+    let chats: AffectedChat[] = [];
     this.options.hub.readAll({
-      onChange: (overview) => {
-        const chats = affectedBy(overview, cli, foldersHere());
-        if (chats.some(({ id }) => !seen.includes(id))) {
-          this.confirm(cli, true);
-          return;
-        }
-        // 動いたまま資格情報を消すと、途中で失敗した作業になる
-        for (const { id } of chats) {
-          const { owner } = overview.conversations.find((each) => each.id === id) ?? {};
-          if (owner !== undefined) this.options.hub.open(id)?.interrupt();
-        }
-        this.runInTerminal(cli, 'logout');
+      onChange: (overview) => (chats = affectedBy(overview, cli, foldersHere())),
+      onError: (text) => {
+        throw new Error(text);
       },
-      onError: (text) => this.post({ type: 'failed', text }),
+    });
+    return chats;
+  }
+
+  /** 会話のCLIを止める。止められなければ理由を返す。 */
+  private halt({ id, title }: AffectedChat): Promise<string | undefined> {
+    const { hub } = this.options;
+    // 動かすウィンドウが無い会話は、もう止まっている
+    if (hub.store.ownerOf(id) === undefined) return Promise.resolve(undefined);
+    return new Promise((resolve) => {
+      const chat = hub.open(id);
+      if (chat === undefined) resolve(`「${title}」の記録が見つからない`);
+      chat?.halt((reason) =>
+        resolve(reason === undefined ? undefined : `「${title}」を止められない: ${reason}`),
+      );
     });
   }
 
