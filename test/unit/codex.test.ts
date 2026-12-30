@@ -388,7 +388,8 @@ describe('Codexへの返事', () => {
     expect(events.at(-1)).toMatchObject({
       type: 'permission',
       title: 'Bash: rm a',
-      detail: '# 消す\nrm a\nrm b\n場所: /other',
+      detail: 'rm a\nrm b\n場所: /other',
+      reason: '消す',
     });
     const id = asked();
     expect(session.answer(id, { kind: 'permission', allow })).toBe(true);

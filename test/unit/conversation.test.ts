@@ -120,6 +120,18 @@ describe('会話', () => {
     expect(cli.starts[1]?.resume).toBe('session-1');
   });
 
+  it('確認の理由も、伏せてから残す', () => {
+    const chat = begin();
+    chat.send('消して', 'default');
+    const reason = `変数が空かもしれない ${FAKE_KEY}`;
+    const more = { title: 'Bash', detail: 'rm x', reason, reasonType: 'safetyCheck' };
+    cli.emit({ type: 'permission', requestId: 'r1', ...more });
+    const [item] = itemsOf(chat.allItems, 'permission');
+    expect(item?.reason).toContain('変数が空かもしれない');
+    expect(item?.reason).not.toContain(FAKE_KEY);
+    expect(item?.reasonType).toBe('safetyCheck');
+  });
+
   it('中断した場で終わりが届いても、次の作業を後から止めない', () => {
     vi.useFakeTimers();
     cli.endsAtOnce = true;

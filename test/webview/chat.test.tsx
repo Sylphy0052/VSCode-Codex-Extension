@@ -162,6 +162,37 @@ describe('経過', () => {
     });
   });
 
+  it.each([
+    [
+      { reason: '変数が空かもしれない', reasonType: 'safetyCheck' },
+      '安全確認。変数が空かもしれない',
+    ],
+    [{ reasonType: 'workingDir' }, '作業場所の外'],
+    [{ reason: '通信する', reasonType: 'new' }, '通信する'],
+  ])('CLIが付けた確認の理由を見せる %j', async (more, text) => {
+    const item = {
+      id: 'p',
+      kind: 'permission',
+      title: 'Bash',
+      detail: 'x',
+      state: 'waiting',
+    } as const;
+    await show([{ ...item, ...more }], { status: 'waiting' });
+    expect(document.querySelector('.reason')?.textContent).toBe(`確認の理由: ${text}`);
+  });
+
+  it('理由が無いか、意味の分からない種類だけなら、理由の欄を出さない', async () => {
+    const item = { kind: 'permission', title: 'Bash', detail: 'x', state: 'waiting' } as const;
+    await show(
+      [
+        { ...item, id: 'p' },
+        { ...item, id: 'q', reasonType: 'subcommandResults' },
+      ],
+      { status: 'waiting' },
+    );
+    expect(document.querySelector('.reason')).toBeNull();
+  });
+
   it('答えた要求にはボタンを出さず、断った操作は実行していないと示す', async () => {
     await show([{ id: 'p', kind: 'permission', title: 'Bash', detail: 'x', state: 'denied' }]);
     expect(labels()).not.toContain('許可する');

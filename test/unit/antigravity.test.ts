@@ -277,6 +277,7 @@ describe('Antigravityの計画', () => {
     const session = await begin('plan');
     const command = { CommandLine: 'touch a' };
     receive(tool('c1', 'run_command', command), ask(1, 'c1', 'run_command', command));
+    expect(events.at(-1)).toMatchObject({ reason: '計画を承認する前の操作' });
     session.answer(asked(), { kind: 'permission', allow: true });
     receive(tool('c1', 'run_command', command, 'completed'));
     expect(types()).not.toContain('failure');
@@ -387,6 +388,7 @@ describe('Antigravityの応答', () => {
     const session = await begin('default');
     receive(ask(0, 'm', 'call_mcp_tool', { ServerName: 'mail', ToolName: 'send' }));
     expect(events.at(-1)).toMatchObject({ type: 'permission', title: 'mail: send' });
+    expect(events.at(-1)).not.toHaveProperty('reason');
     const id = asked();
     expect(session.answer(id, { kind: 'permission', allow })).toBe(true);
     expect(answerTo(0)).toMatchObject({ result: { outcome: { outcome: 'selected', optionId } } });

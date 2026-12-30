@@ -72,19 +72,17 @@ export function toPermission(
   change: Raw | undefined,
   cwd: string,
 ): { title: string; detail: string } | undefined {
-  const reason = text(params['reason']);
-  const note = reason === '' ? '' : `# ${reason}\n`;
   switch (method) {
     case 'item/commandExecution/requestApproval': {
       const command = text(params['command']);
       // コマンドが無いのは、通信先の許可など。項目を選ばず全部見せる
-      if (command === '') return { title: 'Codexの操作', detail: note + showInput(params) };
+      if (command === '') return { title: 'Codexの操作', detail: showInput(params) };
       const place = text(params['cwd']);
       const extra = record(params['additionalPermissions']);
       return {
         title: `Bash: ${oneLine(bare(command))}`,
         detail: [
-          `${note}${command}`,
+          command,
           ...(place === '' || place === cwd ? [] : [`場所: ${place}`]),
           ...(Object.keys(extra).length === 0 ? [] : [`広げる範囲: ${showInput(extra)}`]),
         ].join('\n'),
@@ -93,15 +91,15 @@ export function toPermission(
     case 'item/fileChange/requestApproval': {
       const root = text(params['grantRoot']);
       if (change === undefined) {
-        const detail = `${note}変更の中身が届いていない。確かめられないときは断る\n${showInput(params)}`;
+        const detail = `変更の中身が届いていない。確かめられないときは断る\n${showInput(params)}`;
         return { title: 'ファイルの変更', detail };
       }
       const shown = describeChanges(change, cwd);
       const range = root === '' ? '' : `\n書き込みを許す場所: ${root}`;
-      return { title: shown.title, detail: `${note}${shown.detail}${range}` };
+      return { title: shown.title, detail: `${shown.detail}${range}` };
     }
     case 'item/permissions/requestApproval':
-      return { title: '範囲を広げる', detail: note + showInput(record(params['permissions'])) };
+      return { title: '範囲を広げる', detail: showInput(record(params['permissions'])) };
     case 'mcpServer/elicitation/request': {
       const meta = record(params['_meta']);
       // 道具を使う許可だけを扱う。入力やURLを求める物は断る

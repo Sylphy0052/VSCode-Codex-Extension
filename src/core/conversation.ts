@@ -412,6 +412,8 @@ export class Conversation {
           kind: 'permission',
           title: redact(event.title),
           detail: redactAndCut(event.detail, MAX_OUTPUT),
+          ...(event.reason === undefined ? {} : { reason: redactAndCut(event.reason, MAX_OUTPUT) }),
+          ...(event.reasonType === undefined ? {} : { reasonType: event.reasonType }),
           state: 'waiting',
         });
         break;

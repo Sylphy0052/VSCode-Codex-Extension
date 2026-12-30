@@ -128,12 +128,32 @@ const PERMISSION_RESULT = {
   expired: '返事の前に作業が終わった。この操作は実行していない',
 } as const;
 
+/** 理由の種類の言い方。ここに無い種類は、理由の文だけを出す。 */
+const REASON_TYPES: Record<string, string> = {
+  safetyCheck: '安全確認',
+  workingDir: '作業場所の外',
+  rule: '許可のルール',
+  hook: 'フック',
+};
+
+function Reason({ item }: { item: Of<'permission'> }) {
+  const type = REASON_TYPES[item.reasonType ?? ''];
+  const text = item.reason ?? '';
+  if (type === undefined && text === '') return null;
+  return (
+    <p class="reason">
+      確認の理由: {[type, text].filter((part) => part !== undefined && part !== '').join('。')}
+    </p>
+  );
+}
+
 function PermissionItem({ item, post }: { item: Of<'permission'>; post: Post }) {
   const answer = (allow: boolean): void =>
     post({ type: 'answer', itemId: item.id, answer: { kind: 'permission', allow } });
   return (
     <li class={`msg ask ${item.state}`}>
       <h3>操作の許可: {item.title}</h3>
+      <Reason item={item} />
       <pre>{item.detail}</pre>
       {item.state === 'waiting' ? (
         <div class="row">

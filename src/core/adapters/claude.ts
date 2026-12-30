@@ -10,7 +10,7 @@ import { LineProcess, type LineProcessOptions } from '../lineProcess';
 import { PLAN_GUIDE } from '../plan/guide';
 import { describeTool, guardPlan, isPlanFile, type Input } from './claudeTools';
 import { findCommand, missingReason } from './command';
-import { isRecord, list, record, showInput, text, type Raw } from './raw';
+import { isRecord, list, record, showInput, text, toReason, type Raw } from './raw';
 
 type Transport = Pick<LineProcess, 'send' | 'stop'>;
 
@@ -286,6 +286,7 @@ class ClaudeSession implements AgentSession {
         requestId: id,
         title,
         detail: name === 'Bash' && why !== '' ? `# ${why}\n${shown}` : shown,
+        ...toReason(text(request['decision_reason']), text(request['decision_reason_type'])),
       });
     }
   }
