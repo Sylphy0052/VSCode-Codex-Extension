@@ -131,10 +131,15 @@ export async function launch(options = {}) {
       },
       /** このウィンドウの拡張機能が動いているプロセス。開いている物の名前で見分ける。 */
       hostPid: (name) => hostPid(join(records, 'windows'), name),
-      /** ほかのウィンドウを残して、このウィンドウだけを突然落とす。片付けは走らない。 */
-      crashWindow: async (name) => {
+      /**
+       * ほかのウィンドウを残して、このウィンドウだけを突然落とす。片付けは走らない。
+       * `when` を渡すと、それが終わった瞬間に落とす。
+       */
+      crashWindow: async (name, when) => {
+        const pid = await hostPid(join(records, 'windows'), name);
+        await when?.();
         // 先に拡張機能を落とす。ウィンドウを先に消すと、片付けが走ってしまう
-        process.kill(await hostPid(join(records, 'windows'), name), 'SIGKILL');
+        process.kill(pid, 'SIGKILL');
         await browserWindow.evaluate((window) => window.destroy());
       },
     };
@@ -180,13 +185,22 @@ export async function launch(options = {}) {
   };
 }
 
+/** 前に落とした、同じ名前のウィンドウの印が残っていることがある。 */
+function isAlive(pid) {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
+
 /** 拡張機能が残した、開いているウィンドウの印から探す。 */
 async function hostPid(dir, name) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const marks = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.json')) : [];
     const mark = marks
       .map((file) => JSON.parse(readFileSync(join(dir, file), 'utf8')))
-      .find(({ target }) => target?.endsWith(`/${name}`));
+      .find(({ target, pid }) => target?.endsWith(`/${name}`) && isAlive(pid));
     if (mark !== undefined) return mark.pid;
     await new Promise((done) => setTimeout(done, 100));
   }

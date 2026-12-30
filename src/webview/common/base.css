@@ -11,6 +11,9 @@
   --ok: var(--vscode-testing-iconPassed, #7fd18b);
   --warn: var(--vscode-editorWarning-foreground, #f0c060);
   --err: var(--vscode-errorForeground, #ff9c94);
+  /* 明るいテーマの状態の色は、小さい文字には薄い（背景との比が約3）。本文の色を混ぜて、4.5以上にする */
+  --warn-text: color-mix(in srgb, var(--warn) 60%, var(--text));
+  --err-text: color-mix(in srgb, var(--err) 60%, var(--text));
   --mono: var(--vscode-editor-font-family, monospace);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
@@ -143,7 +146,7 @@ textarea::placeholder {
 }
 
 .refused {
-  color: var(--err);
+  color: var(--err-text);
 }
 
 .edits {

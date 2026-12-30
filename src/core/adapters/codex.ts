@@ -1,25 +1,24 @@
 /** Codex。`codex app-server`とJSON-RPCで話す（0.179.0で確かめた形）。 */
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { env as hostEnv } from 'node:process';
-import type { AgentStatus, Choice, Mode, Question } from '../../shared/model';
+import type { Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { pathsOf } from '../edits';
 import type { ImageFile } from '../images';
-import { PLAN_ALTERNATIVE, PLAN_GUIDE, PLAN_ONLY_ELSEWHERE } from '../plan/guide';
+import { PLAN_GUIDE } from '../plan/guide';
 import { commandOf } from '../speech';
 import { missingReason, findCommand } from './command';
 import { answerText } from './answerText';
-import { askCodex, serversOff } from './codexAsk';
-import { greetCodex, listCodex, readCodex } from './codexHistory';
+import { askCodex } from './codexAsk';
+import { greetCodex, listCodex, readCodex, wasDelivered } from './codexHistory';
+import { openedPermission, peerServer, permissionSettings } from './codexPermissions';
+import { CodexTitle } from './codexTitle';
+import { CodexWork } from './codexWork';
 import { COMPACT, inputOf, toInput, whyNotSay } from './codexInput';
 import { catalogCodex, pickModel, readModels, type CodexModels } from './codexModels';
-import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
+import { decision, describeItem, refusal, toAsides, toPermission, toQuestions } from './codexItems';
 import { list, record, text, toReason, type Raw } from './raw';
 import { Freezer } from './codexFreeze';
-import { APPROVE, SEND, toSpeaking } from './speaking';
+import { APPROVE, toSpeaking } from './speaking';
 import { Rpc, type Connect, type RequestId } from './rpc';
 import { usageCodex } from './usage';
 
@@ -30,19 +29,6 @@ export interface CodexOptions {
   folder: string;
 }
 
-/** 題を付けるのに使う、軽いモデルの名前。一覧は新しい順なので、初めに合った物を使う。 */
-const LIGHT_MODEL = /-(?:luna|mini|nano)\b/;
-const TITLE_GUIDE =
-  '依頼の文に、内容が分かる20字以内の題を、依頼と同じ言葉で付ける。依頼には答えず、道具も使わない。';
-const TITLE_SCHEMA = {
-  type: 'object',
-  properties: { title: { type: 'string' } },
-  required: ['title'],
-  additionalProperties: false,
-};
-
-/** 計画中の権限の組の名前。 */
-const PLAN_PROFILE = 'agent-sessions-plan';
 /** 計画中は聞かずに断る要求。作業場所を変えるか、読むだけの範囲を広げる物。 */
 const REFUSED_IN_PLAN = new Set([
   'item/fileChange/requestApproval',
@@ -64,110 +50,12 @@ export function codexProvider(options: CodexOptions): AgentProvider {
   };
 }
 
-const codexHome = (): string => hostEnv['CODEX_HOME'] ?? join(homedir(), '.codex');
-
-/**
- * 計画中の設定。読むだけの範囲で動かし、範囲の外へ出る操作は必ず利用者に聞かせる。
- * - 利用者の許可ルール（`.rules`のallow）は、読むだけの指定を黙って抜ける。読めない場所を1つ含む権限の組にすると、
- *   ルールで許したコマンドも範囲の中で動く
- * - MCPの道具は範囲の外で動く。`writes`にすると、読むだけと名乗らない道具を使う前に聞く
- * - 利用者のPermissionRequestフックは、こちらへ聞く前に許可できる。計画中はそのフックだけを止める
- * - プラグインと外部のアプリは、道具ごとの許可をまとめて上書きできないので、計画中は使わない
- */
-function planSettings(config: Raw, approvers: string[], hooks: Raw): Raw {
-  const strict = (settings: unknown): Raw => ({
-    default_tools_approval_mode: 'writes',
-    tools: Object.fromEntries(
-      Object.keys(record(record(settings)['tools'])).map((tool) => [
-        tool,
-        { approval_mode: 'writes' },
-      ]),
-    ),
-  });
-  const servers = Object.entries(record(config['mcp_servers']));
-  return {
-    approvalPolicy: 'on-request',
-    permissions: PLAN_PROFILE,
-    config: {
-      permissions: {
-        [PLAN_PROFILE]: {
-          filesystem: { ':root': 'read', [join(codexHome(), 'auth.json')]: 'deny' },
-        },
-      },
-      mcp_servers: Object.fromEntries(servers.map(([name, own]) => [name, strict(own)])),
-      hooks: {
-        ...hooks,
-        state: {
-          ...record(hooks['state']),
-          ...Object.fromEntries(approvers.map((key) => [key, { enabled: false }])),
-        },
-      },
-      features: { plugins: false, apps: false },
-    },
-  };
-}
-
-/** 許可を代わりに返せるフックの番号。止められない物があれば、計画を始めない。 */
-function approversOf(found: Raw | undefined): string[] {
-  const errors = found?.['errors'];
-  if (!Array.isArray(found?.['hooks']) || (Array.isArray(errors) && errors.length > 0)) {
-    throw new Error(
-      `Codexのフックの一覧を読めないので、計画中に変更を止められない。${PLAN_ONLY_ELSEWHERE}`,
-    );
-  }
-  const approvers = list(found['hooks']).filter((h) => h['eventName'] === 'permissionRequest');
-  if (approvers.some((hook) => hook['isManaged'] === true)) {
-    throw new Error(
-      `組織が決めた、許可を代わりに返すフックがあるので、計画を始められない。${PLAN_ONLY_ELSEWHERE}`,
-    );
-  }
-  return approvers.map((hook) => text(hook['key']));
-}
-
-const SANDBOXES: Record<string, string> = {
-  readOnly: 'read-only',
-  workspaceWrite: 'workspace-write',
-  dangerFullAccess: 'danger-full-access',
-};
-/** 計画のほかの権限で、聞かずに動ける範囲。範囲の外へ出る操作は、利用者に聞く。 */
-const RANGES: Record<Exclude<Mode, 'plan'>, string> = {
-  default: 'read-only',
-  edit: 'workspace-write',
-};
-const ASK = 'on-request';
-/** 下位のエージェントの知らせの、Codexの言い方。話しかけただけの知らせでは変わらない。 */
-const ACTIVITIES = new Map<string, AgentStatus>([
-  ['started', 'running'],
-  ['completed', 'done'],
-  ['interrupted', 'stopped'],
-]);
-const TURN_ENDS = new Map<string, AgentStatus>([
-  ['completed', 'done'],
-  ['interrupted', 'stopped'],
-  ['failed', 'failed'],
-]);
-
 interface Waiting {
   id: RequestId;
   method: string;
   params: Raw;
   /** 別の会話への送信なら、その中身。 */
   speech?: Raw;
-}
-
-interface Naming {
-  id: string;
-  answer: string;
-  finish(title: string | undefined): void;
-}
-
-/** 形を決めて頼んだ返事から、題を取り出す。 */
-function titleIn(answer: string): string | undefined {
-  try {
-    return text(record(JSON.parse(answer))['title']) || undefined;
-  } catch {
-    return undefined; // 途中で終わった
-  }
 }
 
 class CodexSession implements AgentSession {
@@ -183,8 +71,6 @@ class CodexSession implements AgentSession {
   private models: CodexModels | undefined;
   /** 発言に付けたか、Codexが知らせたモデルと深さ。使えない名前でも知らせてくるので、答え始めるまで画面に出さない。 */
   private unconfirmed: { model: string; effort: string | undefined } | undefined;
-  /** 題を付けるための、残らない会話。 */
-  private naming: Naming | undefined;
   /** プロセスを作り直すたびに進める。前のプロセスから遅れて届いた物と、要求の番号の重なりを見分ける。 */
   private run = 0;
   private turnId: string | undefined;
@@ -204,16 +90,14 @@ class CodexSession implements AgentSession {
   /** 質問か、送っている答えが残っているので、まだ知らせていない終わり。 */
   private isHeld = false;
   private hasSession = false;
-  /** 動いているコマンドと、下位のエージェントの会話。応答が終わっても残ることがある。 */
-  private readonly working = new Set<string>();
-  /** 下位のエージェント。鍵は、そのエージェントの会話の番号。 */
-  private readonly agents = new Map<string, { name: string; status: AgentStatus }>();
   /** 利用者の設定で、自動の要約が始まる量。 */
   private compactAt: number | undefined;
   /** 変更の中身。許可の要求には番号しか無い。 */
   private readonly changes = new Map<string, Raw>();
   /** 計画への返事を待つ間、道具を断り、作業を止める物。 */
   private readonly freezer: Freezer;
+  private readonly work: CodexWork;
+  private readonly naming = new CodexTitle();
 
   constructor(
     private readonly start: AgentStart,
@@ -221,9 +105,10 @@ class CodexSession implements AgentSession {
   ) {
     this.mode = start.mode;
     this.ref = start.resume;
+    this.work = new CodexWork(start, () => this.ref);
     this.freezer = new Freezer(options.folder, {
       call: (method, params) => this.rpc.call(method, params),
-      threads: () => [...(this.ref === undefined ? [] : [this.ref]), ...this.agents.keys()],
+      threads: () => [...(this.ref === undefined ? [] : [this.ref]), ...this.work.threads()],
       isWorking: () => this.isWorking(),
       interrupt: () => {
         if (this.turnId !== undefined || this.isHeld) this.interrupt();
@@ -377,50 +262,15 @@ class CodexSession implements AgentSession {
   }
 
   isWorking(): boolean {
-    return this.turnId !== undefined || this.working.size > 0;
+    return this.turnId !== undefined || this.work.size > 0;
   }
   backgroundCount(): number {
-    return this.working.size;
+    return this.work.size;
   }
 
   /** Codexは題を付けないので、残らない会話で軽いモデルに1回だけ頼む。 */
-  async title(request: string): Promise<string | undefined> {
-    const { rpc } = this;
-    const models = list((await rpc.call('model/list', {}))['data']);
-    const model = models.map(({ id }) => text(id)).find((id) => LIGHT_MODEL.test(id));
-    if (model === undefined) return undefined;
-    const { cwd } = this.start;
-    const { config } = await rpc.call('config/read', { cwd, includeLayers: false });
-    const opened = await rpc.call('thread/start', {
-      cwd,
-      ephemeral: true,
-      model,
-      // 依頼の文に何が書いてあっても、コマンドを動かさせない
-      approvalPolicy: 'never',
-      sandbox: 'read-only',
-      baseInstructions: TITLE_GUIDE,
-      config: {
-        model_reasoning_effort: 'low',
-        web_search: 'disabled',
-        mcp_servers: serversOff(record(config)),
-        agents: { enabled: false },
-        tools: { view_image: false },
-        features: { plugins: false, apps: false, hooks: false, shell_tool: false },
-      },
-    });
-    const id = text(record(opened['thread'])['id']);
-    const input = [{ type: 'text', text: `<request>\n${request}\n</request>`, text_elements: [] }];
-    return new Promise((resolve, reject) => {
-      this.naming = { id, answer: '', finish: resolve };
-      rpc.call('turn/start', { threadId: id, input, outputSchema: TITLE_SCHEMA }).catch(reject);
-    });
-  }
-
-  private onNaming(naming: Naming, method: string, item: Raw): void {
-    if (method === 'item/completed' && item['type'] === 'agentMessage') {
-      naming.answer = text(item['text']);
-    }
-    if (method === 'turn/completed') naming.finish(titleIn(naming.answer));
+  title(request: string): Promise<string | undefined> {
+    return this.naming.ask(this.rpc, this.start.cwd, request);
   }
 
   private open(): Promise<void> {
@@ -429,11 +279,7 @@ class CodexSession implements AgentSession {
     const isCurrent = (): boolean => run === this.run;
     this.turnId = undefined;
     this.pending.clear();
-    this.working.clear();
-    // 前のプロセスと一緒に止まった
-    for (const [id, { status }] of this.agents)
-      if (status === 'running') this.onAgent(id, 'stopped');
-    this.agents.clear();
+    this.work.reset();
     this.dropAsides();
     this.told.clear();
     this.steering = 0;
@@ -466,14 +312,15 @@ class CodexSession implements AgentSession {
     const compactAt = config['model_auto_compact_token_limit'];
     this.compactAt = typeof compactAt === 'number' ? compactAt : undefined;
     const own = text(config['developer_instructions']);
+    const [found] = list((await rpc.call('hooks/list', { cwds: [cwd] }))['data']);
     const settings: Raw = {
       cwd,
       // 既定ではAIが代わりに許可することがある。許可はいつも利用者がする
       approvalsReviewer: 'user',
       developerInstructions: `${own === '' ? '' : `${own}\n\n`}計画モードでの決まり:\n${PLAN_GUIDE}`,
-      ...(await this.permissions(rpc, config)),
+      ...permissionSettings(config, found, { mode: this.mode, freezer: this.freezer }),
     };
-    const peers = await this.peerServer();
+    const peers = await peerServer(this.start.tools);
     if (peers !== undefined) {
       const base = record(settings['config']);
       const servers = { ...record(base['mcp_servers']), ...peers };
@@ -483,43 +330,11 @@ class CodexSession implements AgentSession {
       this.ref === undefined
         ? await rpc.call('thread/start', settings)
         : await rpc.call('thread/resume', { ...settings, threadId: this.ref, excludeTurns: true });
-    const active = text(record(opened['activePermissionProfile'])['id']);
-    if (this.mode === 'plan' && active !== PLAN_PROFILE) {
-      throw new Error(`計画中に変更を止める設定が効かなかった。${PLAN_ALTERNATIVE}`);
-    }
-    const range = active || SANDBOXES[text(record(opened['sandbox'])['type'])];
-    const policy = opened['approvalPolicy'];
-    const permission = [range, typeof policy === 'string' ? policy : ''].filter(Boolean).join('・');
-    if (this.mode !== 'plan' && permission !== `${RANGES[this.mode]}・${ASK}`) {
-      throw new Error(`選んだ権限にならなかった（今は${permission}）。ほかの権限を選ぶ`);
-    }
+    const permission = openedPermission(opened, this.mode);
     this.models = await readModels(rpc, config);
     this.model = { model: opened['model'], reasoning_effort: opened['reasoningEffort'] ?? null };
     this.ref = text(record(opened['thread'])['id']);
     this.start.emit({ type: 'profile', permission });
-  }
-
-  /** 会話間のツールの受け口。設定ファイルには書かず、この会話を開くときだけ渡す。 */
-  private async peerServer(): Promise<Raw | undefined> {
-    const { tools } = this.start;
-    if (tools === undefined) return undefined;
-    const { url, token } = await tools.endpoint();
-    return {
-      [tools.name]: {
-        url,
-        http_headers: { Authorization: `Bearer ${token}` },
-        // 送信だけは、いつもこちらへ聞かせる。ほかは相手の会話を変えない
-        default_tools_approval_mode: 'approve',
-        tools: { [SEND]: { approval_mode: 'prompt' } },
-      },
-    };
-  }
-
-  private async permissions(rpc: Rpc, config: Raw): Promise<Raw> {
-    const [found] = list((await rpc.call('hooks/list', { cwds: [this.start.cwd] }))['data']);
-    const hooks = this.freezer.hooks(list(found?.['hooks']));
-    if (this.mode === 'plan') return planSettings(config, approversOf(found), hooks);
-    return { approvalPolicy: ASK, sandbox: RANGES[this.mode], config: { hooks } };
   }
 
   private async startTurn(message: string, images: ImageFile[]): Promise<void> {
@@ -580,15 +395,14 @@ class CodexSession implements AgentSession {
       return;
     }
     const item = record(params['item']);
-    if (this.naming !== undefined && params['threadId'] === this.naming.id) {
-      this.onNaming(this.naming, method, item);
+    if (this.naming.owns(params['threadId'])) {
+      this.naming.watch(method, item);
       return;
     }
     // 許可の要求には中身が無い。下位のエージェントの変更も、見せられるように覚える
     if (item['type'] === 'fileChange') this.changes.set(text(item['id']), item);
     this.freezer.watch(method, params);
-    this.watchWork(method, params, item);
-    this.watchAgents(method, params, item);
+    this.work.watch(method, params, item);
     // 下位のエージェントは別の会話として届く。細かい経過は出さない
     if (params['threadId'] !== this.ref) return;
     switch (method) {
@@ -625,39 +439,6 @@ class CodexSession implements AgentSession {
         this.onTurnEnd(record(params['turn']));
         break;
     }
-  }
-
-  private watchWork(method: string, params: Raw, item: Raw): void {
-    const mark = (id: string, isWorking: boolean): void => {
-      if (isWorking) this.working.add(id);
-      else this.working.delete(id);
-    };
-    if (item['type'] === 'commandExecution') mark(text(item['id']), method === 'item/started');
-    if (method === 'thread/status/changed' && params['threadId'] !== this.ref) {
-      mark(text(params['threadId']), record(params['status'])['type'] === 'active');
-    }
-  }
-
-  /** 始まりは親の会話に、その後の細かい状態はエージェントの会話に届く。さらに下位の物も同じ形で届く。 */
-  private watchAgents(method: string, params: Raw, item: Raw): void {
-    const id = text(params['threadId']);
-    if (item['type'] === 'subAgentActivity') {
-      if (method !== 'item/started') return; // 同じ知らせが、すぐ後にもう1度届く
-      const status = ACTIVITIES.get(text(item['kind']));
-      if (status !== undefined) this.onAgent(text(item['agentThreadId']), status, item);
-    } else if (method === 'turn/started') this.onAgent(id, 'running');
-    else if (method === 'turn/completed') {
-      this.onAgent(id, TURN_ENDS.get(text(record(params['turn'])['status'])) ?? 'unknown');
-    }
-  }
-  private onAgent(id: string, status: AgentStatus, activity?: Raw): void {
-    const known = this.agents.get(id);
-    // 親から話しかけた知らせなどで、この会話そのものが相手として届くことがある
-    if (id === this.ref || (known === undefined && activity === undefined)) return;
-    const name = known?.name ?? (text(activity?.['agentPath']).replace(/^\/root\//, '') || id);
-    if (known?.status === status) return;
-    this.agents.set(id, { name, status });
-    this.start.emit({ type: 'agent', id, name, status });
   }
 
   /** 合計は、送るたびに積み上がる課金の量。会話の長さは、最後の1回の量で分かる。 */
@@ -756,7 +537,7 @@ class CodexSession implements AgentSession {
   }
 
   private onRequest(id: RequestId, method: string, params: Raw): void {
-    if (this.naming !== undefined && params['threadId'] === this.naming.id) {
+    if (this.naming.owns(params['threadId'])) {
       this.rpc.refuse(id, 'not supported');
       return;
     }
@@ -780,7 +561,7 @@ class CodexSession implements AgentSession {
       this.start.emit({ type: 'question', requestId: key, questions: toQuestions(questions) });
       return;
     }
-    const name = this.agents.get(text(params['threadId']))?.name;
+    const name = this.work.nameOf(text(params['threadId']));
     const agent = name === undefined ? {} : { agent: name };
     const { tools } = this.start;
     const meta = record(params['_meta']);
@@ -814,43 +595,4 @@ class CodexSession implements AgentSession {
       ...{ ...agent, ...reason, ...planning },
     });
   }
-}
-
-function decision(method: string, params: Raw, allow: boolean): Raw {
-  switch (method) {
-    case 'item/permissions/requestApproval':
-      return { permissions: allow ? record(params['permissions']) : {}, scope: 'turn' };
-    case 'mcpServer/elicitation/request':
-      return { action: allow ? 'accept' : 'decline', content: allow ? {} : null, _meta: null };
-    default:
-      return { decision: allow ? 'accept' : 'decline' };
-  }
-}
-
-/** 計画への返事を待つ間の断り方。質問には、答えが無いと返す。 */
-const refusal = (method: string, params: Raw): Raw =>
-  method === 'item/tool/requestUserInput' ? { answers: {} } : decision(method, params, false);
-
-/** Codexの会話の記録に、送った文の印が残っているか。計画への返事は、いつも発言として送っている。 */
-async function wasDelivered(
-  ref: string,
-  marker: string,
-): Promise<'delivered' | 'missing' | 'unknown'> {
-  const root = join(codexHome(), 'sessions');
-  const name = (await readdir(root, { recursive: true })).find((f) => f.endsWith(`${ref}.jsonl`));
-  if (name === undefined) return 'unknown';
-  const log = await readFile(join(root, name), 'utf8');
-  return hasUserText(log, marker) ? 'delivered' : 'missing';
-}
-
-export function hasUserText(log: string, marker: string): boolean {
-  return log.split('\n').some((line) => {
-    if (!line.includes(marker)) return false;
-    try {
-      const payload = record(record(JSON.parse(line))['payload']);
-      return payload['type'] === 'message' && payload['role'] === 'user';
-    } catch {
-      return false; // 書いている途中の行
-    }
-  });
 }

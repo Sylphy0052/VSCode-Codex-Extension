@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { antigravityProvider, hasUserInput } from '../../src/core/adapters/antigravity';
+import { antigravityProvider } from '../../src/core/adapters/antigravity';
+import { hasUserInput } from '../../src/core/adapters/antigravityHistory';
 import {
   askFolder,
   guardCall,
@@ -346,6 +347,26 @@ describe('Antigravityの計画', () => {
     receive(ask(9, 'w', 'write_file', args));
     const edits = [{ path: '/work/a', change: { kind: 'write', content: 'x' } }];
     expect(events.at(-1)).toMatchObject({ type: 'permission', edits });
+  });
+
+  it('置き換えは、並べて届いても1か所だけ直に届いても読み、知らない形は変更なしに見せない', async () => {
+    await begin('default');
+    const changeOf = (args: object): unknown => {
+      receive(ask(9, 'w', 'edit_file', { Path: '/work/a', ...args }));
+      return (events.at(-1) as { edits: { change: unknown }[] }).edits[0]?.change;
+    };
+    const [one, two] = [
+      { Target: 'hello', Replacement: 'five' },
+      { Target: 'a', Replacement: '' },
+    ];
+    const parts = [
+      { from: 'hello', to: 'five' },
+      { from: 'a', to: '' },
+    ];
+    expect(changeOf(one)).toEqual({ kind: 'replace', parts: parts.slice(0, 1) });
+    expect(changeOf({ Edits: [one, two] })).toEqual({ kind: 'replace', parts });
+    expect(changeOf({ NewShape: 'x' })).toMatchObject({ kind: 'unknown' });
+    expect(changeOf({ Edits: [one, { NewShape: 'x' }] })).toMatchObject({ kind: 'unknown' });
   });
 
   it('計画の置き場の外に書いた同じ名前のファイルは、計画として扱わない', async () => {

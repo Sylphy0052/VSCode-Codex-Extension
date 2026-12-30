@@ -82,7 +82,7 @@ const LIMITS: Record<CliId, readonly CliLimit[]> = {
   claude: [],
   codex: [
     {
-      what: '応答を中断しても、下位のエージェントは動き続ける',
+      what: '応答を中断しても、動いているコマンドと下位のエージェントは動き続ける',
       instead: '会話を閉じると止まる',
     },
     {

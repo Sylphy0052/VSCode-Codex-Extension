@@ -1,3 +1,4 @@
+/* global setInterval */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -64,10 +65,13 @@ export default {
     assert.equal(await box.inputValue(), '（「乙の見出し」の中）\n> 乙の本文 第1稿\n\n');
     await box.press('Control+End');
     await box.pressSequentially('短くして');
+    // 飛んだ後も少しずつ動かし続け、止まらないうちに書き直させる。それでも、近くへ戻る
+    await body.locator('html').evaluate(() => {
+      setInterval(() => window.scrollBy({ top: -1, behavior: 'instant' }), 40);
+    });
     await body.getByRole('link', { name: '深い所へ' }).click();
     await body.locator('#deep').waitFor();
     const scroll = () => body.locator('html').evaluate((html) => html.scrollTop);
-    await code.page.waitForTimeout(400);
     const before = await scroll();
     assert.ok(before > 2000, `深い所まで動いていない: ${before}`);
     await shot('viewer-1');
@@ -75,8 +79,11 @@ export default {
     await viewer.getByRole('button', { name: '指摘を送る' }).click();
     await body.getByText('報告 第2稿').waitFor({ state: 'attached' });
     await viewer.getByText('書き直しを反映した').waitFor();
-    await code.page.waitForTimeout(400);
-    assert.ok(Math.abs((await scroll()) - before) < 5, `位置が戻っていない: ${await scroll()}`);
+    // 位置は、資料の読み込みが終わってから戻る
+    const isBack = async () => Math.abs((await scroll()) - before) < 200;
+    const limit = Date.now() + 5_000;
+    while (!(await isBack()) && Date.now() < limit) await code.page.waitForTimeout(50);
+    assert.ok(await isBack(), `位置が戻っていない: ${before} → ${await scroll()}`);
     assert.equal(await body.locator('details').getAttribute('open'), '');
     assert.equal(await box.inputValue(), '');
     await shot('viewer-2');

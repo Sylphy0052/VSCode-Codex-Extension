@@ -197,6 +197,35 @@ describe('Claude Codeの前のやり取り', () => {
     });
   });
 
+  it('応答の途中で読まれた発言も、その場所に出す。ほかの会話やCLIからの知らせは出さない', async () => {
+    const told = (prompt: unknown, more: Raw = {}): Raw => ({
+      ...row('attachment', undefined),
+      attachment: { type: 'queued_command', commandMode: 'prompt', prompt, ...more },
+    });
+    const ref = save(1, [
+      first('直して'),
+      use('t1', 'Bash', { command: 'npm test' }),
+      result('t1', '成功'),
+      told([{ type: 'image' }, { type: 'text', text: '色も変えて' }]),
+      told('途中で書いた文'),
+      told('別の会話からの文', { isMeta: true, origin: { kind: 'peer' } }),
+      told('<task-notification>済み</task-notification>', { commandMode: 'task-notification' }),
+      told('裏の作業が済んだ', { commandMode: 'task-notification' }),
+      told('ほかの種類の控え', { type: 'todo' }),
+      { ...told('種類の違う行'), type: 'system' },
+      reply('変えました'),
+    ]);
+    const { items } = await readClaude(ref);
+    const shown = items.map((i) => (i.kind === 'tool' ? i.output : i.text));
+    expect(shown).toEqual([
+      '直して',
+      '成功',
+      '［画像］\n色も変えて',
+      '途中で書いた文',
+      '変えました',
+    ]);
+  });
+
   it('同時に頼んだ道具を全部出し、巻き戻して捨てた枝は出さない', async () => {
     const parallel = (uuid: string, parentUuid: string, id: string): Raw => {
       const content = [{ type: 'tool_use', id, name: 'Grep', input: {} }];

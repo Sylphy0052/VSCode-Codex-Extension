@@ -87,7 +87,7 @@
 }
 
 .notice.error p {
-  color: var(--err);
+  color: var(--err-text);
 }
 
 .markdown > * {
@@ -211,7 +211,7 @@ summary,
 }
 
 .composer .low {
-  color: var(--warn);
+  color: var(--warn-text);
 }
 
 .composer .usage {

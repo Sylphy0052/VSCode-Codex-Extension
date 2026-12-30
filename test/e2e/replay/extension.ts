@@ -1,4 +1,5 @@
 /** 実機確認だけで使う入口。CLIの代わりに、決まった応答を返す。製品のビルドには入らない。 */
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { env } from 'node:process';
@@ -60,9 +61,12 @@ const editsOf = (cwd: string) =>
 class ReplaySession implements AgentSession {
   /** まだ送っていない伝言。 */
   private letters: Record<string, unknown>[] = [];
+  /** 会話の番号。どの会話が受け取ったかを、記録から見分ける。 */
+  private readonly ref: string;
 
   constructor(private readonly options: AgentStart) {
-    options.onSession(options.resume ?? 'replay-session');
+    this.ref = options.resume ?? `replay-${randomUUID()}`;
+    options.onSession(this.ref);
   }
 
   freeze(): void {
@@ -71,17 +75,26 @@ class ReplaySession implements AgentSession {
   }
 
   send(text: string, mode: string, choice?: Choice, images: ImageFile[] = []): void {
+    const isLetter = text.startsWith('別の会話（');
+    // CLIへ渡したが、CLIが受け取る前に消える場面を作る
+    if (isLetter && this.has('lose')) return;
     this.record({ send: text, mode, choice, images });
     const { emit } = this.options;
     const { model = 'opus', effort } = choice ?? {};
     emit({ type: 'profile', permission: mode, model: `claude-${model}`, effort });
-    if (text.startsWith('別の会話（')) {
+    if (isLetter) {
+      // 読んだが、何も返さないうちに落ちる場面を作る
+      if (text.includes('反応の無い伝言')) return;
       emit({ type: 'text', id: 'm', text: '伝言を読みました。', part: 'full' });
       emit({ type: 'end', interrupted: false });
     } else if (text.startsWith('伝言')) {
       void this.speakToAll(text.split('\n')[0] ?? '');
+    } else if (text.startsWith('宛先「')) {
+      void this.speakTo(text);
+    } else if (text.startsWith('会話の一覧')) {
+      void this.listSessions();
     } else if (mode === 'plan') {
-      emit({ type: 'plan', requestId: 'plan-1', markdown: planText('測る') });
+      emit({ type: 'plan', requestId: 'plan-1', markdown: this.firstPlan() });
     } else if (text.includes('200個の編集')) {
       const { cwd } = this.options;
       for (let at = 0; at < 200; at += 1) {
@@ -105,6 +118,10 @@ class ReplaySession implements AgentSession {
         });
       if (text.includes('後で')) this.whenFinished(ask);
       else ask();
+    } else if (text.includes('質問が要る作業')) {
+      const options = [{ label: 'キャッシュ' }, { label: '作業場' }];
+      const question = { id: 'place', text: '索引の置き場は?', options, multiple: false };
+      emit({ type: 'question', requestId: 'ask-question', questions: [question] });
     } else if (text.includes('エージェント')) {
       const agent = '索引の調査';
       const task = '索引に入れるファイルの数を数える';
@@ -141,13 +158,28 @@ class ReplaySession implements AgentSession {
     const { content } = answer?.['result'] as { content: { text: string }[] };
     return content[0]?.text ?? '';
   }
+  private async sessions(): Promise<{ to: string; title: string; isYou: boolean }[]> {
+    return JSON.parse(await this.callTool('list_sessions', {})) as Awaited<
+      ReturnType<ReplaySession['sessions']>
+    >;
+  }
+  /** 会話の一覧のツールが返した物を、そのまま記録に残す。 */
+  private async listSessions(): Promise<void> {
+    this.record({ listed: await this.sessions() });
+    this.options.emit({ type: 'text', id: 'm', text: '一覧を読みました。', part: 'full' });
+    this.options.emit({ type: 'end', interrupted: false });
+  }
+  /** `宛先「題」本文` の形で頼まれた、1つの会話だけへ送る。 */
+  private async speakTo(request: string): Promise<void> {
+    const [, title, body = ''] = /^宛先「(.+?)」(.*)/.exec(request) ?? [];
+    const found = (await this.sessions()).filter((each) => !each.isYou && each.title === title);
+    this.letters = found.map(({ to }) => ({ to, body, expectReply: false }));
+    if (found.length !== 1) this.record({ spoke: `宛先が${found.length}件: ${title ?? ''}` });
+    await this.speakNext();
+  }
   /** 開いているほかの会話へ、題の順に1通ずつ送る。 */
   private async speakToAll(body: string): Promise<void> {
-    const sessions = JSON.parse(await this.callTool('list_sessions', {})) as {
-      to: string;
-      title: string;
-      isYou: boolean;
-    }[];
+    const sessions = await this.sessions();
     this.letters = sessions
       .filter(({ isYou }) => !isYou)
       .sort((a, b) => a.title.localeCompare(b.title))
@@ -172,10 +204,19 @@ class ReplaySession implements AgentSession {
     await this.speakNext();
   }
 
+  /** 試験が、場面を作るためのファイルを作業場所に置いているか。 */
+  private has(name: string): boolean {
+    return existsSync(join(this.options.cwd, name));
+  }
+  /** 試験が計画を置いていれば、それを出す。 */
+  private firstPlan(): string {
+    if (!this.has('plan.md')) return planText('測る');
+    return readFileSync(join(this.options.cwd, 'plan.md'), 'utf8');
+  }
   /** 試験がファイルを置いたら動かす。 */
   private whenFinished(act: () => void): void {
     const timer = setInterval(() => {
-      if (!existsSync(join(this.options.cwd, 'finish'))) return;
+      if (!this.has('finish')) return;
       clearInterval(timer);
       act();
     }, 100);
@@ -209,15 +250,19 @@ class ReplaySession implements AgentSession {
       const paths = edits.map(({ path }) => path);
       emit({ type: 'tool', id: 'e', title: 'Edit', status: 'done', paths });
     }
-    const approve = (answer as { approve?: boolean }).approve;
-    if (approve === false) {
+    // 本物のCLIと同じく、答えを受け取った後に続きを返す
+    setTimeout(() => this.goOn(answer), 0);
+    return true;
+  }
+  private goOn(answer: unknown): void {
+    const { emit } = this.options;
+    if ((answer as { approve?: boolean }).approve === false) {
       emit({ type: 'plan', requestId: 'plan-2', markdown: planText('1万枚で測る') });
-      return true;
+      return;
     }
     emit({ type: 'tool', id: 't', title: 'npm test', output: '42件合格', status: 'done' });
     emit({ type: 'text', id: 'm', text: '終わりました。', part: 'full' });
     emit({ type: 'end', interrupted: false });
-    return true;
   }
 
   interrupt(): void {
@@ -236,8 +281,9 @@ class ReplaySession implements AgentSession {
     return Promise.resolve(request.includes('題を付ける') ? '索引の作成' : undefined);
   }
 
-  private record(value: unknown): void {
-    appendFileSync(join(this.options.cwd, 'received.jsonl'), `${JSON.stringify(value)}\n`);
+  private record(value: object): void {
+    const line = JSON.stringify({ ...value, session: this.ref });
+    appendFileSync(join(this.options.cwd, 'received.jsonl'), `${line}\n`);
   }
 }
 
@@ -287,8 +333,10 @@ export function activate(context: vscode.ExtensionContext): void {
         hasMore: false,
       }),
     wasDelivered: ({ cwd, marker }) => {
-      const log = readFileSync(join(cwd, 'received.jsonl'), 'utf8');
-      return Promise.resolve(log.includes(marker) ? 'delivered' : 'missing');
+      const log = readFileSync(join(cwd, 'received.jsonl'), 'utf8').split('\n');
+      const found = log.find((line) => line.includes(marker));
+      if (found?.includes('記録では分からない') === true) return Promise.resolve('unknown');
+      return Promise.resolve(found === undefined ? 'missing' : 'delivered');
     },
   };
   // 本物のCLIを探させない。ログアウトを試すと、利用者の認証が消えるため

@@ -1,4 +1,5 @@
 /** Antigravityの道具の見せ方。 */
+import type { Question } from '../../shared/model';
 import type { Edit } from '../edits';
 import { list, near, oneLine, record, showInput, text, type Raw } from './raw';
 
@@ -35,14 +36,24 @@ export function describeCall(
     return { title, detail: content, edits: [{ path, change: { kind: 'write', content } }] };
   }
   if (name === 'edit_file') {
-    const parts = list(args['Edits']).map((part) => ({
-      from: text(part['Target']),
-      to: text(part['Replacement']),
-    }));
-    const edits: Edit[] = [{ path, change: { kind: 'replace', parts } }];
-    return { title, detail: showInput(args), edits };
+    return { title, detail: showInput(args), edits: [{ path, change: replaced(args) }] };
   }
   return { title, detail: showInput(args) };
+}
+
+/** 置き換えは、`Edits`に並ぶときと、1か所だけを引数に直に書くときがある。読めない形を、変更なしに見せない。 */
+function replaced(args: Raw): Edit['change'] {
+  const all = [...(typeof args['Target'] === 'string' ? [args] : []), ...list(args['Edits'])];
+  const parts = all.map((part) => ({
+    from: text(part['Target']),
+    to: text(part['Replacement']),
+  }));
+  const isKnown = all.every((part) =>
+    [part['Target'], part['Replacement']].some((side) => typeof side === 'string'),
+  );
+  if (parts.length === 0 || !isKnown)
+    return { kind: 'unknown', reason: '変更の書き方が、知らない形' };
+  return { kind: 'replace', parts };
 }
 
 /** コマンドの失敗は、道具としては成功で届く。 */
@@ -57,4 +68,13 @@ export function outputOf(update: Raw): string {
     .map((part) => text(record(part['content'])['text']))
     .filter((part) => part !== '')
     .join('\n');
+}
+
+export function toQuestions(questions: Raw[]): Question[] {
+  return questions.map((q, index) => ({
+    id: String(index),
+    text: text(q['question']),
+    multiple: q['is_multi_select'] === true,
+    options: (Array.isArray(q['options']) ? q['options'] : []).map((o) => ({ label: String(o) })),
+  }));
 }

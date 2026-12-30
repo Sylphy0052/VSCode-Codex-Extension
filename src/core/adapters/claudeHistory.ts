@@ -253,11 +253,24 @@ interface Prompt {
   isCommand: boolean;
 }
 
+/**
+ * 応答の途中で読まれた発言。ふつうの発言の行は無く、これだけが残る。
+ * ほかの会話やCLIからの知らせも同じ形で入り、`isMeta`か`commandMode`で分かれる。
+ */
+function toldIn(row: Raw): Raw | undefined {
+  const told = record(row['attachment']);
+  const isTold = row['type'] === 'attachment' && told['type'] === 'queued_command';
+  return isTold && told['commandMode'] === 'prompt' && told['isMeta'] !== true ? told : undefined;
+}
+
 /** 利用者が書いた発言。道具の結果や、CLIが足した文だけの行ならundefined。 */
 function promptOf(row: Raw): Prompt | undefined {
-  if (row['type'] !== 'user' || row['isSidechain'] === true) return undefined;
+  const told = toldIn(row);
+  if ((row['type'] !== 'user' && told === undefined) || row['isSidechain'] === true) {
+    return undefined;
+  }
   if (row['isMeta'] === true || row['isCompactSummary'] === true) return undefined;
-  const { content } = record(row['message']);
+  const content = told === undefined ? record(row['message'])['content'] : told['prompt'];
   const parts =
     typeof content === 'string'
       ? [content]
@@ -300,11 +313,10 @@ export function toItems(all: Raw[]): PastItem[] {
   const rows = all.filter((row) => row['isSidechain'] !== true && text(row['uuid']) !== '');
   const results = resultsIn(rows);
   return chainOf(rows).flatMap((row): PastItem[] => {
-    if (row['type'] === 'user') {
+    if (row['type'] !== 'assistant') {
       const prompt = promptOf(row);
       return prompt === undefined ? [] : [{ kind: 'user', text: prompt.text }];
     }
-    if (row['type'] !== 'assistant') return [];
     return list(record(row['message'])['content']).flatMap((block): PastItem[] => {
       if (block['type'] === 'text' && text(block['text']).trim() !== '') {
         return [{ kind: 'text', text: text(block['text']) }];

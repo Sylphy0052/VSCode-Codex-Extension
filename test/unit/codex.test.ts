@@ -202,6 +202,17 @@ describe('Codexの計画中の制限', () => {
     ]);
   });
 
+  it.each([
+    ['範囲が広い', { sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'on-request' }],
+    ['聞かずに進む', { sandbox: { type: 'readOnly' }, approvalPolicy: 'never' }],
+  ])('選んだ権限で開かなければ、発言を送らずに止める（%s）', async (_, opened) => {
+    results['thread/start'] = { thread: { id: 'th1' }, model: 'm', ...opened };
+    await begin('default');
+    expect(run().isStopped).toBe(true);
+    expect(run().sent.some((m) => m['method'] === 'turn/start')).toBe(false);
+    expect(events).toMatchObject([{ type: 'failure', fatal: true }]);
+  });
+
   const managed = { key: 'm', eventName: 'permissionRequest', isManaged: true };
   it.each([
     ['一覧に項目が無い', []],
@@ -362,6 +373,16 @@ describe('Codexの応答', () => {
       { type: 'end', interrupted: true },
       { type: 'failure', message: 'Codex: 上限に達した', fatal: false },
     ]);
+  });
+
+  it('前の作業の終わりや、待機の知らせでは、今の作業を終わりにしない', async () => {
+    const session = await begin('default');
+    const before = note('turn/completed', { turn: { id: 'turn0', status: 'completed' } });
+    receive(before, note('thread/status/changed', { status: { type: 'idle' } }));
+    expect(events).toEqual([]);
+    expect(session.tell?.('t', '追加')).toBe(true);
+    receive(end('completed'));
+    expect(events).toEqual([{ type: 'end', interrupted: false }]);
   });
 
   it('発言は、受け付けられるまで読まれていない扱いにし、断られたらそのままにする', async () => {
@@ -918,7 +939,8 @@ describe('会話間のツール', () => {
     results['config/read'] = { config: { mcp_servers: { mine: { command: 'x' } } } };
     open(mode, ref);
     await settle();
-    const { mcp_servers: servers } = params(method)['config'] as { mcp_servers: Raw };
+    const config = params(method)['config'] as { mcp_servers: Raw };
+    const { mcp_servers: servers } = config;
     expect(servers['task-messaging']).toEqual({
       url: 'http://127.0.0.1:1/mcp',
       http_headers: { Authorization: 'Bearer fake' },
@@ -927,6 +949,7 @@ describe('会話間のツール', () => {
     });
     // 計画中に利用者のMCPへ掛ける制限は、そのまま残る
     expect('mine' in servers).toBe(mode === 'plan');
+    expect('permissions' in config).toBe(mode === 'plan');
   });
 
   it('送信は利用者に聞き、許可したときだけ1回分を通す', async () => {
