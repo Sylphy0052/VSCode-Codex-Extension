@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { antigravityProvider, hasUserInput } from '../../src/core/adapters/antigravity';
+import { antigravityProvider } from '../../src/core/adapters/antigravity';
+import { hasUserInput } from '../../src/core/adapters/antigravityHistory';
 import {
   askFolder,
   guardCall,

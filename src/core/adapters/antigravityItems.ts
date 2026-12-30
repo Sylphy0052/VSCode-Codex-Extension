@@ -1,4 +1,5 @@
 /** Antigravityの道具の見せ方。 */
+import type { Question } from '../../shared/model';
 import type { Edit } from '../edits';
 import { list, near, oneLine, record, showInput, text, type Raw } from './raw';
 
@@ -57,4 +58,13 @@ export function outputOf(update: Raw): string {
     .map((part) => text(record(part['content'])['text']))
     .filter((part) => part !== '')
     .join('\n');
+}
+
+export function toQuestions(questions: Raw[]): Question[] {
+  return questions.map((q, index) => ({
+    id: String(index),
+    text: text(q['question']),
+    multiple: q['is_multi_select'] === true,
+    options: (Array.isArray(q['options']) ? q['options'] : []).map((o) => ({ label: String(o) })),
+  }));
 }

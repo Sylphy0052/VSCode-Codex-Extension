@@ -1,9 +1,16 @@
 /** Claude Codeの道具の見せ方と、計画モードで使わせてよいかの見分け。 */
+import type { Mode } from '../../shared/model';
 import type { Edit } from '../edits';
 import { list, near, oneLine, showInput, text } from './raw';
 import { isReadCommand, isReadTool } from './readOnly';
 
 export type Input = Record<string, unknown>;
+/** 権限の選び方の、CLIの言い方。 */
+export const CLI_MODES: Record<Mode, string> = {
+  default: 'default',
+  edit: 'acceptEdits',
+  plan: 'plan',
+};
 /** editsは、ファイルを変える道具だけにある。 */
 export interface Described {
   title: string;

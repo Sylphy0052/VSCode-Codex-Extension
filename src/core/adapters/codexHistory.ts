@@ -1,4 +1,8 @@
 /** Codexの前の会話。一覧も中身も、CLIに聞く（0.179.0で確かめた形）。 */
+import { readdir, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { env as hostEnv } from 'node:process';
 import {
   BROKEN,
   MAX_PAST,
@@ -14,7 +18,7 @@ import {
 } from '../past';
 import type { CodexOptions } from './codex';
 import { describeItem } from './codexItems';
-import { list, pageOf, text, type Raw } from './raw';
+import { list, pageOf, record, text, type Raw } from './raw';
 import { withRpc, type Rpc } from './rpc';
 
 const PAGE = 100;
@@ -107,4 +111,30 @@ function toItem(item: Raw, cwd: string): PastItem[] {
       return [{ kind: 'tool', ...shown, status: isFailed === true ? 'failed' : 'done' }];
     }
   }
+}
+
+export const codexHome = (): string => hostEnv['CODEX_HOME'] ?? join(homedir(), '.codex');
+
+/** Codexの会話の記録に、送った文の印が残っているか。計画への返事は、いつも発言として送っている。 */
+export async function wasDelivered(
+  ref: string,
+  marker: string,
+): Promise<'delivered' | 'missing' | 'unknown'> {
+  const root = join(codexHome(), 'sessions');
+  const name = (await readdir(root, { recursive: true })).find((f) => f.endsWith(`${ref}.jsonl`));
+  if (name === undefined) return 'unknown';
+  const log = await readFile(join(root, name), 'utf8');
+  return hasUserText(log, marker) ? 'delivered' : 'missing';
+}
+
+function hasUserText(log: string, marker: string): boolean {
+  return log.split('\n').some((line) => {
+    if (!line.includes(marker)) return false;
+    try {
+      const payload = record(record(JSON.parse(line))['payload']);
+      return payload['type'] === 'message' && payload['role'] === 'user';
+    } catch {
+      return false; // 書いている途中の行
+    }
+  });
 }

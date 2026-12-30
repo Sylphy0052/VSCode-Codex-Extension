@@ -1,4 +1,7 @@
 /** Antigravityの前の会話。一覧も中身も、CLIに聞く（1.6.5で確かめた形）。 */
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import {
   BROKEN,
   newestItems,
@@ -127,4 +130,37 @@ function toolItem(update: Raw, cwd: string): Extract<PastItem, { kind: 'tool' }>
     ...(output === '' ? {} : { output }),
     status: isDone ? 'done' : 'failed',
   };
+}
+
+const BRAIN = join(homedir(), '.gemini', 'antigravity-cli', 'brain');
+
+export const transcriptOf = (ref: string, name: 'transcript' | 'transcript_full'): string =>
+  join(BRAIN, ref, '.system_generated', 'logs', `${name}.jsonl`);
+
+/** 会話の記録に、送った文の印が残っているか。計画への返事は、いつも発言として送っている。 */
+export async function wasDelivered(
+  ref: string,
+  marker: string,
+): Promise<'delivered' | 'missing' | 'unknown'> {
+  const path = transcriptOf(ref, 'transcript_full');
+  let log: string;
+  try {
+    log = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'unknown';
+    throw error;
+  }
+  return hasUserInput(log, marker) ? 'delivered' : 'missing';
+}
+
+export function hasUserInput(log: string, marker: string): boolean {
+  return log.split('\n').some((line) => {
+    if (!line.includes(marker)) return false;
+    try {
+      const step = record(JSON.parse(line));
+      return step['type'] === 'USER_INPUT' && text(step['content']).includes(marker);
+    } catch {
+      return false; // 書いている途中の行
+    }
+  });
 }

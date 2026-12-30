@@ -154,3 +154,19 @@ export function toAsides(item: Raw): Question[] {
     options: (Array.isArray(q['options']) ? q['options'] : []).map((o) => ({ label: String(o) })),
   }));
 }
+
+/** 要求への返事の形。 */
+export function decision(method: string, params: Raw, allow: boolean): Raw {
+  switch (method) {
+    case 'item/permissions/requestApproval':
+      return { permissions: allow ? record(params['permissions']) : {}, scope: 'turn' };
+    case 'mcpServer/elicitation/request':
+      return { action: allow ? 'accept' : 'decline', content: allow ? {} : null, _meta: null };
+    default:
+      return { decision: allow ? 'accept' : 'decline' };
+  }
+}
+
+/** 計画への返事を待つ間の断り方。質問には、答えが無いと返す。 */
+export const refusal = (method: string, params: Raw): Raw =>
+  method === 'item/tool/requestUserInput' ? { answers: {} } : decision(method, params, false);
