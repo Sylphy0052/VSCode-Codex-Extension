@@ -40,9 +40,10 @@ const codexHome = (): string => hostEnv['CODEX_HOME'] ?? join(homedir(), '.codex
  * - 利用者の許可ルール（`.rules`のallow）は、読むだけの指定を黙って抜ける。読めない場所を1つ含む権限の組にすると、
  *   ルールで許したコマンドも範囲の中で動く
  * - MCPの道具は範囲の外で動く。`writes`にすると、読むだけと名乗らない道具を使う前に聞く
- * - プラグインのMCPは1つずつ指定できないので、計画中は使わない
+ * - 利用者のPermissionRequestフックは、こちらへ聞く前に許可できる。計画中はそのフックだけを止める
+ * - プラグインと外部のアプリは、道具ごとの許可をまとめて上書きできないので、計画中は使わない
  */
-function planSettings(config: Raw): Raw {
+function planSettings(config: Raw, hooks: Raw[]): Raw {
   const strict = (settings: unknown): Raw => ({
     default_tools_approval_mode: 'writes',
     tools: Object.fromEntries(
@@ -52,9 +53,8 @@ function planSettings(config: Raw): Raw {
       ]),
     ),
   });
-  const each = (group: unknown): [string, Raw][] =>
-    Object.entries(record(group)).map(([name, settings]) => [name, strict(settings)]);
-  const apps = each(config['apps']).filter(([name]) => name !== '_default');
+  const servers = Object.entries(record(config['mcp_servers']));
+  const approvers = hooks.filter((hook) => hook['eventName'] === 'permissionRequest');
   return {
     approvalPolicy: 'on-request',
     permissions: PLAN_PROFILE,
@@ -64,13 +64,38 @@ function planSettings(config: Raw): Raw {
           filesystem: { ':root': 'read', [join(codexHome(), 'auth.json')]: 'deny' },
         },
       },
-      mcp_servers: Object.fromEntries(each(config['mcp_servers'])),
-      apps: {
-        ...Object.fromEntries(apps),
-        _default: { default_tools_approval_mode: 'writes' },
+      mcp_servers: Object.fromEntries(servers.map(([name, own]) => [name, strict(own)])),
+      hooks: {
+        state: Object.fromEntries(approvers.map((h) => [text(h['key']), { enabled: false }])),
       },
-      features: { plugins: false },
+      features: { plugins: false, apps: false },
     },
+  };
+}
+
+const SANDBOXES: Record<string, string> = {
+  readOnly: 'read-only',
+  workspaceWrite: 'workspace-write',
+  dangerFullAccess: 'danger-full-access',
+};
+/**
+ * 計画の後に続けるときの設定。会話には計画中の範囲が残るので、はっきり指定する。
+ * 利用者の設定は層と信頼の有無で決まり方が変わるので、残らない会話を1つ開いて、Codexが決めた値を使う。
+ */
+async function ownSettings(rpc: Rpc, cwd: string, config: Raw): Promise<Raw> {
+  const names = Object.keys(record(config['mcp_servers']));
+  const off = Object.fromEntries(names.map((name) => [name, { enabled: false }]));
+  const own = await rpc.call('thread/start', {
+    cwd,
+    ephemeral: true,
+    config: { mcp_servers: off },
+  });
+  const profile = text(record(own['activePermissionProfile'])['id']);
+  const sandbox = SANDBOXES[text(record(own['sandbox'])['type'])];
+  if (profile === '' && sandbox === undefined) throw new Error('利用者の権限の設定を読めない');
+  return {
+    approvalPolicy: own['approvalPolicy'],
+    ...(profile === '' ? { sandbox } : { permissions: profile }),
   };
 }
 
@@ -93,8 +118,13 @@ class CodexSession implements AgentSession {
   private plan: string | undefined;
   private isInterrupting = false;
   private readonly pending = new Map<string, Waiting>();
-  /** 作業を続けたまま聞いてきた質問。答えは、作業の途中への発言として送る。 */
+  /** 作業を続けたまま聞いてきた質問。答えは、作業の途中への発言か、次の発言として送る。 */
   private readonly asides = new Map<string, Question[]>();
+  /** 作業の途中へ送っていて、届いたかがまだ分からない答え。 */
+  private steering: { text: string; isLost: boolean } | undefined;
+  /** 質問か、送っている答えが残っているので、まだ知らせていない終わり。 */
+  private isHeld = false;
+  private hasSession = false;
   /** 変更の中身。許可の要求には番号しか無い。 */
   private readonly changes = new Map<string, Raw>();
 
@@ -140,24 +170,51 @@ class CodexSession implements AgentSession {
     return this.rpc.respond(id, decision(method, params, answer.allow));
   }
 
+  /** 質問への答えを送る。作業が先に終わっていれば、次の発言にする。 */
   private steer(message: string): boolean {
-    if (this.turnId === undefined) return false;
+    if (this.turnId === undefined) {
+      this.isHeld = false;
+      void this.startTurn(message);
+      return true;
+    }
+    const steering = { text: message, isLost: false };
+    const settle = (isSent: boolean): void => {
+      if (this.steering !== steering) return;
+      this.steering = isSent ? undefined : { ...steering, isLost: true };
+      // 届かなかった答えは、今の作業の終わりを待って送る
+      if (this.isHeld) this.release();
+    };
+    this.steering = steering;
     const input = [{ type: 'text', text: message, text_elements: [] }];
-    this.rpc
-      .call('turn/steer', { threadId: this.ref, expectedTurnId: this.turnId, input })
-      .catch((error: unknown) => {
-        const reason = error instanceof Error ? error.message : String(error);
-        const text = `Codex: 答えが届かなかった。発言として送り直す（${reason}）`;
-        this.start.emit({ type: 'failure', message: text, fatal: false });
-      });
+    this.rpc.call('turn/steer', { threadId: this.ref, expectedTurnId: this.turnId, input }).then(
+      () => settle(true),
+      () => settle(false),
+    );
     return true;
+  }
+
+  /** 止めてあった終わりを知らせるか、残った答えで続ける。 */
+  private release(): void {
+    const { steering } = this;
+    this.steering = undefined;
+    this.isHeld = false;
+    if (steering === undefined) this.start.emit({ type: 'end', interrupted: false });
+    else void this.startTurn(steering.text);
   }
 
   interrupt(): void {
     this.isInterrupting = true;
+    if (this.isHeld) {
+      this.isHeld = false;
+      this.steering = undefined;
+      this.asides.clear();
+      this.start.emit({ type: 'end', interrupted: true });
+      return;
+    }
     if (this.turnId === undefined) return; // 始まったら、すぐ止める
     const params = { threadId: this.ref, turnId: this.turnId };
-    this.rpc.call('turn/interrupt', params).catch((error: unknown) => this.fail(error));
+    // 終わりと重なると断られる。止まらないときは、会話の側が時間で打ち切る
+    this.rpc.call('turn/interrupt', params).catch(() => undefined);
   }
 
   stop(): void {
@@ -172,6 +229,8 @@ class CodexSession implements AgentSession {
     this.turnId = undefined;
     this.pending.clear();
     this.asides.clear();
+    this.steering = undefined;
+    this.isHeld = false;
     this.rpc = new Rpc({
       command: findCommand(this.options.command()) ?? this.options.command(),
       args: ['app-server'],
@@ -207,7 +266,7 @@ class CodexSession implements AgentSession {
       // 既定ではAIが代わりに許可することがある。許可はいつも利用者がする
       approvalsReviewer: 'user',
       developerInstructions: `${own === '' ? '' : `${own}\n\n`}計画モードでの決まり:\n${PLAN_GUIDE}`,
-      ...(this.mode === 'plan' ? planSettings(config) : workSettings(config)),
+      ...(await this.permissions(rpc, config)),
     };
     const opened =
       this.ref === undefined
@@ -218,15 +277,22 @@ class CodexSession implements AgentSession {
       throw new Error('計画中に変更を止める設定が効かなかった');
     }
     this.model = { model: opened['model'], reasoning_effort: opened['reasoningEffort'] ?? null };
-    const ref = text(record(opened['thread'])['id']);
-    this.ref = ref;
-    this.start.onSession(ref);
+    this.ref = text(record(opened['thread'])['id']);
+  }
+
+  private async permissions(rpc: Rpc, config: Raw): Promise<Raw> {
+    const { cwd } = this.start;
+    if (this.mode === 'plan') {
+      const [found] = list((await rpc.call('hooks/list', { cwds: [cwd] }))['data']);
+      return planSettings(config, list(found?.['hooks']));
+    }
+    return this.ref === undefined ? {} : ownSettings(rpc, cwd, config);
   }
 
   private async startTurn(message: string): Promise<void> {
     this.plan = undefined;
     try {
-      const { turn } = await this.rpc.call('turn/start', {
+      await this.rpc.call('turn/start', {
         threadId: this.ref,
         input: [{ type: 'text', text: message, text_elements: [] }],
         collaborationMode: {
@@ -234,15 +300,16 @@ class CodexSession implements AgentSession {
           settings: { ...this.model, developer_instructions: null },
         },
       });
-      this.onTurn(text(record(turn)['id']));
     } catch (error) {
       this.fail(error);
     }
   }
 
   private onTurn(id: string): void {
-    if (this.turnId === id) return;
     this.turnId = id;
+    // 発言が1つも無い会話は記録が残らず、続きから開けない
+    if (!this.hasSession && this.ref !== undefined) this.start.onSession(this.ref);
+    this.hasSession = true;
     if (this.isInterrupting) this.interrupt();
   }
 
@@ -259,6 +326,9 @@ class CodexSession implements AgentSession {
       if (this.pending.delete(key)) this.start.emit({ type: 'withdrawn', requestId: key });
       return;
     }
+    const item = record(params['item']);
+    // 許可の要求には中身が無い。下位のエージェントの変更も、見せられるように覚える
+    if (item['type'] === 'fileChange') this.changes.set(text(item['id']), item);
     // 下位のエージェントは別の会話として届く。細かい経過は出さない
     if (params['threadId'] !== this.ref) return;
     switch (method) {
@@ -274,10 +344,10 @@ class CodexSession implements AgentSession {
         });
         break;
       case 'item/started':
-        this.onItem(record(params['item']), false);
+        this.onItem(item, false);
         break;
       case 'item/completed':
-        this.onItem(record(params['item']), true);
+        this.onItem(item, true);
         break;
       case 'turn/completed':
         this.onTurnEnd(record(params['turn']));
@@ -303,7 +373,6 @@ class CodexSession implements AgentSession {
       if (isDone) this.plan = text(item['text']);
       return;
     }
-    if (item['type'] === 'fileChange') this.changes.set(id, item);
     const tool = describeItem(item, this.start.cwd);
     if (tool === undefined) return;
     const { output, isFailed, ...shown } = tool;
@@ -318,16 +387,29 @@ class CodexSession implements AgentSession {
 
   private onTurnEnd(turn: Raw): void {
     const id = text(turn['id']);
-    if (this.turnId !== undefined && id !== this.turnId) return;
+    if (id !== this.turnId) return;
     this.turnId = undefined;
+    // 下位のエージェントの要求は、ここで応えないと待ち続ける
+    for (const { id: asked, method, params } of this.pending.values()) {
+      if (params['threadId'] !== this.ref) this.rpc.respond(asked, decision(method, params, false));
+    }
     this.pending.clear();
-    this.asides.clear();
     this.changes.clear();
     const [plan, isInterrupted] = [this.plan, turn['status'] === 'interrupted'];
     this.plan = undefined;
     if (turn['status'] === 'failed') {
+      this.asides.clear();
+      this.steering = undefined;
       const reason = text(record(turn['error'])['message']) || '理由は不明';
       this.start.emit({ type: 'failure', message: `Codex: ${reason}`, fatal: false });
+      return;
+    }
+    if (isInterrupted || plan !== undefined) {
+      this.asides.clear();
+      this.steering = undefined;
+    } else if (this.asides.size > 0 || this.steering !== undefined) {
+      this.isHeld = true;
+      if (this.steering?.isLost === true) this.release();
       return;
     }
     if (plan !== undefined && !isInterrupted) {
@@ -366,14 +448,6 @@ class CodexSession implements AgentSession {
     this.pending.set(key, { id, method, params });
     this.start.emit({ type: 'permission', requestId: key, ...shown });
   }
-}
-
-/** 承認の後の設定。利用者の設定に従う。会話を続けると前の範囲が残るので、はっきり指定する。 */
-function workSettings(config: Raw): Raw {
-  return {
-    approvalPolicy: config['approval_policy'] ?? 'on-request',
-    sandbox: text(config['sandbox_mode']) || 'workspace-write',
-  };
 }
 
 function decision(method: string, params: Raw, allow: boolean): Raw {

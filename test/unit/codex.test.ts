@@ -2,8 +2,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { codexProvider } from '../../src/core/adapters/codex';
-import type { AgentEvent, AgentSession } from '../../src/core/agent';
+import type { AgentAnswer, AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
+import { createProviders } from '../../src/host/providers';
 import type { Mode } from '../../src/shared/model';
 import { FAKE_KEY, temporaryDir } from './helpers';
 
@@ -24,8 +25,8 @@ const PROFILE = 'agent-sessions-plan';
 beforeEach(() => {
   [runs, events, refs] = [[], [], []];
   results = {
-    'config/read': { config: { sandbox_mode: 'workspace-write', approval_policy: 'untrusted' } },
-    'turn/start': { turn: { id: 'turn1' } },
+    'config/read': { config: { sandbox_mode: 'workspace-write', approval_policy: 'on-request' } },
+    'hooks/list': { data: [] },
   };
 });
 afterEach(() => void vi.unstubAllEnvs());
@@ -56,11 +57,18 @@ function open(mode: Mode, resume?: string): AgentSession {
           model: 'm',
           reasoningEffort: 'low',
           activePermissionProfile: usesProfile ? { id: PROFILE } : null,
+          approvalPolicy: 'on-request',
+          sandbox: { type: 'workspaceWrite' },
         };
         const result = results[method] ?? (method.startsWith('thread/') ? opened : {});
         const reply =
           result instanceof Error ? { error: { code: 1, message: result.message } } : { result };
-        queueMicrotask(() => line.onMessage({ id, ...reply }));
+        queueMicrotask(() => {
+          line.onMessage({ id, ...reply });
+          if (method === 'turn/start' && !(result instanceof Error)) {
+            line.onMessage(note('turn/started', { turn: { id: 'turn1' } }));
+          }
+        });
         return true;
       };
       return { send, stop: () => void (it.isStopped = true) };
@@ -103,8 +111,11 @@ describe('Codexの計画中の制限', () => {
         sandbox_mode: 'danger-full-access',
         developer_instructions: '日本語で答える',
         mcp_servers: { docs: { command: 'x', tools: { write: { approval_mode: 'approve' } } } },
-        apps: { _default: { enabled: true }, mail: { default_tools_approval_mode: 'approve' } },
       },
+    };
+    const hook = (key: string, eventName: string): Raw => ({ key, eventName });
+    results['hooks/list'] = {
+      data: [{ hooks: [hook('a', 'permissionRequest'), hook('b', 'preToolUse')] }],
     };
     await begin('plan');
     const start = params('thread/start');
@@ -120,14 +131,12 @@ describe('Codexの計画中の制限', () => {
             tools: { write: { approval_mode: 'writes' } },
           },
         },
-        apps: {
-          _default: { default_tools_approval_mode: 'writes' },
-          mail: { default_tools_approval_mode: 'writes' },
-        },
-        features: { plugins: false },
+        features: { plugins: false, apps: false },
       },
     });
     expect(start).not.toHaveProperty('sandbox');
+    // 許可を代わりに返すフックだけを止め、ほかのフックは残す
+    expect((start['config'] as Raw)['hooks']).toEqual({ state: { a: { enabled: false } } });
     const { filesystem } = ((start['config'] as Raw)['permissions'] as Record<string, Raw>)[
       PROFILE
     ] as { filesystem: Raw };
@@ -180,7 +189,7 @@ describe('Codexの計画中の制限', () => {
     expect(resumed).toMatchObject({
       threadId: 'th1',
       sandbox: 'workspace-write',
-      approvalPolicy: 'untrusted',
+      approvalPolicy: 'on-request',
       approvalsReviewer: 'user',
     });
     expect(resumed).not.toHaveProperty('permissions');
@@ -194,6 +203,46 @@ describe('Codexの計画中の制限', () => {
     planning?.line.onMessage(item('completed', { type: 'agentMessage', id: 'x', text: '遅れ' }));
     planning?.line.onExit({ reason: '止まった', code: 0 });
     expect(events).toHaveLength(before);
+  });
+});
+
+describe('Codexの承認後の設定', () => {
+  it.each([
+    [{ sandbox: { type: 'readOnly' }, activePermissionProfile: null }, { sandbox: 'read-only' }],
+    [
+      { sandbox: { type: 'workspaceWrite' }, activePermissionProfile: { id: 'mine' } },
+      { permissions: 'mine' },
+    ],
+  ])('Codexが決めた利用者の権限を、広げずに渡す', async (own, expected) => {
+    results['config/read'] = { config: { mcp_servers: { docs: {} } } };
+    results['thread/start'] = { ...own, thread: { id: 'tmp' }, approvalPolicy: 'untrusted' };
+    open('default', 'th1');
+    await settle();
+    expect(params('thread/start')).toEqual({
+      cwd: '/work',
+      ephemeral: true,
+      config: { mcp_servers: { docs: { enabled: false } } },
+    });
+    const resumed = params('thread/resume');
+    expect(resumed).toMatchObject({ ...expected, approvalPolicy: 'untrusted' });
+    expect('sandbox' in resumed && 'permissions' in resumed).toBe(false);
+  });
+
+  it('権限を読めなければ、決め付けずに止める', async () => {
+    results['thread/start'] = { thread: { id: 'tmp' }, sandbox: { type: 'new' } };
+    open('default', 'th1');
+    await settle();
+    expect(run().sent.some((m) => m['method'] === 'thread/resume')).toBe(false);
+    expect(events).toMatchObject([{ type: 'failure', fatal: true }]);
+  });
+
+  it('新しい会話では、権限を指定せずCodexに任せる', async () => {
+    await begin('default');
+    const start = params('thread/start');
+    for (const key of ['sandbox', 'permissions', 'approvalPolicy']) {
+      expect(start).not.toHaveProperty(key);
+    }
+    expect(start).toMatchObject({ approvalsReviewer: 'user' });
   });
 });
 
@@ -285,6 +334,8 @@ describe('Codexの応答', () => {
       results[method] = new Error('ログインが要る');
       await begin('default');
       expect(events).toEqual([{ type: 'failure', message: 'Codex: ログインが要る', fatal: true }]);
+      // 発言の無い会話は開き直せないので、番号を残さない
+      expect(refs).toEqual([]);
       expect(run().isStopped).toBe(true);
     },
   );
@@ -368,6 +419,82 @@ describe('Codexへの返事', () => {
     });
   });
 
+  describe('作業が終わった後の質問', () => {
+    const questions = [{ title: '色は?', options: ['赤'] }];
+    const aside = item('completed', { type: 'agentMessage', id: 'call_1', text: '', questions });
+    const reply: AgentAnswer = { kind: 'question', answers: { '0': ['赤'] } };
+    const starts = () => run().sent.filter((m) => m['method'] === 'turn/start');
+
+    it('答えるまで終わりを知らせず、答えを次の発言として送る', async () => {
+      const session = await begin('default');
+      receive(aside, end('completed'));
+      expect(events.map((e) => e.type)).toEqual(['question']);
+      expect(session.answer(asked(), reply)).toBe(true);
+      await settle();
+      expect(starts()).toHaveLength(2);
+      receive(end('completed'));
+      expect(events.at(-1)).toEqual({ type: 'end', interrupted: false });
+    });
+
+    it('答えずに中断できる', async () => {
+      const session = await begin('default');
+      receive(aside, end('completed'));
+      session.interrupt();
+      expect(events.at(-1)).toEqual({ type: 'end', interrupted: true });
+    });
+
+    it.each(['先', '後'])(
+      '途中へ送れなかった答えを、終わりの後に送り直す（失敗が%s）',
+      async (order) => {
+        results['turn/steer'] = new Error('no active turn');
+        const session = await begin('default');
+        receive(aside);
+        session.answer(asked(), reply);
+        if (order === '先') await settle();
+        receive(end('completed'));
+        await settle();
+        expect(starts()).toHaveLength(2);
+        expect(events.some((e) => e.type === 'end' || e.type === 'failure')).toBe(false);
+      },
+    );
+  });
+
+  it('下位のエージェントの変更も中身を見せ、親が終わったら断る', async () => {
+    await begin('default');
+    const changes = [{ path: '/work/a', kind: { type: 'add' }, diff: '+x' }];
+    const sub = (message: Raw): Raw => ({
+      ...message,
+      params: { ...(message['params'] as Raw), threadId: 'th2' },
+    });
+    receive(
+      sub(item('started', { type: 'fileChange', id: 'f', changes })),
+      sub(request(7, 'item/fileChange/requestApproval', { itemId: 'f' })),
+    );
+    expect(events).toMatchObject([{ type: 'permission', detail: '作成: a\n+x' }]);
+    receive(end('completed'));
+    expect(answerTo(7)).toMatchObject({ result: { decision: 'decline' } });
+  });
+
+  it('終わりと重なって断られた中断は、失敗にしない', async () => {
+    results['turn/interrupt'] = new Error('no active turn to interrupt');
+    const session = await begin('default');
+    session.interrupt();
+    await settle();
+    expect(events).toEqual([]);
+    expect(run().isStopped).toBe(false);
+  });
+
+  it('通信先の許可や、広げる範囲を省かずに見せる', async () => {
+    await begin('default');
+    const method = 'item/commandExecution/requestApproval';
+    receive(
+      request(1, method, { command: null, networkApprovalContext: { host: 'example.com' } }),
+      request(2, method, { command: 'ls', additionalPermissions: { network: { enabled: true } } }),
+    );
+    expect(events[0]).toMatchObject({ detail: expect.stringContaining('example.com') });
+    expect(events[1]).toMatchObject({ detail: expect.stringMatching(/広げる範囲[^]*enabled/) });
+  });
+
   it('Codexが取り下げた要求には答えられない。知らない要求にも応える', async () => {
     const session = await begin('default');
     receive(request(5, 'item/commandExecution/requestApproval', command));
@@ -398,4 +525,8 @@ it('Codexの記録から、送った文が残っているかを確かめる', as
   expect(await ask('th1', '［別］')).toBe('missing');
   expect(await ask('th1', '［切］')).toBe('missing');
   expect(await ask('th2', '［印］')).toBe('unknown');
+});
+
+it('使えるCLIの一覧に入っている', () => {
+  expect([...createProviders(() => undefined).keys()]).toEqual(expect.arrayContaining(['codex']));
 });

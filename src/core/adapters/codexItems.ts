@@ -92,7 +92,11 @@ export function toPermission(
     }
     case 'item/fileChange/requestApproval': {
       const root = text(params['grantRoot']);
-      const shown = describeChanges(change ?? {}, cwd);
+      if (change === undefined) {
+        const detail = `${note}変更の中身が届いていない。確かめられないときは断る\n${showInput(params)}`;
+        return { title: 'ファイルの変更', detail };
+      }
+      const shown = describeChanges(change, cwd);
       const range = root === '' ? '' : `\n書き込みを許す場所: ${root}`;
       return { title: shown.title, detail: `${note}${shown.detail}${range}` };
     }

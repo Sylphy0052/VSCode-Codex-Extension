@@ -15,7 +15,7 @@ CLIコーディングエージェント（Codex / Claude Code / Antigravity）�
 
 CLIは、入れてログインを済ませた物を使う。見つからないときは、設定`agentSessions.claude.path`か`agentSessions.codex.path`に実行ファイルのパスを書く。
 
-計画が承認されるまでは、CLIの設定で許してある変更も通さない。Codexでは、計画の間だけプラグインを使わない。
+計画が承認されるまでは、CLIの設定で許してある変更も通さない。Codexでは、計画の間だけ、プラグインと外部アプリ（connectors）と、許可を代わりに返すフックを使わない。
 
 ## 旧版の入手
 
