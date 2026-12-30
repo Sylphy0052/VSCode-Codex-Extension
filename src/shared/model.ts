@@ -13,6 +13,12 @@ export function isCliId(value: unknown): value is CliId {
 /** plan: 変更をせずに計画だけを出す。default: 操作のたびにCLIの設定に従って許可を求める。 */
 export type Mode = 'plan' | 'default';
 
+/** CLIが返した、今の設定。言い方はCLIのまま。頼んだだけの値は入れない。 */
+export interface Profile {
+  model?: string;
+  permission?: string;
+}
+
 /** 作業中のまま何も届かないとき、応答なしとみなすまでの時間。 */
 export const STALL_MS = 10 * 60_000;
 /** 止まった作業の続きを頼む発言。 */
@@ -240,6 +246,7 @@ export interface ChatMeta {
   title: string;
   cli: CliId;
   mode: Mode;
+  profile?: Profile;
   status: Status;
   /** 別のウィンドウが動かしているか。送った物は、そのウィンドウへ頼む。 */
   isRemote: boolean;

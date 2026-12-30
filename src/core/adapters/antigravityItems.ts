@@ -1,0 +1,48 @@
+/** Antigravityの道具の見せ方。 */
+import { list, near, oneLine, record, showInput, text, type Raw } from './raw';
+
+const TITLES: Record<string, string> = {
+  read_file: 'Read',
+  view_file: 'Read',
+  write_file: 'Write',
+  edit_file: 'Edit',
+};
+/** コマンドの本文と、結果を変えない指定。 */
+const HARMLESS = new Set(['CommandLine', 'WaitMsBeforeAsync', 'toolSummary']);
+/** 経過と許可の見せ方。許可を求めるときは、実行する内容を省かずに見せる。 */
+export function describeCall(
+  name: string,
+  args: Raw,
+  cwd: string,
+): { title: string; detail?: string } {
+  const command = text(args['CommandLine']);
+  if (command !== '') {
+    // 場所や環境など、コマンドの外の指定も結果を変える
+    const rest = Object.entries(args).filter(([name]) => !HARMLESS.has(name));
+    const more = rest.length === 0 ? '' : `\n${showInput(Object.fromEntries(rest))}`;
+    return { title: `Bash: ${oneLine(command)}`, detail: `${command}${more}` };
+  }
+  if (name === 'call_mcp_tool') {
+    const title = `${text(args['ServerName'])}: ${text(args['ToolName'])}`;
+    return { title, detail: showInput(args) };
+  }
+  const path = text(args['Path'] ?? args['TargetFile']);
+  const title = `${TITLES[name] ?? name}${path === '' ? '' : `: ${near(path, cwd)}`}`;
+  if (TITLES[name] === 'Read') return { title };
+  if (name === 'write_file') return { title, detail: text(args['Content']) };
+  return { title, detail: showInput(args) };
+}
+
+/** コマンドの失敗は、道具としては成功で届く。 */
+export function hasBadExit(update: Raw): boolean {
+  const code = record(update['rawOutput'])['exit_code'];
+  return typeof code === 'number' && code !== 0;
+}
+
+export function outputOf(update: Raw): string {
+  if (typeof update['rawOutput'] === 'string') return update['rawOutput'];
+  return list(update['content'])
+    .map((part) => text(record(part['content'])['text']))
+    .filter((part) => part !== '')
+    .join('\n');
+}

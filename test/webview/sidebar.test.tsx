@@ -145,10 +145,16 @@ describe('サイドバーの画面', () => {
     expect(posted.at(-1)).toEqual({ type });
   });
 
+  it('ここの会話が無くても、CLIの履歴を開ける', async () => {
+    await show({ older: 0 });
+    await click('CLIの履歴から開く');
+    expect(posted.at(-1)).toEqual({ type: 'pick' });
+  });
+
   it('前の会話だけがあるときは、まだ無いと言わず、一覧を開ける', async () => {
     await show({ older: 4 });
     expect(text()).not.toContain('会話はまだ無い');
-    await click('前の会話 4件');
+    await click('前の会話 4件とCLIの履歴');
     expect(posted.at(-1)).toEqual({ type: 'pick' });
   });
 

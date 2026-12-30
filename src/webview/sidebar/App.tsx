@@ -97,9 +97,9 @@ function Rest({ board, now, post }: PartProps & { board: Board }) {
             <Work key={row.conversationId} row={row} now={now} post={post} />
           ))}
         </ul>
-        {older > 0 && (
+        {here.length > 0 && (
           <button class="item plain" type="button" onClick={() => post({ type: 'pick' })}>
-            前の会話 {older}件
+            {older > 0 ? `前の会話 ${older}件とCLIの履歴` : 'CLIの履歴から開く'}
           </button>
         )}
       </Section>

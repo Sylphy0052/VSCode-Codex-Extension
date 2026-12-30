@@ -1,7 +1,8 @@
 /** CLIごとの違いを閉じ込める境目。会話の側は、CLIの種類を知らずにこの形だけを使う。 */
-import type { Answer, CliId, Mode, Question } from '../shared/model';
+import type { Answer, CliId, Mode, Profile, Question } from '../shared/model';
+import type { PastList, PastRecord, PastSession } from './past';
 
-/** CLIから届く出来事は、この8種だけ。 */
+/** CLIから届く出来事は、この9種だけ。 */
 export type AgentEvent =
   | {
       type: 'text';
@@ -28,6 +29,7 @@ export type AgentEvent =
     }
   | { type: 'question'; requestId: string; questions: Question[] }
   | { type: 'plan'; requestId: string; markdown: string }
+  | ({ type: 'profile' } & Profile)
   | { type: 'withdrawn'; /** CLIが答えを待つのをやめた要求 */ requestId: string }
   | { type: 'end'; interrupted: boolean }
   | { type: 'failure'; message: string; /** CLIが止まり、もう送れない */ fatal: boolean };
@@ -79,4 +81,8 @@ export interface AgentProvider {
     marker: string;
     requestId?: string;
   }): Promise<'delivered' | 'missing' | 'unknown'>;
+  /** このフォルダーで始めた前の会話。ターミナルや旧版で始めた物も含み、裏の呼び出しは除く。読めなければ投げる。 */
+  listPast(folders: string[]): Promise<PastList>;
+  /** 前のやり取り。読めなければ投げる。 */
+  readPast(past: Pick<PastSession, 'cwd' | 'ref'>): Promise<PastRecord>;
 }

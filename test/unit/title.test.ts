@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { Conversation, TITLE_LIMIT_MS } from '../../src/core/conversation';
+import { Conversation } from '../../src/core/conversation';
 import { ConversationStore } from '../../src/core/store';
 import { toLabel } from '../../src/core/label';
-import { firstTitle, titleSource, usableTitle } from '../../src/core/title';
+import { firstTitle, TITLE_LIMIT_MS, titleSource, usableTitle } from '../../src/core/title';
 import { FAKE_KEY, FakeProvider, temporaryDir } from './helpers';
 
 let root: string;

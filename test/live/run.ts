@@ -19,6 +19,7 @@ import { dirname, join } from 'node:path';
 import type { AgentProvider } from '../../src/core/agent';
 import { Conversation, REST_MS } from '../../src/core/conversation';
 import { requestMarker } from '../../src/core/inbox';
+import { copyPast } from '../../src/core/past';
 import { markerOf } from '../../src/core/plan/delivery';
 import { ConversationStore } from '../../src/core/store';
 import { createProviders } from '../../src/host/providers';
@@ -43,7 +44,7 @@ const live: AgentProvider = provider;
 
 class Scene {
   readonly cwd: string;
-  readonly store: ConversationStore;
+  store: ConversationStore;
   chat: Conversation;
   private provider = live;
   private isChanged = (): void => undefined;
@@ -86,6 +87,19 @@ class Scene {
   reopen(): void {
     this.chat.dispose();
     const chat = Conversation.load(this.chat.info.id, this.options('b'));
+    assert.ok(chat);
+    this.chat = chat;
+  }
+  /** 会話を閉じ、CLIの側に残った記録だけから開き直す。ターミナルで始めた会話を開くのと同じ。 */
+  async openPast(): Promise<void> {
+    const { sessionRef } = this.chat.info;
+    this.chat.dispose();
+    this.store = new ConversationStore(join(base, this.name, 'store-past'));
+    const { sessions } = await live.listPast([this.cwd]);
+    const [past] = sessions;
+    assert.ok(past !== undefined && past.ref === sessionRef, 'CLIの一覧に会話が無い');
+    const id = copyPast(this.store, live.id, past, await live.readPast(past));
+    const chat = Conversation.load(id, this.options('c'));
     assert.ok(chat);
     this.chat = chat;
   }
@@ -271,6 +285,22 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
       (path) =>
         `ファイルを編集する道具（シェルは使わない）で、${path} の中身をchangedの1行に変えて。`,
     ),
+
+  // CLIの側に残った会話を一覧から選び、前のやり取りを見て続ける
+  past: async (s) => {
+    s.send('合言葉は「柿」。greeting.txtを読んで、1行目だけを答えて。');
+    await s.finish();
+    await s.openPast();
+    assert.match(s.all('user')[0]?.text ?? '', /合言葉は「柿」/);
+    assert.ok(s.all('tool').length > 0, '前の道具が無い');
+    assert.match(s.lastText(), /hello/);
+    s.send('合言葉だけを答えて。ツールは使わない。');
+    await s.finish();
+    assert.match(s.lastText(), /柿/);
+    const { profile, title } = s.chat.info;
+    assert.ok(profile?.permission && profile.model, 'モデルか権限が返っていない');
+    console.log(`     題: ${title} / モデル: ${profile.model} / 権限: ${profile.permission}`);
+  },
 
   // 応答の途中でCLIが落ちたら、待ちを残さず失敗と出し、次の発言で続ける
   crash: async (s) => {

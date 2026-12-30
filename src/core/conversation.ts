@@ -6,22 +6,21 @@ import {
   type Item,
   type ItemOf,
   type Mode,
-  type Question,
   type Status,
-  type WaitingRequest,
 } from '../shared/model';
 import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer } from './agent';
 import { Courier } from './courier';
 import { Inbox } from './inbox';
-import { toLabel } from './label';
 import { OWNER_STALE_MS } from './marks';
 import { Outbox } from './outbox';
 import { isResuming, PlanDelivery } from './plan/delivery';
 import { redact, redactAndCut } from './redact';
-import { keep, redactQuestion } from './redactItems';
+import { AskedQuestions } from './questions';
+import { keep } from './redactItems';
 import type { RequestBody, Undelivered } from './requests';
 import { isCutOff, type ConversationMeta, type ConversationStore, type EndKind } from './store';
-import { firstTitle, titleSource, usableTitle } from './title';
+import { askTitle, firstTitle } from './title';
+import { runningTool, waitingRequests } from './waiting';
 
 const MAX_OUTPUT = 20_000;
 /** 中断を頼んでから、CLIが終わりを知らせるのを待つ時間。過ぎたらCLIごと止める。 */
@@ -30,10 +29,6 @@ export const INTERRUPT_MS = 10_000;
 export const REST_MS = 30 * 60_000;
 /** 作業が続いている間に、最後に動いた時刻を書き直す間隔。 */
 const SAVE_ACTIVE_MS = 30_000;
-/** 題を待つ時間。過ぎたら、依頼の1行目のままにする。 */
-export const TITLE_LIMIT_MS = 30_000;
-const MAX_WAITING_TITLE = 200;
-const MAX_TOOL_TITLE = 100;
 const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
 const NEWER_REQUEST = '計画が届いている。読んでから、計画への指摘として送る';
 /** 頼んだことができなかったときの言い方。 */
@@ -43,6 +38,8 @@ const UNDONE: Record<RequestBody['kind'], string> = {
   reveal: '動かしているウィンドウを前に出せなかった',
   redeliver: '送り直せなかった',
 };
+/** 届いても、送った物をCLIが受け取った証しにならない出来事。 */
+const NOT_REPLIES = new Set<AgentEvent['type']>(['failure', 'withdrawn', 'profile']);
 const OTHER_OWNER = '別のウィンドウがこの会話を動かしている';
 
 export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd'>;
@@ -76,8 +73,7 @@ export class Conversation {
   private turn = 0;
   /** CLIが作業の途中か。計画の返事待ちは、CLIによって途中のことも、終わっていることもある。 */
   private isActive = false;
-  /** 伏せる前の質問。答えをCLIへ返すときだけ使い、保存しない。 */
-  private readonly questions = new Map<string, { original: Question[]; shown: Question[] }>();
+  private readonly questions = new AskedQuestions();
   /** 届いている途中の本文。伏せる前の全文を持たないと、分かれて届いた認証情報を見落とす。 */
   private readonly partial = new Map<string, string>();
   private state: Status = 'idle';
@@ -415,7 +411,7 @@ export class Conversation {
       answer.kind !== 'plan' &&
       requestId !== undefined &&
       this.options.store.decisions.claimSending(this.meta.id, itemId, 1) &&
-      this.session?.answer(requestId, this.toOriginal(itemId, answer)) === true;
+      this.session?.answer(requestId, this.questions.toOriginal(itemId, answer)) === true;
     this.questions.delete(itemId);
     if (item.kind === 'permission' && answer.kind === 'permission') {
       const state = !isSent ? 'expired' : answer.allow ? 'allowed' : 'denied';
@@ -446,7 +442,7 @@ export class Conversation {
     this.turn += 1;
     this.isActive = true;
     this.touch();
-    this.updateMeta({ mode, planWork, ended: undefined });
+    this.updateMeta({ mode, planWork, ended: undefined, copiedAt: undefined });
     this.settle();
     try {
       this.startSession(mode).send(text, mode);
@@ -463,6 +459,7 @@ export class Conversation {
     const run = randomUUID();
     this.run = run;
     this.hasWorked = true;
+    this.updateMeta({ profile: undefined });
     const isCurrent = (): boolean => this.run === run;
     this.session = provider.start({
       cwd: this.meta.cwd,
@@ -493,7 +490,7 @@ export class Conversation {
     // これより長く確かめていないと、ほかのウィンドウが引き取っていることがある
     if (Date.now() - this.heldAt > OWNER_STALE_MS && !this.holdOwner()) return;
     this.touch();
-    if (event.type !== 'failure' && event.type !== 'withdrawn') this.courier.onReply();
+    if (!NOT_REPLIES.has(event.type)) this.courier.onReply();
     switch (event.type) {
       case 'text':
         this.onText(event);
@@ -514,14 +511,18 @@ export class Conversation {
         break;
       case 'question': {
         const id = randomUUID();
-        const questions = event.questions.map(redactQuestion);
-        this.questions.set(id, { original: event.questions, shown: questions });
+        const questions = this.questions.add(id, event.questions);
         this.ask(event.requestId, { id, kind: 'question', questions, state: 'waiting' });
         break;
       }
       case 'plan':
         this.onPlan(event);
         break;
+      case 'profile': {
+        const { type: _, ...profile } = event;
+        this.updateMeta({ profile: { ...this.meta.profile, ...profile } });
+        break;
+      }
       case 'withdrawn':
         this.expireRequests(event.requestId);
         this.settle();
@@ -622,11 +623,7 @@ export class Conversation {
     const canRename = this.meta.isFirstTitle === true && this.options.canRename?.() !== false;
     if (!canRename || request === undefined || session?.title === undefined) return;
     this.updateMeta({ isFirstTitle: undefined });
-    const raw = await Promise.race([
-      session.title(titleSource(request)).catch(() => undefined),
-      late(TITLE_LIMIT_MS),
-    ]);
-    const title = usableTitle(raw, request);
+    const title = await askTitle((source) => session.title?.(source), request);
     if (title !== undefined && this.holdOwner()) this.updateMeta({ title });
   }
 
@@ -686,20 +683,6 @@ export class Conversation {
   private isWaiting(): boolean {
     return this.allItems.some((item) => 'state' in item && item.state === 'waiting');
   }
-  /** 伏せて見せた選択肢を、CLIが知っている元の文へ戻す。 */
-  private toOriginal<T extends Exclude<Answer, { kind: 'plan' }>>(itemId: string, answer: T): T {
-    const questions = this.questions.get(itemId);
-    if (answer.kind !== 'question' || questions === undefined) return answer;
-    const answers = Object.entries(answer.answers).map(([id, values]) => {
-      const at = questions.shown.findIndex((q) => q.id === id);
-      const restore = (value: string): string => {
-        const picked = questions.shown[at]?.options.findIndex((o) => o.label === value) ?? -1;
-        return questions.original[at]?.options[picked]?.label ?? value;
-      };
-      return [id, values.map(restore)];
-    });
-    return { ...answer, answers: Object.fromEntries(answers) as Record<string, string[]> };
-  }
   /** CLIは、起動し直した後や次の発言で、同じ番号を使い回すことがある。 */
   private itemId(id: string): string {
     return `${this.run}:${this.turn}:${id}`;
@@ -735,29 +718,13 @@ export class Conversation {
     this.updateMeta({
       running: this.isActive,
       status,
-      waiting: this.waitingRequests(),
+      waiting: waitingRequests(this.allItems, this.meta.waiting),
       runningTool: this.runningTool(),
     });
   }
 
-  /** いちばん新しく始めて、まだ動いている道具。 */
   private runningTool(): string | undefined {
-    if (!this.isActive) return undefined;
-    const tool = this.allItems.findLast(
-      (item) => item.kind === 'tool' && item.status === 'running',
-    );
-    return tool?.kind === 'tool' ? toLabel(tool.title, MAX_TOOL_TITLE) : undefined;
-  }
-
-  private waitingRequests(): WaitingRequest[] {
-    const since = new Date().toISOString();
-    return this.allItems.flatMap((item) => {
-      if (!('state' in item) || item.state !== 'waiting') return [];
-      const known = this.meta.waiting.find(({ itemId }) => itemId === item.id);
-      const title = item.kind === 'question' ? (item.questions[0]?.text ?? '') : item.title;
-      const shown = toLabel(title, MAX_WAITING_TITLE);
-      return [known ?? { itemId: item.id, kind: item.kind, title: shown, since }];
-    });
+    return this.isActive ? runningTool(this.allItems) : undefined;
   }
 
   /** 利用者かCLIが動いた。記録へは、ほかの変化と一緒か、間をあけて書く。 */
@@ -772,8 +739,4 @@ export class Conversation {
     this.options.store.writeMeta(this.meta);
     this.options.onChange([]);
   }
-}
-
-function late(ms: number): Promise<undefined> {
-  return new Promise((resolve) => setTimeout(() => resolve(undefined), ms).unref());
 }

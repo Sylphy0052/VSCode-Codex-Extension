@@ -1,13 +1,12 @@
 /** Claude Code。1つの会話につき1つのプロセスを、1行ずつのJSONで動かす（2.1.358で確かめた形）。 */
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { env as hostEnv } from 'node:process';
 import type { Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { LineProcess, type LineProcessOptions } from '../lineProcess';
 import { PLAN_GUIDE } from '../plan/guide';
+import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { describeTool, guardPlan, isPlanFile, type Input } from './claudeTools';
 import { findCommand, missingReason } from './command';
 import { isRecord, list, record, showInput, text, toReason, type Raw } from './raw';
@@ -32,6 +31,8 @@ export function claudeProvider(options: ClaudeOptions): AgentProvider {
     blocked: () => missingReason(options.command()),
     start: (start) => new ClaudeSession(start, options),
     wasDelivered: ({ ref, marker, requestId }) => wasDelivered(ref, marker, requestId),
+    listPast: listClaude,
+    readPast: ({ ref }) => readClaude(ref),
   };
 }
 
@@ -241,7 +242,10 @@ class ClaudeSession implements AgentSession {
       this.tasks = list(message['tasks']).length;
     }
     const mode = message['permissionMode'];
-    if (typeof mode === 'string') this.mode = mode === 'plan' ? 'plan' : 'default';
+    const model = message['subtype'] === 'init' ? text(message['model']) : '';
+    if (typeof mode !== 'string') return;
+    this.mode = mode === 'plan' ? 'plan' : 'default';
+    this.start.emit({ type: 'profile', permission: mode, ...(model === '' ? {} : { model }) });
   }
 
   private onStream(event: Raw): void {
@@ -389,20 +393,9 @@ async function wasDelivered(
   marker: string,
   requestId: string | undefined,
 ): Promise<'delivered' | 'missing' | 'unknown'> {
-  const root = join(hostEnv['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude'), 'projects');
-  // フォルダーの名前の付け方は版で変わりうるので、会話の番号だけで探す
-  for (const folder of await readdir(root)) {
-    let log: string;
-    try {
-      log = await readFile(join(root, folder, `${ref}.jsonl`), 'utf8');
-    } catch (error) {
-      const { code } = error as NodeJS.ErrnoException;
-      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
-      throw error;
-    }
-    return isRecorded(log, marker, requestId) ? 'delivered' : 'missing';
-  }
-  return 'unknown';
+  const path = await findRecord(ref);
+  if (path === undefined) return 'unknown';
+  return isRecorded(await readFile(path, 'utf8'), marker, requestId) ? 'delivered' : 'missing';
 }
 
 export function isRecorded(log: string, marker: string, requestId: string | undefined): boolean {

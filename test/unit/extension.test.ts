@@ -22,6 +22,7 @@ let cli: FakeProvider;
 beforeEach(() => {
   vi.clearAllMocks();
   mock.panels.length = 0;
+  mock.quickPicks.length = 0;
   mock.serializers.clear();
   mock.viewProviders.clear();
   storage = temporaryDir();
@@ -67,6 +68,13 @@ async function itemsIn(panel: mock.FakePanel) {
     (panel.posted as ToChat[]).flatMap((m) => ('items' in m ? m.items : [])).map((i) => [i.id, i]),
   );
   return [...items.values()];
+}
+/** 「前の会話を開く」を押して、出た画面を返す。 */
+function pick(): mock.FakeQuickPick {
+  run('agentSessions.openChat');
+  const picker = mock.quickPicks.at(-1);
+  if (picker === undefined) throw new Error('選ぶ画面が無い');
+  return picker;
 }
 const planPanel = () => mock.panels.find((p) => p.viewType === 'agentSessions.plan');
 const shownPlan = () =>
@@ -203,7 +211,7 @@ describe('会話の寿命', () => {
   const metas = () => new ConversationStore(join(storage, 'v2')).list().conversations;
   /** 会話を選んで開き、その画面を返す。 */
   async function reopen(): Promise<mock.FakePanel> {
-    await run('agentSessions.openChat');
+    pick().accept();
     const panel = chats().at(-1);
     if (panel === undefined) throw new Error('タブが無い');
     panel.receive({ type: 'ready' });
@@ -271,11 +279,7 @@ describe('会話の寿命', () => {
     away.subscriptions.forEach((s) => void s.dispose());
     mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
     start();
-    await run('agentSessions.openChat');
-    const shown = vi.mocked(mock.window.showQuickPick).mock.calls.at(-1)?.[0] as {
-      label: string;
-      description: string;
-    }[];
+    const shown = pick().items;
     expect(shown.map((item) => item.label)).toEqual(['1つ目', '2つ目']);
     expect(shown.map((item) => item.description)).toEqual([
       'Claude Code｜別のウィンドウ',
@@ -288,8 +292,7 @@ describe('会話の寿命', () => {
     mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/other') }];
     send(openChat(), 'よその会話');
     mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
-    await run('agentSessions.openChat');
-    expect(vi.mocked(mock.window.showQuickPick).mock.calls.at(-1)?.[0]).toMatchObject([
+    expect(pick().items).toMatchObject([
       { label: 'よその会話', description: 'Claude Code｜作業中' },
     ]);
   });
@@ -372,7 +375,7 @@ describe('複数のウィンドウ', () => {
     cli.emit({ type: 'end', interrupted: false });
     await tick();
     const second = start();
-    await run('agentSessions.openChat');
+    pick().accept();
     const viewer = mock.panels.at(-1);
     if (viewer === undefined) throw new Error('タブが無い');
     viewer.receive({ type: 'ready' });
@@ -507,11 +510,11 @@ describe('複数のウィンドウ', () => {
     const broken = join(storage, 'v2', 'conversations', 'broken');
     mkdirSync(broken);
     writeFileSync(join(broken, 'meta.json'), '');
-    await run('agentSessions.openChat');
+    const { items } = pick();
     expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
       expect.stringContaining('読めない会話が1件'),
     );
-    expect(mock.window.showQuickPick.mock.calls.at(-1)?.[0]).toHaveLength(1);
+    expect(items).toHaveLength(1);
   });
 
   it('見張りを始められなくても、定期の照合で変化を知らせる', () => {

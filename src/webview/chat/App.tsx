@@ -4,6 +4,7 @@ import {
   type CliId,
   type FromChat,
   type Mode,
+  type Profile,
   type ToChat,
 } from '../../shared/model';
 import { ItemView } from './Items';
@@ -192,10 +193,26 @@ export function App({ saved, post, save }: AppProps) {
             </button>
           )}
         </div>
+        {items.length > 0 && <Confirmed profile={meta.profile} />}
         {planBlocked !== undefined && (
           <p class="small muted">計画モードは使えない: {planBlocked}</p>
         )}
       </footer>
     </div>
+  );
+}
+
+/** CLIが返した設定。頼んだだけの値は出さない。 */
+function Confirmed({ profile }: { profile: Profile | undefined }) {
+  const values = [
+    profile?.model && `モデル ${profile.model}`,
+    profile?.permission && `権限 ${profile.permission}`,
+  ].filter(Boolean);
+  return (
+    <p class="small muted">
+      {values.length > 0
+        ? `CLIが返した設定: ${values.join(' · ')}`
+        : 'モデルと権限は、次に送ったときにCLIへ確かめて出す'}
+    </p>
   );
 }

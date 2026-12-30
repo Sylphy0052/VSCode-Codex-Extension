@@ -21,6 +21,7 @@ import {
   type Item,
   type Mode,
   type PlanOutcome,
+  type Profile,
   type Status,
   type WaitingRequest,
 } from '../shared/model';
@@ -45,6 +46,10 @@ export interface ConversationMeta {
   createdAt: string;
   /** CLIの側の会話の番号。 */
   sessionRef?: string;
+  /** CLIが返した今の設定。CLIを動かし直すと、返ってくるまで消える。 */
+  profile?: Profile | undefined;
+  /** CLIの前の会話を写した物なら、写した時のCLIの記録の時刻。ここで続けると消える。 */
+  copiedAt?: string | undefined;
   /** 作業の途中か。終わらずに閉じたかを、次に開いたとき見分ける。 */
   running: boolean;
   status: Status;
@@ -122,6 +127,17 @@ export class ConversationStore {
     this.writeMeta(meta);
   }
 
+  /** CLIの前の会話を写す。ここで続けた会話があれば、変えない。 */
+  copy(meta: ConversationMeta, items: Item[]): void {
+    const current = this.readMeta(meta.id);
+    if (current !== undefined && current.copiedAt === undefined) return;
+    mkdirSync(this.path(meta.id, 'plans'), { recursive: true, mode: 0o700 });
+    mkdirSync(this.path(meta.id, 'decisions'), { recursive: true, mode: 0o700 });
+    // 会話の印（meta.json）は最後に書く。途中で落ちても、欠けた会話が一覧に出ない
+    replace(this.path(meta.id, 'items.jsonl'), items.map((i) => JSON.stringify(i)).join('\n'));
+    this.writeMeta(meta);
+  }
+
   /** 残してある会話。新しく動いた順。1件が壊れていても、ほかの会話は返す。 */
   list(): Listed {
     let names: string[];
@@ -167,6 +183,7 @@ export class ConversationStore {
       Object.hasOwn(STATUS_NAMES, full.status) &&
       ['string', 'undefined'].includes(typeof full.runningTool) &&
       (full.ended === undefined || isTime(full.ended?.at)) &&
+      (full.copiedAt === undefined || isTime(full.copiedAt)) &&
       Array.isArray(full.waiting) &&
       full.waiting.every(isWaitingRequest);
     if (!isUsable) throw new Error(`会話の記録が壊れている: ${id}`);

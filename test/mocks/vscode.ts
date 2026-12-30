@@ -78,6 +78,43 @@ export class FakePanel {
   }
 }
 
+/** 選ぶ画面。`accept` で、行を選んだことにする。 */
+export class FakeQuickPick {
+  items: { label: string; description?: string; detail?: string }[] = [];
+  activeItems: unknown[] = [];
+  selectedItems: unknown[] = [];
+  busy = false;
+  title = '';
+  placeholder = '';
+  isHidden = false;
+  private onAccept: () => unknown = () => undefined;
+  private onHide: () => unknown = () => undefined;
+  onDidAccept(listener: () => unknown): void {
+    this.onAccept = listener;
+  }
+  onDidHide(listener: () => unknown): void {
+    this.onHide = listener;
+  }
+  show(): void {}
+  dispose(): void {}
+  hide(): void {
+    this.isHidden = true;
+    this.onHide();
+  }
+  /** 名前を省くと、いちばん上を選ぶ。 */
+  accept(label = this.items[0]?.label): void {
+    const picked = this.items.filter((item) => item.label === label);
+    if (picked.length !== 1) throw new Error(`選べる行が${picked.length}件ある: ${label}`);
+    this.selectedItems = picked;
+    this.onAccept();
+  }
+  get labels(): string[] {
+    return this.items.map((item) => item.label);
+  }
+}
+export const quickPicks: FakeQuickPick[] = [];
+export const ProgressLocation = { Notification: 15 } as const;
+
 export const panels: FakePanel[] = [];
 export const serializers = new Map<
   string,
@@ -147,7 +184,15 @@ export const window = {
   showInformationMessage: vi.fn((_text: string, ..._more: unknown[]) =>
     Promise.resolve(undefined as string | undefined),
   ),
-  showQuickPick: vi.fn((items: unknown[]) => Promise.resolve(items[0])),
+  showErrorMessage: vi.fn((_text: string, ..._more: unknown[]) =>
+    Promise.resolve(undefined as string | undefined),
+  ),
+  withProgress: vi.fn((_options: unknown, run: () => Promise<unknown>) => run()),
+  createQuickPick: vi.fn(() => {
+    const picker = new FakeQuickPick();
+    quickPicks.push(picker);
+    return picker;
+  }),
   showOpenDialog: vi.fn((_options?: unknown) => Promise.resolve(undefined as Uri[] | undefined)),
   showTextDocument: vi.fn((_uri: Uri, _options?: unknown) => Promise.resolve(undefined)),
 };

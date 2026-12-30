@@ -1,9 +1,7 @@
 import * as vscode from 'vscode';
 import type { Conversation } from '../core/conversation';
-import { readOverview } from '../core/overview';
 import {
   CLI_NAMES,
-  STATUS_NAMES,
   type ChatMeta,
   type CliId,
   type CliOption,
@@ -14,7 +12,7 @@ import {
 import { parseFromChat } from '../shared/parse';
 import type { ConversationHub } from './hub';
 import { openLink } from './links';
-import { currentFolder, focusWindow, folderName, readBranch, warnUnreadable } from './place';
+import { currentFolder, focusWindow, folderName, readBranch } from './place';
 import { webviewHtml, webviewOptions } from './webviewHtml';
 
 export const CHAT_VIEW_TYPE = 'agentSessions.chat';
@@ -73,35 +71,6 @@ export class ChatPanels {
 
   isShowing(id: string): boolean {
     return this.open.get(id)?.visible === true;
-  }
-
-  /** 残してある会話を、新しく動いた順に並べて選ばせる。 */
-  async pick(): Promise<void> {
-    const folders = vscode.workspace.workspaceFolders?.map(({ uri }) => uri.fsPath) ?? [];
-    const { hub } = this.options;
-    const { conversations, unreadable } = readOverview(hub.store);
-    warnUnreadable(unreadable.length);
-    const here = conversations.filter(({ id, cwd }) => folders.includes(cwd) || hub.isOpen(id));
-    if (here.length === 0) {
-      void vscode.window.showInformationMessage('このフォルダーの会話は、まだ無い');
-      return;
-    }
-    const picked = await vscode.window.showQuickPick(
-      here.map((meta) => ({
-        label: meta.title,
-        description: [
-          CLI_NAMES[meta.cli],
-          STATUS_NAMES[meta.status],
-          meta.owner === undefined || hub.isHere(meta.owner) ? '' : '別のウィンドウ',
-        ]
-          .filter((text) => text !== '')
-          .join('｜'),
-        detail: new Date(meta.lastActiveAt).toLocaleString('ja-JP'),
-        id: meta.id,
-      })),
-      { placeHolder: '開く会話を選ぶ', matchOnDescription: true },
-    );
-    if (picked !== undefined) this.reveal(picked.id);
   }
 
   /** 前に出ている会話を閉じる。 */
@@ -175,6 +144,7 @@ export class ChatPanels {
       title: conversation?.info.title ?? EMPTY_TITLE,
       cli: conversation?.info.cli ?? choice.cli,
       mode: conversation?.info.mode ?? choice.mode,
+      ...(conversation?.info.profile === undefined ? {} : { profile: conversation.info.profile }),
       status: conversation?.status ?? 'idle',
       isRemote: conversation?.isRemote ?? false,
       folder: folderName(cwd()),

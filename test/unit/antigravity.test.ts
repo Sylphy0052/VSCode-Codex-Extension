@@ -23,6 +23,8 @@ interface Run {
 }
 let runs: Run[];
 let events: AgentEvent[];
+/** CLIが返した設定。やり取りの順とは別に見る。 */
+let profiles: AgentEvent[];
 let folder: string;
 /** 見張りの入口。 */
 let script: string;
@@ -32,7 +34,7 @@ let currentMode: string;
 let isGuardAlive: boolean;
 
 beforeEach(() => {
-  [runs, events, folder] = [[], [], join(temporaryDir(), "it's a guard")];
+  [runs, events, profiles, folder] = [[], [], [], join(temporaryDir(), "it's a guard")];
   script = '/ext/dist/hook.js';
   [currentMode, isGuardAlive, brain] = ['default', true, temporaryDir()];
   mkdirSync(join(brain, 's1'));
@@ -74,7 +76,7 @@ function open(mode: Mode, resume?: string): AgentSession {
     mode,
     ...(resume === undefined ? {} : { resume }),
     onSession: () => undefined,
-    emit: (event) => void events.push(event),
+    emit: (event) => void (event.type === 'profile' ? profiles : events).push(event),
   });
 }
 async function begin(mode: Mode): Promise<AgentSession> {
@@ -575,4 +577,14 @@ describe('Antigravityが付けた題', () => {
     vi.advanceTimersByTime(15_000);
     expect(await title).toBeUndefined();
   });
+});
+
+it('Antigravityに指定し直した後の権限を知らせる', async () => {
+  await begin('default');
+  await begin('plan');
+  expect(calls('session/set_mode')).toHaveLength(1);
+  expect(profiles).toEqual([
+    { type: 'profile', permission: 'default' },
+    { type: 'profile', permission: 'plan' },
+  ]);
 });

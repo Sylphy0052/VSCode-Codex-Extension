@@ -17,13 +17,15 @@ interface Run {
 }
 let runs: Run[];
 let events: AgentEvent[];
+/** CLIが返した設定。やり取りの順とは別に見る。 */
+let profiles: AgentEvent[];
 let refs: string[];
 /** 呼び出しへの応え。Errorなら失敗を返す。 */
 let results: Record<string, Raw | Error>;
 
 const PROFILE = 'agent-sessions-plan';
 beforeEach(() => {
-  [runs, events, refs] = [[], [], []];
+  [runs, events, profiles, refs] = [[], [], [], []];
   results = {
     'config/read': { config: { sandbox_mode: 'workspace-write', approval_policy: 'on-request' } },
     'hooks/list': { data: [{ hooks: [], errors: [] }] },
@@ -78,7 +80,7 @@ function open(mode: Mode, resume?: string): AgentSession {
     mode,
     ...(resume === undefined ? {} : { resume }),
     onSession: (ref) => void refs.push(ref),
-    emit: (event) => void events.push(event),
+    emit: (event) => void (event.type === 'profile' ? profiles : events).push(event),
   });
 }
 /** 会話を開いて最初の発言を送り、作業が始まった所まで進める。 */
@@ -728,4 +730,13 @@ describe('Codexの題', () => {
     expect(await session.title?.('依頼')).toBeUndefined();
     expect(run().sent.filter((m) => m['method'] === 'thread/start')).toHaveLength(count);
   });
+});
+
+it('Codexが返したモデルと権限を知らせる', async () => {
+  await begin('default');
+  await begin('plan');
+  expect(profiles).toEqual([
+    { type: 'profile', permission: 'workspace-write・on-request', model: 'm' },
+    { type: 'profile', permission: `${PROFILE}・on-request`, model: 'm' },
+  ]);
 });

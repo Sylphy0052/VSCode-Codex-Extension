@@ -135,6 +135,22 @@ export default {
     assert.equal(code.received().filter((r) => r.stopped).length, 1);
   },
 
+  'CLIの履歴から前の会話を選ぶと、前のやり取りが出て、続きを送れる': async (open, shot) => {
+    const code = await open({ replay: true });
+    await code.command('Agent Sessions: 前の会話を開く');
+    const row = code.page.locator('.quick-input-list .monaco-list-row');
+    await row.filter({ hasText: 'CLIの履歴' }).waitFor();
+    await shot('chat-history');
+    await row.filter({ hasText: 'ターミナルの会話' }).click();
+    const chat = await code.frame('.composer textarea');
+    await chat.getByText('前の応答です。').waitFor();
+    await chat.getByText('次に送ったときにCLIへ確かめて出す').waitFor();
+    await shot('chat-resumed');
+    await say(chat, '長い作業');
+    await chat.getByText('作業中').waitFor();
+    assert.equal(code.received().filter((r) => r.send?.startsWith('長い作業')).length, 1);
+  },
+
   作業を中断できる: async (open) => {
     const code = await open({ replay: true });
     const chat = await startChat(code);
