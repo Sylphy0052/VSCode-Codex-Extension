@@ -545,11 +545,40 @@ describe('Claude Codeの応答中の追加の指示と中断', () => {
     expect(events.at(-1)).toEqual({ type: 'end', interrupted: true });
   });
 
-  it('応答が始まる前に中断しても、終わりを知らせる', () => {
+  it('応答が始まる前に中断したら、読まれなかったことと終わりを知らせる', () => {
     session.send('直して', 'plan');
+    expect(session.hasUnread?.()).toBe(true);
     session.interrupt();
     receive(cancelled(true));
-    expect(events).toEqual([{ type: 'end', interrupted: true }]);
+    expect(events).toEqual([{ type: 'unread' }, { type: 'end', interrupted: true }]);
+    expect(session.hasUnread?.()).toBe(false);
+  });
+
+  it('利用者のフックが断った発言は、読まれなかったことと理由を知らせ、作業中のままにしない', () => {
+    const blocked = (id: string): Raw => ({
+      ...done,
+      result: 'operation blocked by hook: だめ',
+      user_message_uuids: [id],
+      prompt_ending: { kind: 'blocked_by_hook' },
+    });
+    session.send('直して', 'plan');
+    receive(init, blocked(lastSaid()));
+    expect(events).toEqual([
+      { type: 'unread' },
+      { type: 'failure', message: expect.stringContaining('だめ') as string, fatal: false },
+    ]);
+    events.length = 0;
+    begin();
+    session.tell('t1', '急ぎ');
+    receive(done, init, blocked('t1'));
+    expect(events.map(({ type }) => type)).toEqual(['told', 'failure']);
+    expect(events[0]).toMatchObject({ id: 't1', isRead: false });
+  });
+
+  it('終わりに読んだ発言の番号が付いていれば、読んだ知らせが無くても終わる', () => {
+    session.send('直して', 'plan');
+    receive(init, { ...done, user_message_uuids: [lastSaid()] });
+    expect(events).toEqual([{ type: 'end', interrupted: false }]);
   });
 
   it('発言を送らなくても始まった応答を、始まりとして知らせる', () => {

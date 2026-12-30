@@ -1,29 +1,41 @@
-import { useState } from 'preact/hooks';
 import type { FromChat, HoldReason, QueueEntry, QueueView } from '../../shared/model';
 
-/** 止めている理由と、このまま待っても送らないこと。 */
+/** 止めている理由と、このまま待っても送らないこと。後から入れた指示も一緒に止まる。 */
 const HELD: Record<HoldReason, string> = {
-  interrupted: '中断したので、送らずに止めている',
-  failed: '作業が失敗したので、送らずに止めている',
-  reopened: '会話を開き直したので、送らずに止めている',
-  editing: '直している間は、送らずに止めている',
+  interrupted: '中断したので、後から入れた分も含めて止めている',
+  failed: '作業が失敗したので、後から入れた分も含めて止めている',
+  reopened: '会話を開き直したので、後から入れた分も含めて止めている',
+  editing: '直している間は、全部止めている',
 };
+/** ほかのウィンドウで直しているか、直している途中でタブを閉じた。 */
+const EDITED_ELSEWHERE = 'ほかの画面で直しているか、直す途中で閉じたので、全部止めている';
+
+/** 直している途中の指示。 */
+export interface Editing {
+  id: string;
+  text: string;
+  /** 直す前の文。 */
+  from: string;
+}
 
 export interface QueueProps {
   queue: QueueView;
   /** 応答の途中へ、今伝えられるか。 */
   canTell: boolean;
+  /** 直している途中の物。タブを切り替えても残るよう、呼ぶ側が持つ。 */
+  editing: Editing | undefined;
+  setEditing(next: Editing | undefined): void;
   post(message: FromChat): void;
 }
 
 /** 応答が終わるのを待っている指示。 */
-export function Queue({ queue, canTell, post }: QueueProps) {
-  const [editing, setEditing] = useState<{ id: string; text: string } | undefined>(undefined);
+export function Queue({ queue, canTell, editing, setEditing, post }: QueueProps) {
   const { entries, held } = queue;
   const isEditing = entries.some(({ id }) => id === editing?.id);
   const save = (): void => {
     if (editing === undefined || editing.text.trim() === '') return;
-    post({ type: 'queue', op: { op: 'save', ...editing } });
+    const { id, text } = editing;
+    post({ type: 'queue', op: { op: 'save', id, text } });
     setEditing(undefined);
   };
   const cancel = (): void => {
@@ -32,14 +44,19 @@ export function Queue({ queue, canTell, post }: QueueProps) {
   };
   const edit = ({ id, text }: QueueEntry): void => {
     post({ type: 'queue', op: { op: 'edit', id } });
-    setEditing({ id, text });
+    setEditing({ id, text, from: text });
   };
+  const isElsewhere = held === 'editing' && !isEditing;
   return (
     <section class="queue" aria-label="待ち行列">
       <p class="row small">
         <b>待ち行列 {entries.length}件</b>
         <span class="muted" role="status">
-          {held === undefined ? '応答が終わると、上から順に送る' : HELD[held]}
+          {held === undefined
+            ? '応答が終わると、上から順に送る'
+            : isElsewhere
+              ? EDITED_ELSEWHERE
+              : HELD[held]}
         </span>
         {held !== undefined && !isEditing && (
           <button class="push" onClick={() => post({ type: 'queue', op: { op: 'resume' } })}>
@@ -53,7 +70,7 @@ export function Queue({ queue, canTell, post }: QueueProps) {
             {editing?.id === entry.id ? (
               <Edit
                 text={editing.text}
-                onText={(text) => setEditing({ id: entry.id, text })}
+                onText={(text) => setEditing({ ...editing, text })}
                 onSave={save}
                 onCancel={cancel}
               />

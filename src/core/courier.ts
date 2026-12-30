@@ -21,6 +21,8 @@ export interface Letter {
   readonly requestId?: string;
   /** 時間がたって、届いていないと分かっても送り直さない物の後始末。送り直してよければ無い。 */
   readonly giveUp?: () => void;
+  /** CLIが読まないまま返した物を、待ち行列の先頭に戻す。計画への返事には無い。 */
+  readonly takeBack?: () => void;
   /** 届き具合を画面と記録に残す。 */
   show(delivery: Exclude<Delivery, 'none'>): void;
   send(): void;
@@ -89,6 +91,14 @@ export class Courier {
   onReply(): void {
     const letter = this.takeUnconfirmed();
     if (letter !== undefined) this.confirm(letter);
+  }
+
+  /** CLIが、直前に送った物を読まないまま返した。ここから送った物でなければfalse。 */
+  onUnread(): boolean {
+    const letter = this.takeUnconfirmed();
+    if (letter?.takeBack === undefined) letter?.show('unknown');
+    else letter.takeBack();
+    return letter !== undefined;
   }
 
   /** 送った物への反応を見る前に、CLIが止まった。 */

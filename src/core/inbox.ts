@@ -10,9 +10,12 @@ import {
   type RequestResult,
   type WindowRequest,
 } from './requests';
+import type { Direct } from './queue';
 import type { ConversationMeta, ConversationStore } from './store';
 
 type UserItem = ItemOf<'user'>;
+/** 会話に入る文を持つ依頼。 */
+type Message = RequestOf<'send' | 'tell'>;
 
 /** 受け付けた後に落ちた発言を、利用者に聞かずに送り直してよい時間。過ぎた物は、本人がもう忘れていることがある。 */
 export const RESUME_LIMIT_MS = 5 * 60_000;
@@ -32,6 +35,8 @@ export interface InboxHost {
   mustQueue(id: string): boolean;
   /** 待ち行列に入れる。同じ番号の物は、2度は入れない。 */
   enqueue(id: string, text: string, mode: Mode): void;
+  /** CLIが読まないまま返した発言を、待ち行列の先頭に入れる。 */
+  takeBack(direct: Direct): void;
   /** 応答の途中へ伝える。できなければ理由を返す。 */
   tell(id: string, text: string, mode: Mode): string | undefined;
   /** 待ち行列を操作する。できなければ理由を返す。 */
@@ -55,7 +60,7 @@ export class Inbox {
       if (courier.isWaitingFor(request.id)) continue;
       const mark = store.requests.mark(this.conversationId, request.id);
       // 送り始めた後に、記録の書き込みなどで失敗した物。届いたかを確かめ直す
-      if (mark === 'sending' && request.kind === 'send') this.deliver(request);
+      if (mark === 'sending' && isMessage(request)) this.deliver(request);
       else if (this.accept(request)) this.run(request);
     }
   }
@@ -64,7 +69,7 @@ export class Inbox {
   recover(): void {
     const { store } = this.host;
     for (const request of store.requests.all(this.conversationId)) {
-      if (request.kind !== 'send') continue;
+      if (!isMessage(request)) continue;
       const now = store.requests.state(this.conversationId, request.id);
       const item = this.host.find(request.id);
       if (now.state === 'sending') this.deliver(request);
@@ -81,7 +86,7 @@ export class Inbox {
     const item = this.host.find(id);
     if (item?.delivery === undefined || !isSendable(item.delivery)) return undefined;
     const request = this.host.store.requests.read(this.conversationId, id);
-    return request?.kind === 'send' ? this.letterOf(item, request) : undefined;
+    return request !== undefined && isMessage(request) ? this.letterOf(item, request) : undefined;
   }
 
   private get conversationId(): string {
@@ -104,13 +109,14 @@ export class Inbox {
     const { requests } = this.host.store;
     const refusal = this.perform(request);
     if (refusal !== undefined) this.fail(request, { state: 'refused', reason: refusal });
-    else if (request.kind !== 'send') requests.markSent(this.conversationId, request.id);
+    // 発言は、待ち行列に入れたか、CLIが反応したときに印を付ける
+    else if (!isMessage(request)) requests.markSent(this.conversationId, request.id);
   }
 
   /** 送り手のウィンドウがもう無くても分かるように、届かなかった発言を会話に残す。 */
   private fail(request: WindowRequest, result: RequestResult): void {
     const { id } = request;
-    if (request.kind === 'send' || request.kind === 'tell') {
+    if (isMessage(request)) {
       const { text } = request;
       this.host.put({ id, kind: 'user', text, delivery: 'lost', reason: result.reason });
     }
@@ -125,14 +131,16 @@ export class Inbox {
         if (refusal !== undefined) return refusal;
         // 止まった作業を続ける頼み。もう動いているので、後で送っても意味が無い
         const busy = request.isResume === true ? this.host.busyReason() : undefined;
-        if (busy !== undefined) return busy;
-        if (this.host.mustQueue(queuedId(request))) {
-          this.host.enqueue(queuedId(request), request.text, request.mode);
-          this.absorb(request);
-        } else this.deliver(request);
-        return undefined;
+        if (busy === undefined) this.give(request);
+        return busy;
       }
       case 'tell': {
+        // 頼んだ後に応答が終わっていれば、ふつうの発言として送る
+        if (this.host.busyReason() === undefined) {
+          const reason = this.host.refusal();
+          if (reason === undefined) this.give(request);
+          return reason;
+        }
         const refusal = this.host.tell(queuedId(request), request.text, request.mode);
         if (refusal === undefined) this.absorb(request);
         return refusal;
@@ -154,20 +162,29 @@ export class Inbox {
   }
 
   /** 別の番号で預かった。頼んだウィンドウの画面に「送信中」のまま残さない。 */
-  private absorb({ id, text }: RequestOf<'send' | 'tell'>): void {
+  private absorb({ id, text }: Message): void {
     this.host.put({ id, kind: 'user', text, delivery: 'queued' });
     this.host.store.requests.markSent(this.conversationId, id);
   }
 
-  private deliver(request: RequestOf<'send'>): void {
+  /** 今送るか、待ち行列に入れる。 */
+  private give(request: Message): void {
+    if (this.host.mustQueue(queuedId(request))) {
+      this.host.enqueue(queuedId(request), request.text, request.mode);
+      this.absorb(request);
+    } else this.deliver(request);
+  }
+
+  private deliver(request: Message): void {
     const { id, text } = request;
     const item = this.host.find(id) ?? ({ id, kind: 'user', text } as const);
     this.host.courier.recover(this.letterOf(item, request));
   }
 
-  private letterOf(item: UserItem, request: RequestOf<'send'>): Letter {
+  private letterOf(item: UserItem, request: Message): Letter {
     const { requests } = this.host.store;
-    const { id, text, mode, isResume = isResuming(request.text) } = request;
+    const { id, text, mode, createdAt } = request;
+    const asked = request.kind === 'send' ? request.isResume : undefined;
     const marker = requestMarker(id);
     return {
       id,
@@ -176,14 +193,22 @@ export class Inbox {
       delivery: isSendable(item.delivery) ? item.delivery : undefined,
       marker,
       ...(ageOf(request) <= RESUME_LIMIT_MS ? {} : { giveUp: () => this.fail(request, STALE) }),
+      takeBack: () => {
+        this.host.takeBack({ id, text, mode, createdAt });
+        requests.markSent(this.conversationId, id);
+      },
       show: (delivery) => {
         this.host.put({ ...item, delivery });
         if (delivery === 'unknown') requests.setResult(this.conversationId, id, UNKNOWN);
         else requests.clearResult(this.conversationId, id);
       },
-      send: () => this.host.transmit(`${text}\n\n${marker}`, mode, isResume),
+      send: () => this.host.transmit(`${text}\n\n${marker}`, mode, asked ?? isResuming(text)),
     };
   }
+}
+
+function isMessage(request: WindowRequest): request is Message {
+  return request.kind === 'send' || request.kind === 'tell';
 }
 
 type Told = Exclude<UserItem['delivery'], 'lost' | 'queued'>;

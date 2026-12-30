@@ -17,7 +17,7 @@ import { Inbox } from './inbox';
 import { OWNER_STALE_MS } from './marks';
 import { Outbox } from './outbox';
 import { isResuming, PlanDelivery } from './plan/delivery';
-import { SendQueue } from './queue';
+import { SendQueue, type Direct } from './queue';
 import { redact, redactAndCut } from './redact';
 import { keep } from './redactItems';
 import type { RequestBody, Undelivered } from './requests';
@@ -36,19 +36,11 @@ const SAVE_ACTIVE_MS = 30_000;
 const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
 const ANSWER_FIRST = '先に、許可か質問に答える';
 const NEWER_REQUEST = '計画が届いている。読んでから、計画への指摘として送る';
-/** 頼んだことができなかったときの言い方。 */
-const UNDONE: Record<RequestBody['kind'], string> = {
-  send: '別のウィンドウへ送れなかった',
-  tell: '別のウィンドウへ送れなかった',
-  queue: '待ち行列を変えられなかった',
-  interrupt: '中断できなかった',
-  reveal: '動かしているウィンドウを前に出せなかった',
-  redeliver: '送り直せなかった',
-};
 /** 届いても、送った物をCLIが受け取った証しにならない出来事。 */
 const NOT_REPLIES = new Set<AgentEvent['type']>([
   'begin',
   'told',
+  'unread',
   'failure',
   'withdrawn',
   'profile',
@@ -86,6 +78,8 @@ export class Conversation {
   private isActive = false;
   /** 今の応答を、CLIが発言を受け取らずに自分から始めたか。 */
   private isUnasked = false;
+  /** 今の応答を始めた、画面から直に送った発言。伏せる前の文を持つので、記録には残さない。 */
+  private direct: Direct | undefined;
   private state: Status = 'idle';
   /** 別のウィンドウが動かしているか。その間は、記録を読むだけにする。 */
   private isRemoteNow = false;
@@ -137,6 +131,7 @@ export class Conversation {
       busyReason: () => this.busyReason,
       mustQueue: (id) => this.sendQueue.has(id) || this.mustQueue(),
       enqueue: (id, text, mode) => this.sendQueue.add(text, mode, id),
+      takeBack: (direct) => this.sendQueue.takeBack(direct),
       tell: (id, text, mode) => this.sendQueue.tell(text, mode, id),
       editQueue: (op) => this.sendQueue.apply(op),
       transmit,
@@ -159,10 +154,10 @@ export class Conversation {
     this.outbox = new Outbox({
       store,
       conversationId: () => this.meta.id,
-      onFail: (failure) => {
-        const { id, body, reason } = failure;
+      onFail: (failure, summary) => {
+        const { id, reason } = failure;
         // 先に知らせる。項目が変わると見届けが終わり、知らせる画面が無くなることがある
-        options.onUndelivered?.({ ...failure, reason: `${UNDONE[body.kind]}: ${reason}` });
+        options.onUndelivered?.({ ...failure, reason: summary });
         const item = findUser(id);
         if (item !== undefined) this.talk.showOnly({ ...item, delivery: 'lost', reason });
       },
@@ -258,11 +253,12 @@ export class Conversation {
    */
   send(text: string, mode: Mode, isResume?: boolean): Refusal {
     const isHere = this.holdOwner();
-    const plan = this.courier.isChecking ? undefined : this.plans.waiting();
-    if (plan !== undefined) {
+    const plan = this.plans.waiting();
+    if (plan !== undefined && !this.courier.isChecking) {
       return this.answer(plan.id, { kind: 'plan', approve: false, comment: text });
     }
-    const refusal = this.refusal();
+    // 計画への指摘は、待ち行列に入れると計画へ届かない
+    const refusal = this.refusal() ?? (plan === undefined ? undefined : this.busyReason);
     if (refusal !== undefined) return refusal;
     if (!isHere) {
       // 依頼はファイルに残るので、認証情報を伏せてから渡す
@@ -276,8 +272,9 @@ export class Conversation {
       this.sendQueue.add(text, mode);
       return undefined;
     }
-    this.putUser({ id: randomUUID(), kind: 'user', text: redact(text) });
-    this.transmit(text, mode, this.plans.resumed(mode, isResume ?? isResuming(text)));
+    const direct = { id: randomUUID(), text, mode, createdAt: new Date().toISOString() };
+    this.putUser({ id: direct.id, kind: 'user', text: redact(text) });
+    this.transmit(text, mode, this.plans.resumed(mode, isResume ?? isResuming(text)), direct);
     return undefined;
   }
 
@@ -488,7 +485,7 @@ export class Conversation {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       // 記録は動かしているウィンドウの物なので、読むだけの画面からは書かない
-      const text = `待ち行列を読めない: ${reason}`;
+      const text = `待ち行列を読めないので、残っていた指示は送らない。記録は残してある: ${reason}`;
       const item = { id: 'queue-unreadable', kind: 'notice', level: 'error', text } as const;
       if (!this.isRemoteNow) this.talk.put(item);
       else if (this.talk.get(item.id) === undefined) this.talk.showOnly(item);
@@ -537,7 +534,8 @@ export class Conversation {
   }
 
   /** planWork: 承認した計画の作業を始めるか続けるなら、その版。 */
-  private transmit(text: string, mode: Mode, planWork: number | undefined): void {
+  private transmit(text: string, mode: Mode, planWork: number | undefined, direct?: Direct): void {
+    this.direct = direct;
     this.talk.startTurn();
     this.isActive = true;
     this.isUnasked = false;
@@ -590,13 +588,19 @@ export class Conversation {
     // これより長く確かめていないと、ほかのウィンドウが引き取っていることがある
     if (Date.now() - this.heldAt > OWNER_STALE_MS && !this.holdOwner()) return;
     this.touch();
-    if (!NOT_REPLIES.has(event.type)) this.courier.onReply();
+    if (!NOT_REPLIES.has(event.type) && this.session?.hasUnread?.() !== true) {
+      this.courier.onReply();
+    }
     switch (event.type) {
       case 'begin':
         this.onBegin();
         break;
       case 'told':
         this.sendQueue.onTold(event.id, event.isRead);
+        break;
+      case 'unread':
+        if (this.courier.onUnread() || this.direct === undefined) break;
+        this.sendQueue.takeBack(this.direct);
         break;
       case 'text':
         this.talk.addText(event);

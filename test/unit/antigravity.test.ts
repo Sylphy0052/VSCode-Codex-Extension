@@ -529,7 +529,7 @@ describe('Antigravityの応答', () => {
     session.interrupt();
     await settle();
     expect(calls('session/prompt')).toHaveLength(0);
-    expect(events.at(-1)).toEqual({ type: 'end', interrupted: true });
+    expect(events.slice(-2)).toEqual([{ type: 'unread' }, { type: 'end', interrupted: true }]);
   });
 
   it('発言を断られたら失敗と出し、CLIが止まったら続けられない失敗と出す', async () => {

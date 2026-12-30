@@ -32,9 +32,8 @@ async function show(items: Item[], change: Partial<ChatMeta> = {}, state: Saved 
 async function receive(data: ToChat) {
   await act(() => void window.dispatchEvent(new MessageEvent('message', { data })));
 }
-const composer = () => document.querySelector<HTMLTextAreaElement>('.composer textarea');
-async function type(text: string) {
-  const box = composer();
+const composer = () => document.querySelector<HTMLTextAreaElement>('.composer > textarea');
+async function type(text: string, box = composer()) {
   if (box === null) throw new Error('入力欄が無い');
   await act(() => {
     box.value = text;
@@ -350,14 +349,14 @@ describe('待ち行列', () => {
     if (button === undefined) throw new Error(`ボタンが無い: ${name}`);
     await act(() => button.click());
   };
+  const editBox = () => document.querySelector<HTMLTextAreaElement>('.queue textarea');
   const ops = () => posted.flatMap((m) => (m.type === 'queue' ? [m.op] : []));
-  const open = (change: Partial<ChatMeta> = {}) =>
-    show([], {
-      conversationId: 'c',
-      status: 'running',
-      queue: { entries: [...entries] },
-      ...change,
-    });
+  const open = (change: Partial<ChatMeta> = {}, state?: Saved) =>
+    show(
+      [],
+      { conversationId: 'c', status: 'running', queue: { entries: [...entries] }, ...change },
+      state,
+    );
 
   it('待っている指示を順に出し、並べ替え・消す・今すぐ伝えるを頼める', async () => {
     await open();
@@ -383,12 +382,7 @@ describe('待ち行列', () => {
   it('直し始めたと知らせ、保存した文を送る。やめると元のまま続ける', async () => {
     await open();
     await clickIn(0, '直す');
-    const box = rows()[0]?.querySelector('textarea');
-    await act(() => {
-      if (box === null || box === undefined) return;
-      box.value = '直した指示';
-      box.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    await type('直した指示', editBox());
     await click('保存する');
     await clickIn(1, '直す');
     await click('やめる');
@@ -398,6 +392,34 @@ describe('待ち行列', () => {
       { op: 'edit', id: 'b' },
       { op: 'cancel' },
     ]);
+  });
+
+  it('直している途中の文を残し、開き直すと直す欄ごと戻る', async () => {
+    await open();
+    await clickIn(0, '直す');
+    await type('途中まで直した', editBox());
+    const state = saved.at(-1);
+    render(null, document.body);
+    await open({ queue: { entries: [...entries], held: 'editing' } }, state);
+    expect(editBox()?.value).toBe('途中まで直した');
+    expect(labels()).not.toContain('続けて送る');
+  });
+
+  it('直す欄がこの画面に無ければ、そう示して続けられるようにする', async () => {
+    await open({ queue: { entries: [...entries], held: 'editing' } });
+    expect(document.querySelector('.queue')?.textContent).toContain('ほかの画面で直しているか');
+    await click('続けて送る');
+    expect(ops()).toEqual([{ op: 'resume' }]);
+  });
+
+  it('直している間に先に送られたら、書いた文を下の入力欄に移して知らせる', async () => {
+    await open();
+    await clickIn(0, '直す');
+    await type('途中まで直した', editBox());
+    await open({ queue: { entries: [entries[1]] } });
+    expect(rows()).toHaveLength(1);
+    expect(composer()?.value).toBe('途中まで直した');
+    expect(document.querySelector('[role=alert]')?.textContent).toContain('入力欄に移した');
   });
 
   it('止めている理由を出し、続けて送るを頼める', async () => {

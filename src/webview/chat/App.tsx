@@ -9,7 +9,7 @@ import {
 } from '../../shared/model';
 import { ItemView } from './Items';
 import type { AnswerDraft } from '../common/requests';
-import { Queue } from './Queue';
+import { Queue, type Editing } from './Queue';
 import { reduce, type ChatView } from './state';
 
 export interface Saved {
@@ -19,12 +19,19 @@ export interface Saved {
   mode?: Mode;
   /** 質問への書きかけの答え。 */
   answers?: Record<string, AnswerDraft>;
+  /** 直している途中の、待ち行列の指示。 */
+  editing?: Editing;
 }
 export interface AppProps {
   saved: Saved;
   post(message: FromChat): void;
   save(state: Saved): void;
 }
+
+const EDITED_AWAY = '直していた指示は、先に送ったか消している。書いていた文は、下の入力欄に移した';
+
+/** 書いた人の手元へ文を戻す。次の文を書き始めていても、どちらも消さない。 */
+const joined = (back: string, now: string): string => (now === '' ? back : `${back}\n${now}`);
 
 /** 下の端からこれより近ければ、新しい内容に合わせて送る。 */
 const NEAR_BOTTOM = 80;
@@ -35,6 +42,7 @@ export function App({ saved, post, save }: AppProps) {
   const [cli, setCli] = useState<CliId | undefined>(saved.cli);
   const [mode, setMode] = useState<Mode>(saved.mode ?? 'default');
   const [answers, setAnswers] = useState(saved.answers ?? {});
+  const [editing, setEditing] = useState(saved.editing);
   const isAtBottom = useRef(true);
 
   useEffect(() => {
@@ -44,8 +52,7 @@ export function App({ saved, post, save }: AppProps) {
       // 送れなかった文を、書いた人の手元へ戻す
       if (message.type === 'refused' && message.draft !== undefined) {
         const { draft: back } = message;
-        // 次の文を書き始めていても、どちらも消さない
-        setDraft((now) => (now === '' ? back : `${back}\n${now}`));
+        setDraft((now) => joined(back, now));
       }
     };
     const onScroll = (): void => {
@@ -74,8 +81,20 @@ export function App({ saved, post, save }: AppProps) {
       answers,
       ...(conversationId === undefined ? {} : { conversationId }),
       ...(cli === undefined ? {} : { cli }),
+      ...(editing === undefined ? {} : { editing }),
     });
-  }, [view === undefined, conversationId, draft, cli, mode, answers]);
+  }, [view === undefined, conversationId, draft, cli, mode, answers, editing]);
+
+  // 直している間に、ほかのウィンドウが送ったか消した
+  const queued = view?.meta.queue?.entries;
+  useEffect(() => {
+    if (view === undefined || editing === undefined) return;
+    if (queued?.some(({ id }) => id === editing.id) === true) return;
+    setEditing(undefined);
+    if (editing.text === editing.from) return;
+    setDraft((now) => joined(editing.text, now));
+    setView({ ...view, refused: EDITED_AWAY });
+  }, [queued, editing]);
 
   // 承認で計画モードが終わるなど、本体の側で変わったモードに合わせる
   const hostMode = conversationId === undefined ? undefined : view?.meta.mode;
@@ -153,7 +172,9 @@ export function App({ saved, post, save }: AppProps) {
             {view.refused}
           </p>
         )}
-        {meta.queue !== undefined && <Queue queue={meta.queue} canTell={isRunning} post={post} />}
+        {meta.queue !== undefined && (
+          <Queue queue={meta.queue} canTell={isRunning} {...{ editing, setEditing, post }} />
+        )}
         <textarea
           aria-label={waitingPlan ? '計画への指摘' : '頼みたいこと'}
           placeholder={waitingPlan ? '計画の直してほしい所を書く' : '頼みたいことを書く'}

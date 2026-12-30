@@ -152,9 +152,13 @@ class AntigravitySession implements AgentSession {
     const run = this.run;
     void this.opened.then(() => {
       if (run !== this.run) return;
+      if (!this.isInterrupting) {
+        void this.prompt(message, true);
+        return;
+      }
       // 会話を開いている間に中断した
-      if (this.isInterrupting) this.start.emit({ type: 'end', interrupted: true });
-      else void this.prompt(message, true);
+      this.start.emit({ type: 'unread' });
+      this.start.emit({ type: 'end', interrupted: true });
     });
   }
 

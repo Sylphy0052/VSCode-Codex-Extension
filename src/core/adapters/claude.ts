@@ -157,6 +157,10 @@ class ClaudeSession implements AgentSession {
     }
   }
 
+  hasUnread(): boolean {
+    return [...this.unread.values()].includes('send');
+  }
+
   interrupt(): void {
     this.isInterrupting = true;
     // 読んでいない発言が残っていると、CLIは中断した後に、その発言で作業を再開する
@@ -265,11 +269,16 @@ class ClaudeSession implements AgentSession {
     this.unread.delete(id);
     if (how === 'tell') this.start.emit({ type: 'told', id, isRead: true });
   }
-
-  private onCancelled(id: string): void {
+  /** 取り消したか、利用者のフックが断った。 */
+  private onUnread(id: string): void {
     const how = this.unread.get(id);
     this.unread.delete(id);
     if (how === 'tell') this.start.emit({ type: 'told', id, isRead: false });
+    else if (how === 'send') this.start.emit({ type: 'unread' });
+  }
+
+  private onCancelled(id: string): void {
+    this.onUnread(id);
     // 応答が始まる前に取り消すと、終わりの知らせは届かない
     if (this.isResponding || this.unread.size > 0) return;
     this.isInterrupting = false;
@@ -402,7 +411,14 @@ class ClaudeSession implements AgentSession {
   private onResult(message: Raw): void {
     this.isResponding = false;
     this.pending.clear();
-    const isError = message['is_error'] === true || message['subtype'] !== 'success';
+    // 利用者のフックが断った発言は、読んだという知らせが無いまま、成功として終わる
+    const isBlocked = record(message['prompt_ending'])['kind'] === 'blocked_by_hook';
+    const ids = message['user_message_uuids'];
+    for (const id of Array.isArray(ids) ? ids.map(String) : []) {
+      if (isBlocked) this.onUnread(id);
+      else this.onRead(id);
+    }
+    const isError = isBlocked || message['is_error'] === true || message['subtype'] !== 'success';
     const errors = Array.isArray(message['errors']) ? message['errors'].map(String) : [];
     const reason = text(message['result']) || errors.join('\n') || text(message['subtype']);
     if (this.unread.size > 0) {

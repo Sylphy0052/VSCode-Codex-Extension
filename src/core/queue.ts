@@ -21,6 +21,13 @@ interface Entry extends Omit<QueueEntry, 'isMasked'> {
   /** 届かずに戻ってきた物か。 */
   isBack?: boolean;
 }
+/** 待ち行列を通さずに送った発言。 */
+export interface Direct {
+  id: string;
+  text: string;
+  mode: Mode;
+  createdAt: string;
+}
 interface Saved {
   held?: HoldReason | undefined;
   entries: Entry[];
@@ -61,6 +68,8 @@ export class SendQueue {
   private readonly raw = new Map<string, string>();
   /** この応答で渡して、届いたとまだ分からない物。 */
   private readonly open = new Set<string>();
+  /** 記録を読めなかったか。上書きすると、残っていた指示を取り戻せなくなる。 */
+  private isUnreadable = false;
 
   constructor(private readonly host: QueueHost) {}
 
@@ -178,10 +187,21 @@ export class SendQueue {
     }
   }
 
-  /** 記録から読み直す。読めなければ投げる。 */
+  /** 直に送った発言を、CLIが読まないまま返した。先頭に入れ、会話には出さない。 */
+  takeBack({ id, text, mode, createdAt }: Direct): void {
+    const entry = { ...this.entryOf(randomUUID(), text, mode), createdAt, isBack: true };
+    this.host.put({ id, kind: 'user', text: entry.text, delivery: 'queued' });
+    this.save({ entries: this.withBack(entry) });
+  }
+
+  /** 記録から読み直す。読めなければ投げる。ほかのウィンドウが直していることがあるので、前に預かった文は使わない。 */
   reload(): void {
-    this.saved = parseSaved(this.host.store.readQueue(this.conversationId));
     this.open.clear();
+    this.raw.clear();
+    this.saved = { entries: [], sending: [] };
+    this.isUnreadable = true;
+    this.saved = parseSaved(this.host.store.readQueue(this.conversationId));
+    this.isUnreadable = false;
   }
 
   /** 会話を開き直した。忘れた頃に作業が始まらないよう、残っている指示は利用者が続けるまで送らない。 */
@@ -236,6 +256,8 @@ export class SendQueue {
   }
 
   private save(change: Partial<Saved>): void {
+    if (this.isUnreadable) this.host.store.setQueueAside(this.conversationId);
+    this.isUnreadable = false;
     this.saved = { ...this.saved, ...change };
     this.host.store.writeQueue(this.conversationId, this.saved);
     this.host.onChange();
@@ -270,7 +292,7 @@ export class SendQueue {
 
   /** 届いていない物を先頭に戻す。先に戻った物があれば、書いた順に並べる。 */
   private putBack(id: string): void {
-    const { entries, sending } = this.saved;
+    const { sending } = this.saved;
     const entry = sending.find((other) => other.id === id);
     if (entry === undefined) return;
     this.open.delete(id);
@@ -280,12 +302,16 @@ export class SendQueue {
     if (written !== undefined) this.raw.set(back.id, written);
     this.raw.delete(id);
     this.host.put({ id, kind: 'user', text: entry.text, delivery: 'queued' });
-    const after = entries.findIndex((e) => e.isBack !== true || e.createdAt > entry.createdAt);
-    const at = after < 0 ? entries.length : after;
     this.save({
-      entries: [...entries.slice(0, at), back, ...entries.slice(at)],
+      entries: this.withBack(back),
       sending: sending.filter((other) => other !== entry),
     });
+  }
+  private withBack(back: Entry): Entry[] {
+    const { entries } = this.saved;
+    const after = entries.findIndex((e) => e.isBack !== true || e.createdAt > back.createdAt);
+    const at = after < 0 ? entries.length : after;
+    return [...entries.slice(0, at), back, ...entries.slice(at)];
   }
 
   private textOf({ id, text }: Entry): string {
@@ -302,6 +328,7 @@ export class SendQueue {
       delivery: delivery === 'lost' || delivery === 'queued' ? undefined : delivery,
       marker: requestMarker(id),
       giveUp: () => this.putBack(id),
+      takeBack: () => this.putBack(id),
       show: (next) => {
         this.host.put({ id, kind: 'user', text, delivery: next });
         if (next !== 'sent') return;

@@ -36,6 +36,8 @@ export class FakeProvider implements AgentProvider {
   stops = 0;
   /** 応答の途中へ伝える物を受け取るか。 */
   canTell = true;
+  /** sendで渡した発言を、まだ読んでいないか。 */
+  hasUnread = false;
   /** 応答の外で動いている作業の数。 */
   background: number | undefined = 0;
   failToStart: Error | undefined;
@@ -68,6 +70,7 @@ export class FakeProvider implements AgentProvider {
         this.stops += 1;
         this.open.clear();
       },
+      hasUnread: () => this.hasUnread,
       backgroundCount: () => this.background,
       title: (request) => {
         this.titled.push(request);

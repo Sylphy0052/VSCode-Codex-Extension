@@ -6,14 +6,21 @@
  *                      plans/0001.json, 0001.html   計画の版。書いたら変えない
  *                      decisions/    許可・質問・計画への返事（letters.ts）
  *                      requests/     ほかのウィンドウからの依頼（requests.ts）
- *                      queue.json    待ち行列（queue.ts）
+ *                      queue.json    待ち行列（queue.ts）。読めなければ queue.unreadable-<時刻>.json に退ける
  *                      queue/        待ち行列から送った物と、応答の途中へ伝えた物の印（letters.ts）
  *                      notices/      利用者へ知らせた印（notices.ts）
  *                      owner.json    会話を動かしているウィンドウ（marks.ts）
  * windows/<ウィンドウ>.json           開いているウィンドウ（windows.ts）
  * signal/changed                      記録が変わった知らせ（changes.ts）
  */
-import { appendFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import {
   isCliId,
@@ -289,6 +296,12 @@ export class ConversationStore {
   writeQueue(id: string, queue: object): void {
     mkdirSync(this.path(id, 'queue'), { recursive: true, mode: 0o700 });
     replace(this.path(id, 'queue.json'), JSON.stringify(queue));
+  }
+
+  /** 読めない待ち行列を、別の名前で残す。 */
+  setQueueAside(id: string): void {
+    const path = this.path(id, 'queue.json');
+    if (existsSync(path)) renameSync(path, this.path(id, `queue.unreadable-${Date.now()}.json`));
   }
 
   /** 決定を残す。先に決まっていれば、それを返して何も変えない。 */
