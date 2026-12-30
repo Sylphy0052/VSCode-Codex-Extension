@@ -373,6 +373,21 @@ describe('別の会話へ送る', () => {
     expect(requests.state(you.chat.info.id, id)).toMatchObject({ state: 'queued' });
   });
 
+  it('待ち行列に入れた後の進み具合を書けなくても、次に見たときに二重に入れない', async () => {
+    you.chat.send('2つ目', 'default');
+    await speak();
+    const write = vi.spyOn(RequestBox.prototype, 'setResult').mockImplementation(() => {
+      throw new Error('ENOSPC');
+    });
+    onTestFinished(() => write.mockRestore());
+    expect(() => you.chat.poll()).toThrow('ENOSPC');
+    write.mockRestore();
+    poll();
+    poll();
+    expect(you.chat.queue?.entries).toMatchObject([{ text: '型を変えた' }]);
+    expect(letter()?.reason).toBe('相手の会話が作業中');
+  });
+
   it('待ち行列に入れてから進み具合を書く前に落ちても、二重に入れない', async () => {
     you.chat.send('2つ目', 'default');
     await speak();
