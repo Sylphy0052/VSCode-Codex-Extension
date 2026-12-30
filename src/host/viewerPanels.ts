@@ -37,17 +37,22 @@ export class ViewerPanels {
 
   constructor(private readonly options: ViewerPanelsOptions) {}
 
-  show(path: string, conversationId?: string): void {
+  /** isQuiet: AIが開いた。利用者が文字を打っている場所を奪わない。 */
+  show(path: string, conversationId?: string, isQuiet = false): void {
     const current = this.open.get(path);
     if (current !== undefined) {
       if (conversationId !== undefined) current.setMaker(conversationId);
-      current.panel.reveal();
+      current.panel.reveal(undefined, isQuiet);
       return;
     }
     const panel = vscode.window.createWebviewPanel(
       VIEWER_VIEW_TYPE,
       basename(path),
-      conversationId === undefined ? vscode.ViewColumn.Active : vscode.ViewColumn.Beside,
+      {
+        viewColumn:
+          conversationId === undefined ? vscode.ViewColumn.Active : vscode.ViewColumn.Beside,
+        preserveFocus: isQuiet,
+      },
       webviewOptions(this.options.extensionUri),
     );
     this.attach(panel, path, conversationId);

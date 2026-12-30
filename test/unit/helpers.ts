@@ -33,6 +33,8 @@ export class FakeProvider implements AgentProvider {
   /** 答えられる要求。空にすると、CLIが待つのをやめた状態になる。 */
   readonly open = new Set<string>();
   interrupts = 0;
+  /** 計画への返事を待つために、止めるよう頼まれた回数。 */
+  freezes = 0;
   /** 中断を頼まれた、その場で終わりを知らせるか。 */
   endsAtOnce = false;
   stops = 0;
@@ -42,6 +44,10 @@ export class FakeProvider implements AgentProvider {
   hasUnread = false;
   /** 応答の外で動いている作業の数。 */
   background: number | undefined = 0;
+  /** 応答か、裏の作業が残っているか。 */
+  isWorking = false;
+  /** 止めるよう頼まれたときの動き。 */
+  onFreeze = (): void => undefined;
   failToStart: Error | undefined;
   /** 渡せない文と、その理由。 */
   refused: { text: string; reason: string } | undefined;
@@ -79,12 +85,18 @@ export class FakeProvider implements AgentProvider {
         this.interrupts += 1;
         if (this.endsAtOnce) this.emit({ type: 'end', interrupted: true });
       },
+      freeze: () => {
+        this.freezes += 1;
+        this.onFreeze();
+      },
       stop: () => {
         this.stops += 1;
+        this.isWorking = false;
         this.open.clear();
       },
       hasUnread: () => this.hasUnread,
       backgroundCount: () => this.background,
+      isWorking: () => this.isWorking,
       title: (request) => {
         this.titled.push(request);
         return this.title();

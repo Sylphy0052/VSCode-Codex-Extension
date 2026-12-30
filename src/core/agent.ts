@@ -34,6 +34,8 @@ export type AgentEvent =
       status: 'running' | 'done' | 'failed';
       /** この道具が変えるファイル。 */
       paths?: string[];
+      /** 計画の承認を求めるツールそのものか。返事を待つ間に終わる。 */
+      isApproval?: true;
     }
   /** 下位のエージェントの状態が変わった。応答が終わった後にも届く。idが道具と同じなら、その道具が始めた物。 */
   | {
@@ -101,9 +103,16 @@ export interface AgentSession {
   /** 要求がもう残っていなければfalse。 */
   answer(requestId: string, answer: AgentAnswer): boolean;
   interrupt(): void;
+  /**
+   * 計画への返事を待つ間、道具を全部断る。待っている許可の要求も断り、承認のツールの返事が渡った後に、応答と裏の作業を止める。
+   * 次のsendで解く。断る仕組みが動いたと確かめられないか、作業が止まらなければ、CLIを止めて失敗を知らせる。
+   */
+  freeze(): void;
   stop(): void;
   /** 応答が終わっても動いている、裏の作業と下位のエージェントの数。分からなければundefined。 */
   backgroundCount(): number | undefined;
+  /** 応答か、数えられる裏の作業が残っているか。 */
+  isWorking(): boolean;
   /** 依頼に付ける短い題。会話の流れには残さない。作れなければundefined。 */
   title?(request: string): Promise<string | undefined>;
   /** 会話の流れに残さずに質問する。答えられなければ投げる。無ければ、provider.askを使う。 */

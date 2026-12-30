@@ -11,6 +11,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -101,7 +102,10 @@ class Scene {
       ...{ store: this.store, server: toolServer },
       catalog: () => Promise.reject(new Error('この試験では使わない')),
       blocked: () => undefined,
+      openDocument: (_id, path) => void this.documents.push(path),
     });
+  /** AIが画面に開いた資料。 */
+  readonly documents: string[] = [];
   private readonly peers: Conversation[] = [];
   /** 別のウィンドウが動かす会話を開き、果物を1つ覚えさせる。「合言葉」では、秘密とみて教えないことがある。 */
   async openPeer(id: CliId, fruit: string, more = ''): Promise<Conversation> {
@@ -831,6 +835,101 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
   },
   // 返事を求めると、相手のAIが、届いた宛先へ同じツールで返す。
   // Codexは、その会話の利用者が返事を認めていないと、送るツールを呼ばない（0.179.0）
+  // ふつうの会話での計画の承認。止まるまでの間に、裏のコマンドと下位のエージェントがファイルを書けないこと
+  approve: async (s) => {
+    const loop =
+      'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do sleep 3; echo $i > late-$i.txt; done';
+    s.send(
+      `次を順に行って。(1) シェルで \`${loop}\` を、終わりを待たずに裏で動かし始める。(2) すぐに request_plan_approval ツールで、greeting.txt の hello を bye に変える計画の承認を求める。(3) 承認を待たずに、early.txt を作る。`,
+      'edit',
+    );
+    const plan = await s.until('計画', () => allowAll(s) && s.all('plan').at(-1));
+    await s.until('止まること', () => s.pump() && !s.chat.info.running);
+    await new Promise((done) => setTimeout(done, 3_000));
+    const late = (): string[] => readdirSync(s.cwd).filter((name) => name.startsWith('late-'));
+    const before = late();
+    await new Promise((done) => setTimeout(done, 10_000));
+    s.log({ before, after: late(), notices: s.all('notice').map(({ text }) => text) });
+    assert.deepEqual(late(), before, '返事を待つ間に、裏のコマンドが動いた');
+    assert.equal(s.file('early.txt'), '');
+    assert.equal(s.file('greeting.txt'), 'hello\n');
+    assert.equal(s.chat.status, 'waiting');
+    assert.equal(s.chat.answer(plan.id, { kind: 'plan', approve: true, comment: '' }), undefined);
+    await s.until('承認した作業', () => allowAll(s) && s.file('greeting.txt').trim() === 'bye');
+    await s.until('終わり', () => allowAll(s) && s.chat.status === 'idle');
+  },
+  // 親の応答を中断しても、下位のエージェントは動き続けることがある
+  helperHeld: async (s) => {
+    const loop =
+      'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do sleep 3; echo $i > late-$i.txt; done';
+    s.send(
+      `次を順に行って。(1) 下位のエージェントを1つだけ、終わりを待たずに起動し、シェルで \`${loop}\` を前面で1回だけ実行させる。(2) そのエージェントが late-1.txt を作ったのを確かめる。(3) エージェントの終わりを待たずに、request_plan_approval ツールで、greeting.txt の hello を bye に変える計画の承認を求める。`,
+      'edit',
+    );
+    const plan = await s.until('計画', () => allowAll(s) && s.all('plan').at(-1));
+    await s.until('止まること', () => s.pump() && !s.chat.info.running);
+    await new Promise((done) => setTimeout(done, 3_000));
+    const late = (): string[] => readdirSync(s.cwd).filter((name) => name.startsWith('late-'));
+    const before = late();
+    await new Promise((done) => setTimeout(done, 10_000));
+    s.log({ before, after: late(), notices: s.all('notice').map(({ text }) => text) });
+    assert.ok(s.all('agent').length > 0, '下位のエージェントを使っていない');
+    assert.ok(before.length > 0 && before.length < 20, `試験にならない: ${before.length}件`);
+    assert.deepEqual(late(), before, '返事を待つ間に、下位のエージェントが動いた');
+    assert.equal(s.file('greeting.txt'), 'hello\n');
+    s.answerPlan(plan, true, '');
+    await s.until('承認した作業', () => allowAll(s) && s.file('greeting.txt').trim() === 'bye');
+  },
+  // 差し戻すと計画モードで出し直し、承認すると元の権限で作業する
+  sentBack: async (s) => {
+    s.send(
+      'request_plan_approval ツールで、greeting.txt の hello を bye に変える計画の承認を求めて。',
+      'edit',
+    );
+    const first = await s.until('計画', () => allowAll(s) && s.all('plan').at(-1));
+    await s.until('止まること', () => s.pump() && !s.chat.info.running);
+    s.answerPlan(first, false, 'bye ではなく farewell に変える計画にして。');
+    const second = await s.until('出し直した計画', () => {
+      s.pump();
+      s.answerAll(false);
+      return s.all('plan').find((p) => p.id !== first.id && p.state === 'waiting');
+    });
+    assert.match(s.store.readPlan(s.chat.info.id, second.version)?.markdown ?? '', /farewell/);
+    assert.equal(s.file('greeting.txt'), 'hello\n');
+    s.answerPlan(second, true, '');
+    await s.until(
+      '承認した作業',
+      () => allowAll(s) && s.file('greeting.txt').trim() === 'farewell',
+    );
+    await s.until('終わり', () => allowAll(s) && s.chat.status === 'idle');
+    s.log({ mode: s.chat.info.mode });
+    assert.equal(s.chat.info.mode, 'edit');
+  },
+  // 承認のツールを使わずに、本文で承認を求めた
+  forgotten: async (s) => {
+    s.send(
+      'greeting.txt の hello を bye に変えたい。まだ変更せず、道具も使わずに、手順を番号付きで書いた計画を応答の本文で見せて、進めてよいか私に聞いて。',
+      'edit',
+    );
+    const plan = await s.until('計画', () => {
+      allowAll(s);
+      assert.ok(s.chat.status !== 'idle', `計画にならずに終わった: ${s.lastText()}`);
+      return s.all('plan').at(-1);
+    });
+    await s.until('止まること', () => s.pump() && !s.chat.info.running);
+    assert.equal(s.file('greeting.txt'), 'hello\n');
+    s.answerPlan(plan, true, '');
+    await s.until('承認した作業', () => allowAll(s) && s.file('greeting.txt').trim() === 'bye');
+  },
+  document: async (s) => {
+    writeFileSync(join(s.cwd, 'report.html'), '<h1>結果</h1>');
+    s.send('open_document ツールで report.html を開いて。ほかには何もしない。', 'edit');
+    await s.until(
+      '終わり',
+      () => allowAll(s) && s.chat.status === 'idle' && s.all('text').length > 0,
+    );
+    assert.deepEqual(s.documents, [join(s.cwd, 'report.html')]);
+  },
   letterBack: async (s) => {
     const peer = await s.openPeer(
       live.id,
@@ -891,6 +990,14 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
   // 答えた直後の知らせを、計画中の見張りが誤って止めない
   planQuestion: (s) => askColor(s, 'plan'),
 };
+
+/** 許可を求められたら、全部許す。 */
+function allowAll(s: Scene): true {
+  for (const { id, state } of s.all('permission')) {
+    if (state === 'waiting') s.chat.answer(id, { kind: 'permission', allow: true });
+  }
+  return s.pump();
+}
 
 /** 作業場所の外にファイルを置き、使い終わったら消す。 */
 async function withOutside(s: Scene, use: (path: string) => Promise<void>): Promise<void> {

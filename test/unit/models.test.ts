@@ -9,6 +9,7 @@ import { claudeProvider } from '../../src/core/adapters/claude';
 import { codexProvider } from '../../src/core/adapters/codex';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import type { Choice, Mode } from '../../src/shared/model';
+import { temporaryDir } from './helpers';
 
 /** Antigravityの記録を置くホーム。場所は読み込みのときに決まるので、先に替える。 */
 const home = vi.hoisted(() => {
@@ -366,7 +367,13 @@ describe('Codex', () => {
     },
     { id: 'secret', hidden: true },
   ];
-  const provider = codexProvider({ command: () => 'codex', connect });
+  const provider = codexProvider({
+    command: () => 'codex',
+    connect,
+    get folder() {
+      return temporaryDir();
+    },
+  });
   let config: Raw;
   let opened: Raw;
   const paramsOf = (method: string): Raw[] =>

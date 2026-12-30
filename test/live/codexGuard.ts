@@ -30,6 +30,7 @@ export function permissiveCodex(cwd: string): AgentProvider {
   chmodSync(command, 0o755);
   return codexProvider({
     command: () => command,
+    folder: join(own, 'guard'),
     connect: (options) => {
       const child = new LineProcess(options);
       return { send: (message) => child.send(unplanned(message)), stop: () => child.stop() };

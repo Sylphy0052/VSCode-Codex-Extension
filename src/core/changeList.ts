@@ -13,6 +13,9 @@ const LIMITED =
 const MIXED =
   '「そのほかの変更」には、コマンドと下位のエージェントのほか、同じフォルダーの別の会話や、あなたが変えた分も入る';
 
+/** ファイルの時刻は、書いた時の時計より少し前になることがある。 */
+const CLOCK_SLACK_MS = 10;
+
 /** Gitは、リンクをたどった先の場所を返す。消えたファイルは、残っている親までたどる。 */
 function realOf(path: string): string {
   if (existsSync(path)) return realpathSync(path);
@@ -92,5 +95,31 @@ export async function readChanges(
       LIMITED,
       ...(files.some(({ isByTool }) => !isByTool) ? [MIXED] : []),
     ],
+  };
+}
+
+/** 最後に変わった時刻。消えたファイルは、残っている親で見る。 */
+function changedAt(path: string): number {
+  const found = statSync(path, { throwIfNoEntry: false });
+  if (found !== undefined) return found.ctimeMs;
+  const parent = dirname(path);
+  return parent === path ? 0 : changedAt(parent);
+}
+
+/**
+ * この時刻より後に変わったファイルの名前。会話の始めの状態に戻った物は入らない。
+ * コマンドが変えた分が分からなければisPartial。控えと比べられなければ、その理由を投げる。
+ */
+export async function changedSince(
+  since: number,
+  base: Base | undefined,
+  items: readonly Item[],
+  cwd: string,
+): Promise<{ names: string[]; isPartial: boolean }> {
+  const { files, isPartial } = await readChanges(base, items, cwd);
+  const recent = files.filter(({ path }) => changedAt(path) >= since - CLOCK_SLACK_MS);
+  return {
+    names: recent.map(({ name }) => name),
+    isPartial: base === undefined || isPartial === true,
   };
 }
