@@ -1,5 +1,6 @@
 /** 1行に1つのJSON-RPC。CodexとAntigravityが使う。 */
 import { LineProcess, type LineProcessOptions } from '../lineProcess';
+import { findCommand } from './command';
 import { isRecord, record, text, type Raw } from './raw';
 
 export type Connect = (options: LineProcessOptions) => Pick<LineProcess, 'send' | 'stop'>;
@@ -79,5 +80,44 @@ export class Rpc {
     this.calls.delete(id);
     if (message['error'] === undefined) call?.resolve(record(message['result']));
     else call?.reject(new Error(text(record(message['error'])['message']) || '理由は不明'));
+  }
+}
+
+/** 1回の用事に掛けてよい時間。 */
+const ERRAND_MS = 30_000;
+
+/** 1回の用事のためだけにCLIを動かし、済んだら止める。CLIが先に止まるか、時間が過ぎたら投げる。 */
+export async function withRpc<T>(
+  options: {
+    command(): string;
+    args: string[];
+    cwd: string;
+    connect?: Connect | undefined;
+    onNotification?: RpcOptions['onNotification'];
+  },
+  run: (rpc: Rpc) => Promise<T>,
+): Promise<T> {
+  const { connect, args, cwd, onNotification } = options;
+  const command = options.command();
+  let fail: (error: Error) => void = () => undefined;
+  const failed = new Promise<never>((_, reject) => {
+    fail = reject;
+  });
+  const timer = setTimeout(() => fail(new Error('CLIの返事が来ない')), ERRAND_MS);
+  let rpc: Rpc | undefined;
+  try {
+    rpc = new Rpc({
+      command: findCommand(command) ?? command,
+      args,
+      cwd,
+      ...(connect === undefined ? {} : { connect }),
+      onNotification: onNotification ?? (() => undefined),
+      onRequest: (id) => rpc?.refuse(id, 'not supported'),
+      onExit: ({ reason }) => fail(new Error(reason)),
+    });
+    return await Promise.race([run(rpc), failed]);
+  } finally {
+    clearTimeout(timer);
+    rpc?.stop();
   }
 }

@@ -737,6 +737,15 @@ describe('突然落ちた後', () => {
     },
   );
 
+  it('設定の知らせだけでは、返事が届いたことにしない', () => {
+    const chat = planned();
+    chat.answer(plan(chat).id, approve);
+    cli.emit({ type: 'profile', permission: 'default' });
+    expect(plan(chat).delivery).toBe('sending');
+    cli.emit({ type: 'tool', id: 't', title: 'Bash: ls', status: 'running' });
+    expect(plan(chat).delivery).toBe('sent');
+  });
+
   it('届いたか分からない返事は、利用者が選んだときだけ送り直す', async () => {
     const before = planned();
     before.answer(plan(before).id, approve);

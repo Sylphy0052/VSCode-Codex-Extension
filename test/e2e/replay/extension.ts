@@ -114,6 +114,22 @@ export function activate(context: vscode.ExtensionContext): void {
   const provider: AgentProvider = {
     id: 'claude',
     start: (options) => new ReplaySession(options),
+    listPast: ([cwd = '']) =>
+      Promise.resolve({
+        sessions: [
+          { ref: 'old', cwd, title: 'ターミナルの会話', updatedAt: '2026-01-01T00:00:00Z' },
+        ],
+        hasMore: false,
+      }),
+    readPast: () =>
+      Promise.resolve({
+        items: [
+          { kind: 'user', text: '前の依頼' },
+          { kind: 'tool', title: 'Read: a.ts', output: '中身', status: 'done' },
+          { kind: 'text', text: '前の応答です。' },
+        ],
+        hasMore: false,
+      }),
     wasDelivered: ({ cwd, marker }) => {
       const log = readFileSync(join(cwd, 'received.jsonl'), 'utf8');
       return Promise.resolve(log.includes(marker) ? 'delivered' : 'missing');

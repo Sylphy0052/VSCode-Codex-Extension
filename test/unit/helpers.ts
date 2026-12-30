@@ -9,6 +9,7 @@ import type {
   AgentSession,
   AgentStart,
 } from '../../src/core/agent';
+import { newestItems, newestSessions, type PastItem, type PastSession } from '../../src/core/past';
 import type { CliId, Item, Mode } from '../../src/shared/model';
 
 export function temporaryDir(): string {
@@ -77,6 +78,22 @@ export class FakeProvider implements AgentProvider {
       if ('requestId' in event) this.open.add(event.requestId);
       this.starts[run]?.emit(event);
     }
+  }
+
+  /** CLIの側に残っている前の会話と、そのやり取り。 */
+  past: PastSession[] = [];
+  talk: PastItem[] = [];
+  pastError: Error | undefined;
+  readonly listed: string[][] = [];
+  listPast(folders: string[]) {
+    this.listed.push(folders);
+    return this.answerPast(() => newestSessions(this.past));
+  }
+  readPast() {
+    return this.answerPast(() => newestItems(this.talk));
+  }
+  private answerPast<T>(make: () => T): Promise<T> {
+    return this.pastError === undefined ? Promise.resolve(make()) : Promise.reject(this.pastError);
   }
 
   wasDelivered(): Promise<'delivered' | 'missing' | 'unknown'> {

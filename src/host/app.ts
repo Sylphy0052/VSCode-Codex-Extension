@@ -5,6 +5,7 @@ import { ConversationStore } from '../core/store';
 import type { CliId } from '../shared/model';
 import { BoardWatch } from './boardWatch';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
+import { pickConversation } from './chatPicker';
 import { ConversationHub } from './hub';
 import { windowPlace } from './place';
 import { Notifier } from './notifier';
@@ -57,6 +58,7 @@ export function startApp(
     hub,
     openChat: (id, column) => chats.reveal(id, column),
   });
+  const pickChat = (): void => pickConversation(hub, (id) => chats.reveal(id));
   const watch = new BoardWatch(hub);
   const now = new NowPanel({
     extensionUri,
@@ -71,7 +73,7 @@ export function startApp(
     extensionUri,
     watch,
     newChat: () => chats.create(),
-    pickChat: () => void chats.pick(),
+    pickChat,
     openChat: (id) => chats.reveal(id),
     openNow: (key) => now.show(key),
     closeChat: (id) => chats.close(id),
@@ -85,7 +87,7 @@ export function startApp(
       (kind === 'plan' && plans.isShowing(conversationId, id)),
     openNow: (row) => now.show(row),
     openChat: (id) => chats.reveal(id),
-    pickChat: () => void chats.pick(),
+    pickChat,
   });
   const openHtml = async (uri: unknown): Promise<void> => {
     const target = uri instanceof vscode.Uri ? uri : await pickHtml();
@@ -113,7 +115,7 @@ export function startApp(
       announce();
     }),
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
-    vscode.commands.registerCommand('agentSessions.openChat', () => chats.pick()),
+    vscode.commands.registerCommand('agentSessions.openChat', pickChat),
     vscode.commands.registerCommand('agentSessions.closeChat', () => chats.closeActive()),
     vscode.commands.registerCommand('agentSessions.openPlan', () => history.show()),
     vscode.commands.registerCommand('agentSessions.openNow', () => now.show()),

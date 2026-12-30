@@ -9,6 +9,7 @@ import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../ag
 import { PLAN_ALTERNATIVE, PLAN_GUIDE, PLAN_ONLY_ELSEWHERE } from '../plan/guide';
 import { missingReason, findCommand } from './command';
 import { answerText } from './answerText';
+import { greetCodex, listCodex, readCodex } from './codexHistory';
 import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
 import { list, record, text, toReason, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
@@ -43,6 +44,8 @@ export function codexProvider(options: CodexOptions): AgentProvider {
     blocked: () => missingReason(options.command()),
     start: (start) => new CodexSession(start, options),
     wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),
+    listPast: (folders) => listCodex(options, folders),
+    readPast: (past) => readCodex(options, past),
   };
 }
 
@@ -368,11 +371,7 @@ class CodexSession implements AgentSession {
   }
 
   private async openThread(rpc: Rpc): Promise<void> {
-    await rpc.call('initialize', {
-      clientInfo: { name: 'agent-sessions', title: 'Agent Sessions', version: '2' },
-      capabilities: { experimentalApi: true },
-    });
-    rpc.notify('initialized');
+    await greetCodex(rpc);
     const { cwd } = this.start;
     const config = record((await rpc.call('config/read', { cwd, includeLayers: false }))['config']);
     const own = text(config['developer_instructions']);
@@ -393,6 +392,11 @@ class CodexSession implements AgentSession {
     }
     this.model = { model: opened['model'], reasoning_effort: opened['reasoningEffort'] ?? null };
     this.ref = text(record(opened['thread'])['id']);
+    const range = active || SANDBOXES[text(record(opened['sandbox'])['type'])];
+    const policy = opened['approvalPolicy'];
+    const permission = [range, typeof policy === 'string' ? policy : ''].filter(Boolean).join('・');
+    const model = text(opened['model']);
+    this.start.emit({ type: 'profile', permission, ...(model === '' ? {} : { model }) });
   }
 
   private async permissions(rpc: Rpc, config: Raw): Promise<Raw> {

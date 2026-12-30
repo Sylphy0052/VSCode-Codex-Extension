@@ -307,3 +307,11 @@ describe('経過', () => {
     expect(posted.at(-1)).toEqual({ type: 'openPlan', version: 2 });
   });
 });
+
+it('モデルと権限は、CLIが返した値だけを出す', async () => {
+  await show([{ id: 'u', kind: 'user', text: '前の依頼' }]);
+  expect(document.body.textContent).toContain('次に送ったときにCLIへ確かめて出す');
+  const profile = { model: 'opus', permission: 'default' };
+  await receive({ type: 'patch', meta: { ...meta, profile }, items: [] });
+  expect(document.body.textContent).toContain('CLIが返した設定: モデル opus · 権限 default');
+});

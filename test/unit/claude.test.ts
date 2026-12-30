@@ -12,6 +12,8 @@ import { FAKE_KEY, temporaryDir } from './helpers';
 type Raw = Record<string, unknown>;
 let sent: Raw[];
 let events: AgentEvent[];
+/** CLIが返した設定。やり取りの順とは別に見る。 */
+let profiles: AgentEvent[];
 let refs: string[];
 let line: LineProcessOptions;
 let session: AgentSession;
@@ -21,7 +23,7 @@ afterEach(() => void vi.unstubAllEnvs());
 
 beforeEach(() => {
   vi.stubEnv('CLAUDECODE', '1');
-  [sent, events, refs, isAlive, stops] = [[], [], [], true, 0];
+  [sent, events, profiles, refs, isAlive, stops] = [[], [], [], [], true, 0];
   const provider = claudeProvider({
     command: () => 'claude',
     connect: (options) => {
@@ -37,7 +39,7 @@ beforeEach(() => {
     cwd: '/work',
     mode: 'plan',
     onSession: (ref) => void refs.push(ref),
-    emit: (event) => void events.push(event),
+    emit: (event) => void (event.type === 'profile' ? profiles : events).push(event),
   });
 });
 
@@ -451,4 +453,14 @@ describe('Claude Codeが作る題', () => {
     expect(stops).toBe(0);
     expect(events).toEqual([]);
   });
+});
+
+it('Claude Codeが返したモデルと権限を知らせる', () => {
+  const init = { type: 'system', subtype: 'init', session_id: 's1', model: 'opus' };
+  receive({ ...init, permissionMode: 'default' });
+  receive({ type: 'system', subtype: 'status', permissionMode: 'plan' });
+  expect(profiles).toEqual([
+    { type: 'profile', permission: 'default', model: 'opus' },
+    { type: 'profile', permission: 'plan' },
+  ]);
 });

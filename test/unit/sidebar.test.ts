@@ -329,7 +329,7 @@ describe('サイドバー', () => {
 
   it.each([
     ['newChat', () => expect(mock.panels).toHaveLength(1)],
-    ['pick', () => expect(mock.window.showInformationMessage).toHaveBeenCalledTimes(1)],
+    ['pick', () => expect(mock.window.createQuickPick).toHaveBeenCalledTimes(1)],
     [
       'openFolder',
       () =>

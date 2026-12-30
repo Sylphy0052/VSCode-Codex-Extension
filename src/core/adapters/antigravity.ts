@@ -8,8 +8,10 @@ import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../ag
 import { PLAN_ALTERNATIVE, PLAN_GUIDE } from '../plan/guide';
 import { answerText } from './answerText';
 import { guardCall, isArtifact, releasedFile, seenFile } from './antigravityGuard';
+import { greetAntigravity, listAntigravity, readAntigravity } from './antigravityHistory';
+import { describeCall, hasBadExit, outputOf } from './antigravityItems';
 import { findCommand, missingReason } from './command';
-import { list, near, oneLine, record, showInput, text, toReason, type Raw } from './raw';
+import { list, record, showInput, text, toReason, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
 
 /** 計画中の見張り。 */
@@ -41,6 +43,8 @@ export function antigravityProvider(options: AntigravityOptions): AgentProvider 
     blocked: () => missingReason(options.command()),
     start: (start) => new AntigravitySession(start, options),
     wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),
+    listPast: (folders) => listAntigravity(options, folders),
+    readPast: (past) => readAntigravity(options, past),
   };
 }
 
@@ -241,11 +245,7 @@ class AntigravitySession implements AgentSession {
   }
 
   private async openSession(rpc: Rpc): Promise<void> {
-    await rpc.call('initialize', {
-      protocolVersion: 1,
-      clientInfo: { name: 'agent-sessions', title: 'Agent Sessions', version: '2' },
-      clientCapabilities: {},
-    });
+    await greetAntigravity(rpc);
     const place = { cwd: this.start.cwd, mcpServers: [] };
     const opened =
       this.ref === undefined
@@ -261,6 +261,8 @@ class AntigravitySession implements AgentSession {
     if (wanted !== current) {
       await rpc.call('session/set_mode', { sessionId: ref, modeId: wanted });
     }
+    const model = text(record(opened['models'])['currentModelId']);
+    this.start.emit({ type: 'profile', permission: wanted, ...(model === '' ? {} : { model }) });
     this.isOpening = false;
   }
 
@@ -479,48 +481,6 @@ class AntigravitySession implements AgentSession {
           : { outcome: 'selected', optionId: option['optionId'] },
     });
   }
-}
-
-const TITLES: Record<string, string> = {
-  read_file: 'Read',
-  view_file: 'Read',
-  write_file: 'Write',
-  edit_file: 'Edit',
-};
-/** コマンドの本文と、結果を変えない指定。 */
-const HARMLESS = new Set(['CommandLine', 'WaitMsBeforeAsync', 'toolSummary']);
-/** 経過と許可の見せ方。許可を求めるときは、実行する内容を省かずに見せる。 */
-function describeCall(name: string, args: Raw, cwd: string): { title: string; detail?: string } {
-  const command = text(args['CommandLine']);
-  if (command !== '') {
-    // 場所や環境など、コマンドの外の指定も結果を変える
-    const rest = Object.entries(args).filter(([name]) => !HARMLESS.has(name));
-    const more = rest.length === 0 ? '' : `\n${showInput(Object.fromEntries(rest))}`;
-    return { title: `Bash: ${oneLine(command)}`, detail: `${command}${more}` };
-  }
-  if (name === 'call_mcp_tool') {
-    const title = `${text(args['ServerName'])}: ${text(args['ToolName'])}`;
-    return { title, detail: showInput(args) };
-  }
-  const path = text(args['Path'] ?? args['TargetFile']);
-  const title = `${TITLES[name] ?? name}${path === '' ? '' : `: ${near(path, cwd)}`}`;
-  if (TITLES[name] === 'Read') return { title };
-  if (name === 'write_file') return { title, detail: text(args['Content']) };
-  return { title, detail: showInput(args) };
-}
-
-/** コマンドの失敗は、道具としては成功で届く。 */
-function hasBadExit(update: Raw): boolean {
-  const code = record(update['rawOutput'])['exit_code'];
-  return typeof code === 'number' && code !== 0;
-}
-
-function outputOf(update: Raw): string {
-  if (typeof update['rawOutput'] === 'string') return update['rawOutput'];
-  return list(update['content'])
-    .map((part) => text(record(part['content'])['text']))
-    .filter((part) => part !== '')
-    .join('\n');
 }
 
 function toQuestions(questions: Raw[]): Question[] {

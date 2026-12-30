@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentProvider } from '../core/agent';
 import { Conversation, type ConversationOptions } from '../core/conversation';
 import type { SignalWatch } from '../core/changes';
+import { copyPast, type PastList, type PastSession } from '../core/past';
 import { OverviewWatch, readOverview, type Overview } from '../core/overview';
 import type { Undelivered } from '../core/requests';
 import type { ConversationStore } from '../core/store';
@@ -152,6 +153,26 @@ export class ConversationHub {
     );
     if (conversation !== undefined) this.live.set(id, conversation);
     return conversation;
+  }
+
+  /** CLIの側に残っている前の会話。CLIを使えないか、読めなければ投げる。 */
+  async listPast(cli: CliId, folders: string[]): Promise<PastList> {
+    return this.usable(cli).listPast(folders);
+  }
+
+  /** CLIの前の会話を写して開き、その番号を返す。読めなければ、開かずに投げる。 */
+  async openPast(cli: CliId, past: PastSession): Promise<string> {
+    const id = copyPast(this.store, cli, past, await this.usable(cli).readPast(past));
+    if (this.open(id) === undefined) throw new Error('写した記録が見つからない');
+    return id;
+  }
+
+  private usable(cli: CliId): AgentProvider {
+    const [provider, { blocked }] = [this.providers.get(cli), this.limits(cli)];
+    if (provider === undefined || blocked !== undefined) {
+      throw new Error(blocked ?? 'まだつながっていない');
+    }
+    return provider;
   }
 
   listen(id: string, listener: HubListener): () => void {

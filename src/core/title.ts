@@ -4,6 +4,8 @@ import { toLabel, toLine } from './label';
 const MAX_TITLE = 40;
 /** 題を作らせるときに渡す、依頼の長さ。 */
 const MAX_TITLE_SOURCE = 2_000;
+/** 題を待つ時間。過ぎたら、依頼の1行目のままにする。 */
+export const TITLE_LIMIT_MS = 30_000;
 /** `#12`や`Issue 12`のような、Issueなどの番号。 */
 const NUMBERS =
   /(?:[#!]|\b(?:issue|pull request|pr|mr|bug|ticket)s?\b|\b(?:pr|mr)(?=\d)|課題|イシュー|チケット)[\s:-]*[#!]?(\d+)/gi;
@@ -15,6 +17,18 @@ export function firstTitle(request: string): string {
 /** 題を作らせるときに渡す文。伏せてから切る。 */
 export function titleSource(request: string): string {
   return toLabel(request, MAX_TITLE_SOURCE);
+}
+
+/** CLIに短い題を頼む。失敗するか、待っても来なければundefined。 */
+export async function askTitle(
+  ask: (source: string) => Promise<string | undefined> | undefined,
+  request: string,
+): Promise<string | undefined> {
+  const late = new Promise<undefined>((resolve) =>
+    setTimeout(() => resolve(undefined), TITLE_LIMIT_MS).unref(),
+  );
+  const asked = Promise.resolve(ask(titleSource(request))).catch(() => undefined);
+  return usableTitle(await Promise.race([asked, late]), request);
 }
 
 /** CLIが返した題。使えなければundefined。 */

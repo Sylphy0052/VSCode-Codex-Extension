@@ -426,7 +426,7 @@ describe('まとめ方と押した先', () => {
     begin('検索');
     end();
     await settle();
-    expect(vscode.window.showQuickPick).toHaveBeenCalled();
+    expect(vscode.window.createQuickPick).toHaveBeenCalled();
   });
 
   it('押さなければ、何も開かない', async () => {
