@@ -212,6 +212,20 @@ describe('「いま」からの返事', () => {
     expect(card()?.reply).toBeUndefined();
   });
 
+  it('一覧に反映される前でも、答えた物を次の1件として出さない', () => {
+    start();
+    begin('先');
+    permission();
+    begin('後');
+    permission();
+    openNow();
+    reply({ kind: 'permission', allow: false });
+    nowTab()?.receive({ type: 'show', key: view().next?.key });
+    expect(card()?.row.title).toBe('後');
+    expect(view()).toMatchObject({ at: 1, count: 1 });
+    expect(view().next).toBeUndefined();
+  });
+
   it('答えたその場で作業が終わっても、届かなかったことにしない', () => {
     start();
     begin('作業');
