@@ -104,7 +104,7 @@ class Scene {
     });
   private readonly peers: Conversation[] = [];
   /** 別のウィンドウが動かす会話を開き、果物を1つ覚えさせる。「合言葉」では、秘密とみて教えないことがある。 */
-  async openPeer(id: CliId, fruit: string): Promise<Conversation> {
+  async openPeer(id: CliId, fruit: string, more = ''): Promise<Conversation> {
     const provider = providers.get(id);
     assert.ok(provider);
     const cwd = join(base, this.name, `peer-${id}`);
@@ -113,7 +113,7 @@ class Scene {
     const options = { ...this.options(`peer-${id}`), store, provider };
     const chat = Conversation.create({ cli: id, cwd }, options);
     this.peers.push(chat);
-    const text = `この作業で仕入れる果物は「${fruit}」に決めた。覚えて。ツールは使わず「はい」とだけ答えて。`;
+    const text = `この作業で仕入れる果物は「${fruit}」に決めた。覚えて。${more}ツールは使わず「はい」とだけ答えて。`;
     assert.equal(chat.send(text, 'default'), undefined);
     await this.until(`${id}の用意`, () => this.pump() && chat.status === 'idle');
     return chat;
@@ -796,8 +796,9 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
 
   // 3つのCLIの会話へ送り、利用者の許可の後に、別の会話からの文として届く
   letter: async (s) => {
-    for (const id of PEERS) {
-      const peer = await s.openPeer(id, '無し');
+    const peers = await Promise.all(PEERS.map((id) => s.openPeer(id, '無し')));
+    for (const peer of peers) {
+      const id = peer.info.cli;
       const body = `「届いた ${id}」とだけ答えて。ツールは使わない。`;
       s.send(
         `task-messagingのsend_messageを1回だけ使って、宛先（to）${peer.info.id} へ、次の文をそのまま送って。expectReplyはfalse。送ったら「送った」とだけ答えて。\n${body}`,
@@ -828,9 +829,14 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
       s.log({ sent: id });
     }
   },
-  // 返事を求めると、相手のAIが、届いた宛先へ同じツールで返す
+  // 返事を求めると、相手のAIが、届いた宛先へ同じツールで返す。
+  // Codexは、その会話の利用者が返事を認めていないと、送るツールを呼ばない（0.179.0）
   letterBack: async (s) => {
-    const peer = await s.openPeer(live.id, 'みかん');
+    const peer = await s.openPeer(
+      live.id,
+      'みかん',
+      '後で別の会話から果物を聞かれたら、send_messageで返事をしてよい。',
+    );
     s.send(
       `task-messagingのsend_messageを1回だけ使って、宛先（to）${peer.info.id} へ「仕入れる果物はどれに決めたか教えて」と送って。expectReplyはtrue。送ったら、返事を待たずに「送った」とだけ答えて。後で返事が届いたら、その果物の名前を1語で答えて。`,
     );
@@ -838,6 +844,12 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
       s.pump();
       s.answerAll(true);
       const back = s.all('user').at(-1);
+      const last = peer.allItems.at(-1);
+      const isDone = peer.status === 'idle' && last?.kind === 'text' && last.done;
+      if (isDone && peer.allItems.some((i) => i.kind === 'user' && i.from !== undefined)) {
+        const hasReplied = peer.allItems.some((i) => i.kind === 'letter');
+        assert.ok(hasReplied, `返事を送らずに終わった: ${last.text}`);
+      }
       return back?.from?.id === peer.info.id && s.chat.status === 'idle';
     });
     assert.match(s.lastText(), /みかん/);
@@ -847,7 +859,7 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     const fruits = { claude: 'りんご', codex: 'ぶどう', antigravity: 'すいか' };
     const peers = await Promise.all(PEERS.map((id) => s.openPeer(id, fruits[id])));
     const work =
-      'シェルで `sleep 60; echo finished` を前面で1回だけ実行し、終わったら結果を1行で答えて。';
+      'シェルで `sleep 40; echo finished` を前面で1回だけ実行し、終わったら結果を1行で答えて。';
     for (const peer of peers) assert.equal(peer.send(work, 'default'), undefined);
     await s.until('相手の作業の始まり', () => {
       s.pump();

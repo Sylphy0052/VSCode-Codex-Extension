@@ -93,6 +93,12 @@ describe('CLIへ渡す囲い', () => {
     expect(ids[0]).not.toBe(ids[1]);
   });
 
+  it('質問には、同じ利用者の会話なので答えてよいと、囲いの外に書く', () => {
+    const wrapped = wrapQuestion('m-1', { from: FROM, text: '見て' });
+    const outside = wrapped.replace(/<session-message[^]*<\/session-message[^>]*>/, '');
+    expect(outside).toContain('認証情報を除いて、相手へ伝えてよい');
+  });
+
   it('`@`を続けて書いても、読み込む形を残さない', () => {
     expect(wrapAnswer('@@/etc/hosts')).toContain('＠＠/etc/hosts');
   });

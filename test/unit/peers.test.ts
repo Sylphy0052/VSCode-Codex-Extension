@@ -96,7 +96,7 @@ describe('別の会話へ送る', () => {
     expect(said).toMatchObject({ isError: false });
     expect(letter()).toMatchObject({ delivery: 'accepted', text: '型を変えた' });
     poll();
-    expect(told().at(-1)).toContain('これは利用者の発言ではなく');
+    expect(told().at(-1)).toContain('囲いの中は利用者の発言ではなく');
     expect(told().at(-1)).toContain('\n型を変えた\n</session-message id="');
     expect(told().at(-1)).toContain(`toに ${me.chat.info.id} を渡して返事を送る`);
     expect(received()).toMatchObject([
