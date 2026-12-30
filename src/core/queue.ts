@@ -123,7 +123,8 @@ export class SendQueue {
   add(text: string, mode: Mode, id: string = randomUUID()): void {
     if (this.has(id)) return;
     const { entries } = this.saved;
-    this.save({ entries: [...entries, this.entryOf(id, text, mode)], ...this.freshHold() });
+    const hold = this.hasOnlyLetters ? { held: undefined } : {};
+    this.save({ entries: [...entries, this.entryOf(id, text, mode)], ...hold });
   }
 
   /** 別の会話から届いた文を末尾に積む。held: 続けて送らずに止める理由。 */
@@ -142,7 +143,14 @@ export class SendQueue {
       ...{ from, requestId, expectReply },
     };
     const hold = held === undefined || this.count > 0 ? {} : { held };
-    this.save({ entries: [...entries, entry], ...this.freshHold(), ...hold });
+    const before = this.saved;
+    try {
+      this.save({ entries: [...entries, entry], ...this.freshHold(), ...hold });
+    } catch (error) {
+      // 書けなかったのに持っていると、残っていない文を「受け付けた」と知らせる。次に見たときに入れ直す
+      this.saved = before;
+      throw error;
+    }
   }
 
   /** 応答の途中へ、作業を止めずに伝える。できなければ理由を返す。 */
@@ -169,8 +177,9 @@ export class SendQueue {
   /** 利用者が次の発言をした。別の会話から届いた文しか無ければ、止まった理由はもう無い。 */
   goOn(): void {
     const { entries, held } = this.saved;
-    if (held === undefined || entries.length === 0) return;
-    if (entries.every(({ from }) => from !== undefined)) this.save({ held: undefined });
+    if (held !== undefined && entries.length > 0 && this.hasOnlyLetters) {
+      this.save({ held: undefined });
+    }
   }
 
   /** 応答が終わった。届いたと分からないままの物を、CLIの記録で確かめる。 */
@@ -313,18 +322,21 @@ export class SendQueue {
 
   /** 空のときに止めた理由は、新しく預かる物には関わらない。確かめている途中の物は、戻ってくることがある。 */
   private freshHold(): Partial<Saved> {
-    const isEmpty =
-      this.count === 0 && !this.saved.sending.some(({ id }) => this.host.courier.isWaitingFor(id));
-    return isEmpty ? { held: undefined } : {};
+    return this.count === 0 && !this.isChecking ? { held: undefined } : {};
+  }
+  /** 利用者の指示が、待っている物にも、確かめている途中の物にも無いか。空のときも含む。 */
+  private get hasOnlyLetters(): boolean {
+    return !this.isChecking && this.saved.entries.every(({ from }) => from !== undefined);
+  }
+  private get isChecking(): boolean {
+    return this.saved.sending.some(({ id }) => this.host.courier.isWaitingFor(id));
   }
 
   private save(change: Partial<Saved>): void {
     if (this.isUnreadable) this.host.store.setQueueAside(this.conversationId);
     this.isUnreadable = false;
-    const next = { ...this.saved, ...change };
-    // 先に書く。書けなかった物を持っていると、残っていない文を「受け付けた」と知らせる
-    this.host.store.writeQueue(this.conversationId, next);
-    this.saved = next;
+    this.saved = { ...this.saved, ...change };
+    this.host.store.writeQueue(this.conversationId, this.saved);
     this.report();
     this.host.onChange();
   }

@@ -231,11 +231,27 @@ describe('別の会話へ送る', () => {
     poll();
     expect(you.chat.queue?.held).toBe('interrupted');
     you.chat.send('3つ目', 'default');
+    expect(you.chat.queue?.held).toBeUndefined();
     you.chat.send('4つ目', 'default');
     end();
     expect(told().at(-1)).toContain('型を変えた');
     end();
     expect(told().at(-1)).toContain('4つ目');
+  });
+
+  it('届いた文だけで止まった待ち行列は、利用者が指示を積んだときも、また動く', async () => {
+    you.chat.send('2つ目', 'default');
+    end(you, true);
+    await speak();
+    poll();
+    you.cli.emit({ type: 'begin' });
+    you.chat.send('積んだ指示', 'default');
+    expect(you.chat.queue).toMatchObject({
+      entries: [{ text: '型を変えた' }, { text: '積んだ指示' }],
+    });
+    expect(you.chat.queue?.held).toBeUndefined();
+    end();
+    expect(told().at(-1)).toContain('型を変えた');
   });
 
   it('別のウィンドウからの発言でも、届いた文だけで止まった待ち行列は、また動く', async () => {
@@ -390,6 +406,7 @@ describe('別の会話へ送る', () => {
 
   it('待ち行列に入れてから進み具合を書く前に落ちても、二重に入れない', async () => {
     you.chat.send('2つ目', 'default');
+    end(you, true);
     await speak();
     const id = letter()?.id ?? '-';
     you.chat.poll();

@@ -317,10 +317,10 @@ export class Conversation {
       this.sendQueue.add(text, mode);
       return undefined;
     }
+    this.sendQueue.goOn();
     const direct = { id: randomUUID(), text, mode, createdAt: new Date().toISOString() };
     this.putUser({ id: direct.id, kind: 'user', text: redact(text) });
     this.setChosen(mode, undefined);
-    this.sendQueue.goOn();
     this.transmit(text, mode, this.plans.resumed(mode, isResume ?? isResuming(text)), direct);
     return undefined;
   }
