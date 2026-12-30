@@ -147,6 +147,11 @@ describe('ファイルの選択', () => {
     await vi.waitFor(() =>
       expect(vi.mocked(mock.window.showOpenDialog).mock.settledResults).toHaveLength(1),
     );
+    if (paths.length > 0 && panel.visible) {
+      await vi.waitFor(() => expect(told(panel, 'insert')).not.toEqual([]), 5_000);
+      return;
+    }
+    // 何も届かないことを見る試験では、待つ相手がいない
     await new Promise((done) => setTimeout(done, 30));
   };
   const file = (name: string, data: string | Buffer = 'x'): string => {
