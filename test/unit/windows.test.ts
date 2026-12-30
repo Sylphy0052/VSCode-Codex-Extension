@@ -1,10 +1,18 @@
-import { mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Conversation } from '../../src/core/conversation';
 import { RESUME_LIMIT_MS } from '../../src/core/inbox';
 import { readOverview } from '../../src/core/overview';
-import { REQUEST_LIMIT_MS, type WindowRequest } from '../../src/core/requests';
+import { REQUEST_LIMIT_MS, RequestBox, type WindowRequest } from '../../src/core/requests';
 import { ConversationStore } from '../../src/core/store';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
 
@@ -15,7 +23,10 @@ let root: string;
 let cli: FakeProvider;
 let failures: { reason: string; draft: string | undefined }[];
 let revealed: string[];
+/** 画面へ知らせた回数。 */
+let changes: Record<string, number>;
 beforeEach(() => {
+  changes = {};
   vi.useFakeTimers();
   root = temporaryDir();
   cli = new FakeProvider();
@@ -32,7 +43,7 @@ function options(owner: string) {
     store: new ConversationStore(root),
     provider: cli,
     owner,
-    onChange: () => undefined,
+    onChange: () => void (changes[owner] = (changes[owner] ?? 0) + 1),
     onPlan: () => undefined,
     onReveal: () => void revealed.push(owner),
     onUndelivered: (reason: string, draft?: string) => void failures.push({ reason, draft }),
@@ -78,7 +89,9 @@ describe('別のウィンドウの会話へ送る', () => {
     owner.poll();
     owner.poll();
     expect(texts()).toEqual(['始め', '続き']);
-    expect(cli.sent.at(-1)).toMatchObject({ mode: 'plan' });
+    // CLIの記録から探せるように、番号を添えて送る
+    const marker = expect.stringContaining(`［発言の番号 ${said(other)?.id}］`) as string;
+    expect(cli.sent.at(-1)).toMatchObject({ mode: 'plan', text: marker });
     other.poll();
     expect(said(other)?.delivery).toBe('sending');
     expect(other.status).toBe('running');
@@ -92,6 +105,26 @@ describe('別のウィンドウの会話へ送る', () => {
     expect(itemsOf(owner.allItems, 'user')).toEqual(itemsOf(other.allItems, 'user'));
     expect(other.isKept).toBe(false);
     expect(failures).toEqual([]);
+  });
+
+  it('項目が増えなくても、状態が変われば画面へ知らせる', () => {
+    const { owner, other } = pair();
+    owner.send('作業', 'default');
+    other.poll();
+    const before = changes['window-b'] ?? 0;
+    other.poll();
+    expect(changes['window-b']).toBe(before);
+    cli.emit({ type: 'end', interrupted: false });
+    other.poll();
+    expect(changes['window-b']).toBe(before + 1);
+    expect(other.status).toBe('idle');
+  });
+
+  it('頼むと、動かしているウィンドウがすぐ気づけるように知らせる', () => {
+    const { other } = pair();
+    rmSync(join(root, 'signal'), { recursive: true });
+    other.interrupt();
+    expect(existsSync(join(root, 'signal', 'changed'))).toBe(true);
   });
 
   it('題の無い会話へ送ると、その文が題になる', () => {
@@ -177,6 +210,20 @@ describe('受け付けと取り消し', () => {
     other.poll();
     expect(failures).toEqual([]);
     expect(stateOf(other)).toEqual({ state: 'sending' });
+  });
+
+  it('取り消すのと同時に受け付けられたら、受け付けたほうに従う', () => {
+    const { other } = pair();
+    other.send('続き', 'default');
+    vi.advanceTimersByTime(REQUEST_LIMIT_MS);
+    const take = vi.spyOn(RequestBox.prototype, 'take').mockImplementationOnce((chat, id) => {
+      store().requests.take(chat, id, 'owner');
+      return false;
+    });
+    other.poll();
+    expect(take).toHaveBeenCalled();
+    expect(failures).toEqual([]);
+    expect(stateOf(other)).toEqual({ state: 'accepted' });
   });
 
   it('送り手が消えて取り消されなかった古い依頼も、送らない', () => {
@@ -276,10 +323,29 @@ describe('動かしているウィンドウが落ちたとき', () => {
     owner.poll();
     await verified();
     expect(texts()).toEqual(['始め', '続き', '続き']);
+    expect(stateOf(other)).toEqual({ state: 'sending' });
     cli.emit({ type: 'text', id: 'm', text: 'はい', part: 'full' });
     other.poll();
     expect(said(other)?.delivery).toBe('sent');
     expect(stateOf(other)).toEqual({ state: 'delivered' });
+  });
+
+  it('前の発言が届いたかを確かめている間は、次の依頼を断らずに待つ', async () => {
+    const { owner, other } = pair();
+    const third = open(owner, 'window-c');
+    other.send('1つ目', 'default');
+    owner.poll();
+    third.send('2つ目', 'default');
+    cli.delivery = 'delivered';
+    kill();
+    other.poll();
+    other.poll();
+    expect(texts()).toEqual(['始め', '1つ目']);
+    await verified();
+    other.poll();
+    expect(texts()).toEqual(['始め', '1つ目', '2つ目']);
+    third.poll();
+    expect(failures).toEqual([]);
   });
 
   it('作業の途中には、不明の発言を送り直さない', () => {

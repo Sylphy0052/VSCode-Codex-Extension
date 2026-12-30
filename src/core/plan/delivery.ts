@@ -115,7 +115,10 @@ export class PlanDelivery {
   private supersede(): void {
     for (const item of this.host.plans()) {
       this.host.forget(item.id);
-      if (item.delivery === 'unknown') this.host.put({ ...item, delivery: 'none' });
+      // 届いたか分からない返事と、確かめている途中の返事。見ていない版の作業を始めないよう、もう送らない
+      if (item.delivery === 'unknown' || item.delivery === 'sending') {
+        this.host.put({ ...item, delivery: 'none' });
+      }
       if (item.state !== 'waiting') continue;
       this.host.put({ ...item, state: 'superseded' });
       if (this.host.store.readDecision(this.conversationId, item.id) !== undefined) {
@@ -148,7 +151,6 @@ export class PlanDelivery {
       delivery: item.delivery,
       marker: markerOf(item.id),
       ...(requestId === undefined ? {} : { requestId }),
-      isOutdated: !this.isLatest(item),
       canResume: true,
       show: (delivery) => void this.show(item, delivery),
       send: () => {

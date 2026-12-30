@@ -582,6 +582,33 @@ describe('2つのウィンドウ', () => {
     expect(cli.sent.filter((s) => s.type === 'answer')).toHaveLength(1);
   });
 
+  it('ほかが同じ返事を送り始めていたら、重ねて送らない', () => {
+    const a = begin();
+    a.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    const b = Conversation.load(a.info.id, options('window-b'));
+    b?.answer(plan(a).id, approve);
+    new ConversationStore(root).decisions.claimSending(a.info.id, plan(a).id, 1);
+    a.poll();
+    expect(cli.sent.filter((s) => s.type === 'answer')).toEqual([]);
+  });
+
+  it('届いたかを確かめている間に新しい版が届いたら、前の版への承認は送らない', async () => {
+    const a = begin();
+    a.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    a.answer(plan(a).id, approve);
+    cli.emit({ type: 'failure', message: '落ちた', fatal: false });
+    expect(plan(a).delivery).toBe('unknown');
+    cli.delivery = 'missing';
+    const before = cli.sent.length;
+    a.redeliver(plan(a).id, true);
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: PLAN2 });
+    await settled();
+    expect(plan(a, 1).delivery).toBe('none');
+    expect(cli.sent).toHaveLength(before);
+  });
+
   it('ほかのウィンドウの承認と新しい版が入れ違ったら、古い版への承認は開き直しても送らない', () => {
     const a = begin();
     a.send('計画して', 'plan');
@@ -625,6 +652,7 @@ describe('2つのウィンドウ', () => {
     const b = reopenAfterCrash(a);
     expect(b.status).toBe('failed');
     a.poll();
+    expect(a.status).toBe('failed');
     expect(a.isRemote).toBe(true);
     expect(cli.stops).toBe(1);
   });

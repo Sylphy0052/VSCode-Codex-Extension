@@ -129,6 +129,10 @@ export class ChatPanels {
   private revealOwner(id: string): void {
     const target = this.options.hub.reveal(id);
     if (target !== undefined) focusWindow(target);
+    else {
+      const text = '会話のタブを前に出すよう頼んだ。そのウィンドウへは、自分で切り替える';
+      void vscode.window.showInformationMessage(text);
+    }
   }
 
   /** VS Codeを開き直したとき、残っていたタブへ会話を戻す。 */

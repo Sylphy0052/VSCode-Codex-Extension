@@ -393,6 +393,7 @@ describe('複数のウィンドウ', () => {
     expect(refusals(viewer)).toEqual([
       { type: 'refused', text: expect.stringContaining('作業中') as string, draft: '後の文' },
     ]);
+    expect(mock.window.showWarningMessage).not.toHaveBeenCalled();
   });
 
   it('タブを閉じた後に送れなかったと分かったら、通知で知らせる', async () => {
@@ -417,6 +418,17 @@ describe('複数のウィンドウ', () => {
     await tick();
     expect(owner.reveal).toHaveBeenCalledTimes(1);
     expect(viewer.reveal).not.toHaveBeenCalled();
+  });
+
+  it('フォルダーを開いていないウィンドウは前に出せないので、自分で切り替えるよう伝える', async () => {
+    mock.workspace.workspaceFile = mock.Uri.parse('untitled:Untitled-1');
+    onTestFinished(() => void (mock.workspace.workspaceFile = undefined));
+    const { viewer } = await openTwice();
+    viewer.receive({ type: 'reveal' });
+    expect(mock.commands.executeCommand).not.toHaveBeenCalled();
+    expect(mock.window.showInformationMessage).toHaveBeenCalledWith(
+      expect.stringContaining('自分で切り替える'),
+    );
   });
 
   it('届いたか分からない発言を送り直せないときは、理由を返す', async () => {

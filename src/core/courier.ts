@@ -18,8 +18,6 @@ export interface Letter {
   readonly marker: string;
   /** 答えた要求の、CLIの側の番号。次の発言として送る物には無い。 */
   readonly requestId?: string;
-  /** 後から新しい物が届いて、もう送ってはいけない物か。 */
-  readonly isOutdated: boolean;
   /** 落ちた後に開き直したとき、利用者に聞かずに送ってよいか。 */
   readonly canResume: boolean;
   /** 届き具合を画面と記録に残す。 */
@@ -52,7 +50,6 @@ export class Courier {
 
   /** 送り始めた印を残してから送る。ほかが同じ回を送り始めていれば、何もしない。 */
   deliver(letter: Letter, attempt = 1): void {
-    if (letter.isOutdated) return;
     if (!letter.box.claimSending(this.conversationId, letter.id, attempt)) return;
     letter.show('sending');
     this.unconfirmed = letter.id;

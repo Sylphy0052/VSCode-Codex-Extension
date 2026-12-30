@@ -125,7 +125,6 @@ export class Inbox {
       name: '別のウィンドウからの発言',
       delivery: item.delivery === 'lost' ? undefined : item.delivery,
       marker,
-      isOutdated: false,
       canResume: ageOf(request) <= RESUME_LIMIT_MS,
       show: (delivery) => {
         this.host.put({ ...item, delivery });

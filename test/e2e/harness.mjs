@@ -1,5 +1,5 @@
 // 専用のプロファイルとHOMEを持つVS Codeを起動し、外から操作する。
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -61,7 +61,8 @@ async function makeReplay() {
 /**
  * VS Codeを起動する。`dir` を渡すと、前回のプロファイルのまま開き直す。
  * `replay` を付けると、CLIの代わりに決まった応答を返す版（test/e2e/replay）を読み込む。
- * @param {{ dir?: string, replay?: boolean, vars?: Record<string, string>, settings?: Record<string, unknown> }} [options]
+ * `installed` を付けると、拡張機能を入れた形で読み込む。`openWindow` で、同じプロファイルのウィンドウを足せる。
+ * @param {{ dir?: string, replay?: boolean, installed?: boolean, vars?: Record<string, string>, settings?: Record<string, unknown> }} [options]
  */
 export async function launch(options = {}) {
   const extension = options.replay ? await buildReplay() : root;
@@ -83,30 +84,70 @@ export async function launch(options = {}) {
   const clean = Object.fromEntries(
     Object.entries(hostEnv).filter(([key]) => !/^(ELECTRON_|VSCODE_|CLAUDE|CODEX_)/.test(key)),
   );
+  // 開発中の拡張機能は1つのウィンドウでしか読み込めないので、複数を開くときは入れた形にする
+  if (options.installed && options.dir === undefined) {
+    cpSync(extension, at('ext', 'agent-sessions'), {
+      recursive: true,
+      filter: (path) => !/node_modules|\.git$|test$/.test(path),
+    });
+  }
+  const executablePath = findVscode();
+  const env = { ...clean, HOME: at('home'), ...options.vars };
+  const args = [
+    '--no-sandbox',
+    '--disable-gpu',
+    '--skip-welcome',
+    '--skip-release-notes',
+    `--user-data-dir=${at('user')}`,
+    `--extensions-dir=${at('ext')}`,
+    ...(options.installed ? [] : [`--extensionDevelopmentPath=${extension}`]),
+  ];
   const app = await _electron.launch({
-    executablePath: findVscode(),
-    args: [
-      '--no-sandbox',
-      '--disable-gpu',
-      '--skip-welcome',
-      '--skip-release-notes',
-      `--user-data-dir=${at('user')}`,
-      `--extensions-dir=${at('ext')}`,
-      `--extensionDevelopmentPath=${extension}`,
-      at('work'),
-    ],
-    env: { ...clean, HOME: at('home'), ...options.vars },
+    executablePath,
+    args: [...args, at('work')],
+    env,
     timeout: 30_000,
   });
-  const page = await app.firstWindow();
-  await page.locator('.monaco-workbench').waitFor({ timeout: 30_000 });
+  const records = at('user/User/globalStorage/sylphy0052.vscode-codex-extension/v2');
+  const view = async (page) => {
+    await page.locator('.monaco-workbench').waitFor({ timeout: 30_000 });
+    const browserWindow = await app.browserWindow(page);
+    return {
+      page,
+      command: (title) => runCommand(page, title),
+      frame: (selector, timeout) => findFrame(page, selector, timeout),
+      isFocused: () => browserWindow.evaluate((window) => window.isFocused()),
+      /** このウィンドウの拡張機能が動いているプロセス。開いている物の名前で見分ける。 */
+      hostPid: (name) => hostPid(join(records, 'windows'), name),
+      /** ほかのウィンドウを残して、このウィンドウだけを突然落とす。片付けは走らない。 */
+      crashWindow: async (name) => {
+        // 先に拡張機能を落とす。ウィンドウを先に消すと、片付けが走ってしまう
+        process.kill(await hostPid(join(records, 'windows'), name), 'SIGKILL');
+        await browserWindow.evaluate((window) => window.destroy());
+      },
+    };
+  };
   return {
     app,
-    page,
+    ...(await view(await app.firstWindow())),
     dir,
     work: at('work'),
-    command: (title) => runCommand(page, title),
-    frame: (selector, timeout) => findFrame(page, selector, timeout),
+    /** 同じプロファイルで、別のフォルダーかワークスペースのウィンドウを足す。 */
+    openWindow: async (path) => {
+      const [page] = await Promise.all([
+        app.waitForEvent('window', { timeout: 30_000 }),
+        // 2つ目の起動は、開く物を1つ目へ渡してすぐ終わる
+        new Promise((done, fail) => {
+          const child = spawn(executablePath, [...args, '--new-window', path], {
+            env,
+            stdio: 'ignore',
+          });
+          child.on('error', fail);
+          child.on('exit', done);
+        }),
+      ]);
+      return view(page);
+    },
     /** CLIの代わりが受け取った物。 */
     received: () => {
       const path = at('work', 'received.jsonl');
@@ -125,6 +166,19 @@ export async function launch(options = {}) {
     },
     remove: () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
   };
+}
+
+/** 拡張機能が残した、開いているウィンドウの印から探す。 */
+async function hostPid(dir, name) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const marks = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.json')) : [];
+    const mark = marks
+      .map((file) => JSON.parse(readFileSync(join(dir, file), 'utf8')))
+      .find(({ target }) => target?.endsWith(`/${name}`));
+    if (mark !== undefined) return mark.pid;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  throw new Error(`ウィンドウの印が無い: ${name}`);
 }
 
 /** 起動の直後は拡張機能のコマンドがまだ無いので、出るまで開き直す。 */

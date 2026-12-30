@@ -396,7 +396,6 @@ export function isRecorded(log: string, marker: string, requestId: string | unde
     if (entry['type'] !== 'user') return false;
     const { content } = record(entry['message']);
     if (JSON.stringify(content ?? '').includes(marker)) return true;
-    if (requestId === undefined) return false;
     // 返事を待つ間に閉じた要求にも、CLIは失敗の結果を残す。差し戻しは、文に入れた印で見分ける
     return list(content).some(
       (c) =>

@@ -135,8 +135,8 @@ export function App({ saved, post, save }: AppProps) {
           {STATUS_NAMES[meta.status]}
         </p>
         {meta.isRemote && (
-          <p class="small muted remote">
-            別のウィンドウが動かしている。ここから送った物は、そのウィンドウに頼む。
+          <p class="row small muted">
+            <span>別のウィンドウが動かしている。ここから送った物は、そのウィンドウに頼む。</span>
             <button onClick={() => post({ type: 'reveal' })}>そのウィンドウを開く</button>
           </p>
         )}

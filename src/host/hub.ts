@@ -49,8 +49,11 @@ export class ConversationHub {
       for (const viewer of [...this.viewers]) viewer(overview);
     });
     this.signal = store.changes.watch(() => {
-      this.poll();
-      this.overview.refresh();
+      try {
+        this.poll();
+      } finally {
+        this.overview.refresh();
+      }
     });
     // 知らせが届かないことがあるので、見張りが動いていても定期に照らす
     this.timers = [
