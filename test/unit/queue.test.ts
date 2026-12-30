@@ -204,17 +204,25 @@ describe('待ち行列', () => {
     expect(texts()).toEqual(['1つ目']);
   });
 
-  it('ほかのウィンドウに引き取られた後は、読まれなかった発言を記録に書かない', () => {
-    const chat = working();
-    const store = new ConversationStore(root);
-    cli.hasUnread = true;
-    store.releaseOwner(chat.info.id, 'a');
-    const next = reopen(chat);
-    chat.poll();
-    expect(chat.isRemote).toBe(true);
-    expect(store.readQueue(chat.info.id)).toBeUndefined();
-    expect(next.queue).toBeUndefined();
-  });
+  it.each([
+    ['気づいた', (chat: Conversation) => chat.poll()],
+    ['気づかずに閉じた', (chat: Conversation) => chat.dispose()],
+  ])(
+    'ほかのウィンドウに引き取られたら、%sときも、新しい持ち主の待ち行列を書き換えない',
+    (_, stop) => {
+      const chat = working();
+      const store = new ConversationStore(root);
+      cli.hasUnread = true;
+      store.releaseOwner(chat.info.id, 'a');
+      const next = reopen(chat);
+      next.send('2つ目', 'default');
+      next.send('新しい持ち主の分', 'default');
+      const before = store.readQueue(chat.info.id);
+      stop(chat);
+      expect(store.readQueue(chat.info.id)).toEqual(before);
+      expect(waiting(next)).toEqual(['新しい持ち主の分']);
+    },
+  );
 
   it('待ち行列から送って読まれる前に中断した物も、先頭に戻す', () => {
     const chat = working();
@@ -409,6 +417,28 @@ describe('応答の途中へ伝える', () => {
     expect(texts()).toEqual(['1つ目']);
     expect(chat.queue).toMatchObject({ entries: [{ text: '途中へ' }], held: 'interrupted' });
     expect(itemsOf(other.allItems, 'user').at(-1)?.delivery).toBe('queued');
+  });
+
+  it('別のウィンドウから伝えた物を待ち行列に戻した直後に落ちても、2件にしない', () => {
+    const chat = working();
+    const other = reopen(chat);
+    other.tell('途中へ', 'default');
+    chat.interrupt();
+    end(true);
+    const store = new ConversationStore(root);
+    const { id } = chat.info;
+    const [request] = store.requests.all(id);
+    // 待ち行列に入れた後、依頼に印を付ける前に落ちた
+    store.requests.take(id, request?.id ?? '', 'owner');
+    const entry = { id: `q-${request?.id}`, text: '途中へ', mode: 'default', createdAt: 'x' };
+    store.writeQueue(id, { held: 'interrupted', entries: [entry], sending: [] });
+    store.releaseOwner(id, 'a');
+    const next = reopen(chat, 'c');
+    next.poll();
+    next.poll();
+    expect(waiting(next)).toEqual(['途中へ']);
+    expect(store.requests.pending(id)).toEqual([]);
+    expect(texts()).toEqual(['1つ目']);
   });
 
   it('別のウィンドウからの発言を待ち行列に戻した直後に落ちても、二重に送らない', async () => {

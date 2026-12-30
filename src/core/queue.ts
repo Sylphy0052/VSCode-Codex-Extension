@@ -193,8 +193,10 @@ export class SendQueue {
   takeBack(direct: Direct, held?: HoldReason): void {
     const { id, entryId = randomUUID(), text, mode, createdAt } = direct;
     const entry = { ...this.entryOf(entryId, text, mode), createdAt, isBack: true };
-    // 途中で落ちても消えないよう、預かってから会話の側を隠す
-    this.save({ entries: this.withBack(entry), ...(held === undefined ? {} : { held }) });
+    // 途中で落ちても消えないよう、預かってから会話の側を隠す。落ちてやり直したときは、もう預かっている
+    if (!this.has(entryId)) {
+      this.save({ entries: this.withBack(entry), ...(held === undefined ? {} : { held }) });
+    }
     this.host.put({ id, kind: 'user', text: entry.text, delivery: 'queued' });
   }
 

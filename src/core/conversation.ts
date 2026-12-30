@@ -575,8 +575,7 @@ export class Conversation {
   }
 
   private dropSession(): void {
-    // 引き取られた後は、記録に書かない
-    if (!this.isRemoteNow && this.session?.hasUnread?.() === true) this.takeBackDirect();
+    if (this.session?.hasUnread?.() === true && this.holdOwner()) this.takeBackDirect();
     this.run = '';
     this.session?.stop();
     this.session = undefined;
