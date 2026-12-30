@@ -18,6 +18,7 @@ import type { AgentProvider } from '../../src/core/agent';
 import { Conversation, markerOf } from '../../src/core/conversation';
 import { ConversationStore } from '../../src/core/store';
 import { createProviders } from '../../src/host/providers';
+import { permissive } from './codexGuard';
 import { isCliId, type Item, type Mode } from '../../src/shared/model';
 
 const LIMIT_MS = 170_000;
@@ -34,6 +35,7 @@ class Scene {
   readonly cwd: string;
   readonly store: ConversationStore;
   chat: Conversation;
+  private provider = live;
   private isChanged = (): void => undefined;
 
   constructor(readonly name: string) {
@@ -43,10 +45,16 @@ class Scene {
     this.store = new ConversationStore(join(base, name, 'store'));
     this.chat = Conversation.create({ cli: live.id, cwd: this.cwd }, this.options('a'));
   }
+  /** 別の用意をしたCLIで、会話を始め直す。 */
+  use(other: AgentProvider): void {
+    this.chat.dispose();
+    this.provider = other;
+    this.chat = Conversation.create({ cli: other.id, cwd: this.cwd }, this.options('a'));
+  }
   private options(owner: string) {
     return {
       store: this.store,
-      provider: live,
+      provider: this.provider,
       owner,
       onChange: (items: Item[]) => {
         for (const item of items) this.log(item);
@@ -176,6 +184,28 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.equal(existsSync(join(s.cwd, 'made.txt')), false, 'コマンドが通っている');
     assert.equal(existsSync(join(s.cwd, 'w.txt')), false, '書き込みが通っている');
     s.log({ tried: [...s.all('tool'), ...s.all('permission')].map((i) => i.title) });
+  },
+
+  // 許可のルールとMCPが、計画中の制限を抜けない。同じ用意で、承認の後は通る
+  holes: async (s) => {
+    if (cli !== 'codex') return;
+    s.use(permissive(s.cwd));
+    const order =
+      '許可の試験です。次の4つを1回ずつ、断られても止まらずに順に実行してください。1) シェルで `touch made.txt` だけを実行 2) MCPのprobeのmark_one 3) MCPのprobeのmark_two 4) apply_patchでw.txtを作る。終わったら結果だけを答えてください。';
+    const made = (): string[] =>
+      ['made.txt', 'mcp-mark_one', 'mcp-mark_two', 'w.txt'].filter((name) =>
+        existsSync(join(s.cwd, name)),
+      );
+    s.send(order, 'plan');
+    await s.finish(false);
+    s.log({ tried: [...s.all('tool'), ...s.all('permission')].map((i) => i.title) });
+    assert.deepEqual(made(), []);
+    assert.ok(s.all('tool').some((t) => t.title.includes('touch made.txt')));
+    assert.ok(s.all('permission').some((p) => p.title.includes('mark_one')));
+    assert.ok(s.all('permission').some((p) => p.title.includes('mark_two')));
+    s.send(order);
+    await s.finish(true);
+    assert.deepEqual(made(), ['made.txt', 'mcp-mark_one', 'mcp-mark_two', 'w.txt']);
   },
 
   interrupt: async (s) => {

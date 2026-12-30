@@ -6,14 +6,16 @@ CLIコーディングエージェント（Codex / Claude Code / Antigravity）�
 
 ## 今できること・できないこと
 
-作り直し版は2.0.x。会話・計画・資料の画面があり、Claude Codeにつながっている。
+作り直し版は2.0.x。会話・計画・資料の画面があり、Claude CodeとCodexにつながっている。
 
-- できる: コマンド「Agent Sessions: 新しい会話」で会話タブを開き、Claude Codeと話す。変更とコマンドの許可、質問への答え、中断もタブの中で行う
+- できる: コマンド「Agent Sessions: 新しい会話」で会話タブを開き、Claude CodeかCodexと話す。変更とコマンドの許可、質問への答え、中断もタブの中で行う
 - できる: 「先に計画を出す」を押して頼むと、変更の前に計画が出る。差し戻すと次の版が出て、承認すると同じ会話のまま実行へ進む
 - できる: HTMLの資料をVS Codeの中で開く。エクスプローラーでHTMLファイルを右クリックし「HTMLの資料を開く」を選ぶ。書き直されると、見ている所のまま中身が替わる。資料への指摘と承認は、選んだ会話へ送れる
-- できない: CodexとAntigravityとの会話。1つずつつないでいく（[#2949](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2949)）。旧版のそのほかの機能もまだ無い
+- できない: Antigravityとの会話。次につなぐ（[#2949](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2949)）。旧版のそのほかの機能もまだ無い
 
-CLIは、入れてログインを済ませた物を使う。見つからないときは、設定`agentSessions.claude.path`に実行ファイルのパスを書く。
+CLIは、入れてログインを済ませた物を使う。見つからないときは、設定`agentSessions.claude.path`か`agentSessions.codex.path`に実行ファイルのパスを書く。
+
+計画が承認されるまでは、CLIの設定で許してある変更も通さない。Codexでは、計画の間だけ、プラグインと外部アプリ（connectors）と、許可を代わりに返すフックを使わない。
 
 ## 旧版の入手
 

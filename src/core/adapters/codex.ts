@@ -1,0 +1,519 @@
+/** Codex。`codex app-server`とJSON-RPCで話す（0.179.0で確かめた形）。 */
+import { randomUUID } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { env as hostEnv } from 'node:process';
+import type { Mode, Question } from '../../shared/model';
+import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
+import { PLAN_GUIDE } from '../plan/guide';
+import { missingReason, findCommand } from './command';
+import { answerText, describeItem, toAsides, toPermission, toQuestions } from './codexItems';
+import { list, record, text, type Raw } from './raw';
+import { Rpc, type Connect, type RequestId } from './rpc';
+
+export interface CodexOptions {
+  command(): string;
+  connect?: Connect;
+}
+
+/** 計画中の権限の組の名前。 */
+const PLAN_PROFILE = 'agent-sessions-plan';
+/** 計画中は聞かずに断る要求。作業場所を変えるか、読むだけの範囲を広げる物。 */
+const REFUSED_IN_PLAN = new Set([
+  'item/fileChange/requestApproval',
+  'item/permissions/requestApproval',
+]);
+
+export function codexProvider(options: CodexOptions): AgentProvider {
+  return {
+    id: 'codex',
+    blocked: () => missingReason(options.command()),
+    start: (start) => new CodexSession(start, options),
+    wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),
+  };
+}
+
+const codexHome = (): string => hostEnv['CODEX_HOME'] ?? join(homedir(), '.codex');
+
+/**
+ * 計画中の設定。読むだけの範囲で動かし、範囲の外へ出る操作は必ず利用者に聞かせる。
+ * - 利用者の許可ルール（`.rules`のallow）は、読むだけの指定を黙って抜ける。読めない場所を1つ含む権限の組にすると、
+ *   ルールで許したコマンドも範囲の中で動く
+ * - MCPの道具は範囲の外で動く。`writes`にすると、読むだけと名乗らない道具を使う前に聞く
+ * - 利用者のPermissionRequestフックは、こちらへ聞く前に許可できる。計画中はそのフックだけを止める
+ * - プラグインと外部のアプリは、道具ごとの許可をまとめて上書きできないので、計画中は使わない
+ */
+function planSettings(config: Raw, approvers: string[]): Raw {
+  const strict = (settings: unknown): Raw => ({
+    default_tools_approval_mode: 'writes',
+    tools: Object.fromEntries(
+      Object.keys(record(record(settings)['tools'])).map((tool) => [
+        tool,
+        { approval_mode: 'writes' },
+      ]),
+    ),
+  });
+  const servers = Object.entries(record(config['mcp_servers']));
+  return {
+    approvalPolicy: 'on-request',
+    permissions: PLAN_PROFILE,
+    config: {
+      permissions: {
+        [PLAN_PROFILE]: {
+          filesystem: { ':root': 'read', [join(codexHome(), 'auth.json')]: 'deny' },
+        },
+      },
+      mcp_servers: Object.fromEntries(servers.map(([name, own]) => [name, strict(own)])),
+      hooks: {
+        state: Object.fromEntries(approvers.map((key) => [key, { enabled: false }])),
+      },
+      features: { plugins: false, apps: false },
+    },
+  };
+}
+
+/** 許可を代わりに返せるフックの番号。止められない物があれば、計画を始めない。 */
+function approversOf(found: Raw | undefined): string[] {
+  const errors = found?.['errors'];
+  if (!Array.isArray(found?.['hooks']) || (Array.isArray(errors) && errors.length > 0)) {
+    throw new Error('Codexのフックの一覧を読めないので、計画中に変更を止められない');
+  }
+  const approvers = list(found['hooks']).filter((h) => h['eventName'] === 'permissionRequest');
+  if (approvers.some((hook) => hook['isManaged'] === true)) {
+    throw new Error('組織が決めた、許可を代わりに返すフックがあるので、計画モードを使えない');
+  }
+  return approvers.map((hook) => text(hook['key']));
+}
+
+const SANDBOXES: Record<string, string> = {
+  readOnly: 'read-only',
+  workspaceWrite: 'workspace-write',
+  dangerFullAccess: 'danger-full-access',
+};
+/**
+ * 計画の後に続けるときの設定。会話には計画中の範囲が残るので、はっきり指定する。
+ * 利用者の設定は層と信頼の有無で決まり方が変わるので、残らない会話を1つ開いて、Codexが決めた値を使う。
+ */
+async function ownSettings(rpc: Rpc, cwd: string, config: Raw): Promise<Raw> {
+  const names = Object.keys(record(config['mcp_servers']));
+  const off = Object.fromEntries(names.map((name) => [name, { enabled: false }]));
+  const own = await rpc.call('thread/start', {
+    cwd,
+    ephemeral: true,
+    config: { mcp_servers: off, features: { plugins: false, apps: false } },
+  });
+  const profile = text(record(own['activePermissionProfile'])['id']);
+  const sandbox = SANDBOXES[text(record(own['sandbox'])['type'])];
+  if (profile === '' && sandbox === undefined) throw new Error('利用者の権限の設定を読めない');
+  return {
+    approvalPolicy: own['approvalPolicy'],
+    ...(profile === '' ? { sandbox } : { permissions: profile }),
+  };
+}
+
+interface Waiting {
+  id: RequestId;
+  method: string;
+  params: Raw;
+}
+
+class CodexSession implements AgentSession {
+  private rpc!: Rpc;
+  private mode: Mode;
+  private ref: string | undefined;
+  /** 会話を開き終えるまで待つための物。モードが変わるたびに作り直す。 */
+  private opened: Promise<void>;
+  private model: Raw = {};
+  /** プロセスを作り直すたびに進める。前のプロセスから遅れて届いた物と、要求の番号の重なりを見分ける。 */
+  private run = 0;
+  private turnId: string | undefined;
+  private plan: string | undefined;
+  private isInterrupting = false;
+  private readonly pending = new Map<string, Waiting>();
+  /** 作業を続けたまま聞いてきた質問。答えは、作業の途中への発言か、次の発言として送る。 */
+  private readonly asides = new Map<string, Question[]>();
+  /** 作業の途中へ送っていて、届いたかがまだ分からない答えの数。 */
+  private steering = 0;
+  /** 途中へ送れなかった答え。 */
+  private lost: string[] = [];
+  /** 質問か、送っている答えが残っているので、まだ知らせていない終わり。 */
+  private isHeld = false;
+  private hasSession = false;
+  /** 変更の中身。許可の要求には番号しか無い。 */
+  private readonly changes = new Map<string, Raw>();
+
+  constructor(
+    private readonly start: AgentStart,
+    private readonly options: CodexOptions,
+  ) {
+    this.mode = start.mode;
+    this.ref = start.resume;
+    this.opened = this.open();
+  }
+
+  send(message: string, mode: Mode): void {
+    this.isInterrupting = false;
+    if (mode !== this.mode) {
+      // 計画中だけの制限は会話を開くときに決まるので、同じ会話を開き直す
+      this.mode = mode;
+      this.rpc.stop();
+      this.opened = this.open();
+    }
+    const run = this.run;
+    void this.opened.then(() => (run === this.run ? this.startTurn(message) : undefined));
+  }
+
+  answer(requestId: string, answer: AgentAnswer): boolean {
+    const asides = this.asides.get(requestId);
+    if (asides !== undefined && answer.kind === 'question') {
+      this.asides.delete(requestId);
+      return this.steer(answerText(asides, answer.answers));
+    }
+    const waiting = this.pending.get(requestId);
+    // 計画は作業の終わりに出るので、返事は次の発言として送る
+    if (waiting === undefined || answer.kind === 'plan') return false;
+    this.pending.delete(requestId);
+    const { id, method, params } = waiting;
+    if (answer.kind === 'question') {
+      const answers = Object.entries(answer.answers).map(([key, values]) => [
+        key,
+        { answers: values },
+      ]);
+      return this.rpc.respond(id, { answers: Object.fromEntries(answers) as Raw });
+    }
+    return this.rpc.respond(id, decision(method, params, answer.allow));
+  }
+
+  /** 質問への答えを送る。作業が先に終わっていれば、次の発言にする。 */
+  private steer(message: string): boolean {
+    const turnId = this.turnId;
+    if (turnId === undefined) {
+      this.isHeld = false;
+      void this.startTurn(message);
+      return true;
+    }
+    this.steering += 1;
+    const settle = (isLost: boolean): void => {
+      this.steering -= 1;
+      if (isLost) {
+        this.lost.push(message);
+        // 動いている作業があれば、その終わりを待って送る。もう終わっていれば、送らずに知らせる
+        if (!this.isHeld && this.turnId === undefined) this.reportLost();
+      }
+      if (this.isHeld) this.release();
+    };
+    const input = [{ type: 'text', text: message, text_elements: [] }];
+    this.rpc.call('turn/steer', { threadId: this.ref, expectedTurnId: turnId, input }).then(
+      () => settle(false),
+      () => settle(true),
+    );
+    return true;
+  }
+
+  /** 止めてあった終わりを知らせるか、届かなかった答えで続ける。 */
+  private release(): void {
+    if (this.steering > 0) return;
+    if (this.lost.length > 0) {
+      this.isHeld = false;
+      void this.startTurn(this.lost.splice(0).join('\n\n'));
+    } else if (this.asides.size === 0) {
+      this.isHeld = false;
+      this.start.emit({ type: 'end', interrupted: false });
+    }
+  }
+
+  /** 計画や失敗で終わると、届かなかった答えを送る先が無い。答えたままに見せない。 */
+  private reportLost(): void {
+    if (this.lost.length === 0) return;
+    const note = `質問への答えが届かなかった。要るなら次の発言に書く。\n${this.lost.splice(0).join('\n')}`;
+    this.start.emit({ type: 'text', id: `lost:${randomUUID()}`, text: note, part: 'full' });
+  }
+
+  private dropAsides(): void {
+    this.asides.clear();
+    this.lost = [];
+    this.isHeld = false;
+  }
+
+  interrupt(): void {
+    this.isInterrupting = true;
+    if (this.isHeld) {
+      this.dropAsides();
+      this.start.emit({ type: 'end', interrupted: true });
+      return;
+    }
+    if (this.turnId === undefined) return; // 始まったら、すぐ止める
+    const params = { threadId: this.ref, turnId: this.turnId };
+    // 終わりと重なると断られる。止まらないときは、会話の側が時間で打ち切る
+    this.rpc.call('turn/interrupt', params).catch(() => undefined);
+  }
+
+  stop(): void {
+    this.run += 1;
+    this.rpc.stop();
+  }
+
+  private open(): Promise<void> {
+    this.run += 1;
+    const run = this.run;
+    const isCurrent = (): boolean => run === this.run;
+    this.turnId = undefined;
+    this.pending.clear();
+    this.dropAsides();
+    this.steering = 0;
+    this.rpc = new Rpc({
+      command: findCommand(this.options.command()) ?? this.options.command(),
+      args: ['app-server'],
+      cwd: this.start.cwd,
+      ...(this.options.connect === undefined ? {} : { connect: this.options.connect }),
+      onNotification: (method, params) => {
+        if (isCurrent()) this.onNotification(method, params);
+      },
+      onRequest: (id, method, params) => {
+        if (isCurrent()) this.onRequest(id, method, params);
+      },
+      onExit: ({ reason }) => {
+        if (isCurrent()) this.start.emit({ type: 'failure', message: reason, fatal: true });
+      },
+    });
+    return this.openThread(this.rpc).catch((error: unknown) => {
+      if (!isCurrent()) return;
+      this.fail(error);
+    });
+  }
+
+  private async openThread(rpc: Rpc): Promise<void> {
+    await rpc.call('initialize', {
+      clientInfo: { name: 'agent-sessions', title: 'Agent Sessions', version: '2' },
+      capabilities: { experimentalApi: true },
+    });
+    rpc.notify('initialized');
+    const { cwd } = this.start;
+    const config = record((await rpc.call('config/read', { cwd, includeLayers: false }))['config']);
+    const own = text(config['developer_instructions']);
+    const settings: Raw = {
+      cwd,
+      // 既定ではAIが代わりに許可することがある。許可はいつも利用者がする
+      approvalsReviewer: 'user',
+      developerInstructions: `${own === '' ? '' : `${own}\n\n`}計画モードでの決まり:\n${PLAN_GUIDE}`,
+      ...(await this.permissions(rpc, config)),
+    };
+    const opened =
+      this.ref === undefined
+        ? await rpc.call('thread/start', settings)
+        : await rpc.call('thread/resume', { ...settings, threadId: this.ref, excludeTurns: true });
+    const active = text(record(opened['activePermissionProfile'])['id']);
+    if (this.mode === 'plan' && active !== PLAN_PROFILE) {
+      throw new Error('計画中に変更を止める設定が効かなかった');
+    }
+    this.model = { model: opened['model'], reasoning_effort: opened['reasoningEffort'] ?? null };
+    this.ref = text(record(opened['thread'])['id']);
+  }
+
+  private async permissions(rpc: Rpc, config: Raw): Promise<Raw> {
+    const { cwd } = this.start;
+    if (this.mode === 'plan') {
+      const [found] = list((await rpc.call('hooks/list', { cwds: [cwd] }))['data']);
+      return planSettings(config, approversOf(found));
+    }
+    return this.ref === undefined ? {} : ownSettings(rpc, cwd, config);
+  }
+
+  private async startTurn(message: string): Promise<void> {
+    this.plan = undefined;
+    try {
+      await this.rpc.call('turn/start', {
+        threadId: this.ref,
+        input: [{ type: 'text', text: message, text_elements: [] }],
+        collaborationMode: {
+          mode: this.mode,
+          settings: { ...this.model, developer_instructions: null },
+        },
+      });
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+
+  private onTurn(id: string): void {
+    this.turnId = id;
+    // 下位のエージェントの結果で、Codexが自分から続けることがある
+    this.isHeld = false;
+    // 発言が1つも無い会話は記録が残らず、続きから開けない
+    if (!this.hasSession && this.ref !== undefined) this.start.onSession(this.ref);
+    this.hasSession = true;
+    if (this.isInterrupting) this.interrupt();
+  }
+
+  /** 続けられない失敗。計画中の制限が無いまま進めないよう、プロセスごと止める。 */
+  private fail(error: unknown): void {
+    this.stop();
+    const reason = error instanceof Error ? error.message : String(error);
+    this.start.emit({ type: 'failure', message: `Codex: ${reason}`, fatal: true });
+  }
+
+  private onNotification(method: string, params: Raw): void {
+    if (method === 'serverRequest/resolved') {
+      const key = this.keyOf(params['requestId'] as RequestId);
+      if (this.pending.delete(key)) this.start.emit({ type: 'withdrawn', requestId: key });
+      return;
+    }
+    const item = record(params['item']);
+    // 許可の要求には中身が無い。下位のエージェントの変更も、見せられるように覚える
+    if (item['type'] === 'fileChange') this.changes.set(text(item['id']), item);
+    // 下位のエージェントは別の会話として届く。細かい経過は出さない
+    if (params['threadId'] !== this.ref) return;
+    switch (method) {
+      case 'turn/started':
+        this.onTurn(text(record(params['turn'])['id']));
+        break;
+      case 'item/agentMessage/delta':
+        this.start.emit({
+          type: 'text',
+          id: text(params['itemId']),
+          text: text(params['delta']),
+          part: 'delta',
+        });
+        break;
+      case 'item/started':
+        this.onItem(item, false);
+        break;
+      case 'item/completed':
+        this.onItem(item, true);
+        break;
+      case 'turn/completed':
+        this.onTurnEnd(record(params['turn']));
+        break;
+    }
+  }
+
+  private onItem(item: Raw, isDone: boolean): void {
+    const id = text(item['id']);
+    if (item['type'] === 'agentMessage') {
+      const questions = toAsides(item);
+      if (questions.length > 0) {
+        if (!isDone) return;
+        const requestId = `${this.run}:${id}`;
+        this.asides.set(requestId, questions);
+        this.start.emit({ type: 'question', requestId, questions });
+        return;
+      }
+      if (isDone) this.start.emit({ type: 'text', id, text: text(item['text']), part: 'full' });
+      return;
+    }
+    if (item['type'] === 'plan') {
+      if (isDone) this.plan = text(item['text']);
+      return;
+    }
+    const tool = describeItem(item, this.start.cwd);
+    if (tool === undefined) return;
+    const { output, isFailed, ...shown } = tool;
+    this.start.emit({
+      type: 'tool',
+      id,
+      ...shown,
+      ...(isDone && output !== undefined ? { output } : {}),
+      status: !isDone ? 'running' : isFailed ? 'failed' : 'done',
+    });
+  }
+
+  private onTurnEnd(turn: Raw): void {
+    const id = text(turn['id']);
+    if (id !== this.turnId) return;
+    this.turnId = undefined;
+    // 下位のエージェントの要求は、ここで応えないと待ち続ける
+    for (const { id: asked, method, params } of this.pending.values()) {
+      if (params['threadId'] !== this.ref) this.rpc.respond(asked, decision(method, params, false));
+    }
+    this.pending.clear();
+    this.changes.clear();
+    const [plan, isInterrupted] = [this.plan, turn['status'] === 'interrupted'];
+    this.plan = undefined;
+    if (turn['status'] === 'failed') {
+      this.reportLost();
+      this.dropAsides();
+      const reason = text(record(turn['error'])['message']) || '理由は不明';
+      this.start.emit({ type: 'failure', message: `Codex: ${reason}`, fatal: false });
+      return;
+    }
+    if (isInterrupted || plan !== undefined) {
+      this.reportLost();
+      this.dropAsides();
+    } else {
+      this.isHeld = true;
+      this.release();
+      return;
+    }
+    if (plan !== undefined && !isInterrupted) {
+      this.start.emit({ type: 'plan', requestId: `plan:${id}`, markdown: plan });
+    }
+    this.start.emit({ type: 'end', interrupted: isInterrupted });
+  }
+
+  private keyOf(id: RequestId): string {
+    return `${this.run}:${JSON.stringify(id)}`;
+  }
+
+  private onRequest(id: RequestId, method: string, params: Raw): void {
+    if (this.mode === 'plan' && REFUSED_IN_PLAN.has(method)) {
+      this.rpc.respond(id, decision(method, params, false));
+      return;
+    }
+    const key = this.keyOf(id);
+    if (method === 'item/tool/requestUserInput') {
+      const questions = list(params['questions']);
+      // 答えは会話の記録に残るので、秘密の入力は受けない
+      if (questions.some((q) => q['isSecret'] === true)) {
+        this.rpc.refuse(id, 'secret input is not supported');
+        return;
+      }
+      this.pending.set(key, { id, method, params });
+      this.start.emit({ type: 'question', requestId: key, questions: toQuestions(questions) });
+      return;
+    }
+    const change = this.changes.get(text(params['itemId']));
+    const shown = toPermission(method, params, change, this.start.cwd);
+    if (shown === undefined) {
+      this.rpc.refuse(id, 'not supported');
+      return;
+    }
+    this.pending.set(key, { id, method, params });
+    this.start.emit({ type: 'permission', requestId: key, ...shown });
+  }
+}
+
+function decision(method: string, params: Raw, allow: boolean): Raw {
+  switch (method) {
+    case 'item/permissions/requestApproval':
+      return { permissions: allow ? record(params['permissions']) : {}, scope: 'turn' };
+    case 'mcpServer/elicitation/request':
+      return { action: allow ? 'accept' : 'decline', content: allow ? {} : null, _meta: null };
+    default:
+      return { decision: allow ? 'accept' : 'decline' };
+  }
+}
+
+/** Codexの会話の記録に、送った文の印が残っているか。計画への返事は、いつも発言として送っている。 */
+async function wasDelivered(
+  ref: string,
+  marker: string,
+): Promise<'delivered' | 'missing' | 'unknown'> {
+  const root = join(codexHome(), 'sessions');
+  const name = (await readdir(root, { recursive: true })).find((f) => f.endsWith(`${ref}.jsonl`));
+  if (name === undefined) return 'unknown';
+  const log = await readFile(join(root, name), 'utf8');
+  return hasUserText(log, marker) ? 'delivered' : 'missing';
+}
+
+export function hasUserText(log: string, marker: string): boolean {
+  return log.split('\n').some((line) => {
+    if (!line.includes(marker)) return false;
+    try {
+      const payload = record(record(JSON.parse(line))['payload']);
+      return payload['type'] === 'message' && payload['role'] === 'user';
+    } catch {
+      return false; // 書いている途中の行
+    }
+  });
+}

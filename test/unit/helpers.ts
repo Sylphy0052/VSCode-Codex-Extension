@@ -29,6 +29,8 @@ export class FakeProvider implements AgentProvider {
   /** 答えられる要求。空にすると、CLIが待つのをやめた状態になる。 */
   readonly open = new Set<string>();
   interrupts = 0;
+  /** 中断を頼まれた、その場で終わりを知らせるか。 */
+  endsAtOnce = false;
   stops = 0;
   failToStart: Error | undefined;
 
@@ -45,7 +47,10 @@ export class FakeProvider implements AgentProvider {
         this.sent.push({ type: 'answer', requestId, answer });
         return true;
       },
-      interrupt: () => void (this.interrupts += 1),
+      interrupt: () => {
+        this.interrupts += 1;
+        if (this.endsAtOnce) this.emit({ type: 'end', interrupted: true });
+      },
       stop: () => {
         this.stops += 1;
         this.open.clear();

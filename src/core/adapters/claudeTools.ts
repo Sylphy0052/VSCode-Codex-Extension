@@ -1,26 +1,15 @@
 /** Claude Codeの道具の見せ方と、計画モードで使わせてよいかの見分け。 */
-import { isAbsolute, relative } from 'node:path';
-import { redactValue } from '../redact';
+import { near, oneLine, showInput, text } from './raw';
 import { isReadCommand, isReadTool } from './readOnly';
 
 export type Input = Record<string, unknown>;
 
-const text = (value: unknown): string => (typeof value === 'string' ? value : '');
-const oneLine = (value: string): string => value.trim().split('\n')[0] ?? '';
-
-function near(path: string, cwd: string): string {
-  const short = isAbsolute(path) ? relative(cwd, path) : path;
-  return short === '' || short.startsWith('..') ? path : short;
-}
 function lines(mark: string, value: unknown): string {
   return text(value)
     .split('\n')
     .map((line) => `${mark} ${line}`)
     .join('\n');
 }
-
-/** 決まった見せ方が無い道具の中身。組み立てた後では形が変わって見落とすので、先に値ごとに伏せる。 */
-export const showInput = (input: Input): string => JSON.stringify(redactValue(input), null, 2);
 
 /** 経過に出す1行と、開いたときに見せる中身。許可を求めるときは、実行する内容を省かずに見せる。 */
 export function describeTool(

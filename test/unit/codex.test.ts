@@ -1,0 +1,628 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { codexProvider } from '../../src/core/adapters/codex';
+import type { AgentAnswer, AgentEvent, AgentSession } from '../../src/core/agent';
+import type { LineProcessOptions } from '../../src/core/lineProcess';
+import { createProviders } from '../../src/host/providers';
+import type { Mode } from '../../src/shared/model';
+import { FAKE_KEY, temporaryDir } from './helpers';
+
+// やり取りの形は、Codex 0.179.0の実際の応答から取った
+type Raw = Record<string, unknown>;
+interface Run {
+  line: LineProcessOptions;
+  sent: Raw[];
+  isStopped: boolean;
+}
+let runs: Run[];
+let events: AgentEvent[];
+let refs: string[];
+/** 呼び出しへの応え。Errorなら失敗を返す。 */
+let results: Record<string, Raw | Error>;
+
+const PROFILE = 'agent-sessions-plan';
+beforeEach(() => {
+  [runs, events, refs] = [[], [], []];
+  results = {
+    'config/read': { config: { sandbox_mode: 'workspace-write', approval_policy: 'on-request' } },
+    'hooks/list': { data: [{ hooks: [], errors: [] }] },
+  };
+});
+afterEach(() => void vi.unstubAllEnvs());
+
+const run = (): Run => {
+  const last = runs.at(-1);
+  if (last === undefined) throw new Error('起動していない');
+  return last;
+};
+const receive = (...messages: Raw[]): void => messages.forEach((m) => run().line.onMessage(m));
+const settle = () => new Promise((done) => setTimeout(done, 0));
+const params = (method: string, of = run()): Raw =>
+  (of.sent.find((m) => m['method'] === method)?.['params'] ?? {}) as Raw;
+
+function open(mode: Mode, resume?: string): AgentSession {
+  return codexProvider({
+    command: () => 'codex',
+    connect: (line) => {
+      const it: Run = { line, sent: [], isStopped: false };
+      runs.push(it);
+      const send = (message: unknown): boolean => {
+        const { id, method, params: given } = message as Raw;
+        it.sent.push(message as Raw);
+        if (id === undefined || typeof method !== 'string') return true;
+        const usesProfile = (given as Raw)['permissions'] === PROFILE;
+        const opened = {
+          thread: { id: 'th1' },
+          model: 'm',
+          reasoningEffort: 'low',
+          activePermissionProfile: usesProfile ? { id: PROFILE } : null,
+          approvalPolicy: 'on-request',
+          sandbox: { type: 'workspaceWrite' },
+        };
+        const result = results[method] ?? (method.startsWith('thread/') ? opened : {});
+        const reply =
+          result instanceof Error ? { error: { code: 1, message: result.message } } : { result };
+        queueMicrotask(() => {
+          line.onMessage({ id, ...reply });
+          if (method === 'turn/start' && !(result instanceof Error)) {
+            line.onMessage(note('turn/started', { turn: { id: 'turn1' } }));
+          }
+        });
+        return true;
+      };
+      return { send, stop: () => void (it.isStopped = true) };
+    },
+  }).start({
+    cwd: '/work',
+    mode,
+    ...(resume === undefined ? {} : { resume }),
+    onSession: (ref) => void refs.push(ref),
+    emit: (event) => void events.push(event),
+  });
+}
+/** 会話を開いて最初の発言を送り、作業が始まった所まで進める。 */
+async function begin(mode: Mode): Promise<AgentSession> {
+  const session = open(mode);
+  session.send('直して', mode);
+  await settle();
+  return session;
+}
+const note = (method: string, more: Raw): Raw => ({ method, params: { threadId: 'th1', ...more } });
+const item = (state: 'started' | 'completed', value: Raw): Raw =>
+  note(`item/${state}`, { item: value });
+const end = (status: string, error: unknown = null): Raw =>
+  note('turn/completed', { turn: { id: 'turn1', status, error } });
+const request = (id: string | number, method: string, more: Raw): Raw => ({
+  id,
+  ...note(method, more),
+});
+const answerTo = (id: string | number): unknown => run().sent.findLast((m) => m['id'] === id);
+const asked = (): string => {
+  const last = events.at(-1);
+  return last !== undefined && 'requestId' in last ? last.requestId : '';
+};
+
+describe('Codexの計画中の制限', () => {
+  it('読むだけの範囲で開き、利用者の設定で許したMCPの道具も聞かせる', async () => {
+    results['config/read'] = {
+      config: {
+        approval_policy: 'never',
+        sandbox_mode: 'danger-full-access',
+        developer_instructions: '日本語で答える',
+        mcp_servers: { docs: { command: 'x', tools: { write: { approval_mode: 'approve' } } } },
+      },
+    };
+    const hook = (key: string, eventName: string): Raw => ({ key, eventName });
+    results['hooks/list'] = {
+      data: [{ hooks: [hook('a', 'permissionRequest'), hook('b', 'preToolUse')], errors: [] }],
+    };
+    await begin('plan');
+    const start = params('thread/start');
+    expect(start).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      permissions: PROFILE,
+      developerInstructions: expect.stringMatching(/^日本語で答える\n\n計画モードでの決まり/),
+      config: {
+        mcp_servers: {
+          docs: {
+            default_tools_approval_mode: 'writes',
+            tools: { write: { approval_mode: 'writes' } },
+          },
+        },
+        features: { plugins: false, apps: false },
+      },
+    });
+    expect(start).not.toHaveProperty('sandbox');
+    // 許可を代わりに返すフックだけを止め、ほかのフックは残す
+    expect((start['config'] as Raw)['hooks']).toEqual({ state: { a: { enabled: false } } });
+    const { filesystem } = ((start['config'] as Raw)['permissions'] as Record<string, Raw>)[
+      PROFILE
+    ] as { filesystem: Raw };
+    // 読めない場所が1つも無いと、利用者の許可ルールが範囲を抜ける
+    expect(filesystem[':root']).toBe('read');
+    expect(Object.values(filesystem)).toContain('deny');
+    expect(params('turn/start')).toMatchObject({ collaborationMode: { mode: 'plan' } });
+  });
+
+  it('制限が効かなければ、発言を送らずに止める', async () => {
+    results['thread/start'] = { thread: { id: 'th1' }, model: 'm', activePermissionProfile: null };
+    await begin('plan');
+    expect(run().isStopped).toBe(true);
+    expect(run().sent.some((m) => m['method'] === 'turn/start')).toBe(false);
+    expect(events).toEqual([
+      {
+        type: 'failure',
+        message: expect.stringContaining('止める設定が効かなかった'),
+        fatal: true,
+      },
+    ]);
+  });
+
+  const managed = { key: 'm', eventName: 'permissionRequest', isManaged: true };
+  it.each([
+    ['一覧に項目が無い', []],
+    ['読めなかったフックがある', [{ hooks: [], errors: [{ message: '壊れている' }] }]],
+    ['組織が決めたフックが許可を返す', [{ hooks: [managed], errors: [] }]],
+  ])('フックを止めきれなければ、計画を始めない（%s）', async (_, data) => {
+    results['hooks/list'] = { data };
+    await begin('plan');
+    expect(run().isStopped).toBe(true);
+    expect(run().sent.some((m) => m['method'] === 'thread/start')).toBe(false);
+    expect(events).toEqual([
+      { type: 'failure', message: expect.stringContaining('フック'), fatal: true },
+    ]);
+  });
+
+  it.each(['先', '後'])(
+    '届かなかった質問への答えを、計画と一緒に知らせる（失敗が%s）',
+    async (order) => {
+      results['turn/steer'] = new Error('no active turn');
+      const session = await begin('plan');
+      const questions = [{ title: '色は?', options: ['赤'] }];
+      receive(item('completed', { type: 'agentMessage', id: 'q', text: '', questions }));
+      session.answer(asked(), { kind: 'question', answers: { '0': ['赤'] } });
+      if (order === '先') await settle();
+      receive(item('completed', { type: 'plan', id: 'p', text: '# 直す' }), end('completed'));
+      await settle();
+      const note = { type: 'text', text: expect.stringContaining('色は? → 赤') };
+      const ended = [{ type: 'plan' }, { type: 'end', interrupted: false }];
+      expect(events.slice(1)).toMatchObject(order === '先' ? [note, ...ended] : [...ended, note]);
+    },
+  );
+
+  it('ファイルの変更と範囲の拡大は、聞かずに断る', async () => {
+    await begin('plan');
+    receive(
+      request(0, 'item/fileChange/requestApproval', { itemId: 'f1' }),
+      request(1, 'item/permissions/requestApproval', { permissions: { network: {} } }),
+    );
+    expect(events).toEqual([]);
+    expect(answerTo(0)).toMatchObject({ result: { decision: 'decline' } });
+    expect(answerTo(1)).toMatchObject({ result: { permissions: {} } });
+  });
+
+  it('承認すると、同じ会話を利用者の設定で開き直してから続ける', async () => {
+    const session = await begin('plan');
+    const [planning] = runs;
+    receive(item('completed', { type: 'plan', id: 'p', text: '# 直す' }), end('completed'));
+    expect(events).toEqual([
+      { type: 'plan', requestId: 'plan:turn1', markdown: '# 直す' },
+      { type: 'end', interrupted: false },
+    ]);
+    const answer = { kind: 'plan', approve: true, comment: '', text: '進めて' } as const;
+    expect(session.answer('plan:turn1', answer)).toBe(false);
+    session.send('進めて', 'default');
+    await settle();
+    expect(planning?.isStopped).toBe(true);
+    expect(runs).toHaveLength(2);
+    const resumed = params('thread/resume');
+    expect(resumed).toMatchObject({
+      threadId: 'th1',
+      sandbox: 'workspace-write',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+    });
+    expect(resumed).not.toHaveProperty('permissions');
+    expect(resumed).not.toHaveProperty('config');
+    expect(params('turn/start')).toMatchObject({
+      input: [{ text: '進めて' }],
+      collaborationMode: { mode: 'default' },
+    });
+    // 前のプロセスから遅れて届いた物は使わない
+    const before = events.length;
+    planning?.line.onMessage(item('completed', { type: 'agentMessage', id: 'x', text: '遅れ' }));
+    planning?.line.onExit({ reason: '止まった', code: 0 });
+    expect(events).toHaveLength(before);
+  });
+});
+
+describe('Codexの承認後の設定', () => {
+  it.each([
+    [{ sandbox: { type: 'readOnly' }, activePermissionProfile: null }, { sandbox: 'read-only' }],
+    [
+      { sandbox: { type: 'workspaceWrite' }, activePermissionProfile: { id: 'mine' } },
+      { permissions: 'mine' },
+    ],
+  ])('Codexが決めた利用者の権限を、広げずに渡す', async (own, expected) => {
+    results['config/read'] = { config: { mcp_servers: { docs: {} } } };
+    results['thread/start'] = { ...own, thread: { id: 'tmp' }, approvalPolicy: 'untrusted' };
+    open('default', 'th1');
+    await settle();
+    expect(params('thread/start')).toEqual({
+      cwd: '/work',
+      ephemeral: true,
+      config: {
+        mcp_servers: { docs: { enabled: false } },
+        features: { plugins: false, apps: false },
+      },
+    });
+    const resumed = params('thread/resume');
+    expect(resumed).toMatchObject({ ...expected, approvalPolicy: 'untrusted' });
+    expect('sandbox' in resumed && 'permissions' in resumed).toBe(false);
+  });
+
+  it('権限を読めなければ、決め付けずに止める', async () => {
+    results['thread/start'] = { thread: { id: 'tmp' }, sandbox: { type: 'new' } };
+    open('default', 'th1');
+    await settle();
+    expect(run().sent.some((m) => m['method'] === 'thread/resume')).toBe(false);
+    expect(events).toMatchObject([{ type: 'failure', fatal: true }]);
+  });
+
+  it('新しい会話では、権限を指定せずCodexに任せる', async () => {
+    await begin('default');
+    const start = params('thread/start');
+    for (const key of ['sandbox', 'permissions', 'approvalPolicy']) {
+      expect(start).not.toHaveProperty(key);
+    }
+    expect(start).toMatchObject({ approvalsReviewer: 'user' });
+  });
+});
+
+describe('Codexの応答', () => {
+  it('途中の文と全文が、同じ番号の1つの項目になる。下位のエージェントの経過は出さない', async () => {
+    await begin('default');
+    const message = { type: 'agentMessage', id: 'm1' };
+    receive(
+      note('item/agentMessage/delta', { itemId: 'm1', delta: '調べ' }),
+      {
+        ...note('item/agentMessage/delta', { itemId: 'm2', delta: '下位' }),
+        params: { threadId: 'th2' },
+      },
+      item('completed', { ...message, text: '調べます' }),
+    );
+    expect(refs).toEqual(['th1']);
+    expect(events).toEqual([
+      { type: 'text', id: 'm1', text: '調べ', part: 'delta' },
+      { type: 'text', id: 'm1', text: '調べます', part: 'full' },
+    ]);
+  });
+
+  it('コマンド・変更・MCPの始まりと結果を出し、失敗を見分ける', async () => {
+    await begin('default');
+    const command = { type: 'commandExecution', id: 'c', command: `/bin/bash -lc 'npm test'` };
+    const patch = {
+      type: 'fileChange',
+      id: 'f',
+      changes: [
+        { path: '/work/src/a.ts', kind: { type: 'update', move_path: null }, diff: '-a\n+b' },
+      ],
+    };
+    const tool = {
+      type: 'mcpToolCall',
+      id: 't',
+      server: 'docs',
+      tool: 'find',
+      arguments: { q: 1 },
+    };
+    receive(
+      item('started', { ...command, status: 'inProgress' }),
+      item('completed', {
+        ...command,
+        status: 'completed',
+        exitCode: 1,
+        aggregatedOutput: '1件失敗',
+      }),
+      item('completed', { ...patch, status: 'declined' }),
+      item('completed', { ...tool, status: 'completed', result: { content: [{ text: '結果' }] } }),
+      item('completed', { type: 'reasoning', id: 'r' }),
+    );
+    expect(events).toMatchObject([
+      { title: 'Bash: npm test', detail: 'npm test', status: 'running' },
+      { title: 'Bash: npm test', output: '1件失敗', status: 'failed' },
+      { title: '変更: src/a.ts', detail: '変更: src/a.ts\n-a\n+b', status: 'failed' },
+      { title: 'docs: find', output: '結果', status: 'done' },
+    ]);
+  });
+
+  it('終わり・中断・失敗を言い分ける', async () => {
+    const session = await begin('default');
+    receive(end('completed'));
+    session.send('次', 'default');
+    await settle();
+    session.interrupt();
+    expect(params('turn/interrupt')).toEqual({ threadId: 'th1', turnId: 'turn1' });
+    receive(item('completed', { type: 'plan', id: 'p', text: '途中' }), end('interrupted'));
+    session.send('次', 'default');
+    await settle();
+    receive(end('failed', { message: '上限に達した' }));
+    expect(events).toEqual([
+      { type: 'end', interrupted: false },
+      { type: 'end', interrupted: true },
+      { type: 'failure', message: 'Codex: 上限に達した', fatal: false },
+    ]);
+  });
+
+  it('作業が始まる前に中断しても、始まったらすぐ止める', async () => {
+    const session = open('default');
+    session.send('直して', 'default');
+    session.interrupt();
+    await settle();
+    expect(params('turn/interrupt')).toEqual({ threadId: 'th1', turnId: 'turn1' });
+  });
+
+  it.each(['thread/start', 'turn/start'])(
+    '%s の失敗を、続けられない失敗として知らせる',
+    async (method) => {
+      results[method] = new Error('ログインが要る');
+      await begin('default');
+      expect(events).toEqual([{ type: 'failure', message: 'Codex: ログインが要る', fatal: true }]);
+      // 発言の無い会話は開き直せないので、番号を残さない
+      expect(refs).toEqual([]);
+      expect(run().isStopped).toBe(true);
+    },
+  );
+});
+
+describe('Codexへの返事', () => {
+  const command = { command: 'rm a\nrm b', cwd: '/other', reason: '消す', itemId: 'c' };
+
+  it.each([
+    [true, 'accept'],
+    [false, 'decline'],
+  ])('許可=%s は1回だけ届く。番号が0の要求にも応える', async (allow, decision) => {
+    const session = await begin('default');
+    receive(request(0, 'item/commandExecution/requestApproval', command));
+    expect(events.at(-1)).toMatchObject({
+      type: 'permission',
+      title: 'Bash: rm a',
+      detail: '# 消す\nrm a\nrm b\n場所: /other',
+    });
+    const id = asked();
+    expect(session.answer(id, { kind: 'permission', allow })).toBe(true);
+    expect(answerTo(0)).toMatchObject({ result: { decision } });
+    expect(session.answer(id, { kind: 'permission', allow })).toBe(false);
+  });
+
+  it('変更の許可では、変わる中身を見せる', async () => {
+    await begin('default');
+    const changes = [{ path: '/work/a', kind: { type: 'add' }, diff: '+x' }];
+    receive(
+      item('started', { type: 'fileChange', id: 'f', changes, status: 'inProgress' }),
+      request('r', 'item/fileChange/requestApproval', { itemId: 'f', grantRoot: '/work' }),
+    );
+    expect(events.at(-1)).toMatchObject({
+      title: '作成: a',
+      detail: '作成: a\n+x\n書き込みを許す場所: /work',
+    });
+  });
+
+  it('MCPの道具の許可を聞く。入力を求める物は断る', async () => {
+    const session = await begin('plan');
+    const meta = {
+      codex_approval_kind: 'mcp_tool_call',
+      tool_name: 'send',
+      tool_params: { body: `改行\n${FAKE_KEY}` },
+    };
+    const more = { serverName: 'mail', message: '使う?' };
+    receive(request(1, 'mcpServer/elicitation/request', { ...more, _meta: meta }));
+    expect(events.at(-1)).toMatchObject({ title: 'mail: send' });
+    expect(JSON.stringify(events)).not.toContain(FAKE_KEY);
+    session.answer(asked(), { kind: 'permission', allow: true });
+    expect(answerTo(1)).toMatchObject({ result: { action: 'accept' } });
+    receive(request(2, 'mcpServer/elicitation/request', { ...more, _meta: null }));
+    expect(answerTo(2)).toMatchObject({ error: { message: 'not supported' } });
+  });
+
+  it('質問の答えを番号ごとに返す。秘密の入力は受けない', async () => {
+    const session = await begin('plan');
+    const options = [{ label: '赤', description: '暖色' }];
+    const question = { id: 'q', question: '色は?', isSecret: false, options };
+    receive(request(1, 'item/tool/requestUserInput', { questions: [question] }));
+    expect(events.at(-1)).toMatchObject({ questions: [{ id: 'q', text: '色は?', options }] });
+    session.answer(asked(), { kind: 'question', answers: { q: ['赤'] } });
+    expect(answerTo(1)).toMatchObject({ result: { answers: { q: { answers: ['赤'] } } } });
+    const secret = { ...question, isSecret: true };
+    receive(request(2, 'item/tool/requestUserInput', { questions: [secret] }));
+    expect(answerTo(2)).toHaveProperty('error');
+  });
+
+  it('作業を続けたまま聞かれた質問には、作業の途中への発言で答える', async () => {
+    const session = await begin('default');
+    const questions = [{ title: '色は?', options: ['赤', '青'] }];
+    const aside = { type: 'agentMessage', id: 'call_1', text: '色は?\n- 赤', questions };
+    receive(item('started', aside), item('completed', aside));
+    expect(events).toMatchObject([
+      { type: 'question', questions: [{ options: [{ label: '赤' }, { label: '青' }] }] },
+    ]);
+    expect(session.answer(asked(), { kind: 'question', answers: { '0': ['青'] } })).toBe(true);
+    expect(params('turn/steer')).toMatchObject({
+      expectedTurnId: 'turn1',
+      input: [{ text: '質問への答え:\n- 色は? → 青' }],
+    });
+  });
+
+  describe('作業が終わった後の質問', () => {
+    const questions = [{ title: '色は?', options: ['赤'] }];
+    const aside = item('completed', { type: 'agentMessage', id: 'call_1', text: '', questions });
+    const reply: AgentAnswer = { kind: 'question', answers: { '0': ['赤'] } };
+    const starts = () => run().sent.filter((m) => m['method'] === 'turn/start');
+
+    it('答えるまで終わりを知らせず、答えを次の発言として送る', async () => {
+      const session = await begin('default');
+      receive(aside, end('completed'));
+      expect(events.map((e) => e.type)).toEqual(['question']);
+      expect(session.answer(asked(), reply)).toBe(true);
+      await settle();
+      expect(starts()).toHaveLength(2);
+      receive(end('completed'));
+      expect(events.at(-1)).toEqual({ type: 'end', interrupted: false });
+    });
+
+    it('2つ聞かれたら、2つとも答えるまで終わりを知らせない', async () => {
+      const session = await begin('default');
+      receive(aside);
+      const first = asked();
+      receive(item('completed', { type: 'agentMessage', id: 'call_2', text: '', questions }));
+      const second = asked();
+      expect(second).not.toBe(first);
+      session.answer(first, reply);
+      await settle();
+      receive(end('completed'));
+      expect(events.some((e) => e.type === 'end')).toBe(false);
+      session.answer(second, reply);
+      await settle();
+      expect(starts()).toHaveLength(2);
+      receive(end('completed'));
+      expect(events.filter((e) => e.type === 'end')).toHaveLength(1);
+    });
+
+    it('届かなかった答えが2つあれば、2つとも送り直す', async () => {
+      results['turn/steer'] = new Error('no active turn');
+      const session = await begin('default');
+      receive(aside);
+      session.answer(asked(), reply);
+      const other = [{ title: '形は?', options: ['丸'] }];
+      receive(item('completed', { type: 'agentMessage', id: 'c2', text: '', questions: other }));
+      session.answer(asked(), { kind: 'question', answers: { '0': ['丸'] } });
+      receive(end('completed'));
+      await settle();
+      expect(starts()).toHaveLength(2);
+      const { input } = starts()[1]?.['params'] as { input: { text: string }[] };
+      expect(input[0]?.text).toContain('色は? → 赤');
+      expect(input[0]?.text).toContain('形は? → 丸');
+    });
+
+    it('答えを待つ間にCodexが自分から続けたら、その作業の途中へ答える', async () => {
+      const session = await begin('default');
+      receive(aside);
+      const id = asked();
+      receive(end('completed'), note('turn/started', { turn: { id: 'turn2' } }));
+      expect(session.answer(id, reply)).toBe(true);
+      await settle();
+      expect(params('turn/steer')).toMatchObject({ expectedTurnId: 'turn2' });
+      expect(starts()).toHaveLength(1);
+      expect(events.some((e) => e.type === 'end')).toBe(false);
+      receive(note('turn/completed', { turn: { id: 'turn2', status: 'completed', error: null } }));
+      expect(events.at(-1)).toEqual({ type: 'end', interrupted: false });
+    });
+
+    it('届かなかったと分かる前に次の作業が始まっていたら、その終わりに送り直す', async () => {
+      results['turn/steer'] = new Error('no active turn');
+      const session = await begin('default');
+      receive(aside);
+      session.answer(asked(), reply);
+      receive(end('completed'), note('turn/started', { turn: { id: 'turn2' } }));
+      await settle();
+      expect(starts()).toHaveLength(1);
+      receive(note('turn/completed', { turn: { id: 'turn2', status: 'completed', error: null } }));
+      await settle();
+      expect(starts()).toHaveLength(2);
+    });
+
+    it('答えずに中断できる', async () => {
+      const session = await begin('default');
+      receive(aside, end('completed'));
+      session.interrupt();
+      expect(events.at(-1)).toEqual({ type: 'end', interrupted: true });
+    });
+
+    it.each(['先', '後'])(
+      '途中へ送れなかった答えを、終わりの後に送り直す（失敗が%s）',
+      async (order) => {
+        results['turn/steer'] = new Error('no active turn');
+        const session = await begin('default');
+        receive(aside);
+        session.answer(asked(), reply);
+        if (order === '先') await settle();
+        receive(end('completed'));
+        await settle();
+        expect(starts()).toHaveLength(2);
+        expect(events.some((e) => e.type === 'end' || e.type === 'failure')).toBe(false);
+      },
+    );
+  });
+
+  it('下位のエージェントの変更も中身を見せ、親が終わったら断る', async () => {
+    await begin('default');
+    const changes = [{ path: '/work/a', kind: { type: 'add' }, diff: '+x' }];
+    const sub = (message: Raw): Raw => ({
+      ...message,
+      params: { ...(message['params'] as Raw), threadId: 'th2' },
+    });
+    receive(
+      sub(item('started', { type: 'fileChange', id: 'f', changes })),
+      sub(request(7, 'item/fileChange/requestApproval', { itemId: 'f' })),
+    );
+    expect(events).toMatchObject([{ type: 'permission', detail: '作成: a\n+x' }]);
+    receive(end('completed'));
+    expect(answerTo(7)).toMatchObject({ result: { decision: 'decline' } });
+  });
+
+  it('終わりと重なって断られた中断は、失敗にしない', async () => {
+    results['turn/interrupt'] = new Error('no active turn to interrupt');
+    const session = await begin('default');
+    session.interrupt();
+    await settle();
+    expect(events).toEqual([]);
+    expect(run().isStopped).toBe(false);
+  });
+
+  it('通信先の許可や、広げる範囲を省かずに見せる', async () => {
+    await begin('default');
+    const method = 'item/commandExecution/requestApproval';
+    receive(
+      request(1, method, { command: null, networkApprovalContext: { host: 'example.com' } }),
+      request(2, method, { command: 'ls', additionalPermissions: { network: { enabled: true } } }),
+    );
+    expect(events[0]).toMatchObject({ detail: expect.stringContaining('example.com') });
+    expect(events[1]).toMatchObject({ detail: expect.stringMatching(/広げる範囲[^]*enabled/) });
+  });
+
+  it('Codexが取り下げた要求には答えられない。知らない要求にも応える', async () => {
+    const session = await begin('default');
+    receive(request(5, 'item/commandExecution/requestApproval', command));
+    const id = asked();
+    receive(note('serverRequest/resolved', { requestId: 5 }), request(6, 'new/thing', {}));
+    expect(events.at(-1)).toEqual({ type: 'withdrawn', requestId: id });
+    expect(session.answer(id, { kind: 'permission', allow: true })).toBe(false);
+    expect(answerTo(6)).toHaveProperty('error');
+  });
+});
+
+it('Codexの記録から、送った文が残っているかを確かめる', async () => {
+  const home = temporaryDir();
+  vi.stubEnv('CODEX_HOME', home);
+  const folder = join(home, 'sessions/2026/12/30');
+  mkdirSync(folder, { recursive: true });
+  const line = (role: string, text: string) =>
+    JSON.stringify({
+      type: 'response_item',
+      payload: { type: 'message', role, content: [{ text }] },
+    });
+  const log = [line('user', 'はい［印］'), line('assistant', '［別］'), '{"type":"resp［切］'];
+  writeFileSync(join(folder, 'rollout-2026-12-30T00-00-00-th1.jsonl'), log.join('\n'));
+  const provider = codexProvider({ command: () => 'codex' });
+  const ask = (ref: string, marker: string) =>
+    provider.wasDelivered({ cwd: '/work', ref, marker, requestId: 'x' });
+  expect(await ask('th1', '［印］')).toBe('delivered');
+  expect(await ask('th1', '［別］')).toBe('missing');
+  expect(await ask('th1', '［切］')).toBe('missing');
+  expect(await ask('th2', '［印］')).toBe('unknown');
+});
+
+it('使えるCLIの一覧に入っている', () => {
+  expect([...createProviders(() => undefined).keys()]).toEqual(expect.arrayContaining(['codex']));
+});

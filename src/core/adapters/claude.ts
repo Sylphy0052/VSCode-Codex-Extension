@@ -8,10 +8,10 @@ import type { Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { LineProcess, type LineProcessOptions } from '../lineProcess';
 import { PLAN_GUIDE } from '../plan/guide';
-import { describeTool, guardPlan, isPlanFile, showInput, type Input } from './claudeTools';
-import { findCommand } from './command';
+import { describeTool, guardPlan, isPlanFile, type Input } from './claudeTools';
+import { findCommand, missingReason } from './command';
+import { isRecord, list, record, showInput, text, type Raw } from './raw';
 
-type Raw = Record<string, unknown>;
 type Transport = Pick<LineProcess, 'send' | 'stop'>;
 
 export interface ClaudeOptions {
@@ -24,19 +24,10 @@ const GUARD = 'plan-guard';
 /** 画面では別の形で見せるか、見せても意味が無い道具。 */
 const HIDDEN = new Set(['ExitPlanMode', 'EnterPlanMode', 'AskUserQuestion', 'ToolSearch']);
 
-const isRecord = (value: unknown): value is Raw =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-const record = (value: unknown): Raw => (isRecord(value) ? value : {});
-const text = (value: unknown): string => (typeof value === 'string' ? value : '');
-const list = (value: unknown): Raw[] => (Array.isArray(value) ? value.filter(isRecord) : []);
-
 export function claudeProvider(options: ClaudeOptions): AgentProvider {
   return {
     id: 'claude',
-    blocked: () =>
-      findCommand(options.command()) === undefined
-        ? `${options.command()} が見つからない。導入するか、設定で場所を指定する`
-        : undefined,
+    blocked: () => missingReason(options.command()),
     start: (start) => new ClaudeSession(start, options),
     wasDelivered: ({ ref, marker, requestId }) => wasDelivered(ref, marker, requestId),
   };

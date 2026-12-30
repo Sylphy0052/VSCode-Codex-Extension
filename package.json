@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Claude Code・Codex・Antigravityを同じ操作で使う会話の画面",
-  "version": "2.0.4",
+  "version": "2.0.5",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -68,6 +68,12 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Claude Codeの実行ファイルの場所。空なら `claude` をPATHと `~/.local/bin` などから探す。"
+        },
+        "agentSessions.codex.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Codexの実行ファイルの場所。空なら `codex` をPATHと `~/.local/bin` などから探す。"
         }
       }
     }
