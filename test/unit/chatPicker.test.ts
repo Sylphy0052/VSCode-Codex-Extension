@@ -190,6 +190,20 @@ describe('CLIの履歴から開く', () => {
     expect(shown().texts).toEqual(['前の依頼', 'ターミナルでの続き']);
   });
 
+  it('CLIの一覧がいつまでも届かなければ、5秒で待つのをやめて開く', async () => {
+    await choose('ターミナルの会話');
+    chats().at(-1)?.dispose();
+    const count = chats().length;
+    vi.spyOn(cli, 'listPast').mockReturnValue(new Promise(() => undefined));
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    pick().accept('ターミナルの会話');
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(chats()).toHaveLength(count);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(chats()).toHaveLength(count + 1);
+  });
+
   it('ここで続けた会話がCLIの側で進んだら、続きがそちらにあると出す', async () => {
     await continued();
     const detail = async (updatedAt: string) => {
