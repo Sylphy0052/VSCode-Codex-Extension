@@ -393,6 +393,11 @@ describe('本文の計画の見分け', () => {
       ],
     ],
     ['承認まで保留', ['## 計画\n1. 読む\n2. 直す\n\n承認までは変更を保留します。']],
+    [
+      '作業に入ってよいか',
+      ['## 計画\n1. 読む\n2. 直す\n\nこの流れで作業に入ってもよろしいでしょうか。'],
+    ],
+    ['了承をもらえたら', ['## 計画\n1. 読む\n2. 直す\n\nご了承いただけましたら、変更を始めます。']],
     ['英語で待つ', ['## Plan\n1. Fix\n2. Test\n\nI will not change anything until you approve.']],
   ])('計画とみなす: %s', (_, texts) =>
     expect(forgottenPlan(said(...texts))).toBe(texts.join('\n\n')),
