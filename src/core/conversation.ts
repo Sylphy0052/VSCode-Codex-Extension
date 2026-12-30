@@ -227,6 +227,7 @@ export class Conversation {
       items: () => this.allItems,
       notice: (level, text) => this.talk.notice(level, text),
       isWorking: () => this.session?.isWorking() === true,
+      abort: (message) => this.handle({ type: 'failure', message, fatal: true }),
       holdOwner: () => this.holdOwner(),
       onStopped: () => this.applyPlanDecision(),
     });

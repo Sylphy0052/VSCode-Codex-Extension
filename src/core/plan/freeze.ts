@@ -4,12 +4,15 @@
  */
 import type { Item } from '../../shared/model';
 import type { AgentEvent } from '../agent';
+import { STILL_WORKING } from '../adapters/speaking';
 import { changedSince } from '../changeList';
 import { redact } from '../redact';
 import type { ConversationMeta } from '../store';
 
 /** 応答が終わってから、止めたコマンドの書き込みが済むのを待つ長さ。 */
 export const SETTLE_MS = 1_000;
+/** 応答が終わってから、残った作業が止まるのを待つ上限。接続部が先に気づいて止めるので、ふつうは使わない。 */
+export const STOP_LIMIT_MS = 10_000;
 const MAX_NAMES = 30;
 
 export interface FreezeHost {
@@ -18,6 +21,8 @@ export interface FreezeHost {
   notice(level: 'info' | 'error', text: string): void;
   /** 応答か、裏の作業が残っているか。 */
   isWorking(): boolean;
+  /** CLIごと止める。その失敗の知らせで、確認をやり直す。 */
+  abort(reason: string): void;
   /** このウィンドウが今も動かしているか。 */
   holdOwner(): boolean;
   /** 止まった。待たせていた返事を送れる。 */
@@ -84,11 +89,16 @@ export class PlanFreeze {
     this.round += 1;
     const { round } = this;
     // 止まらない作業が残れば、接続部がCLIごと止める。その失敗の知らせで、ここをやり直す
+    const limit = Date.now() + STOP_LIMIT_MS;
     do {
       await new Promise<void>((resolve) => {
         setTimeout(resolve, SETTLE_MS).unref();
       });
       if (round !== this.round) return;
+      if (this.host.isWorking() && Date.now() >= limit) {
+        this.host.abort(STILL_WORKING);
+        return;
+      }
     } while (this.host.isWorking());
     const said = await this.report(frozen);
     if (round !== this.round || !this.host.holdOwner()) return;

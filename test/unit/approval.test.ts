@@ -7,7 +7,7 @@ import { Conversation, INTERRUPT_MS } from '../../src/core/conversation';
 import { ToolServer } from '../../src/core/peers/server';
 import { createTools } from '../../src/core/peers/tools';
 import { forgottenPlan } from '../../src/core/plan/forgotten';
-import { SETTLE_MS } from '../../src/core/plan/freeze';
+import { SETTLE_MS, STOP_LIMIT_MS } from '../../src/core/plan/freeze';
 import { takeBase } from '../../src/core/snapshot';
 import { ConversationStore } from '../../src/core/store';
 import { findDocument } from '../../src/core/viewer/document';
@@ -200,6 +200,20 @@ describe('ふつうの会話での計画の承認', () => {
     expect(cli.starts).toHaveLength(2);
   });
 
+  it('残った作業を接続部が止められなければ、時間でCLIごと止めて返事を送る', async () => {
+    begin();
+    await ask();
+    decide(true);
+    cli.isWorking = true;
+    end();
+    await vi.advanceTimersByTimeAsync(STOP_LIMIT_MS - 1);
+    expect(cli.stops).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cli.stops).toBe(1);
+    await settled();
+    expect(sends()).toHaveLength(2);
+  });
+
   it('待つ間にAIが自分から始めた応答は、止まるまで返事を送らず、利用者の中断とは扱わない', async () => {
     begin();
     await ask();
@@ -304,6 +318,10 @@ describe('本文の計画の見分け', () => {
     ],
     ['英語', ['## Plan\n1. Fix\n2. Test\n\nShall I proceed?']],
     ['計画の承認待ち', ['## 手順\n1. 直す\n2. 試す\n\nこの計画の承認待ちです。']],
+    ['文の途中から', ['## 計画\n1. 直す\n2. 試す\n\n問題なければ、ご承認をお待ちしています']],
+    ['箇条書き', ['## 計画\n1. 直す\n2. 試す\n\n- 承認を待ちます']],
+    ['太字', ['## 計画\n1. 直す\n2. 試す\n\n**承認待ち**です']],
+    ['着手に要る利用者の承認', ['## 計画\n1. 直す\n2. 試す\n\n着手にはあなたの承認が必要です']],
     ['着手に要る', ['## 計画\n1. 直す\n2. 試す\n\n着手には承認が必要です。']],
   ])('計画とみなす: %s', (_, texts) =>
     expect(forgottenPlan(said(...texts))).toBe(texts.join('\n\n')),
@@ -323,6 +341,11 @@ describe('本文の計画の見分け', () => {
     [
       'ほかの人の承認を待っている報告',
       ['## 今後の手順\n- マージする\n- 配る\n\nPRはレビューの承認待ちです。'],
+    ],
+    ['承認待ちの物の数', ['## 今後の手順\n- マージする\n- 配る\n\n承認待ちのPRが3件あります。']],
+    [
+      'ほかの人の承認が要る説明',
+      ['## 今後の手順\n- マージする\n- 配る\n\n本番の変更には管理者の承認が必要です。'],
     ],
     [
       'ほかの作業に要る承認の報告',
