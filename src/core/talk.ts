@@ -82,11 +82,13 @@ export class Talk {
       event.detail === undefined ? old?.detail : redactAndCut(event.detail, MAX_OUTPUT);
     const output =
       event.output === undefined ? old?.output : redactAndCut(event.output, MAX_OUTPUT);
+    const paths = event.paths?.map(redact) ?? old?.paths;
     this.put({
       id,
       kind: 'tool',
       title: redact(event.title),
       status: event.status,
+      ...(paths === undefined ? {} : { paths }),
       ...(detail === undefined ? {} : { detail }),
       ...(output === undefined ? {} : { output }),
     });

@@ -5,6 +5,7 @@ import { env } from 'node:process';
 import type * as vscode from 'vscode';
 import type { AgentProvider, AgentSession, AgentStart } from '../../../src/core/agent';
 import type { ImageFile } from '../../../src/core/images';
+import { takeBase } from '../../../src/core/snapshot';
 import type { Choice } from '../../../src/shared/model';
 import { startApp } from '../../../src/host/app';
 
@@ -192,5 +193,5 @@ export function activate(context: vscode.ExtensionContext): void {
       return Promise.resolve(log.includes(marker) ? 'delivered' : 'missing');
     },
   };
-  startApp(context, new Map([['claude', provider]]));
+  startApp(context, new Map([['claude', provider]]), takeBase);
 }

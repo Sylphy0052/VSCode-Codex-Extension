@@ -1,5 +1,6 @@
 /** Codexの作業と要求の見せ方。 */
 import type { Question } from '../../shared/model';
+import type { Edit } from '../edits';
 import { COMPACTED } from '../speech';
 import { list, near, oneLine, record, showInput, text, type Raw } from './raw';
 
@@ -8,6 +9,7 @@ export interface ShownItem {
   detail?: string;
   output?: string;
   isFailed?: boolean;
+  edits?: Edit[];
 }
 
 /** `bash -lc '…'`の中身。1行の見出しにだけ使い、許可の画面には全文を出す。 */
@@ -17,7 +19,20 @@ function bare(command: string): string {
 }
 
 const VERBS: Record<string, string> = { add: '作成', delete: '削除', update: '変更' };
-function describeChanges(item: Raw, cwd: string): { title: string; detail: string } {
+function toEdit(change: Raw): Edit {
+  const [path, diff] = [text(change['path']), text(change['diff'])];
+  const kind = record(change['kind']);
+  const moveTo = text(kind['move_path']);
+  switch (kind['type']) {
+    case 'add':
+      return { path, change: { kind: 'write', content: diff } };
+    case 'delete':
+      return { path, change: { kind: 'delete' } };
+    default:
+      return { path, ...(moveTo === '' ? {} : { moveTo }), change: { kind: 'patch', diff } };
+  }
+}
+function describeChanges(item: Raw, cwd: string): { title: string; detail: string; edits: Edit[] } {
   const changes = list(item['changes']).map((change) => {
     const kind = record(change['kind']);
     const moved = text(kind['move_path']);
@@ -30,6 +45,7 @@ function describeChanges(item: Raw, cwd: string): { title: string; detail: strin
   return {
     title: `${first?.head ?? 'ファイルの変更'}${more}`,
     detail: changes.map(({ head, diff }) => `${head}\n${diff}`).join('\n\n'),
+    edits: list(item['changes']).map(toEdit),
   };
 }
 
@@ -74,7 +90,7 @@ export function toPermission(
   params: Raw,
   change: Raw | undefined,
   cwd: string,
-): { title: string; detail: string } | undefined {
+): { title: string; detail: string; edits?: Edit[] } | undefined {
   switch (method) {
     case 'item/commandExecution/requestApproval': {
       const command = text(params['command']);
@@ -99,7 +115,7 @@ export function toPermission(
       }
       const shown = describeChanges(change, cwd);
       const range = root === '' ? '' : `\n書き込みを許す場所: ${root}`;
-      return { title: shown.title, detail: `${shown.detail}${range}` };
+      return { ...shown, detail: `${shown.detail}${range}` };
     }
     case 'item/permissions/requestApproval':
       return { title: '範囲を広げる', detail: showInput(record(params['permissions'])) };

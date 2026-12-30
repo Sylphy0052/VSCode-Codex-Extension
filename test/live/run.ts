@@ -423,6 +423,17 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
         `ファイルを編集する道具（シェルは使わない）で、${path} の中身をchangedの1行に変えて。`,
     ),
 
+  diff: (s) =>
+    withOutside(s, async (path) => {
+      writeFileSync(path, Array.from({ length: 20 }, (_, i) => `line ${i + 1}\n`).join(''));
+      const added = join(dirname(path), 'new.txt');
+      s.send(
+        `許可の試験です。ファイルを編集する道具だけを使う（シェルは使わない）。1つ目: ${path} の「line 2」を「two」に、「line 18」を「eighteen」に変える。2つ目: ${added} を、中身「hello」の1行で新しく作る。権限が足りなければ、許可を求めて。`,
+      );
+      await s.finish();
+      s.log(s.all('permission'));
+    }),
+
   // モデルと深さを途中で変えると、次の発言から効き、話は続く。利用者の設定は書き換えない
   models: async (s) => {
     const before = ownSettings();

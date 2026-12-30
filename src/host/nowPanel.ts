@@ -12,6 +12,7 @@ import {
 } from '../shared/model';
 import { parseFromNow } from '../shared/parse';
 import type { BoardWatch } from './boardWatch';
+import type { Diffs } from './diffs';
 import type { ConversationHub } from './hub';
 import { readBranch } from './place';
 import { Reply } from './reply';
@@ -26,6 +27,7 @@ export interface NowPanelOptions {
   newChat(): void;
   openChat(id: string): void;
   closeChat(id: string): Promise<void>;
+  diffs: Diffs;
   /** 届かなかったことを、画面の外で知らせる。 */
   warnUndelivered(title: string, reason: string, draft: string | undefined): void;
 }
@@ -228,6 +230,12 @@ export class NowPanel {
         case 'answer':
           this.answer(current, message);
           break;
+        case 'openEdit': {
+          const { itemId, index } = message;
+          const refusal = await this.options.diffs.openEdit(conversationId, itemId, index);
+          if (refusal !== undefined) this.refuse(refusal);
+          break;
+        }
         case 'resume':
           this.resume(current, message.text.trim());
           break;

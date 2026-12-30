@@ -8,6 +8,7 @@ import {
   type ToChat,
 } from '../../shared/model';
 import { insertAt } from '../../shared/typing';
+import { Changes } from './Changes';
 import { Compose } from './Compose';
 import { ItemView } from './Items';
 import type { AnswerDraft } from '../common/requests';
@@ -52,6 +53,7 @@ export function App({ saved, post, save }: AppProps) {
   const [editing, setEditing] = useState(saved.editing);
   /** 読んでいる途中の、貼り付けた画像の数。読み終わる前に送ると、画像が次の発言に付く。 */
   const [reading, setReading] = useState(0);
+  const [isShowingChanges, setShowingChanges] = useState(false);
   const isAtBottom = useRef(true);
   const box = useRef<HTMLTextAreaElement>(null);
   const nextCaret = useRef<number | undefined>(undefined);
@@ -134,6 +136,11 @@ export function App({ saved, post, save }: AppProps) {
     if (canList && chosen !== undefined) post({ type: 'catalog', cli: chosen });
   }, [canList, chosen]);
 
+  const showChanges = (): void => {
+    setShowingChanges(true);
+    post({ type: 'changes' });
+  };
+
   // 開いたときと、作業が終わるたびに読む。少し前に読んだ物があれば、本体がそれを返す
   const isWorking = view?.meta.status === 'running';
   useEffect(() => {
@@ -211,6 +218,9 @@ export function App({ saved, post, save }: AppProps) {
           </ol>
         </main>
       )}
+      {isShowingChanges && (
+        <Changes state={view.changes} post={post} onClose={() => setShowingChanges(false)} />
+      )}
       <footer class="composer">
         <p class="small status" role="status">
           {STATUS_NAMES[meta.status]}
@@ -275,6 +285,9 @@ export function App({ saved, post, save }: AppProps) {
           >
             ファイルを付ける
           </button>
+          {items.length > 0 && !isShowingChanges && (
+            <button onClick={showChanges}>会話の全変更を見る</button>
+          )}
           <span class="row push">
             {isBusy && (
               <>

@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
+import { readChanges } from '../core/changeList';
 import type { Conversation } from '../core/conversation';
 import {
+  type ChangedFile,
   CLI_NAMES,
   type ChatMeta,
   type CliId,
@@ -12,6 +14,7 @@ import {
 } from '../shared/model';
 import { parseFromChat } from '../shared/parse';
 import { pasteImage, pickFiles, readSelection, type Insert } from './attachments';
+import type { Diffs } from './diffs';
 import { FileList } from './fileList';
 import type { ConversationHub } from './hub';
 import { openLink } from './links';
@@ -29,6 +32,7 @@ export interface ChatPanelsOptions {
   openPlan(conversationId: string, version: number): void;
   onPlan(conversationId: string, version: number): void;
   openHtml(path: string, conversationId: string | undefined): void;
+  diffs: Diffs;
   /** 送れなかったことを、画面の外で知らせる。 */
   warnUndelivered(title: string, reason: string, draft: string | undefined): void;
 }
@@ -278,6 +282,28 @@ export class ChatPanels {
         (error: unknown) => post({ type: 'usage', cli, problem: reasonOf(error) }),
       );
     };
+    /** 最後に出した変更。画面から届いたパスは、この中の物だけを開く。 */
+    let changed: ChangedFile[] = [];
+    const sendChanges = (): void => {
+      const { base, cwd: folder } = conversation?.info ?? {};
+      readChanges(base, conversation?.allItems ?? [], folder ?? '').then(
+        (changes) => {
+          changed = changes.files;
+          post({ type: 'changes', changes });
+        },
+        (error: unknown) => post({ type: 'changes', problem: reasonOf(error) }),
+      );
+    };
+    const openChange = (path: string | undefined): void => {
+      const files = changed.filter((file) => path === undefined || file.path === path);
+      if (conversation === undefined || files.length === 0) return;
+      const { id, title } = conversation.info;
+      this.options.diffs
+        .openChanges(id, `${title}の全変更`, files)
+        .catch((error: unknown) =>
+          post({ type: 'refused', text: `差分を開けない: ${reasonOf(error)}` }),
+        );
+    };
     const insert = (part: Insert, isPasted = false): void => {
       if (isReady && panel.visible) {
         post({ type: 'insert', ...part, ...(isPasted ? { isPasted } : {}) });
@@ -371,6 +397,26 @@ export class ChatPanels {
         }
         case 'openPlan':
           if (conversation) this.options.openPlan(conversation.info.id, message.version);
+          break;
+        case 'openEdit': {
+          if (conversation === undefined) break;
+          const opening = this.options.diffs.openEdit(
+            conversation.info.id,
+            message.itemId,
+            message.index,
+          );
+          opening.then(
+            (refusal) => refusal !== undefined && post({ type: 'refused', text: refusal }),
+            (error: unknown) =>
+              post({ type: 'refused', text: `差分を開けない: ${reasonOf(error)}` }),
+          );
+          break;
+        }
+        case 'changes':
+          sendChanges();
+          break;
+        case 'openChange':
+          openChange(message.path);
           break;
         case 'openLink':
           void openLink(message.href, cwd(), (path) =>

@@ -79,6 +79,9 @@ function parseQueueOp(raw: unknown): QueueOp | undefined {
   }
 }
 
+const isIndex = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
 export function parseFromChat(raw: unknown): FromChat | undefined {
   if (!isRecord(raw)) return undefined;
   switch (raw['type']) {
@@ -140,6 +143,17 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
       return { type: 'redeliver', itemId: raw['itemId'], send: raw['send'] };
     case 'openPlan':
       return isVersion(raw['version']) ? { type: 'openPlan', version: raw['version'] } : undefined;
+    case 'openEdit': {
+      const { itemId, index } = raw;
+      return isText(itemId) && isIndex(index) ? { type: 'openEdit', itemId, index } : undefined;
+    }
+    case 'changes':
+      return { type: 'changes' };
+    case 'openChange': {
+      const { path } = raw;
+      if (path === undefined) return { type: 'openChange' };
+      return isText(path) ? { type: 'openChange', path } : undefined;
+    }
     case 'openLink':
       return isText(raw['href']) ? { type: 'openLink', href: raw['href'] } : undefined;
     default:
@@ -185,6 +199,10 @@ export function parseFromNow(raw: unknown): FromNow | undefined {
       const answer = parseAnswer(raw['answer']);
       if (!isText(raw['itemId']) || answer === undefined) return undefined;
       return { type, key, itemId: raw['itemId'], answer };
+    }
+    case 'openEdit': {
+      const { itemId, index } = raw;
+      return isText(itemId) && isIndex(index) ? { type, key, itemId, index } : undefined;
     }
     case 'resume':
       return isText(raw['text']) ? { type, key, text: raw['text'] } : undefined;

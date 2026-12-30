@@ -16,6 +16,8 @@ import { isCommand } from './speech';
 import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer } from './agent';
 import { Asks } from './asks';
 import { Courier, isReply, type Letter } from './courier';
+import { previewEdits, type Edit } from './edits';
+import { near } from './adapters/raw';
 import { Inbox } from './inbox';
 import { OWNER_STALE_MS } from './marks';
 import { Outbox } from './outbox';
@@ -32,6 +34,7 @@ import {
   type ConversationStore,
   type EndKind,
 } from './store';
+import type { Base } from './snapshot';
 import { Talk } from './talk';
 import { askTitle, firstTitle } from './title';
 import { runningTool, waitingRequests } from './waiting';
@@ -64,6 +67,8 @@ export interface ConversationOptions {
   onReveal?(): void;
   /** ほかのウィンドウへ頼んだことが、できなかった。 */
   onUndelivered?(failure: Undelivered): void;
+  /** 会話の始めの、作業場所の控えを取る。取れなくても投げない。無ければ取らない。 */
+  takeBase?(cwd: string, id: string, isLate: boolean): Promise<Base>;
   /** 題を自動で付けるか。 */
   canRename?(): boolean;
 }
@@ -77,6 +82,8 @@ export class Conversation {
   private session: AgentSession | undefined;
   /** CLIを起動し直すたびに変える。前のCLIから遅れて届いた出来事を捨てるため。 */
   private run = '';
+  /** 作業場所の控えを取っていて、発言をまだCLIへ渡していないか。 */
+  private isPreparing = false;
   /** CLIが作業の途中か。計画の返事待ちは、CLIによって途中のことも、終わっていることもある。 */
   private isActive = false;
   /** 今の応答を、CLIが発言を受け取らずに自分から始めたか。 */
@@ -110,7 +117,7 @@ export class Conversation {
       append: (item) => store.appendItem(this.meta.id, item),
       onChange: (changed) => options.onChange(changed),
     });
-    this.asks = new Asks(this.talk);
+    this.asks = new Asks(this.talk, (itemId, edits) => this.keepEdits(itemId, edits));
     const findUser = (id: string): ItemOf<'user'> | undefined => {
       const item = this.talk.get(id);
       return item?.kind === 'user' ? item : undefined;
@@ -419,6 +426,11 @@ export class Conversation {
       this.outbox.post({ kind: 'interrupt' });
       return;
     }
+    if (this.isPreparing) {
+      this.dropSession();
+      this.onEnd(true);
+      return;
+    }
     if (this.session === undefined || !this.isActive) return;
     clearTimeout(this.interruptTimer);
     this.interruptTimer = setTimeout(() => {
@@ -604,13 +616,51 @@ export class Conversation {
       ...{ planWork, ended: undefined, copiedAt: undefined },
     });
     this.settle();
-    try {
-      const said = this.options.store.images.spoken(this.meta.id, text);
-      this.startSession(mode).send(said.text, mode, this.meta.choice, said.images);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.handle({ type: 'failure', message, fatal: true });
+    this.afterBase(() => {
+      try {
+        const said = this.options.store.images.spoken(this.meta.id, text);
+        this.startSession(mode).send(said.text, mode, this.meta.choice, said.images);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.handle({ type: 'failure', message, fatal: true });
+      }
+    });
+  }
+
+  /** 最初の発言の前に、作業場所の控えを取る。CLIがファイルを変え始めると、もう取れない。 */
+  private afterBase(send: () => void): void {
+    const { takeBase } = this.options;
+    if (this.meta.base !== undefined || takeBase === undefined) {
+      send();
+      return;
     }
+    const run = randomUUID();
+    this.run = run;
+    this.isPreparing = true;
+    const { cwd, id, sessionRef } = this.meta;
+    void takeBase(cwd, id, sessionRef !== undefined).then((base) => {
+      // 待つ間に、中断したか閉じた
+      if (this.run !== run || !this.holdOwner()) return;
+      this.isPreparing = false;
+      this.updateMeta({ base });
+      send();
+    });
+  }
+
+  /** 許可の前に、変更前と後を残す。許可した後では、変更前がもう読めない。 */
+  private keepEdits(itemId: string, edits: readonly Edit[]): ItemOf<'permission'>['files'] {
+    const { cwd, id } = this.meta;
+    const files = previewEdits(edits, cwd);
+    let failure: string | undefined;
+    try {
+      this.options.store.edits.write(id, itemId, files);
+    } catch (error) {
+      failure = `残せなかった: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    return files.map(({ path, problem = failure }) => ({
+      name: redact(near(path, cwd)),
+      ...(problem === undefined ? {} : { problem }),
+    }));
   }
 
   private startSession(mode: Mode): AgentSession {
@@ -645,7 +695,9 @@ export class Conversation {
   }
 
   private dropSession(): void {
-    if (this.session?.hasUnread?.() === true && this.holdOwner()) this.takeBackDirect();
+    const isUnread = this.isPreparing || this.session?.hasUnread?.() === true;
+    if (isUnread && this.holdOwner()) this.takeBackDirect();
+    this.isPreparing = false;
     if (this.session !== undefined && this.holdOwner()) this.talk.stopAgents();
     this.run = '';
     this.session?.stop();

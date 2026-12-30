@@ -6,7 +6,11 @@ export class Uri {
     readonly scheme: string,
     readonly fsPath: string,
     readonly authority = '',
+    readonly query = '',
   ) {}
+  static from(parts: { scheme: string; path: string; query: string }): Uri {
+    return new Uri(parts.scheme, parts.path, '', parts.query);
+  }
   static file(path: string): Uri {
     return new Uri('file', path);
   }
@@ -216,6 +220,9 @@ export const workspace = {
   workspaceFolders: undefined as { uri: Uri }[] | undefined,
   workspaceFile: undefined as Uri | undefined,
   onDidChangeWorkspaceFolders: vi.fn((_listener: () => void) => ({ dispose: vi.fn() })),
+  registerTextDocumentContentProvider: vi.fn((_scheme: string, _provider: unknown) => ({
+    dispose: vi.fn(),
+  })),
   getWorkspaceFolder: () => undefined,
   findFiles: vi.fn((_include: unknown, _exclude?: unknown, _max?: number) =>
     Promise.resolve([] as Uri[]),

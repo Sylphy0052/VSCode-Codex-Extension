@@ -1,8 +1,15 @@
 /** Claude Codeの道具の見せ方と、計画モードで使わせてよいかの見分け。 */
+import type { Edit } from '../edits';
 import { near, oneLine, showInput, text } from './raw';
 import { isReadCommand, isReadTool } from './readOnly';
 
 export type Input = Record<string, unknown>;
+/** editsは、ファイルを変える道具だけにある。 */
+export interface Described {
+  title: string;
+  detail?: string;
+  edits?: Edit[];
+}
 
 function lines(mark: string, value: unknown): string {
   return text(value)
@@ -12,11 +19,7 @@ function lines(mark: string, value: unknown): string {
 }
 
 /** 経過に出す1行と、開いたときに見せる中身。許可を求めるときは、実行する内容を省かずに見せる。 */
-export function describeTool(
-  name: string,
-  input: Input,
-  cwd: string,
-): { title: string; detail?: string } {
+export function describeTool(name: string, input: Input, cwd: string): Described {
   const path = text(input['file_path'] ?? input['notebook_path'] ?? input['path']);
   switch (name) {
     case 'Bash':
@@ -24,11 +27,30 @@ export function describeTool(
     case 'Read':
       return { title: `Read: ${near(path, cwd)}` };
     case 'Write':
-      return { title: `Write: ${near(path, cwd)}`, detail: text(input['content']) };
+      return {
+        title: `Write: ${near(path, cwd)}`,
+        detail: text(input['content']),
+        edits: [{ path, change: { kind: 'write', content: text(input['content']) } }],
+      };
     case 'Edit':
       return {
         title: `Edit: ${near(path, cwd)}`,
         detail: `${lines('-', input['old_string'])}\n${lines('+', input['new_string'])}`,
+        edits: [
+          {
+            path,
+            change: {
+              kind: 'replace',
+              parts: [
+                {
+                  from: text(input['old_string']),
+                  to: text(input['new_string']),
+                  isAll: input['replace_all'] === true,
+                },
+              ],
+            },
+          },
+        ],
       };
     case 'Grep':
     case 'Glob':

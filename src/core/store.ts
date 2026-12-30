@@ -40,12 +40,14 @@ import {
   type WaitingRequest,
 } from '../shared/model';
 import { ChangeSignal } from './changes';
+import { EditBox } from './edits';
 import { createOnce, isMissing, readJson, replace } from './files';
 import { ImageBox } from './images';
 import { assertId, isId, LetterBox } from './letters';
 import { Marks } from './marks';
 import { NoticeBox } from './notices';
 import { RequestBox } from './requests';
+import type { Base } from './snapshot';
 import { StartBox } from './starts';
 import { WindowList } from './windows';
 
@@ -72,6 +74,8 @@ export interface ConversationMeta {
   context?: ContextUse | undefined;
   /** CLIの前の会話を写した物なら、写した時のCLIの記録の時刻。ここで続けると消える。 */
   copiedAt?: string | undefined;
+  /** 会話の始めの作業場所の控えか、取れなかった理由。まだ発言を送っていなければ無い。 */
+  base?: Base | undefined;
   /** 作業の途中か。終わらずに閉じたかを、次に開いたとき見分ける。 */
   running: boolean;
   status: Status;
@@ -142,6 +146,7 @@ export class ConversationStore {
   /** 待ち行列から送った物と、応答の途中へ伝えた物を、1回だけ届けた印。 */
   readonly queued = new LetterBox((id) => this.path(id, 'queue'));
   readonly notices = new NoticeBox((id) => this.path(id, 'notices'));
+  readonly edits = new EditBox((id) => this.path(id, 'edits'));
   readonly images: ImageBox;
   readonly windows: WindowList;
   readonly changes: ChangeSignal;

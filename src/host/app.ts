@@ -6,7 +6,8 @@ import type { CliId } from '../shared/model';
 import { BoardWatch } from './boardWatch';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
 import { pickConversation } from './chatPicker';
-import { ConversationHub } from './hub';
+import { DIFF_SCHEME, Diffs } from './diffs';
+import { ConversationHub, type HubHooks } from './hub';
 import { windowPlace } from './place';
 import { Notifier } from './notifier';
 import { NOW_VIEW_TYPE, NowPanel } from './nowPanel';
@@ -22,12 +23,15 @@ const STORE_FOLDER = 'v2';
 export function startApp(
   context: vscode.ExtensionContext,
   providers: ReadonlyMap<CliId, AgentProvider>,
+  /** 会話の始めの控えの取り方。無ければ、会話の全変更は道具で変えた物だけになる。 */
+  takeBase?: HubHooks['takeBase'],
 ): void {
   const { extensionUri, globalStorageUri, subscriptions } = context;
   const store = new ConversationStore(vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath);
   const hub = new ConversationHub(store, providers, {
     onReveal: (id) => chats.reveal(id),
     onUndelivered: (...notice) => void warnUndelivered(...notice),
+    ...(takeBase === undefined ? {} : { takeBase }),
     canRename: () => vscode.workspace.getConfiguration('agentSessions').get('autoTitle') !== false,
   });
   sweepImages(store);
@@ -46,9 +50,11 @@ export function startApp(
     hub,
     openPlan: (id, version) => plans.show(id, version),
   });
+  const diffs = new Diffs(store);
   const chats = new ChatPanels({
     extensionUri,
     hub,
+    diffs,
     openPlan: (id, version) => plans.show(id, version),
     onPlan: (id, version) => plans.arrive(id, version),
     warnUndelivered: (...notice) => void warnUndelivered(...notice),
@@ -64,6 +70,7 @@ export function startApp(
   const now = new NowPanel({
     extensionUri,
     hub,
+    diffs,
     watch,
     newChat: () => chats.create(),
     openChat: (id) => chats.reveal(id),
@@ -105,6 +112,7 @@ export function startApp(
     watch,
     hub,
     createStatusBar(watch),
+    vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, diffs),
     vscode.window.registerWebviewViewProvider(SIDEBAR_VIEW_ID, sidebar),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       announce();

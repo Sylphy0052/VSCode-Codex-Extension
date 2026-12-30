@@ -431,6 +431,7 @@ describe('起動と記録', () => {
     expect(describeTool('Edit', edit, '/work')).toEqual({
       title: 'Edit: src/a.ts',
       detail: '- a\n- b\n+ c',
+      edits: [expect.objectContaining({ path: '/work/src/a.ts' })],
     });
     expect(describeTool('Custom', { x: 1 }, '/work').detail).toContain('"x": 1');
   });

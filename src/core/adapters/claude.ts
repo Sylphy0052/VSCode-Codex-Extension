@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { AgentStatus, Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
+import { pathsOf } from '../edits';
 import { LineProcess, type LineProcessOptions } from '../lineProcess';
 import { base64Of, type ImageFile } from '../images';
 import { PLAN_GUIDE } from '../plan/guide';
@@ -542,7 +543,8 @@ class ClaudeSession implements AgentSession {
     const [id, name, input] = [text(block['id']), text(block['name']), record(block['input'])];
     if (SCHEDULERS.has(name)) this.schedules.add(id);
     if (HIDDEN.has(name) || isPlanFile(text(input['file_path']))) return;
-    const tool = describeTool(name, input, this.start.cwd);
+    const { edits, ...shown } = describeTool(name, input, this.start.cwd);
+    const tool = { ...shown, ...pathsOf(edits) };
     this.tools.set(id, tool);
     this.start.emit({ type: 'tool', id, ...tool, status: 'running' });
   }
@@ -589,7 +591,7 @@ class ClaudeSession implements AgentSession {
       const questions = list(input['questions']).map(toQuestion);
       this.start.emit({ type: 'question', requestId: id, questions });
     } else {
-      const { title, detail } = describeTool(name, input, this.start.cwd);
+      const { title, detail, edits } = describeTool(name, input, this.start.cwd);
       const why = text(request['description']) || text(input['description']);
       const shown = detail ?? showInput(input);
       const agent = this.agents.get(text(request['agent_id']))?.name;
@@ -599,6 +601,7 @@ class ClaudeSession implements AgentSession {
         title,
         detail: name === 'Bash' && why !== '' ? `# ${why}\n${shown}` : shown,
         ...(agent === undefined ? {} : { agent }),
+        ...(edits === undefined ? {} : { edits }),
         ...(this.mode === 'plan' ? { isPlanning: true } : {}),
         ...toReason(text(request['decision_reason']), text(request['decision_reason_type'])),
       });

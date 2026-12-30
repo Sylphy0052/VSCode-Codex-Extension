@@ -352,3 +352,42 @@ summary,
   max-height: 96px;
   object-fit: contain;
 }
+
+.changes {
+  border-top: 1px solid var(--border);
+  max-height: 45vh;
+  overflow: auto;
+  padding: 8px 0;
+}
+
+.changes h2,
+.changes h3 {
+  font-size: 1em;
+  margin: 8px 0 4px;
+}
+
+.changes ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.changes li {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+
+.changes .link {
+  background: none;
+  border: 0;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  padding: 2px 0;
+  text-align: left;
+}
+
+.changes .link:hover {
+  text-decoration: underline;
+}

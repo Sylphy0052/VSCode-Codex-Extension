@@ -38,9 +38,13 @@ interface BodyProps<K extends 'permission' | 'question'> {
   isBusy?: boolean;
   onAnswer(answer: Answer): void;
 }
+interface PermissionProps extends BodyProps<'permission'> {
+  /** 変えるファイルの、変更前と後を見る。indexは、item.filesの番号。 */
+  onDiff(index: number): void;
+}
 
 /** 求められた操作と、許可するかのボタン。 */
-export function PermissionBody({ item, isBusy = false, onAnswer }: BodyProps<'permission'>) {
+export function PermissionBody({ item, isBusy = false, onAnswer, onDiff }: PermissionProps) {
   const answer = (allow: boolean): void => onAnswer({ kind: 'permission', allow });
   const isPlanning = item.isPlanning === true;
   const button = (allow: boolean, label: string) => (
@@ -62,6 +66,17 @@ export function PermissionBody({ item, isBusy = false, onAnswer }: BodyProps<'pe
       )}
       <Reason item={item} />
       <pre>{item.detail}</pre>
+      {item.files?.map(({ name, problem }, index) => (
+        <p key={index} class="small">
+          {problem === undefined ? (
+            <button onClick={() => onDiff(index)}>変更前と後を見る: {name}</button>
+          ) : (
+            <span class="muted">
+              {name}の差分は出せない: {problem}
+            </span>
+          )}
+        </p>
+      ))}
       {item.state === 'waiting' && isPlanning && (
         <p class="early">まだ計画を承認していない。許可すると、承認の前に動きます。</p>
       )}

@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Answer, ItemOf } from '../shared/model';
 import type { AgentEvent } from './agent';
+import type { Edit } from './edits';
 import { AskedQuestions } from './questions';
 import { redact, redactAndCut } from './redact';
 import type { Talk } from './talk';
@@ -13,12 +14,21 @@ export class Asks {
   private readonly requests = new Map<string, string>();
   private readonly questions = new AskedQuestions();
 
-  constructor(private readonly talk: Talk) {}
+  constructor(
+    private readonly talk: Talk,
+    /** 変更前と後を残し、画面に出す一覧を返す。 */
+    private readonly keepEdits: (
+      itemId: string,
+      edits: readonly Edit[],
+    ) => ItemOf<'permission'>['files'],
+  ) {}
 
   addPermission(event: Extract<AgentEvent, { type: 'permission' }>): void {
-    const { requestId, title, detail, agent, reason, reasonType, isPlanning } = event;
+    const { requestId, title, detail, agent, reason, reasonType, isPlanning, edits = [] } = event;
+    const id = randomUUID();
+    const files = edits.length === 0 ? undefined : this.keepEdits(id, edits);
     this.add(requestId, {
-      id: randomUUID(),
+      id,
       kind: 'permission',
       title: redact(title),
       detail: redactAndCut(detail, MAX_DETAIL),
@@ -26,6 +36,7 @@ export class Asks {
       ...(reason === undefined ? {} : { reason: redactAndCut(reason, MAX_DETAIL) }),
       ...(reasonType === undefined ? {} : { reasonType }),
       ...(isPlanning === true ? { isPlanning } : {}),
+      ...(files === undefined ? {} : { files }),
       state: 'waiting',
     });
   }
