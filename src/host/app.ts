@@ -6,6 +6,7 @@ import type { CliId } from '../shared/model';
 import { BoardWatch } from './boardWatch';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
 import { pickConversation } from './chatPicker';
+import { CLIS_VIEW_TYPE, CliPanel } from './cliPanel';
 import { DIFF_SCHEME, Diffs } from './diffs';
 import { ConversationHub, type HubHooks } from './hub';
 import { windowPlace } from './place';
@@ -14,6 +15,7 @@ import { NOW_VIEW_TYPE, NowPanel } from './nowPanel';
 import { PLANS_VIEW_TYPE, PlanHistoryPanel } from './planHistoryPanel';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
 import { Sidebar, SIDEBAR_VIEW_ID } from './sidebar';
+import { commandOf } from './providers';
 import { createStatusBar } from './statusBar';
 import { VIEWER_VIEW_TYPE, ViewerPanels } from './viewerPanels';
 
@@ -25,6 +27,8 @@ export function startApp(
   providers: ReadonlyMap<CliId, AgentProvider>,
   /** 会話の始めの控えの取り方。無ければ、会話の全変更は道具で変えた物だけになる。 */
   takeBase?: HubHooks['takeBase'],
+  /** CLIの実行ファイルの場所か、探す名前。 */
+  command: (cli: CliId) => string = (cli) => commandOf(() => undefined, cli),
 ): void {
   const { extensionUri, globalStorageUri, subscriptions } = context;
   const store = new ConversationStore(vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath);
@@ -78,9 +82,11 @@ export function startApp(
     closeChat: (id) => chats.close(id),
     warnUndelivered: (...notice) => void warnUndelivered(...notice),
   });
+  const clis = new CliPanel({ extensionUri, hub, command });
   const sidebar = new Sidebar({
     extensionUri,
     watch,
+    openClis: () => clis.show(),
     newChat: () => chats.create(),
     pickChat,
     openChat: (id) => chats.reveal(id),
@@ -111,6 +117,7 @@ export function startApp(
   subscriptions.push(
     notifier,
     watch,
+    clis,
     hub,
     createStatusBar(watch),
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, diffs),
@@ -131,9 +138,11 @@ export function startApp(
     vscode.commands.registerCommand('agentSessions.openPlan', () => history.show()),
     vscode.commands.registerCommand('agentSessions.openNow', () => now.show()),
     vscode.commands.registerCommand('agentSessions.openHtml', openHtml),
+    vscode.commands.registerCommand('agentSessions.openClis', () => clis.show()),
     vscode.window.registerWebviewPanelSerializer(CHAT_VIEW_TYPE, restorer(chats)),
     vscode.window.registerWebviewPanelSerializer(PLAN_VIEW_TYPE, restorer(plans)),
     vscode.window.registerWebviewPanelSerializer(PLANS_VIEW_TYPE, restorer(history)),
+    vscode.window.registerWebviewPanelSerializer(CLIS_VIEW_TYPE, restorer(clis)),
     vscode.window.registerWebviewPanelSerializer(NOW_VIEW_TYPE, restorer(now)),
     vscode.window.registerWebviewPanelSerializer(VIEWER_VIEW_TYPE, restorer(viewers)),
   );

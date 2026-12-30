@@ -76,7 +76,7 @@ export function App({ saved, post, save }: AppProps) {
           記録が壊れていて読めない会話が{board.unreadable}件ある。ほかの会話は使える
         </p>
       )}
-      <Clis board={board} />
+      <Clis board={board} post={post} />
     </>
   );
 }
@@ -222,7 +222,7 @@ function Folder({ row, post }: { row: FolderRow; post(message: FromSidebar): voi
   );
 }
 
-function Clis({ board: { blocked } }: { board: Board }) {
+function Clis({ board: { blocked }, post }: { board: Board; post(message: FromSidebar): void }) {
   return (
     <Section title="CLI">
       {blocked.length === 0 && <p class="note muted">3つとも見つかっている</p>}
@@ -233,6 +233,7 @@ function Clis({ board: { blocked } }: { board: Board }) {
           <small>{reason}</small>
         </p>
       ))}
+      <button onClick={() => post({ type: 'openClis' })}>CLIの管理</button>
     </Section>
   );
 }

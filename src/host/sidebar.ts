@@ -12,6 +12,8 @@ export interface SidebarOptions {
   watch: BoardWatch;
   newChat(): void;
   pickChat(): void;
+  /** 「CLIの管理」を開く。 */
+  openClis(): void;
   openChat(id: string): void;
   /** 要対応の1件を「いま」に出す。 */
   openNow(key: string): void;
@@ -62,6 +64,9 @@ export class Sidebar implements vscode.WebviewViewProvider {
         break;
       case 'pick':
         this.options.pickChat();
+        break;
+      case 'openClis':
+        this.options.openClis();
         break;
       case 'open':
       case 'close':

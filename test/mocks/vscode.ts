@@ -171,6 +171,9 @@ export const focusListeners: Listener<{ focused: boolean }>[] = [];
 /** 設定の値。 */
 export const settings = new Map<string, unknown>();
 
+export const terminals: { options: Record<string, unknown>; show: () => void }[] = [];
+export const terminalListeners: Listener<unknown>[] = [];
+
 export const window = {
   state: { focused: false },
   onDidChangeWindowState: (listener: Listener<{ focused: boolean }>) => {
@@ -213,6 +216,15 @@ export const window = {
     quickPicks.push(picker);
     return picker;
   }),
+  createTerminal: vi.fn((options: Record<string, unknown>) => {
+    const terminal = { options, show: vi.fn() };
+    terminals.push(terminal);
+    return terminal;
+  }),
+  onDidCloseTerminal: (listener: Listener<unknown>) => {
+    terminalListeners.push(listener);
+    return { dispose: () => undefined };
+  },
   showOpenDialog: vi.fn((_options?: unknown) => Promise.resolve(undefined as Uri[] | undefined)),
   showTextDocument: vi.fn((_uri: Uri, _options?: unknown) => Promise.resolve(undefined)),
 };
