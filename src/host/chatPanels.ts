@@ -156,6 +156,8 @@ export class ChatPanels {
     let isClosed = false;
     let choice: { cli: CliId; mode: ChatMeta['mode'] } = { cli: 'claude', mode: 'default' };
     const pending = new Map<string, Item>();
+    /** 画面が隠れている間に、送れなかったと分かった文。 */
+    const held: { text: string; draft?: string }[] = [];
 
     const post = (message: ToChat): void => void panel.webview.postMessage(message);
     const cwd = (): string | undefined => conversation?.info.cwd ?? currentFolder();
@@ -191,8 +193,16 @@ export class ChatPanels {
       stopListening = hub.listen(id, {
         onChange,
         onPlan: (version) => this.options.onPlan(id, version),
-        onUndelivered: (text, draft) =>
-          post({ type: 'refused', text, ...(draft === undefined ? {} : { draft }) }),
+        onUndelivered: (text, draft) => {
+          const message = { text, ...(draft === undefined ? {} : { draft }) };
+          if (panel.visible) {
+            post({ type: 'refused', ...message });
+            return;
+          }
+          // 隠れた画面には届かないので、次に開いたときに戻す
+          held.push(message);
+          void vscode.window.showWarningMessage(`「${next.info.title}」: ${text}`);
+        },
         onClose: () => panel.dispose(),
       });
       panel.title = next.info.title;
@@ -231,6 +241,7 @@ export class ChatPanels {
         case 'ready':
           isReady = true;
           reset();
+          for (const message of held.splice(0)) post({ type: 'refused', ...message });
           break;
         case 'send':
           send(message);

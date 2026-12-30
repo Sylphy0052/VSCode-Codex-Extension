@@ -40,25 +40,34 @@ export class Inbox {
     for (const request of store.requests.pending(this.conversationId)) {
       // 前に送った物が届いたかを確かめてから、次を受け付ける
       if (courier.isChecking) return;
-      // 送っている途中の物。CLIの反応を待つ
-      if (store.requests.mark(this.conversationId, request.id) === 'sending') continue;
-      if (this.accept(request)) this.run(request);
+      if (courier.isWaitingFor(request.id)) continue;
+      const mark = store.requests.mark(this.conversationId, request.id);
+      // 送り始めた後に、記録の書き込みなどで失敗した物。届いたかを確かめ直す
+      if (mark === 'sending' && request.kind === 'send') this.deliver(request);
+      else if (this.accept(request)) this.run(request);
     }
   }
 
-  /** 前の持ち主が、送っている途中で落ちた発言を続ける。 */
+  /** 前の持ち主が落ちた後、送りかけの発言を続け、会話に残った届き具合を依頼の結果に合わせる。 */
   recover(): void {
     const { store } = this.host;
-    for (const request of store.requests.pending(this.conversationId)) {
+    for (const request of store.requests.all(this.conversationId)) {
       if (request.kind !== 'send') continue;
-      if (store.requests.mark(this.conversationId, request.id) === 'sending') this.deliver(request);
+      const now = store.requests.state(this.conversationId, request.id);
+      const item = this.host.find(request.id);
+      if (now.state === 'sending') this.deliver(request);
+      else if (now.state === 'delivered' && item !== undefined && item.delivery !== 'sent') {
+        this.host.put({ ...item, delivery: 'sent' });
+      } else if ((now.state === 'lost' || now.state === 'refused') && item?.delivery !== 'lost') {
+        this.fail(request, now);
+      }
     }
   }
 
   /** この番号の発言を、CLIへ届ける形にする。ほかのウィンドウからの発言でなければundefined。 */
   letter(id: string): Letter | undefined {
     const item = this.host.find(id);
-    if (item?.delivery === undefined) return undefined;
+    if (item?.delivery === undefined || item.delivery === 'lost') return undefined;
     const request = this.host.store.requests.read(this.conversationId, id);
     return request?.kind === 'send' ? this.letterOf(item, request) : undefined;
   }
@@ -75,16 +84,25 @@ export class Inbox {
     // 送り手が先に取り消した物は、結果を書く前に送り手が落ちていることがある
     if (!isLate && requests.take(this.conversationId, request.id, 'owner')) return true;
     if (isLate) requests.take(this.conversationId, request.id, 'sender');
-    requests.setResult(this.conversationId, request.id, LATE);
+    this.fail(request, LATE);
     return false;
   }
 
   private run(request: WindowRequest): void {
     const { requests } = this.host.store;
     const refusal = this.perform(request);
-    if (refusal !== undefined) {
-      requests.setResult(this.conversationId, request.id, { state: 'refused', reason: refusal });
-    } else if (request.kind !== 'send') requests.markSent(this.conversationId, request.id);
+    if (refusal !== undefined) this.fail(request, { state: 'refused', reason: refusal });
+    else if (request.kind !== 'send') requests.markSent(this.conversationId, request.id);
+  }
+
+  /** 送り手のウィンドウがもう無くても分かるように、届かなかった発言を会話に残す。 */
+  private fail(request: WindowRequest, result: RequestResult): void {
+    const { id } = request;
+    if (request.kind === 'send') {
+      const { text } = request;
+      this.host.put({ id, kind: 'user', text, delivery: 'lost', reason: result.reason });
+    }
+    this.host.store.requests.setResult(this.conversationId, id, result);
   }
 
   /** できなければ理由を返す。 */
@@ -125,7 +143,7 @@ export class Inbox {
       name: '別のウィンドウからの発言',
       delivery: item.delivery === 'lost' ? undefined : item.delivery,
       marker,
-      canResume: ageOf(request) <= RESUME_LIMIT_MS,
+      ...(ageOf(request) <= RESUME_LIMIT_MS ? {} : { giveUp: () => this.fail(request, STALE) }),
       show: (delivery) => {
         this.host.put({ ...item, delivery });
         if (delivery === 'unknown') requests.setResult(this.conversationId, id, UNKNOWN);
@@ -141,6 +159,10 @@ export function requestMarker(id: string): string {
   return `［発言の番号 ${id}］`;
 }
 
+const STALE: RequestResult = {
+  state: 'lost',
+  reason: '送る前にウィンドウが落ち、時間がたったので、送り直していない',
+};
 const UNKNOWN: RequestResult = {
   state: 'unknown',
   reason: 'CLIに届いたかを確かめられなかった',

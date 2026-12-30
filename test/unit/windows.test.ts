@@ -78,6 +78,11 @@ const stateOf = (chat: Conversation) => {
 /** 届いているかを確かめる処理が終わるまで進める。 */
 const verified = () => vi.advanceTimersByTimeAsync(0);
 
+function brokenMeta(change: object): string {
+  const whole = { id: 'broken', cli: 'claude', cwd: '/w', title: '題', createdAt: AGO(0) };
+  return JSON.stringify({ ...whole, ...change });
+}
+
 describe('別のウィンドウの会話へ送る', () => {
   it('動かしているウィンドウが1回だけ送り、届くまで「送信中」と出る', () => {
     const { owner, other } = pair();
@@ -157,6 +162,33 @@ describe('別のウィンドウの会話へ送る', () => {
     expect(texts()).toEqual(['始め', '先の文']);
   });
 
+  it('結果を見る前に送り手のウィンドウが消えても、届かなかった文を会話に残す', () => {
+    const { owner, other } = pair();
+    other.send('後の文', 'default');
+    owner.send('先の文', 'default');
+    other.dispose();
+    owner.poll();
+    const lost = { text: '後の文', delivery: 'lost', reason: expect.stringContaining('作業中') };
+    expect(itemsOf(owner.allItems, 'user').at(-1)).toMatchObject(lost);
+    expect(itemsOf(store().readItems(owner.info.id), 'user').at(-1)).toMatchObject(lost);
+  });
+
+  it('送り始めた後に記録を書けなくても、「送信中」のままにせず、確かめて送り直す', async () => {
+    const { owner, other } = pair();
+    other.send('続き', 'default');
+    cli.delivery = 'missing';
+    const write = vi.spyOn(ConversationStore.prototype, 'writeMeta');
+    write.mockImplementationOnce(() => {
+      throw new Error('空きが無い');
+    });
+    expect(() => owner.poll()).toThrow('空きが無い');
+    expect(texts()).toEqual(['始め']);
+    owner.poll();
+    await verified();
+    owner.poll();
+    expect(texts()).toEqual(['始め', '続き']);
+  });
+
   it('受け付ける前に計画が届いたら、読んでいない計画への指摘にしない', () => {
     const { owner, other } = pair();
     owner.send('計画して', 'plan');
@@ -202,11 +234,13 @@ describe('受け付けと取り消し', () => {
     expect(texts()).toEqual(['始め']);
   });
 
-  it('先に受け付けられた物は、30秒を過ぎても取り消さない', () => {
+  it('先に受け付けられた物は、30秒を過ぎても取り消さず、届いたかを疑って確かめ直しもしない', async () => {
     const { owner, other } = pair();
     other.send('続き', 'default');
     owner.poll();
     vi.advanceTimersByTime(REQUEST_LIMIT_MS * 2);
+    owner.poll();
+    await verified();
     other.poll();
     expect(failures).toEqual([]);
     expect(stateOf(other)).toEqual({ state: 'sending' });
@@ -252,10 +286,13 @@ describe('受け付けと取り消し', () => {
     const createdAt = AGO(1_000);
     requests.post(owner.info.id, { id: 'new', createdAt, kind: '後の版の操作' } as never);
     writeFileSync(join(folder(owner), 'broken.json'), '{"id":');
+    requests.post(owner.info.id, { id: 'torn', createdAt, kind: 'send', text: '甲', mode: 'plan' });
+    writeFileSync(join(folder(owner), 'torn.taken'), '');
     other.send('続き', 'default');
     owner.poll();
     expect(texts()).toEqual(['始め', '続き']);
     expect(requests.state(owner.info.id, 'broken')).toMatchObject({ state: 'lost' });
+    expect(requests.state(owner.info.id, 'torn')).toMatchObject({ state: 'lost' });
     expect(requests.state(owner.info.id, 'new')).toMatchObject({
       state: 'refused',
       reason: expect.stringContaining('知らない') as string,
@@ -348,6 +385,26 @@ describe('動かしているウィンドウが落ちたとき', () => {
     expect(failures).toEqual([]);
   });
 
+  it('届いた印の直後に落ちても、開き直すと「送信中」が消える', () => {
+    const { owner, other } = pair();
+    other.send('続き', 'default');
+    owner.poll();
+    store().requests.markSent(owner.info.id, said(other)?.id ?? '');
+    kill();
+    expect(said(open(owner, 'window-c'))?.delivery).toBe('sent');
+  });
+
+  it('30秒で取り消した発言は、後で開き直した会話にも残る', () => {
+    const { owner, other } = pair();
+    other.send('続き', 'default');
+    vi.advanceTimersByTime(REQUEST_LIMIT_MS);
+    other.poll();
+    kill();
+    const reopened = open(owner, 'window-c');
+    expect(said(reopened)).toMatchObject({ text: '続き', delivery: 'lost' });
+    expect(itemsOf(reopened.allItems, 'user')).toHaveLength(2);
+  });
+
   it('作業の途中には、不明の発言を送り直さない', () => {
     const { owner, other } = pair();
     other.send('続き', 'default');
@@ -361,21 +418,29 @@ describe('動かしているウィンドウが落ちたとき', () => {
   it.each<[string, (chat: Conversation, id: string) => void]>([
     ['受け付けただけ', (chat, id) => void store().requests.take(chat.info.id, id, 'owner')],
     ['送りかけ', (chat) => chat.poll()],
-  ])('%sで落ち、時間がたってから開き直したら、聞かずには送らない', async (_name, before) => {
-    const { owner, other } = pair();
-    other.send('昨日の文', 'default');
-    before(owner, said(other)?.id ?? '');
-    const sent = texts().length;
-    cli.delivery = 'missing';
-    vi.advanceTimersByTime(RESUME_LIMIT_MS + 1);
-    kill();
-    const reopened = open(owner, 'window-c');
-    reopened.poll();
-    await verified();
-    reopened.poll();
-    expect(texts()).toHaveLength(sent);
-    expect(said(reopened)).toMatchObject({ text: '昨日の文', delivery: 'unknown' });
-  });
+  ])(
+    '%sで落ち、時間がたってから開き直したら、送らずに、届かなかったと出す',
+    async (_name, before) => {
+      const { owner, other } = pair();
+      other.send('昨日の文', 'default');
+      before(owner, said(other)?.id ?? '');
+      const sent = texts().length;
+      cli.delivery = 'missing';
+      vi.advanceTimersByTime(RESUME_LIMIT_MS + 1);
+      kill();
+      const reopened = open(owner, 'window-c');
+      reopened.poll();
+      await verified();
+      reopened.poll();
+      expect(texts()).toHaveLength(sent);
+      expect(said(reopened)).toMatchObject({
+        text: '昨日の文',
+        delivery: 'lost',
+        reason: expect.stringContaining('送り直していない') as string,
+      });
+      expect(stateOf(reopened)).toMatchObject({ state: 'lost' });
+    },
+  );
 });
 
 describe('別のウィンドウの会話への、発言の外の依頼', () => {
@@ -488,6 +553,9 @@ describe('全部の会話の状態', () => {
     ['空の記録', ''],
     ['形の違う記録', '{"id":"broken"}'],
     ['値の無い記録', 'null'],
+    ['返事待ちの形が違う記録', brokenMeta({ waiting: {} })],
+    ['返事待ちの番号が違う記録', brokenMeta({ waiting: [{ itemId: '../x' }] })],
+    ['時刻の形が違う記録', brokenMeta({ lastActiveAt: 1 })],
   ])('%sが1件あっても、ほかの会話は出し、読めない物を知らせる', (_name, text) => {
     const { owner } = pair();
     mkdirSync(join(root, 'conversations', 'broken'));

@@ -24,7 +24,7 @@ export interface HubHooks {
   /** 別のウィンドウから、会話のタブを前に出すよう頼まれた。 */
   onReveal(id: string): void;
   /** 頼んだことができなかったが、知らせる画面がもう無い。 */
-  onUndelivered(title: string, reason: string): void;
+  onUndelivered(title: string, reason: string, draft: string | undefined): void;
 }
 
 /** このウィンドウで開いている会話。同じ会話を2つ作らない。画面を閉じても、動かした会話は続ける。 */
@@ -210,7 +210,7 @@ export class ConversationHub {
         const viewers = [...(this.listeners.get(id() ?? '') ?? [])].filter((l) => l.onUndelivered);
         for (const viewer of viewers) viewer.onUndelivered?.(reason, draft);
         if (viewers.length > 0) return;
-        this.hooks.onUndelivered(this.live.get(id() ?? '')?.info.title ?? '', reason);
+        this.hooks.onUndelivered(this.live.get(id() ?? '')?.info.title ?? '', reason, draft);
       },
     };
   }

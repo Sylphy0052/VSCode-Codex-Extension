@@ -36,6 +36,19 @@ export class RequestBox extends LetterBox {
 
   /** 終わっていない依頼。古い順。 */
   pending(conversationId: string): WindowRequest[] {
+    return this.list(conversationId, (names, id) => {
+      return !names.has(`${id}.sent`) && !names.has(`${id}.result`);
+    });
+  }
+  /** 終わった物も含む、全部の依頼。古い順。 */
+  all(conversationId: string): WindowRequest[] {
+    return this.list(conversationId, () => true);
+  }
+
+  private list(
+    conversationId: string,
+    isWanted: (names: ReadonlySet<string>, id: string) => boolean,
+  ): WindowRequest[] {
     let names: Set<string>;
     try {
       names = new Set(readdirSync(this.folderOf(conversationId)));
@@ -45,7 +58,7 @@ export class RequestBox extends LetterBox {
     }
     return [...names]
       .flatMap((name) => /^([A-Za-z0-9-]+)\.json$/.exec(name)?.[1] ?? [])
-      .filter((id) => !names.has(`${id}.sent`) && !names.has(`${id}.result`))
+      .filter((id) => isWanted(names, id))
       .flatMap((id) => this.read(conversationId, id) ?? [])
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
@@ -56,7 +69,9 @@ export class RequestBox extends LetterBox {
   }
 
   takenBy(conversationId: string, id: string): Taker | undefined {
-    return readJson<{ by: Taker }>(this.path(conversationId, id, 'taken'))?.by;
+    // 壊れて誰の物か分からない印は、取り消しとみなす。二重に送るより、届かなかったと出すほうがよい
+    const broken = { by: 'sender' } as const;
+    return readOr<{ by: Taker }>(this.path(conversationId, id, 'taken'), broken)?.by;
   }
 
   setResult(conversationId: string, id: string, result: RequestResult): void {
@@ -70,7 +85,7 @@ export class RequestBox extends LetterBox {
   state(conversationId: string, id: string): RequestState {
     const mark = this.mark(conversationId, id);
     if (mark === 'sent') return { state: 'delivered' };
-    const result = readJson<RequestResult>(this.path(conversationId, id, 'result'));
+    const result = readOr<RequestResult>(this.path(conversationId, id, 'result'), BROKEN);
     if (result !== undefined) return result;
     if (mark === 'sending') return { state: 'sending' };
     const by = this.takenBy(conversationId, id);
@@ -84,12 +99,23 @@ export class RequestBox extends LetterBox {
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       // 電源断などで壊れた依頼。中身が分からないので送らない
-      this.setResult(conversationId, id, { state: 'lost', reason: '依頼の記録が壊れている' });
+      this.setResult(conversationId, id, BROKEN);
       return undefined;
     }
   }
 }
 
+/** 電源断などで中身が壊れていたら、代わりの値を返す。 */
+function readOr<T>(path: string, broken: T): T | undefined {
+  try {
+    return readJson<T>(path);
+  } catch (error) {
+    if (error instanceof SyntaxError) return broken;
+    throw error;
+  }
+}
+
+const BROKEN: RequestResult = { state: 'lost', reason: '依頼の記録が壊れている' };
 /** 受け付けられないまま時間が過ぎた依頼の結果。 */
 export const LATE: RequestResult = {
   state: 'lost',

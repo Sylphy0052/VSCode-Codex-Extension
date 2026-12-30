@@ -5,6 +5,7 @@
 import type { Delivery } from '../shared/model';
 import type { AgentProvider } from './agent';
 import type { LetterBox } from './letters';
+import { redact } from './redact';
 import type { ConversationMeta } from './store';
 
 /** 届ける物。項目が変わるたびに作り直す。 */
@@ -18,8 +19,8 @@ export interface Letter {
   readonly marker: string;
   /** 答えた要求の、CLIの側の番号。次の発言として送る物には無い。 */
   readonly requestId?: string;
-  /** 落ちた後に開き直したとき、利用者に聞かずに送ってよいか。 */
-  readonly canResume: boolean;
+  /** 時間がたって、届いていないと分かっても送り直さない物の後始末。送り直してよければ無い。 */
+  readonly giveUp?: () => void;
   /** 届き具合を画面と記録に残す。 */
   show(delivery: Exclude<Delivery, 'none'>): void;
   send(): void;
@@ -53,15 +54,26 @@ export class Courier {
     if (!letter.box.claimSending(this.conversationId, letter.id, attempt)) return;
     letter.show('sending');
     this.unconfirmed = letter.id;
-    letter.send();
+    try {
+      letter.send();
+    } catch (error) {
+      // 渡せていない。CLIの反応を待ち続けない
+      this.unconfirmed = undefined;
+      throw error;
+    }
+  }
+
+  /** CLIの反応か、届いたかの確認を待っている途中か。 */
+  isWaitingFor(id: string): boolean {
+    return this.unconfirmed === id || this.checking.has(id);
   }
 
   /** 途中で落ちた送信を、記録から続ける。 */
   recover(letter: Letter): void {
     const mark = letter.box.mark(this.conversationId, letter.id);
     if (mark === 'decided') {
-      if (letter.canResume) this.deliver(letter);
-      else letter.show('unknown');
+      if (letter.giveUp === undefined) this.deliver(letter);
+      else letter.giveUp();
     } else if (mark === 'sent' && letter.delivery !== 'sent') letter.show('sent');
     else if (mark === 'sending') this.verify(letter, false);
   }
@@ -128,12 +140,13 @@ export class Courier {
         if (result === 'delivered') {
           this.confirm(current);
           this.host.notice('info', `${current.name}は届いている。続けるときは「続けて」と送る`);
-        } else if (shouldSend || (result === 'missing' && current.canResume)) {
+        } else if (shouldSend || (result === 'missing' && current.giveUp === undefined)) {
           this.deliver(current, current.box.attempts(this.conversationId, id) + 1);
-        } else current.show('unknown');
+        } else if (result === 'missing') current.giveUp?.();
+        else current.show('unknown');
       })
       .catch((error: unknown) =>
-        this.host.notice('error', `${letter.name}を送り直せない: ${String(error)}`),
+        this.host.notice('error', `${letter.name}を送り直せない: ${redact(String(error))}`),
       );
   }
 

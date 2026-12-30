@@ -102,6 +102,13 @@ describe('入力欄', () => {
     expect(document.querySelector('[role=alert]')?.textContent).toBe('先にフォルダーを開く');
   });
 
+  it('次の文を書き始めた後に戻ってきた文は、書きかけの前に足す', async () => {
+    await show([]);
+    await type('書きかけ');
+    await receive({ type: 'refused', text: '作業中', draft: '送れなかった文' });
+    expect(composer()?.value).toBe('送れなかった文\n書きかけ');
+  });
+
   it('書きかけを残し、開き直すと戻る', async () => {
     await show([]);
     await type('書きかけ');

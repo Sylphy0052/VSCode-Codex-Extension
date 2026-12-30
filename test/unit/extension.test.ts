@@ -402,10 +402,27 @@ describe('複数のウィンドウ', () => {
     send(viewer, '後の文');
     send(owner, '先の文');
     viewer.dispose();
+    mock.window.showWarningMessage.mockResolvedValueOnce('書いた文をコピー');
     await tick(2_000);
     expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
       expect.stringMatching(/「始め」.*送れなかった.*作業中/),
+      '書いた文をコピー',
     );
+    expect(mock.env.clipboard.writeText).toHaveBeenCalledWith('後の文');
+  });
+
+  it('隠れたタブで送れなかったと分かったら、通知し、次に開いたときに文を戻す', async () => {
+    const { owner, viewer } = await openTwice();
+    send(viewer, '後の文');
+    send(owner, '先の文');
+    viewer.visible = false;
+    await tick(2_000);
+    expect(refusals(viewer)).toEqual([]);
+    expect(mock.window.showWarningMessage).toHaveBeenCalledTimes(1);
+    viewer.visible = true;
+    viewer.receive({ type: 'ready' });
+    viewer.receive({ type: 'ready' });
+    expect(refusals(viewer)).toMatchObject([{ draft: '後の文' }]);
   });
 
   it('動かしているウィンドウを開くと、相手のタブと、そのウィンドウが前に出る', async () => {

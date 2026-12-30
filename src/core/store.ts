@@ -129,7 +129,16 @@ export class ConversationStore {
       isCliId(meta.cli) &&
       [meta.cwd, meta.title, meta.createdAt].every((text) => typeof text === 'string');
     if (!isWhole) throw new Error(`会話の記録が壊れている: ${id}`);
-    return { status: 'idle', lastActiveAt: meta.createdAt, waiting: [], closed: false, ...meta };
+    const full: ConversationMeta = {
+      ...{ status: 'idle', lastActiveAt: meta.createdAt, waiting: [], closed: false },
+      ...meta,
+    };
+    const isUsable =
+      typeof full.lastActiveAt === 'string' &&
+      Array.isArray(full.waiting) &&
+      full.waiting.every(({ itemId }) => isId(itemId));
+    if (!isUsable) throw new Error(`会話の記録が壊れている: ${id}`);
+    return full;
   }
 
   writeMeta(meta: ConversationMeta): void {

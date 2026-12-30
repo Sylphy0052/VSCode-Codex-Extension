@@ -41,7 +41,8 @@ export function App({ saved, post, save }: AppProps) {
       // 送れなかった文を、書いた人の手元へ戻す
       if (message.type === 'refused' && message.draft !== undefined) {
         const { draft: back } = message;
-        setDraft((now) => (now === '' ? back : now));
+        // 次の文を書き始めていても、どちらも消さない
+        setDraft((now) => (now === '' ? back : `${back}\n${now}`));
       }
     };
     const onScroll = (): void => {
@@ -136,7 +137,9 @@ export function App({ saved, post, save }: AppProps) {
         </p>
         {meta.isRemote && (
           <p class="row small muted">
-            <span>別のウィンドウが動かしている。ここから送った物は、そのウィンドウに頼む。</span>
+            <span>
+              別のウィンドウが動かしている。ここから送った物は、認証情報に見える部分を伏せて、そのウィンドウに頼む。
+            </span>
             <button onClick={() => post({ type: 'reveal' })}>そのウィンドウを開く</button>
           </p>
         )}

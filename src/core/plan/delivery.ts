@@ -151,7 +151,6 @@ export class PlanDelivery {
       delivery: item.delivery,
       marker: markerOf(item.id),
       ...(requestId === undefined ? {} : { requestId }),
-      canResume: true,
       show: (delivery) => void this.show(item, delivery),
       send: () => {
         const answer = this.decided(item);

@@ -27,6 +27,19 @@ beforeEach(() => {
 });
 const file = (...parts: string[]) => join(root, 'conversations', 'c1', ...parts);
 
+it('消えた持ち主の印を2つのウィンドウが同時に引き取っても、先に取ったほうの印を消さない', () => {
+  store.claimOwner('c1', 'a');
+  const path = join(root, 'conversations', 'c1', 'owner.json');
+  const kill = vi.spyOn(process, 'kill').mockImplementationOnce(() => {
+    // bが「aは居ない」と分かった直後に、cが引き取った
+    writeFileSync(path, JSON.stringify({ owner: 'c', pid: process.pid }));
+    throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+  });
+  onTestFinished(() => kill.mockRestore());
+  expect(store.claimOwner('c1', 'b')).toBe(false);
+  expect(store.ownerOf('c1')).toBe('c');
+});
+
 describe('会話の保存', () => {
   it('同じ番号の項目は、後の行が勝ち、並びは初めのまま', () => {
     store.appendItem('c1', { id: 'a', kind: 'text', text: '書きかけ', done: false });

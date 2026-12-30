@@ -19,8 +19,7 @@ export function startApp(
   const store = new ConversationStore(vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath);
   const hub = new ConversationHub(store, providers, {
     onReveal: (id) => chats.reveal(id),
-    onUndelivered: (title, reason) =>
-      void vscode.window.showWarningMessage(`「${title}」: ${reason}`),
+    onUndelivered: (title, reason, draft) => void warnUndelivered(`「${title}」: ${reason}`, draft),
   });
   hub.announce(windowPlace());
   const plans = new PlanPanels({
@@ -64,6 +63,13 @@ export function startApp(
     vscode.window.registerWebviewPanelSerializer(PLAN_VIEW_TYPE, restorer(plans)),
     vscode.window.registerWebviewPanelSerializer(VIEWER_VIEW_TYPE, restorer(viewers)),
   );
+}
+
+/** 戻す先の画面がもう無いので、書いた文はコピーで受け取ってもらう。 */
+async function warnUndelivered(text: string, draft: string | undefined): Promise<void> {
+  const copy = '書いた文をコピー';
+  const picked = await vscode.window.showWarningMessage(text, ...(draft ? [copy] : []));
+  if (picked === copy && draft !== undefined) await vscode.env.clipboard.writeText(draft);
 }
 
 /** 開いているHTMLのファイル。無ければ選ばせる。 */
