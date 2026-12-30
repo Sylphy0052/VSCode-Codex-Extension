@@ -8,6 +8,8 @@ import {
   type FromPlans,
   type FromSidebar,
   type FromViewer,
+  type Mode,
+  type QueueOp,
 } from './model';
 
 type Raw = Record<string, unknown>;
@@ -39,6 +41,29 @@ function parseAnswer(raw: unknown): Answer | undefined {
   return undefined;
 }
 
+function isMode(value: unknown): value is Mode {
+  return value === 'plan' || value === 'default';
+}
+
+function parseQueueOp(raw: unknown): QueueOp | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { op, id, text } = raw;
+  if (op === 'cancel' || op === 'resume') return { op };
+  if (!isText(id)) return undefined;
+  switch (op) {
+    case 'edit':
+    case 'remove':
+    case 'up':
+    case 'down':
+    case 'tell':
+      return { op, id };
+    case 'save':
+      return isText(text) && text.trim() !== '' ? { op, id, text } : undefined;
+    default:
+      return undefined;
+  }
+}
+
 export function parseFromChat(raw: unknown): FromChat | undefined {
   if (!isRecord(raw)) return undefined;
   switch (raw['type']) {
@@ -49,8 +74,16 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
     case 'send': {
       const { text, cli, mode } = raw;
       if (!isText(text) || text.trim() === '' || !isCliId(cli)) return undefined;
-      if (mode !== 'plan' && mode !== 'default') return undefined;
-      return { type: 'send', text, cli, mode };
+      return isMode(mode) ? { type: 'send', text, cli, mode } : undefined;
+    }
+    case 'tell': {
+      const { text, mode } = raw;
+      if (!isText(text) || text.trim() === '' || !isMode(mode)) return undefined;
+      return { type: 'tell', text, mode };
+    }
+    case 'queue': {
+      const op = parseQueueOp(raw['op']);
+      return op === undefined ? undefined : { type: 'queue', op };
     }
     case 'answer': {
       const answer = parseAnswer(raw['answer']);

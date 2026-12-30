@@ -62,6 +62,15 @@ interface Call {
   status: string;
 }
 
+/** CLIへ渡した発言。応答の途中へ伝えた物も、1つの発言として渡す。 */
+interface Asked {
+  /** 1つ前に渡した発言。 */
+  before?: Asked | undefined;
+  isEnded?: boolean;
+  /** 許可待ちなどのため、CLIが受け取らなかったか。 */
+  isRefused?: boolean;
+}
+
 /** 見張りのフックを、作業場所とは別のフォルダーに置く。利用者の設定と作業場所は書き換えない。 */
 function writeGuard({ folder, script }: PlanGuard): void {
   const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -86,9 +95,17 @@ class AntigravitySession implements AgentSession {
   private run = 0;
   /** 発言のたびに進める。CLIの文の番号は、発言が変わると使い回される。 */
   private turn = 0;
+  /** 応答の終わりを知らせてくる発言。途中へ伝えると、後から渡したほうに替わる。 */
+  private asked: Asked | undefined;
+  /** 今届いている文の番号。 */
+  private messageId = '';
+  /** 途中へ伝えて、まだ読まれていない指示と、伝えたときに届いていた文の番号。 */
+  private readonly told = new Map<string, string>();
   /** 会話を開く間は、過去のやり取りが流れてくる。 */
   private isOpening = true;
   private isInterrupting = false;
+  /** 会話を開き終わるのを待っている発言があるか。 */
+  private isUnsent = false;
   private isGuarded = false;
   /** CLIが計画などの成果物を置く場所。見張りが受け取った物を使う。 */
   private artifacts = '';
@@ -126,8 +143,13 @@ class AntigravitySession implements AgentSession {
     this.opened = this.open();
   }
 
+  hasUnread(): boolean {
+    return this.isUnsent;
+  }
+
   send(message: string, mode: Mode): void {
     this.isInterrupting = false;
+    this.isUnsent = true;
     if (mode !== this.mode) {
       // 計画中の見張りは起動のときに決まるので、同じ会話を開き直す
       this.mode = mode;
@@ -137,10 +159,26 @@ class AntigravitySession implements AgentSession {
     const run = this.run;
     void this.opened.then(() => {
       if (run !== this.run) return;
+      this.isUnsent = false;
+      if (!this.isInterrupting) {
+        void this.prompt(message, true);
+        return;
+      }
       // 会話を開いている間に中断した
-      if (this.isInterrupting) this.start.emit({ type: 'end', interrupted: true });
-      else void this.prompt(message, true);
+      this.start.emit({ type: 'unread' });
+      this.start.emit({ type: 'end', interrupted: true });
     });
+  }
+
+  /** CLIは、許可か質問の返事を待っている間は受け取らない。 */
+  tell(id: string, message: string): boolean {
+    if (this.asked === undefined || this.isAsking || this.pending.size > 0) return false;
+    this.told.set(id, this.messageId);
+    void this.ask([message], id);
+    return true;
+  }
+  private onTold(id: string, isRead: boolean): void {
+    if (this.told.delete(id)) this.start.emit({ type: 'told', id, isRead });
   }
 
   answer(requestId: string, answer: AgentAnswer): boolean {
@@ -209,6 +247,8 @@ class AntigravitySession implements AgentSession {
     this.pending.clear();
     this.working.clear();
     this.hasUntrackable = false;
+    this.asked = undefined;
+    this.told.clear();
     this.clearQuestions();
     this.setGuard();
     this.rpc = new Rpc({
@@ -268,10 +308,8 @@ class AntigravitySession implements AgentSession {
 
   /** 発言を送り、作業の終わりまで受け持つ。 */
   private async prompt(message: string, isFirst: boolean): Promise<void> {
-    const run = this.run;
     this.turn += 1;
-    const turn = this.turn;
-    const isCurrent = (): boolean => run === this.run && turn === this.turn;
+    this.asked = undefined;
     this.clearQuestions();
     if (isFirst) {
       this.planPath = undefined;
@@ -280,15 +318,35 @@ class AntigravitySession implements AgentSession {
     }
     if (this.mode === 'plan') this.watchGuard();
     const guide = planRequest(this.start.cwd, this.options.guard.folder);
-    const parts = this.mode === 'plan' && isFirst ? [guide, message] : [message];
+    await this.ask(this.mode === 'plan' && isFirst ? [guide, message] : [message]);
+  }
+
+  /** toldId: 応答の途中へ伝える物の番号。CLIは前の発言をその場で終わったことにし、続きは後の発言が受け持つ。 */
+  private async ask(parts: string[], toldId?: string): Promise<void> {
+    const run = this.run;
+    const asked: Asked = { before: this.asked };
+    this.asked = asked;
+    const isCurrent = (): boolean => run === this.run && this.asked === asked;
     try {
       const result = await this.rpc.call('session/prompt', {
         sessionId: this.ref,
         prompt: parts.map((part) => ({ type: 'text', text: part })),
       });
+      asked.isEnded = true;
       if (isCurrent()) this.onTurnEnd(text(result['stopReason']));
     } catch (error) {
+      if (run !== this.run) return;
+      if (toldId !== undefined && asked.before?.isEnded !== true) {
+        // 受け取られなかった。前の発言の応答が、まだ続いている
+        asked.isRefused = true;
+        this.onTold(toldId, false);
+        while (this.asked?.isRefused === true) this.asked = this.asked.before;
+        return;
+      }
+      asked.isEnded = true;
       if (!isCurrent()) return;
+      this.asked = undefined;
+      this.told.clear();
       clearTimeout(this.guardTimer);
       this.pending.clear();
       this.clearQuestions();
@@ -322,7 +380,11 @@ class AntigravitySession implements AgentSession {
   private onTurnEnd(stopReason: string): void {
     clearTimeout(this.guardTimer);
     this.pending.clear();
+    this.asked = undefined;
     const isInterrupted = stopReason === 'cancelled' || this.isInterrupting;
+    // 中断したときは、読まれたか分からない
+    if (!isInterrupted) for (const id of [...this.told.keys()]) this.onTold(id, true);
+    this.told.clear();
     // 中断すると裏のコマンドも止まるが、終わったという知らせは届かないことがある
     if (isInterrupted) this.working.clear();
     if (this.questions !== undefined && !isInterrupted) {
@@ -380,6 +442,7 @@ class AntigravitySession implements AgentSession {
   }
 
   private onUpdate(update: Raw): void {
+    this.watchMessage(update);
     switch (update['sessionUpdate']) {
       case 'agent_message_chunk': {
         // 質問の後の文は、質問の繰り返し
@@ -398,6 +461,14 @@ class AntigravitySession implements AgentSession {
         if (this.named !== '') this.onNamed();
         break;
     }
+  }
+
+  /** 伝えた後に新しい文が始まったら、モデルが読んでいる。 */
+  private watchMessage(update: Raw): void {
+    const id = text(update['messageId']);
+    if (id === '') return;
+    this.messageId = id;
+    for (const [told, before] of [...this.told]) if (before !== id) this.onTold(told, true);
   }
 
   private onTool(update: Raw): void {

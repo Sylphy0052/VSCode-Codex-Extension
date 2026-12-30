@@ -9,10 +9,24 @@ import {
 } from './requests';
 import type { ConversationStore } from './store';
 
+/** 続けて頼まれたら1つにまとめる物。ほかは、同じ中身でも1つずつ頼む。 */
+const MERGED = new Set<RequestBody['kind']>(['interrupt', 'reveal', 'redeliver']);
+
+/** 頼んだことができなかったときの言い方。 */
+const UNDONE: Record<RequestBody['kind'], string> = {
+  send: '別のウィンドウへ送れなかった',
+  tell: '別のウィンドウへ送れなかった',
+  queue: '待ち行列を変えられなかった',
+  interrupt: '中断できなかった',
+  reveal: '動かしているウィンドウを前に出せなかった',
+  redeliver: '送り直せなかった',
+};
+
 export interface OutboxHost {
   readonly store: ConversationStore;
   conversationId(): string;
-  onFail(failure: Undelivered): void;
+  /** summary: 何ができなかったかと、その理由。 */
+  onFail(failure: Undelivered, summary: string): void;
 }
 interface Waiting {
   body: RequestBody;
@@ -37,7 +51,7 @@ export class Outbox {
     // 続けて押された中断などは、先の1つにまとめる
     const same = [...this.waiting].find(
       ([, { body: other }]) =>
-        body.kind !== 'send' && JSON.stringify(other) === JSON.stringify(body),
+        MERGED.has(body.kind) && JSON.stringify(other) === JSON.stringify(body),
     );
     if (same !== undefined) return same[0];
     const id = randomUUID();
@@ -56,7 +70,8 @@ export class Outbox {
       if (state.state !== 'lost' && state.state !== 'refused') continue;
       this.waiting.delete(id);
       const { reason } = state;
-      this.host.onFail({ id, body, reason, ...(draft === undefined ? {} : { draft }) });
+      const failure = { id, body, reason, ...(draft === undefined ? {} : { draft }) };
+      this.host.onFail(failure, `${UNDONE[body.kind]}: ${reason}`);
     }
   }
 

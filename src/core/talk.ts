@@ -1,0 +1,108 @@
+/** 会話の項目。CLIから届いた文と道具を、認証情報を伏せてから画面の項目に変え、記録に残す。 */
+import { randomUUID } from 'node:crypto';
+import type { Item } from '../shared/model';
+import type { AgentEvent } from './agent';
+import { redact, redactAndCut } from './redact';
+
+const MAX_OUTPUT = 20_000;
+
+export interface TalkHost {
+  /** 記録に残す。 */
+  append(item: Item): void;
+  onChange(changed: Item[]): void;
+}
+
+export class Talk {
+  private readonly items = new Map<string, Item>();
+  /** 届いている途中の本文。伏せる前の全文を持たないと、分かれて届いた認証情報を見落とす。 */
+  private readonly partial = new Map<string, string>();
+  private run = '';
+  private turn = 0;
+
+  constructor(private readonly host: TalkHost) {}
+
+  get all(): Item[] {
+    return [...this.items.values()];
+  }
+  get(id: string): Item | undefined {
+    return this.items.get(id);
+  }
+  /** 返事を待っている要求があるか。 */
+  get isWaiting(): boolean {
+    return this.all.some((item) => 'state' in item && item.state === 'waiting');
+  }
+
+  /** 記録から読んだ物を映す。 */
+  load(items: Item[]): void {
+    for (const item of items) this.items.set(item.id, item);
+  }
+
+  /** CLIを起動し直した。同じ番号が使い回されても、前の物とは別の項目にする。 */
+  startRun(run: string): void {
+    this.run = run;
+  }
+  /** 次の応答が始まる。CLIは、次の発言で同じ番号を使い回すことがある。 */
+  startTurn(): void {
+    this.turn += 1;
+  }
+
+  put(item: Item): void {
+    this.items.set(item.id, item);
+    // 書きかけの本文は、終わったときに1回だけ残す
+    if (item.kind !== 'text' || item.done) this.host.append(item);
+    this.host.onChange([item]);
+  }
+  /** 記録は動かしているウィンドウの物なので、この画面にだけ出す。 */
+  showOnly(item: Item): void {
+    this.items.set(item.id, item);
+    this.host.onChange([item]);
+  }
+  notice(level: 'info' | 'error', text: string): void {
+    this.put({ id: randomUUID(), kind: 'notice', level, text });
+  }
+
+  addText(event: Extract<AgentEvent, { type: 'text' }>): void {
+    const id = this.itemId(event.id);
+    const before = this.items.get(id);
+    const text = event.part === 'full' ? event.text : (this.partial.get(id) ?? '') + event.text;
+    if (event.part === 'full') this.partial.delete(id);
+    else this.partial.set(id, text);
+    if (text === '' && before === undefined) return;
+    this.put({ id, kind: 'text', text: redact(text), done: event.part === 'full' });
+  }
+
+  addTool(event: Extract<AgentEvent, { type: 'tool' }>): void {
+    const id = this.itemId(event.id);
+    const before = this.items.get(id);
+    const old = before?.kind === 'tool' ? before : undefined;
+    const detail =
+      event.detail === undefined ? old?.detail : redactAndCut(event.detail, MAX_OUTPUT);
+    const output =
+      event.output === undefined ? old?.output : redactAndCut(event.output, MAX_OUTPUT);
+    this.put({
+      id,
+      kind: 'tool',
+      title: redact(event.title),
+      status: event.status,
+      ...(detail === undefined ? {} : { detail }),
+      ...(output === undefined ? {} : { output }),
+    });
+  }
+
+  /** CLIが止まった。書きかけの本文の続きは、もう届かない。 */
+  dropPartial(): void {
+    this.partial.clear();
+  }
+
+  /** 途中の文と道具を閉じる。 */
+  finish(status: 'done' | 'failed'): void {
+    for (const item of this.items.values()) {
+      if (item.kind === 'text' && !item.done) this.put({ ...item, done: true });
+      if (item.kind === 'tool' && item.status === 'running') this.put({ ...item, status });
+    }
+  }
+
+  private itemId(id: string): string {
+    return `${this.run}:${this.turn}:${id}`;
+  }
+}

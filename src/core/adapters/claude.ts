@@ -44,6 +44,8 @@ export function claudeArgs(start: Pick<AgentStart, 'mode' | 'resume'>): string[]
     ...['--output-format', 'stream-json'],
     '--verbose',
     '--include-partial-messages',
+    // CLIが読み始めた発言を、付けた番号のまま返させる
+    '--replay-user-messages',
     ...['--permission-prompt-tool', 'stdio'],
     ...['--append-system-prompt', `計画モードでの決まり:\n${PLAN_GUIDE}`],
     ...(start.resume === undefined ? ['--session-id', randomUUID()] : ['--resume', start.resume]),
@@ -61,6 +63,10 @@ class ClaudeSession implements AgentSession {
   /** 今の応答の番号と、その中で届いた塊の数。 */
   private message = { id: '', blocks: 0 };
   private isInterrupting = false;
+  /** 渡したが、CLIがまだ読んでいない発言。残っていると、CLIは応答を終えても、続けて次の応答を始める。 */
+  private readonly unread = new Map<string, 'send' | 'tell'>();
+  /** 発言を取り消す指示と、その発言の番号。 */
+  private readonly cancels = new Map<string, string>();
   /** CLIへ出した指示のうち、結果がまだの物。 */
   private readonly controls = new Map<string, string>();
   /** 題を頼んだ指示と、その返事の渡し先。 */
@@ -100,8 +106,19 @@ class ClaudeSession implements AgentSession {
       this.control({ subtype: 'set_permission_mode', mode });
     }
     this.isInterrupting = false;
-    this.process.send({
+    this.write(randomUUID(), message, 'send');
+  }
+
+  /** 道具を使っている間なら次の区切りで、本文を書いている間なら次の応答で読まれる。 */
+  tell(id: string, message: string): boolean {
+    return this.write(id, message, 'tell');
+  }
+
+  private write(id: string, message: string, how: 'send' | 'tell'): boolean {
+    this.unread.set(id, how);
+    return this.process.send({
       type: 'user',
+      uuid: id,
       message: { role: 'user', content: [{ type: 'text', text: message }] },
     });
   }
@@ -140,8 +157,16 @@ class ClaudeSession implements AgentSession {
     }
   }
 
+  hasUnread(): boolean {
+    return [...this.unread.values()].includes('send');
+  }
+
   interrupt(): void {
     this.isInterrupting = true;
+    // 読んでいない発言が残っていると、CLIは中断した後に、その発言で作業を再開する
+    for (const id of this.unread.keys()) {
+      this.cancels.set(this.control({ subtype: 'cancel_async_message', message_uuid: id }), id);
+    }
     this.control({ subtype: 'interrupt' });
   }
 
@@ -192,7 +217,12 @@ class ClaudeSession implements AgentSession {
         if (!isSub) this.onAssistant(record(message['message']));
         break;
       case 'user':
+        if (message['isReplay'] === true) this.onRead(text(message['uuid']));
         if (!isSub) this.onToolResults(record(message['message']));
+        break;
+      case 'command_lifecycle':
+        // 起動の途中に中断すると、取り消す指示には「できない」と返り、取り消したことはここにだけ届く
+        if (message['state'] === 'cancelled') this.onCancelled(text(message['command_uuid']));
         break;
       case 'control_response':
         this.onControlled(record(message['response']));
@@ -225,15 +255,46 @@ class ClaudeSession implements AgentSession {
       named(text(record(response['response'])['title']) || undefined);
       return;
     }
+    const cancelled = this.cancels.get(id);
+    if (cancelled !== undefined) {
+      this.cancels.delete(id);
+      // 取り消せなければ、その発言で始まる応答も止める（onSystem）
+      if (record(response['response'])['cancelled'] === true) this.onCancelled(cancelled);
+      return;
+    }
     if (subtype === undefined || response['subtype'] !== 'error') return;
     this.process.stop();
     const message = `Claude Codeが指示（${subtype}）を受け付けなかったので止めた: ${text(response['error'])}`;
     this.start.emit({ type: 'failure', message, fatal: true });
   }
 
+  private onRead(id: string): void {
+    const how = this.unread.get(id);
+    this.unread.delete(id);
+    if (how === 'tell') this.start.emit({ type: 'told', id, isRead: true });
+  }
+  /** 取り消したか、利用者のフックが断った。 */
+  private onUnread(id: string): void {
+    const how = this.unread.get(id);
+    this.unread.delete(id);
+    if (how === 'tell') this.start.emit({ type: 'told', id, isRead: false });
+    else if (how === 'send') this.start.emit({ type: 'unread' });
+  }
+
+  private onCancelled(id: string): void {
+    if (!this.unread.has(id)) return;
+    this.onUnread(id);
+    // 応答が始まる前に取り消すと、終わりの知らせは届かない
+    if (this.isResponding || this.unread.size > 0) return;
+    this.isInterrupting = false;
+    this.start.emit({ type: 'end', interrupted: true });
+  }
+
   private onSystem(message: Raw): void {
     if (message['subtype'] === 'init') {
       this.isResponding = true;
+      if (this.isInterrupting) this.control({ subtype: 'interrupt' });
+      else this.start.emit({ type: 'begin' });
       const ref = text(message['session_id']);
       if (ref !== '') this.start.onSession(ref);
     }
@@ -355,14 +416,26 @@ class ClaudeSession implements AgentSession {
   private onResult(message: Raw): void {
     this.isResponding = false;
     this.pending.clear();
-    const isError = message['is_error'] === true || message['subtype'] !== 'success';
+    // 利用者のフックが断った発言は、読んだという知らせが無いまま、成功として終わる
+    const isBlocked = record(message['prompt_ending'])['kind'] === 'blocked_by_hook';
+    const ids = message['user_message_uuids'];
+    for (const id of Array.isArray(ids) ? ids.map(String) : []) {
+      if (isBlocked) this.onUnread(id);
+      else this.onRead(id);
+    }
+    const isError = isBlocked || message['is_error'] === true || message['subtype'] !== 'success';
+    const errors = Array.isArray(message['errors']) ? message['errors'].map(String) : [];
+    const reason = text(message['result']) || errors.join('\n') || text(message['subtype']);
+    if (this.unread.size > 0) {
+      // まだ終わりではない。CLIは、続けて次の応答を始める
+      if (!isError || this.isInterrupting) return;
+      const note = `Claude Code: ${reason}`;
+      this.start.emit({ type: 'text', id: `failed:${randomUUID()}`, text: note, part: 'full' });
+      return;
+    }
     if (!isError || this.isInterrupting) {
       this.start.emit({ type: 'end', interrupted: this.isInterrupting });
-    } else {
-      const errors = Array.isArray(message['errors']) ? message['errors'].map(String) : [];
-      const reason = text(message['result']) || errors.join('\n') || text(message['subtype']);
-      this.start.emit({ type: 'failure', message: `Claude Code: ${reason}`, fatal: false });
-    }
+    } else this.start.emit({ type: 'failure', message: `Claude Code: ${reason}`, fatal: false });
     this.isInterrupting = false;
   }
 }
@@ -407,6 +480,11 @@ export function isRecorded(log: string, marker: string, requestId: string | unde
       entry = record(JSON.parse(line));
     } catch {
       return false; // 書いている途中の行
+    }
+    // 応答の途中で読まれた発言は、添え書きとして残る
+    const added = record(entry['attachment']);
+    if (entry['type'] === 'attachment' && added['type'] === 'queued_command') {
+      return JSON.stringify(added['prompt'] ?? '').includes(marker);
     }
     if (entry['type'] !== 'user') return false;
     const { content } = record(entry['message']);

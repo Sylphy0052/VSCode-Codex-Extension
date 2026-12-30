@@ -5,7 +5,7 @@
  * <番号>.result   届かなかったか、届いたか分からない理由
  */
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
-import type { Mode } from '../shared/model';
+import type { Mode, QueueOp } from '../shared/model';
 import { createOnce, isMissing, readJson, replace } from './files';
 import { LetterBox } from './letters';
 
@@ -13,8 +13,11 @@ import { LetterBox } from './letters';
 export const REQUEST_LIMIT_MS = 30_000;
 
 export type RequestBody =
-  /** isResume: 止まった作業の続きを頼む発言か。前の版のウィンドウからの依頼には無い。 */
+  /** isResume: 「いま」から、止まった作業の続きを頼む発言か。ほかの画面からの依頼には無い。 */
   | { kind: 'send'; text: string; mode: Mode; isResume?: boolean }
+  /** 応答の途中へ、作業を止めずに伝える。 */
+  | { kind: 'tell'; text: string; mode: Mode }
+  | { kind: 'queue'; op: QueueOp }
   | { kind: 'interrupt' }
   /** 会話のタブを前に出す。 */
   | { kind: 'reveal' }

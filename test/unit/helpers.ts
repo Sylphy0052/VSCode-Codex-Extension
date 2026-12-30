@@ -20,6 +20,7 @@ export function temporaryDir(): string {
 
 export type Sent =
   | { type: 'send'; text: string; mode: Mode }
+  | { type: 'tell'; id: string; text: string }
   | { type: 'answer'; requestId: string; answer: AgentAnswer };
 
 /** CLIの代わり。出来事はテストが流し、届いた物を全部残す。 */
@@ -33,6 +34,10 @@ export class FakeProvider implements AgentProvider {
   /** 中断を頼まれた、その場で終わりを知らせるか。 */
   endsAtOnce = false;
   stops = 0;
+  /** 応答の途中へ伝える物を受け取るか。 */
+  canTell = true;
+  /** sendで渡した発言を、まだ読んでいないか。 */
+  hasUnread = false;
   /** 応答の外で動いている作業の数。 */
   background: number | undefined = 0;
   failToStart: Error | undefined;
@@ -48,6 +53,10 @@ export class FakeProvider implements AgentProvider {
     options.onSession(`session-${this.starts.length}`);
     return {
       send: (text, mode) => void this.sent.push({ type: 'send', text, mode }),
+      tell: (id, text) => {
+        if (this.canTell) this.sent.push({ type: 'tell', id, text });
+        return this.canTell;
+      },
       answer: (requestId, answer) => {
         if (!this.open.delete(requestId)) return false;
         this.sent.push({ type: 'answer', requestId, answer });
@@ -61,6 +70,7 @@ export class FakeProvider implements AgentProvider {
         this.stops += 1;
         this.open.clear();
       },
+      hasUnread: () => this.hasUnread,
       backgroundCount: () => this.background,
       title: (request) => {
         this.titled.push(request);

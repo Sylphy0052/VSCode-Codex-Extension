@@ -64,6 +64,23 @@ CLIごとの違い:
 | Codex       | `turn/steer`                                 | `clientUserMessageId`が同じ`userMessage`                                                                       | 応答が終わっていると断られる。そのときは次の`turn/start`で送る                                      |
 | Antigravity | `session/prompt`をもう1つ送る                | 1つ目の`session/prompt`が`end_turn`で返る                                                                      | 1つ目の`end_turn`は作業の終わりではない。本文を書いている途中と、許可待ちの間に送る形は測っていない |
 
+### 待ち行列を作る前に測り足した分
+
+伝えた後に中断したときと、本文を書いている途中・許可待ちに伝えたときの動き。それぞれ1回ずつ測った。
+
+| CLI         | 本文を書いている途中                                                   | 許可待ちの間                   | 伝えた後に中断                                                                                                   | CLIの記録での残り方                                                                |
+| ----------- | ---------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Claude Code | 今の応答が終わった後、続けて次の応答で読む                             | 測っていない                   | 読んでいない発言があると、中断の後にその発言で作業を再開する。先に`cancel_async_message`で取り消すと、再開しない | 道具の区切りで読んだ物は`attachment`の`queued_command`、次の応答で読んだ物は`user` |
+| Codex       | すぐに読み、書き直した                                                 | 測っていない                   | 応答ごと止まり、再開しない。動いていたコマンドは、終わるまで残った                                               | `role`が`user`の`message`                                                          |
+| Antigravity | 前の`session/prompt`がすぐ`end_turn`で返り、同じ文を初めから書き直した | エラーで断られ、前の応答は続く | 後の`session/prompt`が`cancelled`で返る                                                                          | `USER_INPUT`。読む前に中断した物は残らない                                         |
+
+- Claude Codeは、応答の始まりごとに`init`を送る。裏の作業が終わって自分から始めた応答も同じで、`interrupt`で止まった
+- Claude Codeは、発言を渡した直後の`interrupt`を、応答が始まる前なら効かせない。始まった後にもう一度送ると止まる
+- `cancel_async_message`は、読んだ後の発言には`cancelled: false`を返す
+- Claude Codeは、発言ごとに`command_lifecycle`（`queued`・`started`・`completed`・`cancelled`）を返す。起動の途中に`cancel_async_message`と`interrupt`を続けて送ると、前者は`cancelled: false`を返すが、発言は取り消され、`init`も`result`も来ない。取り消したことは`command_lifecycle`の`cancelled`でだけ分かる
+- Claude Codeは、`/context`・`/cost`・`/compact`・`/clear`・知らない名前の`/`コマンドでも、`result`の前に`isReplay`を返す
+- 利用者の`UserPromptSubmit`フックが断った発言には`isReplay`が返らず、`is_error: false`の`result`だけが届く。`prompt_ending.kind`が`blocked_by_hook`になり、`user_message_uuids`にその発言の番号が入る
+
 ## モデルとeffortの切替
 
 3つとも会話の途中で変わった。

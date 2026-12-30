@@ -14,6 +14,8 @@ let sent: Raw[];
 let events: AgentEvent[];
 /** CLIが返した設定。やり取りの順とは別に見る。 */
 let profiles: AgentEvent[];
+/** 応答が始まった知らせと、それまでに届いた出来事の数。 */
+let begins: number[];
 let refs: string[];
 let line: LineProcessOptions;
 let session: AgentSession;
@@ -23,6 +25,7 @@ afterEach(() => void vi.unstubAllEnvs());
 
 beforeEach(() => {
   vi.stubEnv('CLAUDECODE', '1');
+  begins = [];
   [sent, events, profiles, refs, isAlive, stops] = [[], [], [], [], true, 0];
   const provider = claudeProvider({
     command: () => 'claude',
@@ -39,7 +42,10 @@ beforeEach(() => {
     cwd: '/work',
     mode: 'plan',
     onSession: (ref) => void refs.push(ref),
-    emit: (event) => void (event.type === 'profile' ? profiles : events).push(event),
+    emit: (event) => {
+      if (event.type === 'begin') begins.push(events.length);
+      else (event.type === 'profile' ? profiles : events).push(event);
+    },
   });
 });
 
@@ -463,4 +469,150 @@ it('Claude Codeが返したモデルと権限を知らせる', () => {
     { type: 'profile', permission: 'default', model: 'opus' },
     { type: 'profile', permission: 'plan' },
   ]);
+});
+
+describe('Claude Codeの応答中の追加の指示と中断', () => {
+  const init: Raw = { type: 'system', subtype: 'init', session_id: 's1' };
+  const done: Raw = { type: 'result', subtype: 'success', is_error: false };
+  const aborted: Raw = { type: 'result', subtype: 'error_during_execution', is_error: true };
+  const lastSaid = (): string => String(sent.findLast((m) => m['type'] === 'user')?.['uuid']);
+  const read = (uuid: string): Raw => ({
+    type: 'user',
+    uuid,
+    isReplay: true,
+    message: { content: '' },
+  });
+  const controls = (): unknown[] =>
+    sent.flatMap((m) => {
+      const { subtype } = (m['request'] ?? {}) as Raw;
+      return subtype === undefined || subtype === 'initialize' ? [] : [subtype];
+    });
+  const cancelled = (isDone: boolean): Raw => {
+    const asked = sent.findLast(
+      (m) => (m['request'] as Raw | undefined)?.['subtype'] === 'cancel_async_message',
+    );
+    const response = { cancelled: isDone };
+    return {
+      type: 'control_response',
+      response: { subtype: 'success', request_id: asked?.['request_id'], response },
+    };
+  };
+  const begin = (): void => {
+    session.send('直して', 'plan');
+    receive(init, read(lastSaid()));
+  };
+
+  it('CLIが読み始めた発言を返す引数を付け、読んだら届いたと知らせる', () => {
+    expect(line.args).toContain('--replay-user-messages');
+    begin();
+    expect(session.tell('t1', '急ぎ')).toBe(true);
+    expect(sent.at(-1)).toMatchObject({ type: 'user', uuid: 't1' });
+    expect(events).toEqual([]);
+    receive(read('t1'));
+    expect(events).toEqual([{ type: 'told', id: 't1', isRead: true }]);
+  });
+
+  it('読んでいない指示があれば、応答が終わっても、次の応答の終わりまで続いていることにする', () => {
+    begin();
+    session.tell('t1', '急ぎ');
+    receive(done);
+    expect(events).toEqual([]);
+    receive(init, read('t1'), done);
+    expect(events.map(({ type }) => type)).toEqual(['told', 'end']);
+  });
+
+  it('中断すると、読んでいない指示を先に取り消してから止める', () => {
+    begin();
+    session.tell('t1', '急ぎ');
+    session.interrupt();
+    expect(controls().slice(-2)).toEqual(['cancel_async_message', 'interrupt']);
+    receive(cancelled(true), aborted);
+    expect(events).toEqual([
+      { type: 'told', id: 't1', isRead: false },
+      { type: 'end', interrupted: true },
+    ]);
+  });
+
+  it('取り消せずに次の応答が始まったら、それも止める', () => {
+    begin();
+    session.tell('t1', '急ぎ');
+    session.interrupt();
+    receive(cancelled(false), aborted);
+    expect(events).toEqual([]);
+    receive(init);
+    expect(controls().at(-1)).toBe('interrupt');
+    receive(read('t1'), aborted);
+    expect(events.at(-1)).toEqual({ type: 'end', interrupted: true });
+  });
+
+  it('応答が始まる前に中断したら、読まれなかったことと終わりを知らせる', () => {
+    session.send('直して', 'plan');
+    expect(session.hasUnread?.()).toBe(true);
+    session.interrupt();
+    receive(cancelled(true));
+    expect(events).toEqual([{ type: 'unread' }, { type: 'end', interrupted: true }]);
+    expect(session.hasUnread?.()).toBe(false);
+  });
+
+  it('起動の途中の中断で、取り消したことが別の知らせで届いても、読まれなかったことと終わりを1回だけ知らせる', () => {
+    const lifecycle = (state: string): Raw => ({
+      type: 'command_lifecycle',
+      command_uuid: lastSaid(),
+      state,
+    });
+    session.send('直して', 'plan');
+    receive(lifecycle('queued'));
+    session.interrupt();
+    receive(cancelled(false));
+    expect(events).toEqual([]);
+    receive(lifecycle('cancelled'));
+    expect(events).toEqual([{ type: 'unread' }, { type: 'end', interrupted: true }]);
+    begin();
+    receive(lifecycle('started'), aborted, lifecycle('cancelled'));
+    expect(events).toHaveLength(3);
+  });
+
+  it('利用者のフックが断った発言は、読まれなかったことと理由を知らせ、作業中のままにしない', () => {
+    const blocked = (id: string): Raw => ({
+      ...done,
+      result: 'operation blocked by hook: だめ',
+      user_message_uuids: [id],
+      prompt_ending: { kind: 'blocked_by_hook' },
+    });
+    session.send('直して', 'plan');
+    receive(init, blocked(lastSaid()));
+    expect(events).toEqual([
+      { type: 'unread' },
+      { type: 'failure', message: expect.stringContaining('だめ') as string, fatal: false },
+    ]);
+    events.length = 0;
+    begin();
+    session.tell('t1', '急ぎ');
+    receive(done, init, blocked('t1'));
+    expect(events.map(({ type }) => type)).toEqual(['told', 'failure']);
+    expect(events[0]).toMatchObject({ id: 't1', isRead: false });
+  });
+
+  it('終わりに読んだ発言の番号が付いていれば、読んだ知らせが無くても終わる', () => {
+    session.send('直して', 'plan');
+    receive(init, { ...done, user_message_uuids: [lastSaid()] });
+    expect(events).toEqual([{ type: 'end', interrupted: false }]);
+  });
+
+  it('発言を送らなくても始まった応答を、始まりとして知らせる', () => {
+    begin();
+    receive(done);
+    expect(begins).toHaveLength(1);
+    receive(init);
+    expect(begins).toHaveLength(2);
+  });
+
+  it('応答の途中で読まれた指示を、CLIの記録から見つける', () => {
+    const attachment = { type: 'queued_command', prompt: [{ type: 'text', text: '急ぎ［印］' }] };
+    const row = JSON.stringify({ type: 'attachment', attachment });
+    expect(isRecorded(row, '［印］', undefined)).toBe(true);
+    // まだ読まれていない控え
+    const waiting = JSON.stringify({ type: 'queue-operation', content: '急ぎ［印］' });
+    expect(isRecorded(waiting, '［印］', undefined)).toBe(false);
+  });
 });

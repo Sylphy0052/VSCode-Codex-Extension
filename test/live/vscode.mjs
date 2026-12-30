@@ -117,8 +117,13 @@ try {
   await shot('plan-2');
   // 承認は「いま」から行う。その後の許可にも、「いま」だけで答える
   await status.click();
-  let now = await code.frame('.now.tall');
-  await now.getByText('計画の第2版で進めてよいか').waitFor();
+  let now = await code.frame('.now');
+  // 一覧の見直しより先に開くと第1版が出るので、新しい版へ移る
+  const newer = now.getByRole('button', { name: '新しい版を見る' });
+  const second = now.getByText('計画の第2版で進めてよいか');
+  await newer.or(second).first().waitFor();
+  if (await newer.isVisible()) await newer.click();
+  await second.waitFor();
   await now.frameLocator('iframe').getByText('改行コード').first().waitFor();
   await shot('now-plan');
   await now.getByRole('button', { name: '承認して進める' }).click();

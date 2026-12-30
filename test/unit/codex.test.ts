@@ -19,12 +19,15 @@ let runs: Run[];
 let events: AgentEvent[];
 /** CLIが返した設定。やり取りの順とは別に見る。 */
 let profiles: AgentEvent[];
+/** 応答が始まった知らせと、それまでに届いた出来事の数。 */
+let begins: number[];
 let refs: string[];
 /** 呼び出しへの応え。Errorなら失敗を返す。 */
 let results: Record<string, Raw | Error>;
 
 const PROFILE = 'agent-sessions-plan';
 beforeEach(() => {
+  begins = [];
   [runs, events, profiles, refs] = [[], [], [], []];
   results = {
     'config/read': { config: { sandbox_mode: 'workspace-write', approval_policy: 'on-request' } },
@@ -80,7 +83,10 @@ function open(mode: Mode, resume?: string): AgentSession {
     mode,
     ...(resume === undefined ? {} : { resume }),
     onSession: (ref) => void refs.push(ref),
-    emit: (event) => void (event.type === 'profile' ? profiles : events).push(event),
+    emit: (event) => {
+      if (event.type === 'begin') begins.push(events.length);
+      else (event.type === 'profile' ? profiles : events).push(event);
+    },
   });
 }
 /** 会話を開いて最初の発言を送り、作業が始まった所まで進める。 */
@@ -386,6 +392,19 @@ describe('Codexの応答', () => {
       { type: 'end', interrupted: true },
       { type: 'failure', message: 'Codex: 上限に達した', fatal: false },
     ]);
+  });
+
+  it('発言は、受け付けられるまで読まれていない扱いにし、断られたらそのままにする', async () => {
+    const session = open('default');
+    session.send('直して', 'default');
+    expect(session.hasUnread?.()).toBe(true);
+    await settle();
+    expect(session.hasUnread?.()).toBe(false);
+    results['turn/start'] = new Error('断られた');
+    session.send('次', 'default');
+    await settle();
+    expect(events.at(-1)).toMatchObject({ type: 'failure', fatal: true });
+    expect(session.hasUnread?.()).toBe(true);
   });
 
   it('作業が始まる前に中断しても、始まったらすぐ止める', async () => {
@@ -739,4 +758,39 @@ it('Codexが返したモデルと権限を知らせる', async () => {
     { type: 'profile', permission: 'workspace-write・on-request', model: 'm' },
     { type: 'profile', permission: `${PROFILE}・on-request`, model: 'm' },
   ]);
+});
+
+describe('Codexの応答中の追加の指示', () => {
+  const heard = (clientId: string): Raw =>
+    item('completed', { type: 'userMessage', id: 'u', clientId });
+
+  it('動いている応答へ番号を付けて送り、Codexが読んだら届いたと知らせる', async () => {
+    const session = await begin('default');
+    expect(begins).toHaveLength(1);
+    expect(session.tell('t1', '急ぎ')).toBe(true);
+    expect(params('turn/steer')).toMatchObject({
+      expectedTurnId: 'turn1',
+      clientUserMessageId: 't1',
+      input: [{ type: 'text', text: '急ぎ' }],
+    });
+    await settle();
+    expect(events).toEqual([]);
+    receive(heard('t1'), heard('t1'));
+    expect(events).toEqual([{ type: 'told', id: 't1', isRead: true }]);
+  });
+
+  it('終わりと重なって断られたら、読まれなかったと知らせる', async () => {
+    results['turn/steer'] = new Error('no active turn');
+    const session = await begin('default');
+    session.tell('t1', '急ぎ');
+    await settle();
+    expect(events).toEqual([{ type: 'told', id: 't1', isRead: false }]);
+  });
+
+  it('応答が終わった後は、受け取らない', async () => {
+    const session = await begin('default');
+    receive(end('completed'));
+    expect(session.tell('t1', '急ぎ')).toBe(false);
+    expect(params('turn/steer')).toEqual({});
+  });
 });

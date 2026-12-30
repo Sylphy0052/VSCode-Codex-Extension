@@ -206,3 +206,48 @@ summary,
 .dest {
   overflow-wrap: anywhere;
 }
+
+.queue {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+/* 待っている指示が増えても、入力欄と会話を画面の外へ押し出さない */
+.queue ol {
+  display: grid;
+  gap: 8px;
+  max-height: 30vh;
+  padding: 0;
+  margin: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.queue li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.queued {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.tag {
+  padding: 0 4px;
+  margin-right: 6px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}

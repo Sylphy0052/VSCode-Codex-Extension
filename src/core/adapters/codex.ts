@@ -170,9 +170,13 @@ class CodexSession implements AgentSession {
   private turnId: string | undefined;
   private plan: string | undefined;
   private isInterrupting = false;
+  /** Codexがまだ受け付けていない発言があるか。 */
+  private isUnsent = false;
   private readonly pending = new Map<string, Waiting>();
   /** 作業を続けたまま聞いてきた質問。答えは、作業の途中への発言か、次の発言として送る。 */
   private readonly asides = new Map<string, Question[]>();
+  /** 応答の途中へ伝えて、Codexがまだ読んでいない指示。 */
+  private readonly told = new Set<string>();
   /** 作業の途中へ送っていて、届いたかがまだ分からない答えの数。 */
   private steering = 0;
   /** 途中へ送れなかった答え。 */
@@ -194,8 +198,13 @@ class CodexSession implements AgentSession {
     this.opened = this.open();
   }
 
+  hasUnread(): boolean {
+    return this.isUnsent;
+  }
+
   send(message: string, mode: Mode): void {
     this.isInterrupting = false;
+    this.isUnsent = true;
     if (mode !== this.mode) {
       // 計画中だけの制限は会話を開くときに決まるので、同じ会話を開き直す
       this.mode = mode;
@@ -225,6 +234,28 @@ class CodexSession implements AgentSession {
       return this.rpc.respond(id, { answers: Object.fromEntries(answers) as Raw });
     }
     return this.rpc.respond(id, decision(method, params, answer.allow));
+  }
+
+  /** 応答が始まる前と終わった後は渡せない。 */
+  tell(id: string, message: string): boolean {
+    const { turnId, run } = this;
+    if (turnId === undefined) return false;
+    this.told.add(id);
+    this.rpc
+      .call('turn/steer', {
+        threadId: this.ref,
+        expectedTurnId: turnId,
+        clientUserMessageId: id,
+        input: [{ type: 'text', text: message, text_elements: [] }],
+      })
+      .catch(() => {
+        // 渡す直前に応答が終わると断られる
+        if (run === this.run) this.onTold(id, false);
+      });
+    return true;
+  }
+  private onTold(id: string, isRead: boolean): void {
+    if (this.told.delete(id)) this.start.emit({ type: 'told', id, isRead });
   }
 
   /** 質問への答えを送る。作業が先に終わっていれば、次の発言にする。 */
@@ -348,6 +379,7 @@ class CodexSession implements AgentSession {
     this.pending.clear();
     this.working.clear();
     this.dropAsides();
+    this.told.clear();
     this.steering = 0;
     this.rpc = new Rpc({
       command: findCommand(this.options.command()) ?? this.options.command(),
@@ -419,6 +451,7 @@ class CodexSession implements AgentSession {
           settings: { ...this.model, developer_instructions: null },
         },
       });
+      this.isUnsent = false;
     } catch (error) {
       this.fail(error);
     }
@@ -426,12 +459,14 @@ class CodexSession implements AgentSession {
 
   private onTurn(id: string): void {
     this.turnId = id;
+    this.isUnsent = false;
     // 下位のエージェントの結果で、Codexが自分から続けることがある
     this.isHeld = false;
     // 発言が1つも無い会話は記録が残らず、続きから開けない
     if (!this.hasSession && this.ref !== undefined) this.start.onSession(this.ref);
     this.hasSession = true;
     if (this.isInterrupting) this.interrupt();
+    else this.start.emit({ type: 'begin' });
   }
 
   /** 続けられない失敗。計画中の制限が無いまま進めないよう、プロセスごと止める。 */
@@ -494,6 +529,10 @@ class CodexSession implements AgentSession {
 
   private onItem(item: Raw, isDone: boolean): void {
     const id = text(item['id']);
+    if (item['type'] === 'userMessage') {
+      this.onTold(text(item['clientId']), true);
+      return;
+    }
     if (item['type'] === 'agentMessage') {
       const questions = toAsides(item);
       if (questions.length > 0) {

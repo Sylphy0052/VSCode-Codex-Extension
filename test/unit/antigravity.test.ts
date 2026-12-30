@@ -526,10 +526,12 @@ describe('Antigravityの応答', () => {
     expect(events.at(-1)).toEqual({ type: 'end', interrupted: true });
 
     session.send('次', 'plan');
+    expect(session.hasUnread?.()).toBe(true);
     session.interrupt();
     await settle();
+    expect(session.hasUnread?.()).toBe(false);
     expect(calls('session/prompt')).toHaveLength(0);
-    expect(events.at(-1)).toEqual({ type: 'end', interrupted: true });
+    expect(events.slice(-2)).toEqual([{ type: 'unread' }, { type: 'end', interrupted: true }]);
   });
 
   it('発言を断られたら失敗と出し、CLIが止まったら続けられない失敗と出す', async () => {
@@ -587,4 +589,56 @@ it('Antigravityに指定し直した後の権限を知らせる', async () => {
     { type: 'profile', permission: 'default' },
     { type: 'profile', permission: 'plan' },
   ]);
+});
+
+describe('Antigravityの応答中の追加の指示', () => {
+  const answerPrompt = async (at: number, more: Raw): Promise<void> => {
+    receive({ id: calls('session/prompt').at(at)?.['id'], ...more });
+    await settle();
+  };
+  const sayIn = (messageId: string, text: string): Raw =>
+    update('agent_message_chunk', { messageId, content: { type: 'text', text } });
+  const ended = { result: { stopReason: 'end_turn' } };
+
+  it('前の発言が終わったと返っても続いていることにし、後の発言の終わりを終わりとする', async () => {
+    const session = await begin('default');
+    receive(sayIn('step-1', '始め'));
+    expect(session.tell('t1', '急ぎ')).toBe(true);
+    await answerPrompt(0, ended);
+    receive(sayIn('step-1', '続き'));
+    expect(types()).toEqual(['text', 'text']);
+    receive(sayIn('step-3', '書き直し'));
+    expect(events.at(-2)).toEqual({ type: 'told', id: 't1', isRead: true });
+    await answerPrompt(1, ended);
+    expect(events.at(-1)).toEqual({ type: 'end', interrupted: false });
+    expect(types().filter((type) => type === 'end')).toHaveLength(1);
+  });
+
+  it('CLIが受け取らなければ読まれなかったと知らせ、前の発言の終わりを待つ', async () => {
+    const session = await begin('default');
+    session.tell('t1', '急ぎ');
+    await answerPrompt(1, { error: { code: -32603, message: 'waiting for a permission' } });
+    expect(events).toEqual([{ type: 'told', id: 't1', isRead: false }]);
+    await answerPrompt(0, ended);
+    expect(events.at(-1)).toEqual({ type: 'end', interrupted: false });
+  });
+
+  it('許可を待っている間と、応答が終わった後は受け取らない', async () => {
+    const session = await begin('default');
+    receive(ask(7, 'c', 'run_command', { CommandLine: 'ls' }));
+    expect(session.tell('t1', '急ぎ')).toBe(false);
+    session.answer(asked(), { kind: 'permission', allow: true });
+    await finish();
+    expect(session.tell('t2', '急ぎ')).toBe(false);
+    expect(calls('session/prompt')).toHaveLength(1);
+  });
+
+  it('読んだと分からないまま中断したら、届いたとは知らせない', async () => {
+    const session = await begin('default');
+    session.tell('t1', '急ぎ');
+    await answerPrompt(0, ended);
+    session.interrupt();
+    await answerPrompt(1, { result: { stopReason: 'cancelled' } });
+    expect(events).toEqual([{ type: 'end', interrupted: true }]);
+  });
 });

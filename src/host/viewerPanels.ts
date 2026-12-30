@@ -192,8 +192,11 @@ export class ViewerPanels {
       message.approve,
       message.comment,
     );
+    const before = conversation.queue?.entries.length ?? 0;
     const refusal = conversation.send(text, message.approve ? 'default' : mode);
-    return refusal === undefined ? { type: 'sent' } : { type: 'refused', text: refusal };
+    if (refusal !== undefined) return { type: 'refused', text: refusal };
+    const isQueued = (conversation.queue?.entries.length ?? 0) > before;
+    return { type: 'sent', ...(isQueued ? { isQueued } : {}) };
   }
 }
 

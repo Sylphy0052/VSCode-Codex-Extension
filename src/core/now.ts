@@ -56,7 +56,9 @@ function given<K extends string>(key: K, value: string | undefined): { [P in K]?
 }
 
 function textOf(items: Item[], kind: 'user' | 'text'): string | undefined {
-  const item = items.findLast((i) => i.kind === kind);
+  // 待ち行列に戻した指示は、まだ頼んでいない
+  const isAsked = (i: Item): boolean => i.kind !== 'user' || i.delivery !== 'queued';
+  const item = items.findLast((i) => i.kind === kind && isAsked(i));
   return item !== undefined && 'text' in item ? item.text : undefined;
 }
 

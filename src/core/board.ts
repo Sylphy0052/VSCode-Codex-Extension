@@ -144,7 +144,7 @@ function orderOf(conversation: SeenConversation, state: WorkState): string {
 }
 
 function workRow(conversation: SeenConversation, state: WorkState): WorkRow {
-  const { id, title, cli, lastActiveAt, runningTool } = conversation;
+  const { id, title, cli, lastActiveAt, runningTool, queued } = conversation;
   return {
     conversationId: id,
     title,
@@ -152,6 +152,7 @@ function workRow(conversation: SeenConversation, state: WorkState): WorkRow {
     cli,
     lastActiveAt,
     ...(isRunning(state) && runningTool !== undefined ? { tool: runningTool } : {}),
+    ...(queued === undefined ? {} : { queued }),
   };
 }
 

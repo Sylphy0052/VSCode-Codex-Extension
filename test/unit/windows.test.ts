@@ -165,20 +165,21 @@ describe('別のウィンドウの会話へ送る', () => {
     expect(other.info.title).toBe('索引を作る');
   });
 
-  it('行き違いで作業中になっていたら断り、書いた文を戻す', () => {
+  it('行き違いで計画が届いていたら断り、書いた文を戻す', () => {
     const { owner, other } = pair();
     other.send('後の文', 'default');
-    owner.send('先の文', 'default');
+    owner.send('先の文', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p', markdown: '# 案' });
     owner.poll();
     other.poll();
     expect(texts()).toEqual(['始め', '先の文']);
     expect(failures).toEqual([
-      { reason: expect.stringContaining('作業中') as string, draft: '後の文' },
+      { reason: expect.stringContaining('計画が届いている') as string, draft: '後の文' },
     ]);
     const lost = itemsOf(other.allItems, 'user').find((i) => i.text === '後の文');
     expect(lost).toMatchObject({
       delivery: 'lost',
-      reason: expect.stringContaining('作業中') as string,
+      reason: expect.stringContaining('計画が届いている') as string,
     });
     // 作業が終わった後に、勝手に送らない
     cli.emit({ type: 'end', interrupted: false });
@@ -189,10 +190,15 @@ describe('別のウィンドウの会話へ送る', () => {
   it('結果を見る前に送り手のウィンドウが消えても、届かなかった文を会話に残す', () => {
     const { owner, other } = pair();
     other.send('後の文', 'default');
-    owner.send('先の文', 'default');
+    owner.send('先の文', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p', markdown: '# 案' });
     other.dispose();
     owner.poll();
-    const lost = { text: '後の文', delivery: 'lost', reason: expect.stringContaining('作業中') };
+    const lost = {
+      text: '後の文',
+      delivery: 'lost',
+      reason: expect.stringContaining('計画が届いている'),
+    };
     expect(itemsOf(owner.allItems, 'user').at(-1)).toMatchObject(lost);
     expect(itemsOf(store().readItems(owner.info.id), 'user').at(-1)).toMatchObject(lost);
   });

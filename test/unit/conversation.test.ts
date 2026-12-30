@@ -80,11 +80,12 @@ describe('会話', () => {
     expect(itemsOf(chat.allItems, 'text').map((i) => i.text)).toEqual(['1つ目', '2つ目']);
   });
 
-  it('作業中は、次の発言を受け付けず理由を返す', () => {
+  it('作業中に送った発言は、CLIへ渡さず待ち行列に入れる', () => {
     const chat = begin();
     chat.send('1つ目', 'default');
-    expect(chat.send('2つ目', 'default')).toMatch(/作業中/);
+    expect(chat.send('2つ目', 'default')).toBeUndefined();
     expect(cli.sent).toHaveLength(1);
+    expect(chat.queue?.entries).toMatchObject([{ text: '2つ目', mode: 'default' }]);
   });
 
   it('つながっていないCLIでは、理由を返して何も残さない', () => {
@@ -801,14 +802,19 @@ describe('突然落ちた後', () => {
     expect(sends()).toHaveLength(1);
   });
 
-  it('届いたかを確かめている間は、次の発言を受け付けない', async () => {
+  it('届いたかを確かめている間の発言は、確かめ終えてから送る', async () => {
     const before = planned();
     before.answer(plan(before).id, approve);
     cli.delivery = 'delivered';
     const chat = reopenAfterCrash(before);
-    expect(chat.send('続けて', 'default')).toMatch(/確かめている/);
+    const sent = cli.sent.length;
+    chat.send('続けて', 'default');
+    expect(cli.sent).toHaveLength(sent);
     await settled();
-    expect(chat.send('続けて', 'default')).toBeUndefined();
+    chat.poll();
+    expect(cli.sent.slice(sent)).toMatchObject([
+      { text: expect.stringMatching(/^続けて/) as string },
+    ]);
   });
 
   it('CLIが反応した後に落ちたら、送り直さず、途中で閉じたと知らせる', async () => {

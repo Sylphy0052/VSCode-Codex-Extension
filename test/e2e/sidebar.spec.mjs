@@ -118,6 +118,30 @@ export default {
     await until('バッジが消えた状態', async () => !(await badge(code).isVisible()));
   },
 
+  '中断すると待ち行列は残り、開き直した後も、続けるまで送らない': async (open, shot) => {
+    const before = await open({ replay: true });
+    await say(before, '長い作業');
+    const first = await before.frame('.composer textarea');
+    await first.locator('.composer textarea').fill('残した指示');
+    await first.getByRole('button', { name: '待ち行列に入れる' }).click();
+    await first.getByText('待ち行列 1件').waitFor();
+    await first.getByRole('button', { name: '中断する' }).click();
+    await first.getByText('中断したので、後から入れた分も含めて止めている').waitFor();
+    await shot('chat-queue-held');
+    await before.crash();
+
+    const after = await open({ replay: true, dir: before.dir });
+    const arrived = () => after.received().filter((r) => r.send?.includes('残した指示')).length;
+    const side = await openSidebar(after);
+    await side.locator('.item', { hasText: '待ち行列 1件' }).first().click();
+    const chat = await after.frame('.queue');
+    await chat.locator('.queue').getByText('残した指示').waitFor();
+    assert.equal(arrived(), 0);
+    await chat.getByRole('button', { name: '続けて送る' }).click();
+    await chat.locator('.queue').waitFor({ state: 'detached' });
+    assert.equal(arrived(), 1);
+  },
+
   'ほかのリポジトリの件数が出て、そのウィンドウが落ちると要対応に「止まった」と出る': async (
     open,
   ) => {
