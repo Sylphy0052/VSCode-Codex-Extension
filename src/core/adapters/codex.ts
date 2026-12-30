@@ -145,6 +145,8 @@ class CodexSession implements AgentSession {
   /** 質問か、送っている答えが残っているので、まだ知らせていない終わり。 */
   private isHeld = false;
   private hasSession = false;
+  /** 動いているコマンドと、下位のエージェントの会話。応答が終わっても残ることがある。 */
+  private readonly working = new Set<string>();
   /** 変更の中身。許可の要求には番号しか無い。 */
   private readonly changes = new Map<string, Raw>();
 
@@ -259,12 +261,17 @@ class CodexSession implements AgentSession {
     this.rpc.stop();
   }
 
+  background(): number {
+    return this.working.size;
+  }
+
   private open(): Promise<void> {
     this.run += 1;
     const run = this.run;
     const isCurrent = (): boolean => run === this.run;
     this.turnId = undefined;
     this.pending.clear();
+    this.working.clear();
     this.dropAsides();
     this.steering = 0;
     this.rpc = new Rpc({
@@ -367,6 +374,7 @@ class CodexSession implements AgentSession {
     const item = record(params['item']);
     // 許可の要求には中身が無い。下位のエージェントの変更も、見せられるように覚える
     if (item['type'] === 'fileChange') this.changes.set(text(item['id']), item);
+    this.watchWork(method, params, item);
     // 下位のエージェントは別の会話として届く。細かい経過は出さない
     if (params['threadId'] !== this.ref) return;
     switch (method) {
@@ -390,6 +398,17 @@ class CodexSession implements AgentSession {
       case 'turn/completed':
         this.onTurnEnd(record(params['turn']));
         break;
+    }
+  }
+
+  private watchWork(method: string, params: Raw, item: Raw): void {
+    const mark = (id: string, isWorking: boolean): void => {
+      if (isWorking) this.working.add(id);
+      else this.working.delete(id);
+    };
+    if (item['type'] === 'commandExecution') mark(text(item['id']), method === 'item/started');
+    if (method === 'thread/status/changed' && params['threadId'] !== this.ref) {
+      mark(text(params['threadId']), record(params['status'])['type'] === 'active');
     }
   }
 

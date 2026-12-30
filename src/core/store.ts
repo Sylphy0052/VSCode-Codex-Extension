@@ -24,7 +24,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import type { Answer, CliId, Item, Mode } from '../shared/model';
+import type { Answer, CliId, Item, Mode, SavedStatus, WaitingRequest } from '../shared/model';
 
 const ID = /^[A-Za-z0-9-]{1,64}$/;
 /** 動かしているウィンドウは、これより短い間隔で印を更新する。 */
@@ -50,6 +50,12 @@ export interface ConversationMeta {
   sessionRef?: string;
   /** 作業の途中か。終わらずに閉じたかを、次に開いたとき見分ける。 */
   running: boolean;
+  status: SavedStatus;
+  /** 利用者かCLIが最後に動いた時刻。開いただけでは変わらない。 */
+  lastActiveAt: string;
+  waiting: WaitingRequest[];
+  /** 利用者が閉じたか。ウィンドウごと閉じたときや、落ちたときは変わらない。 */
+  closed: boolean;
 }
 export interface StoredPlan {
   version: number;
@@ -93,17 +99,19 @@ export class ConversationStore {
       .filter((id) => ID.test(id))
       .flatMap((id) => {
         const meta = this.readMeta(id);
-        return meta === undefined
-          ? []
-          : [{ meta, at: statSync(this.path(id, 'meta.json')).mtimeMs }];
+        return meta === undefined ? [] : [meta];
       })
-      .sort((a, b) => b.at - a.at)
-      .map(({ meta }) => meta);
+      .sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt));
   }
 
   /** 会話が無ければundefined。壊れていて読めないときは投げる。 */
   readMeta(id: string): ConversationMeta | undefined {
-    return this.readJson<ConversationMeta>(this.path(id, 'meta.json'));
+    // 版2.0.10までの記録には、状態と時刻が無い
+    type Later = 'status' | 'lastActiveAt' | 'waiting' | 'closed';
+    type Saved = Omit<ConversationMeta, Later> & Partial<Pick<ConversationMeta, Later>>;
+    const meta = this.readJson<Saved>(this.path(id, 'meta.json'));
+    if (meta === undefined) return undefined;
+    return { status: 'idle', lastActiveAt: meta.createdAt, waiting: [], closed: false, ...meta };
   }
 
   writeMeta(meta: ConversationMeta): void {

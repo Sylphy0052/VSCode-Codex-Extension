@@ -4,12 +4,15 @@ import {
   CLI_NAMES,
   type Answer,
   type Item,
+  type ItemOf,
   type Mode,
   type Question,
+  type SavedStatus,
   type Status,
+  type WaitingRequest,
 } from '../shared/model';
-import type { AgentAnswer, AgentEvent, AgentProvider, AgentSession } from './agent';
-import { renderPlan } from './plan/html';
+import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer } from './agent';
+import { PlanDelivery } from './plan/delivery';
 import { redact, redactAndCut } from './redact';
 import type { ConversationMeta, ConversationStore } from './store';
 
@@ -17,10 +20,14 @@ const MAX_OUTPUT = 20_000;
 const MAX_TITLE = 40;
 /** 中断を頼んでから、CLIが終わりを知らせるのを待つ時間。過ぎたらCLIごと止める。 */
 export const INTERRUPT_MS = 10_000;
+/** 何も動いていないCLIを止めるまでの時間。次の発言で開き直す。 */
+export const REST_MS = 30 * 60_000;
+/** 作業が続いている間に、最後に動いた時刻を書き直す間隔。 */
+const SAVE_ACTIVE_MS = 30_000;
+const MAX_WAITING_TITLE = 200;
 const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
 
 export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd'>;
-type ItemOf<K extends Item['kind']> = Extract<Item, { kind: K }>;
 
 export interface ConversationOptions {
   store: ConversationStore;
@@ -47,31 +54,46 @@ export class Conversation {
   private isActive = false;
   /** 伏せる前の質問。答えをCLIへ返すときだけ使い、保存しない。 */
   private readonly questions = new Map<string, { original: Question[]; shown: Question[] }>();
-  /** 前の返事が届いたかを、CLIの記録で確かめている途中か。 */
-  private isVerifying = false;
-  /** 閉じるか、ほかのウィンドウへ渡すたびに変える。その前に始めた確認の結果で送らないため。 */
-  private life = 0;
   /** 届いている途中の本文。伏せる前の全文を持たないと、分かれて届いた認証情報を見落とす。 */
   private readonly partial = new Map<string, string>();
   private state: Status = 'idle';
-  /** 送ったが、CLIの反応をまだ見ていない決定。 */
-  private unconfirmed: string | undefined;
+  private readonly plans: PlanDelivery;
+  /** このウィンドウでCLIを動かしたか。 */
+  private hasWorked = false;
+  private savedAt = 0;
   private interruptTimer: NodeJS.Timeout | undefined;
 
   private constructor(
     private meta: ConversationMeta,
     private readonly options: ConversationOptions,
-  ) {}
+  ) {
+    this.plans = new PlanDelivery({
+      store: options.store,
+      provider: options.provider,
+      info: () => this.meta,
+      plans: () => this.allItems.filter((item) => item.kind === 'plan'),
+      put: (item) => this.put(item),
+      notice: (level, text) => this.notice(level, text),
+      holdOwner: () => this.holdOwner(),
+      reply: (itemId, answer) => this.replyToPlan(itemId, answer),
+      forget: (itemId) => void this.requests.delete(itemId),
+    });
+  }
 
   static create(start: NewConversation, options: ConversationOptions): Conversation {
+    const createdAt = new Date().toISOString();
     const meta: ConversationMeta = {
       id: randomUUID(),
       cli: start.cli,
       cwd: start.cwd,
       title: '新しい会話',
       mode: 'default',
-      createdAt: new Date().toISOString(),
+      createdAt,
       running: false,
+      status: 'idle',
+      lastActiveAt: createdAt,
+      waiting: [],
+      closed: false,
     };
     options.store.create(meta);
     const conversation = new Conversation(meta, options);
@@ -99,15 +121,26 @@ export class Conversation {
   get allItems(): Item[] {
     return [...this.items.values()];
   }
+  /** 見ている画面が無くても、このウィンドウで続けるか。 */
+  get isKept(): boolean {
+    return this.hasWorked && this.state !== 'remote';
+  }
+  /** 今閉じると失われる作業。無ければundefined。 */
+  get unfinished(): string | undefined {
+    if (this.isActive) return '作業の途中';
+    const count = this.session === undefined ? 0 : this.session.background();
+    if (count === undefined) return '裏の作業が残っているかを確かめられない';
+    return count === 0 ? undefined : `裏の作業が${count}件残っている`;
+  }
 
   /** 発言を送る。計画への返事を待っている間は、計画への指摘として届ける。 */
   send(text: string, mode: Mode): Refusal {
     if (!this.holdOwner()) return '別のウィンドウがこの会話を動かしている';
-    if (this.isVerifying) return '前の返事が届いたかを確かめている。少し待ってから送る';
+    if (this.plans.isChecking) return '前の返事が届いたかを確かめている。少し待ってから送る';
     if (this.options.provider === undefined) {
       return `${CLI_NAMES[this.meta.cli]}は、まだつながっていない`;
     }
-    const plan = this.waitingPlan();
+    const plan = this.plans.waiting();
     if (plan !== undefined) {
       return this.answer(plan.id, { kind: 'plan', approve: false, comment: text });
     }
@@ -132,7 +165,7 @@ export class Conversation {
     }
     if (item.state !== 'waiting') return 'この要求には、もう答えている';
     // 別のウィンドウで動いているときは、画面の版が古いことがある
-    if (item.kind === 'plan' && !this.isLatest(item)) return NEWER_PLAN;
+    if (item.kind === 'plan' && !this.plans.isLatest(item)) return NEWER_PLAN;
     const { store } = this.options;
     const { isFirst } = store.decide(this.meta.id, itemId, {
       answer: keep(answer),
@@ -154,14 +187,13 @@ export class Conversation {
       if (!('state' in item) || item.state !== 'waiting') continue;
       if (this.options.store.readDecision(this.meta.id, item.id)) this.applyDecision(item.id);
     }
+    this.restIfIdle();
   }
 
   /** 届いたか確かめられなかった決定を、利用者の判断で送り直すか、届いた物として扱う。 */
   redeliver(itemId: string, shouldSend: boolean): void {
     const item = this.items.get(itemId);
-    if (item?.kind !== 'plan' || item.delivery !== 'unknown' || !this.holdOwner()) return;
-    if (shouldSend) this.verify(this.applyDecisionState(item, 'sending'), true);
-    else this.confirm(item.id);
+    if (item?.kind === 'plan') this.plans.redeliver(item, shouldSend);
   }
 
   interrupt(): void {
@@ -176,9 +208,21 @@ export class Conversation {
     this.session.interrupt();
   }
 
+  /** 利用者が閉じた。途中の作業を止め、閉じたと残す。承認待ちの計画は、開き直せば答えられる。 */
+  close(): void {
+    if (this.holdOwner()) {
+      if (this.isActive) {
+        this.dropSession();
+        this.onEnd(true);
+      }
+      this.updateMeta({ closed: true });
+    }
+    this.dispose();
+  }
+
   /** CLIを止めて手放す。残した記録から、また開ける。 */
   dispose(): void {
-    this.life += 1;
+    this.plans.stopChecking();
     clearTimeout(this.interruptTimer);
     this.dropSession();
     if (this.state !== 'remote') {
@@ -192,19 +236,25 @@ export class Conversation {
     if (this.options.store.touchOwner(this.meta.id, this.options.owner)) return true;
     // 長く止まっている間に引き取られた。記録は新しい持ち主の物なので、ここからは書かない
     this.state = 'remote';
-    this.life += 1;
-    this.isVerifying = false;
+    this.plans.abandon();
     this.isActive = false;
-    this.unconfirmed = undefined;
     clearTimeout(this.interruptTimer);
     this.dropSession();
     this.options.onChange([]);
     return false;
   }
 
+  /** 応答も返事待ちも裏の作業も無いまま時間がたったら、CLIだけを止める。 */
+  private restIfIdle(): void {
+    if (this.session === undefined || this.isActive || this.isWaiting()) return;
+    if (this.plans.isChecking || this.session.background() !== 0) return;
+    if (Date.now() - Date.parse(this.meta.lastActiveAt) >= REST_MS) this.dropSession();
+  }
+
   private restore(): void {
+    const wasStopped = this.meta.running || this.meta.status === 'failed';
     this.expireRequests();
-    this.repairPlans();
+    this.plans.repair();
     for (const item of this.items.values()) {
       if (item.kind === 'text' && !item.done) this.put({ ...item, done: true });
       if (item.kind === 'tool' && item.status === 'running')
@@ -212,78 +262,12 @@ export class Conversation {
     }
     if (this.meta.running) {
       this.notice('info', '前回は作業の途中で閉じた。続けるときは「続けて」と送る');
-      this.updateMeta({ running: false });
     }
+    this.updateMeta({ closed: false });
     this.settle();
-    for (const item of this.items.values()) if (item.kind === 'plan') this.recover(item);
-  }
-
-  /** 計画のファイルを書いた後、会話へ足す前に落ちた分を合わせる。 */
-  private repairPlans(): void {
-    const { store } = this.options;
-    const latest = store.planVersions(this.meta.id).at(-1);
-    const plan = latest === undefined ? undefined : store.readPlan(this.meta.id, latest);
-    if (plan === undefined) return;
-    for (const item of this.items.values()) {
-      if (item.kind === 'plan' && item.state === 'waiting' && item.version !== latest) {
-        this.put({ ...item, state: 'superseded' });
-      }
-    }
-    if (this.items.has(plan.itemId)) return;
-    const { itemId: id, version, title, summary, changed } = plan;
-    this.put({
-      ...{ id, kind: 'plan', version, title, summary, changed },
-      state: 'waiting',
-      delivery: 'none',
-    });
-  }
-
-  /** 途中で落ちた送信を、記録から続ける。 */
-  private recover(item: ItemOf<'plan'>): void {
-    const { store } = this.options;
-    const mark = store.deliveryMark(this.meta.id, item.id);
-    // 新しい版が届いた後に古い版への返事を送ると、見ていない版の作業が始まる
-    if (mark !== 'sent' && !this.isLatest(item)) {
-      if (item.delivery !== 'none') this.put({ ...item, delivery: 'none' });
-      return;
-    }
-    if (mark === 'decided') {
-      this.applyDecision(item.id);
-      return;
-    }
-    if (mark === 'sent' && item.delivery !== 'sent') this.applyDecisionState(item, 'sent');
-    if (mark !== 'sending') return;
-
-    this.verify(this.applyDecisionState(item, 'sending'), false);
-  }
-
-  /** CLIの記録を見て、届いていなければ送り直す。 */
-  private verify(item: ItemOf<'plan'>, shouldSendUnknown: boolean): void {
-    const { store, provider } = this.options;
-    const ref = this.meta.sessionRef;
-    const requestId = store.readPlan(this.meta.id, item.version)?.requestId;
-    const check =
-      provider === undefined || ref === undefined || requestId === undefined
-        ? Promise.resolve('unknown' as const)
-        : provider
-            .wasDelivered({ cwd: this.meta.cwd, ref, marker: markerOf(item.id), requestId })
-            .catch(() => 'unknown' as const);
-    this.isVerifying = true;
-    const { life } = this;
-    check
-      .then((result) => {
-        if (life !== this.life) return;
-        this.isVerifying = false;
-        const current = this.items.get(item.id);
-        if (current?.kind !== 'plan' || current.delivery !== 'sending' || !this.holdOwner()) return;
-        if (result === 'delivered') {
-          this.confirm(item.id);
-          this.notice('info', '計画への返事は届いている。続けるときは「続けて」と送る');
-        } else if (result === 'missing' || shouldSendUnknown) {
-          this.deliverPlan(current, store.sendingAttempts(this.meta.id, item.id) + 1);
-        } else this.put({ ...current, delivery: 'unknown' });
-      })
-      .catch((error: unknown) => this.notice('error', `返事を送り直せない: ${String(error)}`));
+    // 止まったままなのに、開いただけで済んだ物に見せない
+    if (wasStopped && this.state === 'idle') this.setStatus('failed');
+    this.plans.recover();
   }
 
   /** 記録した決定を画面へ映し、CLIへ届ける。 */
@@ -291,8 +275,9 @@ export class Conversation {
     const item = this.items.get(itemId);
     const decision = this.options.store.readDecision(this.meta.id, itemId);
     if (item === undefined || decision === undefined) return;
+    this.touch();
     if (item.kind === 'plan') {
-      this.deliverPlan(this.applyDecisionState(item, 'none'), 1);
+      this.plans.apply(item);
       return;
     }
     const { answer } = decision;
@@ -315,46 +300,21 @@ export class Conversation {
     this.settle();
   }
 
-  private applyDecisionState(
-    item: ItemOf<'plan'>,
-    delivery: ItemOf<'plan'>['delivery'],
-  ): ItemOf<'plan'> {
-    const answer = this.options.store.readDecision(this.meta.id, item.id)?.answer;
-    if (answer?.kind !== 'plan') return item;
-    const next: ItemOf<'plan'> = {
-      ...item,
-      state: answer.approve ? 'approved' : 'revised',
-      delivery,
-      ...(answer.comment === '' ? {} : { comment: answer.comment }),
-    };
-    this.put(next);
-    return next;
-  }
-
-  /** 計画への返事を届ける。要求が残っていれば答え、無ければ次の発言として送る。 */
-  private deliverPlan(item: ItemOf<'plan'>, attempt: number): void {
-    const { store } = this.options;
-    const answer = store.readDecision(this.meta.id, item.id)?.answer;
-    if (answer?.kind !== 'plan' || !this.isLatest(item)) return;
-    if (!store.claimSending(this.meta.id, item.id, attempt)) return;
-
-    const requestId = this.requests.get(item.id);
-    this.requests.delete(item.id);
-    const reply: AgentAnswer = { ...answer, text: replyText(item, answer) };
-    this.put({ ...item, delivery: 'sending' });
-    this.unconfirmed = item.id;
-    this.updateMeta({ mode: answer.approve ? 'default' : 'plan' });
-    if (requestId !== undefined && this.session?.answer(requestId, reply) === true) {
+  private replyToPlan(itemId: string, answer: PlanAnswer): void {
+    const requestId = this.requests.get(itemId);
+    this.requests.delete(itemId);
+    const mode = answer.approve ? 'default' : 'plan';
+    this.updateMeta({ mode });
+    if (requestId !== undefined && this.session?.answer(requestId, answer) === true) {
       this.isActive = true;
       this.settle();
-    } else {
-      this.transmit(reply.text, this.meta.mode);
-    }
+    } else this.transmit(answer.text, mode);
   }
 
   private transmit(text: string, mode: Mode): void {
     this.turn += 1;
     this.isActive = true;
+    this.touch();
     this.updateMeta({ mode });
     this.settle();
     try {
@@ -371,6 +331,7 @@ export class Conversation {
     if (provider === undefined) throw new Error(`${CLI_NAMES[this.meta.cli]}は使えない`);
     const run = randomUUID();
     this.run = run;
+    this.hasWorked = true;
     const isCurrent = (): boolean => this.run === run;
     this.session = provider.start({
       cwd: this.meta.cwd,
@@ -393,12 +354,12 @@ export class Conversation {
     this.requests.clear();
     this.questions.clear();
     this.partial.clear();
-    this.loseDelivery();
+    this.plans.lose();
   }
 
   private handle(event: AgentEvent): void {
-    const isReply = event.type !== 'failure' && event.type !== 'withdrawn';
-    if (isReply && this.unconfirmed !== undefined) this.confirm(this.unconfirmed);
+    this.touch();
+    if (event.type !== 'failure' && event.type !== 'withdrawn') this.plans.onReply();
     switch (event.type) {
       case 'text':
         this.onText(event);
@@ -469,59 +430,9 @@ export class Conversation {
   }
 
   private onPlan(event: Extract<AgentEvent, { type: 'plan' }>): void {
-    const { store } = this.options;
-    const markdown = redact(event.markdown);
-    const last = store.planVersions(this.meta.id).at(-1);
-    const previous = last === undefined ? undefined : store.readPlan(this.meta.id, last)?.markdown;
-    const createdAt = new Date();
-    const draw = (version: number): ReturnType<typeof renderPlan> =>
-      renderPlan({
-        markdown,
-        version,
-        cliName: CLI_NAMES[this.meta.cli],
-        conversation: this.meta.title,
-        createdAt: createdAt.toLocaleString('ja-JP'),
-        ...(previous === undefined ? {} : { previous }),
-      });
-    const { title, summary, changed } = draw(1);
-    const id = randomUUID();
-    const version = store.savePlan(
-      this.meta.id,
-      {
-        itemId: id,
-        requestId: event.requestId,
-        createdAt: createdAt.toISOString(),
-        title,
-        summary,
-        changed,
-        markdown,
-      },
-      (n) => draw(n).html,
-    );
-    for (const item of this.items.values()) {
-      if (item.kind !== 'plan') continue;
-      this.requests.delete(item.id);
-      if (item.delivery === 'unknown') this.put({ ...item, delivery: 'none' });
-      if (item.state !== 'waiting') continue;
-      this.put({ ...item, state: 'superseded' });
-      if (store.readDecision(this.meta.id, item.id) !== undefined) {
-        this.notice(
-          'info',
-          `第${item.version}版への返事は、新しい版と入れ違いになったので送っていない`,
-        );
-      }
-    }
-    this.ask(event.requestId, {
-      id,
-      kind: 'plan',
-      version,
-      title,
-      summary,
-      changed,
-      state: 'waiting',
-      delivery: 'none',
-    });
-    this.options.onPlan(version);
+    const item = this.plans.receive(event);
+    this.ask(event.requestId, item);
+    this.options.onPlan(item.version);
   }
 
   private onEnd(isInterrupted: boolean): void {
@@ -542,22 +453,8 @@ export class Conversation {
     if (event.fatal) this.dropSession();
     this.expireRequests();
     this.finishItems('failed');
-    this.loseDelivery();
-    this.setStatus(this.waitingPlan() === undefined ? 'failed' : 'waiting');
-  }
-
-  /** 送った返事への反応を見る前に、CLIが止まった。 */
-  private loseDelivery(): void {
-    const item = this.unconfirmed === undefined ? undefined : this.items.get(this.unconfirmed);
-    this.unconfirmed = undefined;
-    if (item?.kind === 'plan') this.put({ ...item, delivery: 'unknown' });
-  }
-
-  private confirm(itemId: string): void {
-    this.unconfirmed = undefined;
-    this.options.store.markSent(this.meta.id, itemId);
-    const item = this.items.get(itemId);
-    if (item?.kind === 'plan') this.put({ ...item, delivery: 'sent' });
+    this.plans.lose();
+    this.setStatus(this.plans.waiting() === undefined ? 'failed' : 'waiting');
   }
 
   private ask(requestId: string, item: ItemOf<'permission' | 'question' | 'plan'>): void {
@@ -606,9 +503,6 @@ export class Conversation {
   private isWaiting(): boolean {
     return this.allItems.some((item) => 'state' in item && item.state === 'waiting');
   }
-  private isLatest(item: ItemOf<'plan'>): boolean {
-    return item.version === this.options.store.planVersions(this.meta.id).at(-1);
-  }
   /** 伏せて見せた選択肢を、CLIが知っている元の文へ戻す。 */
   private toOriginal<T extends Exclude<Answer, { kind: 'plan' }>>(itemId: string, answer: T): T {
     const questions = this.questions.get(itemId);
@@ -622,13 +516,6 @@ export class Conversation {
       return [id, values.map(restore)];
     });
     return { ...answer, answers: Object.fromEntries(answers) as Record<string, string[]> };
-  }
-  private latestPlan(): ItemOf<'plan'> | undefined {
-    return this.allItems.filter((item) => item.kind === 'plan').at(-1);
-  }
-  private waitingPlan(): ItemOf<'plan'> | undefined {
-    const plan = this.latestPlan();
-    return plan?.state === 'waiting' ? plan : undefined;
   }
   /** CLIは、起動し直した後や次の発言で、同じ番号を使い回すことがある。 */
   private itemId(id: string): string {
@@ -646,28 +533,35 @@ export class Conversation {
     this.options.onChange([item]);
   }
 
-  private setStatus(state: Status): void {
-    this.state = state;
-    this.updateMeta({ running: this.isActive });
+  private setStatus(status: SavedStatus): void {
+    this.state = status;
+    this.updateMeta({ running: this.isActive, status, waiting: this.waitingRequests() });
+  }
+
+  private waitingRequests(): WaitingRequest[] {
+    const since = new Date().toISOString();
+    return this.allItems.flatMap((item) => {
+      if (!('state' in item) || item.state !== 'waiting') return [];
+      const known = this.meta.waiting.find(({ itemId }) => itemId === item.id);
+      const title = item.kind === 'question' ? (item.questions[0]?.text ?? '') : item.title;
+      // 項目の文は、伏せてから残してある
+      const shown = title.slice(0, MAX_WAITING_TITLE);
+      return [known ?? { itemId: item.id, kind: item.kind, title: shown, since }];
+    });
+  }
+
+  /** 動いた時刻を進める。記録へは、ほかの変化と一緒か、間をあけて書く。 */
+  private touch(): void {
+    this.meta = { ...this.meta, lastActiveAt: new Date().toISOString() };
+    if (Date.now() - this.savedAt >= SAVE_ACTIVE_MS) this.updateMeta({});
   }
 
   private updateMeta(change: Partial<ConversationMeta>): void {
     this.meta = { ...this.meta, ...change };
+    this.savedAt = Date.now();
     this.options.store.writeMeta(this.meta);
     this.options.onChange([]);
   }
-}
-
-/** CLIの記録から、この返事を探すための印。 */
-export function markerOf(itemId: string): string {
-  return `［返事の番号 ${itemId}］`;
-}
-
-function replyText(item: ItemOf<'plan'>, answer: Extract<Answer, { kind: 'plan' }>): string {
-  const head = answer.approve
-    ? `計画の第${item.version}版を承認する。計画のとおりに進める。`
-    : `計画の第${item.version}版を差し戻す。まだ変更はせず、指摘を反映した計画を出し直す。`;
-  return [head, answer.comment, markerOf(item.id)].filter((line) => line !== '').join('\n\n');
 }
 
 /** 残す形の答え。書かれた認証情報は伏せる。CLIへも伏せた形で届く。 */

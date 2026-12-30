@@ -49,6 +49,8 @@ export function startApp(
   subscriptions.push(
     hub,
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
+    vscode.commands.registerCommand('agentSessions.openChat', () => chats.pick()),
+    vscode.commands.registerCommand('agentSessions.closeChat', () => chats.closeActive()),
     vscode.commands.registerCommand('agentSessions.openPlan', () => plans.pick()),
     vscode.commands.registerCommand('agentSessions.openHtml', openHtml),
     vscode.window.registerWebviewPanelSerializer(CHAT_VIEW_TYPE, restorer(chats)),

@@ -23,6 +23,8 @@ export interface ClaudeOptions {
 const GUARD = 'plan-guard';
 /** 画面では別の形で見せるか、見せても意味が無い道具。 */
 const HIDDEN = new Set(['ExitPlanMode', 'EnterPlanMode', 'AskUserQuestion', 'ToolSearch']);
+/** 後で動く予約を作る道具。 */
+const SCHEDULERS = new Set(['CronCreate', 'ScheduleWakeup']);
 
 export function claudeProvider(options: ClaudeOptions): AgentProvider {
   return {
@@ -60,6 +62,10 @@ class ClaudeSession implements AgentSession {
   private isInterrupting = false;
   /** CLIへ出した指示のうち、結果がまだの物。 */
   private readonly controls = new Map<string, string>();
+  /** 裏で動いている作業と、下位のエージェントの数。 */
+  private tasks = 0;
+  /** 時刻が来たら動く予約をしたか。予約は、裏の作業の知らせに出てこない。 */
+  private hasSchedule = false;
 
   constructor(
     private readonly start: AgentStart,
@@ -138,6 +144,10 @@ class ClaudeSession implements AgentSession {
     this.process.stop();
   }
 
+  background(): number | undefined {
+    return this.hasSchedule ? undefined : this.tasks;
+  }
+
   private control(request: Raw): void {
     const id = randomUUID();
     this.controls.set(id, text(request['subtype']));
@@ -201,6 +211,10 @@ class ClaudeSession implements AgentSession {
       const ref = text(message['session_id']);
       if (ref !== '') this.start.onSession(ref);
     }
+    // 変わるたびに、今ある分が全部届く
+    if (message['subtype'] === 'background_tasks_changed') {
+      this.tasks = list(message['tasks']).length;
+    }
     const mode = message['permissionMode'];
     if (typeof mode === 'string') this.mode = mode === 'plan' ? 'plan' : 'default';
   }
@@ -231,6 +245,7 @@ class ClaudeSession implements AgentSession {
 
   private onTool(block: Raw): void {
     const [id, name, input] = [text(block['id']), text(block['name']), record(block['input'])];
+    if (SCHEDULERS.has(name)) this.hasSchedule = true;
     if (HIDDEN.has(name) || isPlanFile(text(input['file_path']))) return;
     const tool = describeTool(name, input, this.start.cwd);
     this.tools.set(id, tool);

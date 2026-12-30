@@ -40,6 +40,7 @@ export class FakePanel {
   readonly posted: unknown[] = [];
   isDisposed = false;
   viewColumn: number | undefined;
+  active = false;
   reveal = vi.fn();
   private onMessage: Listener<unknown> = () => undefined;
   private onDispose: (() => unknown)[] = [];
@@ -93,7 +94,9 @@ export const window = {
     serializers.set(type, serializer);
     return { dispose: vi.fn() };
   }),
-  showWarningMessage: vi.fn((_text: string) => Promise.resolve(undefined)),
+  showWarningMessage: vi.fn((_text: string, ..._more: unknown[]) =>
+    Promise.resolve(undefined as string | undefined),
+  ),
   showInformationMessage: vi.fn((_text: string) => Promise.resolve(undefined)),
   showQuickPick: vi.fn((items: unknown[]) => Promise.resolve(items[0])),
   showOpenDialog: vi.fn((_options?: unknown) => Promise.resolve(undefined as Uri[] | undefined)),

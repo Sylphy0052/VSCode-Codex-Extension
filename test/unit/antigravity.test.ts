@@ -129,6 +129,33 @@ async function writePlan(markdown: string): Promise<void> {
   await finish();
 }
 
+describe('Antigravityの裏の作業', () => {
+  it('応答が終わった後も終わっていない道具を数え、中断すると0に戻す', async () => {
+    const session = await begin('default');
+    receive(tool('t1', 'run_command', {}), tool('t1', 'run_command', {}, 'completed'));
+    receive(tool('t2', 'run_command', {}));
+    await finish();
+    expect(session.background()).toBe(1);
+    receive(tool('t2', 'run_command', {}, 'completed'));
+    expect(session.background()).toBe(0);
+    session.send('次', 'default');
+    await settle();
+    receive(tool('t3', 'run_command', {}));
+    await finish('cancelled');
+    expect(session.background()).toBe(0);
+  });
+
+  it.each(['invoke_subagent', 'schedule_task'])(
+    '%sの後は、終わりが届かないので、分からないと答える',
+    async (name) => {
+      const session = await begin('default');
+      receive(tool('t1', name, {}), tool('t1', name, {}, 'completed'));
+      await finish();
+      expect(session.background()).toBeUndefined();
+    },
+  );
+});
+
 describe('Antigravityの見張り', () => {
   const artifacts = '/home/u/brain/s1';
 

@@ -9,9 +9,11 @@ const POLL_MS = 1_000;
 export interface HubListener {
   onChange(changed: Item[]): void;
   onPlan?(version: number): void;
+  /** 利用者が会話を閉じた。 */
+  onClose(): void;
 }
 
-/** このウィンドウで開いている会話。同じ会話を2つ作らない。 */
+/** このウィンドウで開いている会話。同じ会話を2つ作らない。画面を閉じても、動かした会話は続ける。 */
 export class ConversationHub {
   /** 拡張機能を起動するたびに変わる、このウィンドウの印。 */
   private readonly owner = randomUUID();
@@ -69,8 +71,19 @@ export class ConversationHub {
     this.listeners.set(id, all.add(listener));
     return () => {
       all.delete(listener);
-      if (all.size === 0) this.release(id);
+      if (all.size > 0) return;
+      this.listeners.delete(id);
+      this.releaseUnused(id);
     };
+  }
+
+  /** 利用者が会話を閉じる。CLIを止め、見ている画面も閉じさせる。 */
+  close(id: string): void {
+    const conversation = this.live.get(id);
+    // 先に外す。画面が閉じるときの後始末で、もう一度手放さないため
+    this.live.delete(id);
+    conversation?.close();
+    for (const listener of [...(this.listeners.get(id) ?? [])]) listener.onClose();
   }
 
   dispose(): void {
@@ -79,15 +92,19 @@ export class ConversationHub {
     this.live.clear();
   }
 
-  /** 見ている画面が無くなった会話を閉じる。 */
-  private release(id: string): void {
-    this.listeners.delete(id);
-    this.live.get(id)?.dispose();
+  /** 見ている画面が無く、ここで動かしてもいない会話を手放す。 */
+  private releaseUnused(id: string): void {
+    const conversation = this.live.get(id);
+    if (conversation === undefined || conversation.isKept || this.listeners.has(id)) return;
+    conversation.dispose();
     this.live.delete(id);
   }
 
   private poll(): void {
-    for (const conversation of this.live.values()) conversation.poll();
+    for (const [id, conversation] of this.live) {
+      conversation.poll();
+      this.releaseUnused(id);
+    }
   }
 
   private options(cli: CliId, id: () => string | undefined): ConversationOptions {

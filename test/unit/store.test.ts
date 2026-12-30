@@ -17,6 +17,10 @@ const meta: ConversationMeta = {
   mode: 'default',
   createdAt: '2026-12-30T00:00:00Z',
   running: false,
+  status: 'idle',
+  lastActiveAt: '2026-12-30T00:00:00Z',
+  waiting: [],
+  closed: false,
 };
 let root: string;
 let store: ConversationStore;
@@ -42,6 +46,20 @@ describe('会話の保存', () => {
     expect(store.readItems('c1')).toHaveLength(1);
     store.appendItem('c1', { id: 'c', kind: 'user', text: '続き' });
     expect(store.readItems('c1').map((i) => i.id)).toEqual(['a', 'c']);
+  });
+
+  it('会話は、最後に動いた順に並ぶ。書き直しただけでは変わらない', () => {
+    store.create({ ...meta, id: 'c2', lastActiveAt: '2026-12-30T02:00:00Z' });
+    store.create({ ...meta, id: 'c3', lastActiveAt: '2026-12-30T01:00:00Z' });
+    store.writeMeta(meta);
+    expect(store.list().map(({ id }) => id)).toEqual(['c2', 'c3', 'c1']);
+  });
+
+  it('状態を残していない前の版の記録も読める', () => {
+    const { id, cli, cwd, title, mode, createdAt, running } = meta;
+    const old = { id, cli, cwd, title, mode, createdAt, running };
+    writeFileSync(file('meta.json'), JSON.stringify(old));
+    expect(store.readMeta('c1')).toEqual({ ...meta, lastActiveAt: createdAt });
   });
 
   it('フォルダーの外を指す番号を受け付けない', () => {

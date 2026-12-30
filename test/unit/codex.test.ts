@@ -103,6 +103,25 @@ const asked = (): string => {
   return last !== undefined && 'requestId' in last ? last.requestId : '';
 };
 
+describe('Codexの裏の作業', () => {
+  const command = (id: string): Raw => ({ type: 'commandExecution', id, command: 'sleep 20' });
+  const child = (type: string): Raw =>
+    note('thread/status/changed', { threadId: 'child', status: { type } });
+
+  it('応答が終わった後も動いているコマンドと、下位のエージェントを数える', async () => {
+    const session = await begin('default');
+    receive(note('thread/status/changed', { status: { type: 'active' } }));
+    receive(item('started', command('c1')), item('completed', command('c1')));
+    receive(item('started', command('c2')), child('active'), end('completed'));
+    expect(events.at(-1)).toEqual({ type: 'end', interrupted: false });
+    expect(session.background()).toBe(2);
+    receive(item('completed', command('c2')));
+    expect(session.background()).toBe(1);
+    receive(child('idle'));
+    expect(session.background()).toBe(0);
+  });
+});
+
 describe('Codexの計画中の制限', () => {
   it('読むだけの範囲で開き、利用者の設定で許したMCPの道具も聞かせる', async () => {
     results['config/read'] = {

@@ -84,6 +84,21 @@ describe('Claude Codeの応答', () => {
     ]);
   });
 
+  it('裏で動いている作業を数える。後で動く予約をしたら、分からないと答える', () => {
+    const changed = (...ids: string[]): Raw => ({
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: ids.map((task_id) => ({ task_id, task_type: 'local_bash' })),
+    });
+    expect(session.background()).toBe(0);
+    receive(changed('a', 'b'));
+    expect(session.background()).toBe(2);
+    receive(changed());
+    expect(session.background()).toBe(0);
+    receive(assistant('m1', { type: 'tool_use', id: 't1', name: 'CronCreate', input: {} }));
+    expect(session.background()).toBeUndefined();
+  });
+
   it('道具の始まりと結果がつながり、下位のエージェントの経過は出さない', () => {
     const use = { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } };
     const result = { type: 'tool_result', tool_use_id: 't1', content: '1件失敗', is_error: true };
