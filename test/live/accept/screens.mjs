@@ -281,13 +281,13 @@ function sentTo(word) {
   return [...new Set(items.map(({ id }) => id))];
 }
 
-let [ran, failed] = [0, 0];
+let [passed, failed] = [0, 0];
 for (const [name, test] of Object.entries(tests).filter(([each]) => each.includes(only))) {
   let row;
   try {
     const said = await test();
     row = typeof said === 'string' ? { result: 'ok', note: said } : said;
-    ran += 1;
+    if (row.result === 'ok') passed += 1;
   } catch (error) {
     failed += 1;
     row = { result: 'fail', note: error.message.split('\n').slice(0, 6).join(' ') };
@@ -300,4 +300,4 @@ for (const [name, test] of Object.entries(tests).filter(([each]) => each.include
 await code.close().catch(() => {});
 code.remove();
 rmSync(outside, { recursive: true, force: true });
-process.exit(failed === 0 && ran > 0 ? 0 : 1);
+process.exit(failed === 0 && passed > 0 ? 0 : 1);
