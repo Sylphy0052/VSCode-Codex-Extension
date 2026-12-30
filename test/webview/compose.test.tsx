@@ -236,12 +236,15 @@ describe('画像', () => {
     expect(alert()).toContain('文だけを貼り付けた');
   });
 
-  it('文がファイルの名前だけなら、画像を付ける', async () => {
-    await show();
-    const event = await pasteWith('a.png', picture());
-    expect(event.defaultPrevented).toBe(true);
-    await vi.waitFor(() => expect(of('paste')).toHaveLength(1));
-  });
+  it.each(['a.png', '/home/me/a.png', 'C:\\絵\\a.png\r\na.png'])(
+    '文がファイルの名前かパスだけなら、画像を付ける: %s',
+    async (words) => {
+      await show();
+      const event = await pasteWith(words, picture());
+      expect(event.defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(of('paste')).toHaveLength(1));
+    },
+  );
 
   it('付けた画像を見せ、外すと文からも消える', async () => {
     await show();

@@ -85,7 +85,8 @@ function listGit(cwd: string): Promise<string[] | undefined> {
   return new Promise((resolve, reject) => {
     execFile(git, args, options, (error, stdout, stderr) => {
       if (error === null) resolve(stdout.split('\0').filter((path) => path !== ''));
-      else if (stderr.includes('not a git repository')) resolve(undefined);
+      // 壊れたworktreeは「not a git repository: <場所>」と言う。これは読めない側に入れる
+      else if (stderr.includes('not a git repository (or any')) resolve(undefined);
       else if (error.killed === true) reject(new Error('Gitの一覧が時間内に終わらない'));
       else reject(new Error(stderr.trim().split('\n')[0] || error.message));
     });

@@ -244,6 +244,11 @@ describe('`@`の候補', () => {
     expect(mock.workspace.findFiles).not.toHaveBeenCalled();
   });
 
+  it('指す先の無いworktreeも、Gitで管理していないとはみなさない', async () => {
+    writeFileSync(join(work, '.git'), 'gitdir: /no/such/place\n');
+    expect((await find(openChat(), 'a'))?.problem).toContain('/no/such/place');
+  });
+
   it('探す数の上限に達したら、全部ではないと伝える', async () => {
     writeFileSync(join(work, 'a.ts'), 'x');
     const many = Array.from({ length: 20_000 }, () => mock.Uri.file(join(work, 'a.ts')));

@@ -115,7 +115,7 @@ export function Compose(props: ComposeProps) {
     if (pasted.length === 0) return;
     // 表計算などは、文と一緒に見た目の画像も渡す。文を選び、画像を外したことを伝える
     const words = event.clipboardData?.getData('text/plain').trim() ?? '';
-    if (words !== '' && !pasted.some(({ name }) => name === words)) {
+    if (words !== '' && !isNamesOf(words, pasted)) {
       props.onProblem('文だけを貼り付けた。画像も要るときは、画像だけをコピーして貼り付ける');
       return;
     }
@@ -255,6 +255,12 @@ function optionsFor(
       note,
     })),
   };
+}
+
+/** ファイルをコピーすると、名前かパスだけの文が一緒に来ることがある。 */
+function isNamesOf(words: string, files: File[]): boolean {
+  const names = new Set(files.map(({ name }) => name));
+  return words.split(/\r?\n/).every((line) => names.has(line.trim().replace(/^.*[\\/]/, '')));
 }
 
 function readBase64(file: File): Promise<string> {
