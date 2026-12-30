@@ -280,6 +280,7 @@ describe('見えている物', () => {
 });
 
 describe('落ちたウィンドウの会話の引き取り', () => {
+  /** どのウィンドウも同じプロセスなので、引き取った後は元へ戻す。戻さないと、引き取った側まで落ちて見える。 */
   const die = () =>
     vi.spyOn(process, 'kill').mockImplementation(() => {
       throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
@@ -300,7 +301,9 @@ describe('落ちたウィンドウの会話の引き取り', () => {
     start();
     restore(id);
     notice();
-    die();
+    const dead = die();
+    vi.advanceTimersByTime(1_000);
+    dead.mockRestore();
     await settle(TAKEOVER_MS);
     expect(warnings()).toEqual(['「落ちる作業」 止まった（Claude Code・here）']);
     expect(marks()).toHaveLength(1);
@@ -311,10 +314,28 @@ describe('落ちたウィンドウの会話の引き取り', () => {
     begin('落ちた作業');
     const [id = ''] = readdirSync(root());
     vi.clearAllTimers();
-    die();
-    start(() => restore(id));
+    const dead = die();
+    start(() => {
+      restore(id);
+      dead.mockRestore();
+    });
     await settle(TAKEOVER_MS);
     expect(warnings()).toEqual(['「落ちた作業」 止まった（Claude Code・here）']);
+  });
+
+  it('知らせた後に引き取っても、同じ停止をもう一度は知らせない', async () => {
+    start();
+    begin('落ちた作業');
+    const [id = ''] = readdirSync(root());
+    vi.clearAllTimers();
+    const dead = die();
+    start();
+    await settle(TAKEOVER_MS);
+    expect(warnings()).toHaveLength(1);
+    restore(id);
+    dead.mockRestore();
+    await settle(TAKEOVER_MS);
+    expect(warnings()).toHaveLength(1);
   });
 });
 
@@ -517,14 +538,25 @@ describe('複数のウィンドウ', () => {
     expect(infos()).toHaveLength(2);
   });
 
+  it('起動の後に時計が戻っても、その後の終わりを知らせる', () => {
+    start();
+    notice();
+    vi.setSystemTime(Date.now() - 3_600_000);
+    begin('作業');
+    end();
+    vi.advanceTimersByTime(RECONCILE_MS + GROUP_MS);
+    expect(infos()).toHaveLength(1);
+  });
+
   it('知らせた記録を残せなくても知らせ、理由を1回だけ出す', async () => {
     start();
-    begin('作業');
-    const [id = ''] = readdirSync(root());
-    writeFileSync(join(root(), id, 'notices'), '');
-    ask();
-    await settle();
-    expect(infos()).toHaveLength(1);
+    for (const name of ['作業', '次の作業']) {
+      begin(name);
+      for (const id of readdirSync(root())) writeFileSync(join(root(), id, 'notices'), '');
+      ask();
+      await settle();
+    }
+    expect(infos()).toHaveLength(2);
     expect(warnings()).toHaveLength(1);
     expect(warnings()[0]).toContain('知らせた記録を残せない');
   });

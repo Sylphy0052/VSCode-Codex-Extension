@@ -36,7 +36,7 @@ export class Notifier {
   private readonly pending = new Map<string, { notice: Notice; at: number }>();
   private timer: NodeJS.Timeout | undefined;
   private hasStarted = false;
-  private readonly startedAt = Date.now();
+  private readonly startedAt = performance.now();
   private hasWarned = false;
 
   constructor(private readonly options: NotifierOptions) {
@@ -76,7 +76,9 @@ export class Notifier {
   /** 起動する前に終わった物か。起動のたびや、そのフォルダーを開いたときに、昔の終わりを知らせない。 */
   private isOld({ isLasting, at }: Notice): boolean {
     if (isLasting) return false;
-    return !this.hasStarted || (at !== undefined && Date.parse(at) < this.startedAt);
+    // 起動の後に時計が直されていても、今の時計での起動時刻と比べる
+    const startedAt = Date.now() - (performance.now() - this.startedAt);
+    return !this.hasStarted || (at !== undefined && Date.parse(at) < startedAt);
   }
 
   private settle(key: string): void {
