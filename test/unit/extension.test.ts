@@ -1,11 +1,11 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
 import { startApp } from '../../src/host/app';
-import { ConversationHub } from '../../src/host/hub';
+import { ConversationHub, RECONCILE_MS } from '../../src/host/hub';
 import type { ToChat, ToPlan, ToViewer } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
 import { FakeProvider, itemsOf, temporaryDir } from './helpers';
@@ -191,7 +191,7 @@ describe('会話の画面', () => {
 describe('会話の寿命', () => {
   const chats = () =>
     mock.panels.filter((p) => p.viewType === 'agentSessions.chat' && !p.isDisposed);
-  const metas = () => new ConversationStore(join(storage, 'v2')).list();
+  const metas = () => new ConversationStore(join(storage, 'v2')).list().conversations;
   /** 会話を選んで開き、その画面を返す。 */
   async function reopen(): Promise<mock.FakePanel> {
     await run('agentSessions.openChat');
@@ -268,8 +268,10 @@ describe('会話の寿命', () => {
       description: string;
     }[];
     expect(shown.map((item) => item.label)).toEqual(['1つ目', '2つ目']);
-    // 開いていない会話の状態は、記録が作業中のままでも出さない
-    expect(shown.map((item) => item.description)).toEqual(['Claude Code', 'Claude Code']);
+    expect(shown.map((item) => item.description)).toEqual([
+      'Claude Code｜別のウィンドウ',
+      'Claude Code｜作業中｜別のウィンドウ',
+    ]);
   });
 
   it('「前の会話を開く」は、ここで動いている会話を、フォルダーが違っても状態と一緒に出す', async () => {
@@ -310,6 +312,7 @@ describe('会話の寿命', () => {
     await run('agentSessions.closeChat');
     expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
       expect.stringContaining('そのウィンドウで閉じる'),
+      '動かしているウィンドウを開く',
     );
     expect(viewed.isDisposed).toBe(false);
     expect(cli.stops).toBe(0);
@@ -321,6 +324,7 @@ describe('会話の寿命', () => {
     const hub = new ConversationHub(
       new ConversationStore(join(storage, 'v2')),
       new Map([['claude', cli]]),
+      { onReveal: () => undefined, onUndelivered: () => undefined },
     );
     const [bad, good] = [hub.create('claude', storage), hub.create('claude', storage)];
     onTestFinished(() => hub.dispose());
@@ -343,6 +347,176 @@ describe('会話の寿命', () => {
     expect(cli.stops).toBe(1);
     expect(panel.isDisposed).toBe(true);
     expect(metas()[0]?.closed).toBe(true);
+  });
+});
+
+describe('複数のウィンドウ', () => {
+  const tick = (ms = 1_000) => vi.advanceTimersByTimeAsync(ms);
+  const refusals = (panel: mock.FakePanel) =>
+    (panel.posted as ToChat[]).filter((m) => m.type === 'refused');
+  const windows = () => new ConversationStore(join(storage, 'v2')).windows.list();
+  /** 終わった会話を動かしているウィンドウと、同じ会話を開いた2つ目のウィンドウ。 */
+  async function openTwice() {
+    const first = start();
+    const owner = openChat();
+    send(owner, '始め');
+    cli.emit({ type: 'end', interrupted: false });
+    await tick();
+    const second = start();
+    await run('agentSessions.openChat');
+    const viewer = mock.panels.at(-1);
+    if (viewer === undefined) throw new Error('タブが無い');
+    viewer.receive({ type: 'ready' });
+    return { first, owner, second, viewer };
+  }
+  beforeEach(() => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+  });
+
+  it('2つ目のウィンドウから送ると、1つ目のCLIへ1回だけ届く', async () => {
+    const { viewer } = await openTwice();
+    expect((viewer.posted as ToChat[]).at(-1)).toMatchObject({ meta: { isRemote: true } });
+    send(viewer, '続き');
+    await tick(3_000);
+    expect(cli.starts).toHaveLength(1);
+    const sent = cli.sent.filter((s) => s.type === 'send' && s.text.startsWith('続き'));
+    expect(sent).toHaveLength(1);
+    expect(refusals(viewer)).toEqual([]);
+  });
+
+  it('送れなかった文は、理由と一緒に手元へ戻す', async () => {
+    const { owner, viewer } = await openTwice();
+    send(viewer, '後の文');
+    send(owner, '先の文');
+    await tick(2_000);
+    expect(refusals(viewer)).toEqual([
+      { type: 'refused', text: expect.stringContaining('作業中') as string, draft: '後の文' },
+    ]);
+  });
+
+  it('タブを閉じた後に送れなかったと分かったら、通知で知らせる', async () => {
+    const { owner, viewer } = await openTwice();
+    send(viewer, '後の文');
+    send(owner, '先の文');
+    viewer.dispose();
+    await tick(2_000);
+    expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringMatching(/「始め」.*送れなかった.*作業中/),
+    );
+  });
+
+  it('動かしているウィンドウを開くと、相手のタブと、そのウィンドウが前に出る', async () => {
+    const { owner, viewer } = await openTwice();
+    viewer.receive({ type: 'reveal' });
+    expect(mock.commands.executeCommand).toHaveBeenCalledWith(
+      'vscode.openFolder',
+      expect.objectContaining({ fsPath: `file://${storage}` }),
+      { forceNewWindow: true },
+    );
+    await tick();
+    expect(owner.reveal).toHaveBeenCalledTimes(1);
+    expect(viewer.reveal).not.toHaveBeenCalled();
+  });
+
+  it('届いたか分からない発言を送り直せないときは、理由を返す', async () => {
+    const { owner } = await openTwice();
+    owner.receive({ type: 'redeliver', itemId: 'no-such-item', send: true });
+    expect(refusals(owner)).toHaveLength(1);
+  });
+
+  it('開いているフォルダーを残し、変わると書き直し、閉じると消す', () => {
+    const app = start();
+    const target = `file://${storage}`;
+    expect(windows()).toMatchObject([{ folders: [storage], target }]);
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/other') }];
+    const changed = mock.workspace.onDidChangeWorkspaceFolders.mock.calls.at(-1)?.[0];
+    changed?.();
+    expect(windows()).toMatchObject([{ folders: ['/other'] }]);
+    app.subscriptions.forEach((s) => void s.dispose());
+    expect(windows()).toEqual([]);
+    // 閉じた後に届いた変化で、消した印を戻さない
+    changed?.();
+    vi.advanceTimersByTime(2_000);
+    expect(windows()).toEqual([]);
+  });
+
+  it('ワークスペースを開いているときは、そのファイルを開く。保存していなければ開けない', () => {
+    mock.workspace.workspaceFile = mock.Uri.file('/w/a.code-workspace');
+    onTestFinished(() => void (mock.workspace.workspaceFile = undefined));
+    start();
+    mock.workspace.workspaceFile = mock.Uri.parse('untitled:Untitled-1');
+    start();
+    expect(
+      windows()
+        .map(({ target }) => target)
+        .sort(),
+    ).toEqual(['file:///w/a.code-workspace', undefined]);
+  });
+
+  it('片付けられた印は、動いている間に書き直す', () => {
+    start();
+    const folder = join(storage, 'v2', 'windows');
+    rmSync(folder, { recursive: true });
+    vi.advanceTimersByTime(1_000);
+    expect(windows()).toHaveLength(1);
+  });
+
+  it('読めない会話の記録があると、ほかの会話を出したうえで知らせる', async () => {
+    await openTwice();
+    const broken = join(storage, 'v2', 'conversations', 'broken');
+    mkdirSync(broken);
+    writeFileSync(join(broken, 'meta.json'), '');
+    for (const command of ['agentSessions.openChat', 'agentSessions.openPlan']) {
+      mock.window.showWarningMessage.mockClear();
+      await run(command);
+      expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('読めない会話が1件'),
+      );
+    }
+    expect(mock.window.showQuickPick.mock.calls.at(-1)?.[0]).toHaveLength(1);
+  });
+
+  it('見張りを始められなくても、定期の照合で変化を知らせる', () => {
+    mkdirSync(join(storage, 'v2'), { recursive: true });
+    writeFileSync(join(storage, 'v2', 'signal'), 'フォルダーを作れなくする');
+    const none = { onReveal: () => undefined, onUndelivered: () => undefined };
+    const store = new ConversationStore(join(storage, 'v2'));
+    const hub = new ConversationHub(store, new Map([['claude', cli]]), none);
+    onTestFinished(() => hub.dispose());
+    const seen: number[] = [];
+    const stop = hub.watchAll(({ conversations }) => void seen.push(conversations.length));
+    vi.advanceTimersByTime(RECONCILE_MS);
+    hub.create('claude', storage);
+    vi.advanceTimersByTime(RECONCILE_MS * 2);
+    expect(seen).toEqual([0, 1]);
+    stop();
+    hub.create('claude', storage);
+    vi.advanceTimersByTime(RECONCILE_MS);
+    expect(seen).toEqual([0, 1]);
+  });
+});
+
+describe('変化の知らせ', () => {
+  it('ほかのウィンドウの会話が変わると、定期の照合を待たずに知らせる', async () => {
+    const root = join(storage, 'v2');
+    const none = { onReveal: () => undefined, onUndelivered: () => undefined };
+    const hubOf = () => {
+      const hub = new ConversationHub(
+        new ConversationStore(root),
+        new Map([['claude', cli]]),
+        none,
+      );
+      onTestFinished(() => hub.dispose());
+      return hub;
+    };
+    const [here, there] = [hubOf(), hubOf()];
+    const seen: string[] = [];
+    here.watchAll(({ conversations }) => void seen.push(conversations[0]?.status ?? ''));
+    const started = Date.now();
+    there.create('claude', storage).send('作業', 'default');
+    await vi.waitFor(() => expect(seen.at(-1)).toBe('running'), { timeout: 3_000 });
+    expect(Date.now() - started).toBeLessThan(RECONCILE_MS);
   });
 });
 

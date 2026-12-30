@@ -4,6 +4,7 @@ import { ConversationStore } from '../core/store';
 import type { CliId } from '../shared/model';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
 import { ConversationHub } from './hub';
+import { windowPlace } from './place';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
 import { VIEWER_VIEW_TYPE, ViewerPanels } from './viewerPanels';
 
@@ -16,7 +17,12 @@ export function startApp(
 ): void {
   const { extensionUri, globalStorageUri, subscriptions } = context;
   const store = new ConversationStore(vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath);
-  const hub = new ConversationHub(store, providers);
+  const hub = new ConversationHub(store, providers, {
+    onReveal: (id) => chats.reveal(id),
+    onUndelivered: (title, reason) =>
+      void vscode.window.showWarningMessage(`「${title}」: ${reason}`),
+  });
+  hub.announce(windowPlace());
   const plans = new PlanPanels({
     extensionUri,
     hub,
@@ -48,6 +54,7 @@ export function startApp(
   });
   subscriptions.push(
     hub,
+    vscode.workspace.onDidChangeWorkspaceFolders(() => hub.announce(windowPlace())),
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
     vscode.commands.registerCommand('agentSessions.openChat', () => chats.pick()),
     vscode.commands.registerCommand('agentSessions.closeChat', () => chats.closeActive()),

@@ -144,7 +144,7 @@ export class ViewerPanels {
 
   /** 返事の送り先になる会話。新しく動いた順で、資料を作った会話は必ず入れる。 */
   private targets(path: string, maker: string | undefined): ViewerTarget[] {
-    const all = this.options.hub.store.list();
+    const all = this.options.hub.store.list().conversations;
     const near = all.filter((meta) => path.startsWith(`${meta.cwd}/`));
     const first = (near.length === 0 ? all : near).slice(0, MAX_TARGETS);
     const made = all.filter((meta) => meta.id === maker && !first.includes(meta));

@@ -483,7 +483,7 @@ describe('会話の寿命', () => {
     const before = [saved(chat), new ConversationStore(root).readItems(chat.info.id)];
     late();
     expect([saved(chat), new ConversationStore(root).readItems(chat.info.id)]).toEqual(before);
-    expect(chat.status).toBe('remote');
+    expect(chat.isRemote).toBe(true);
   });
 
   it('失敗した会話を閉じて開き直しても、終わった会話に見せない', () => {
@@ -523,7 +523,7 @@ describe('会話の寿命', () => {
     const other = reopenAfterCrash(chat);
     vi.setSystemTime(Date.now() + 26_000);
     cli.emit({ type: 'tool', id: 't', title: '古い', status: 'running' });
-    expect(chat.status).toBe('remote');
+    expect(chat.isRemote).toBe(true);
     expect(itemsOf(new ConversationStore(root).readItems(chat.info.id), 'tool')).toEqual([]);
     expect(saved(chat)?.status).toBe(other.status);
     expect(saved(chat)?.running).toBe(false);
@@ -558,10 +558,9 @@ describe('2つのウィンドウ', () => {
     cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
     const b = Conversation.load(a.info.id, options('window-b'));
     if (b === undefined) throw new Error('会話が無い');
-    expect(b.status).toBe('remote');
-    expect(b.send('割り込み', 'default')).toMatch(/別のウィンドウ/);
-
-    expect(b.answer(plan(b).id, revise('Bの指摘'))).toBeUndefined();
+    expect(b.isRemote).toBe(true);
+    // 計画の返事待ちに送った文は、動かしていないウィンドウからでも計画への指摘になる
+    expect(b.send('Bの指摘', 'default')).toBeUndefined();
     expect(a.answer(plan(a).id, approve)).toMatch(/先に決まっていた/);
     a.poll();
     b.poll();
@@ -616,7 +615,7 @@ describe('2つのウィンドウ', () => {
     const b = reopenAfterCrash(a);
     b.answer(id, approve);
     a.answer(id, approve);
-    expect(a.status).toBe('remote');
+    expect(a.isRemote).toBe(true);
     expect(cli.sent.filter((s) => s.type === 'answer' || s.text.includes('承認'))).toHaveLength(1);
   });
 
@@ -626,7 +625,7 @@ describe('2つのウィンドウ', () => {
     const b = reopenAfterCrash(a);
     expect(b.status).toBe('failed');
     a.poll();
-    expect(a.status).toBe('remote');
+    expect(a.isRemote).toBe(true);
     expect(cli.stops).toBe(1);
   });
 });

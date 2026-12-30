@@ -1,12 +1,8 @@
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import {
-  ConversationStore,
-  OWNER_CONFIRM_MS,
-  OWNER_STALE_MS,
-  type ConversationMeta,
-} from '../../src/core/store';
+import { OWNER_CONFIRM_MS, OWNER_STALE_MS } from '../../src/core/marks';
+import { ConversationStore, type ConversationMeta } from '../../src/core/store';
 import { temporaryDir } from './helpers';
 
 const meta: ConversationMeta = {
@@ -52,7 +48,7 @@ describe('会話の保存', () => {
     store.create({ ...meta, id: 'c2', lastActiveAt: '2026-12-30T02:00:00Z' });
     store.create({ ...meta, id: 'c3', lastActiveAt: '2026-12-30T01:00:00Z' });
     store.writeMeta(meta);
-    expect(store.list().map(({ id }) => id)).toEqual(['c2', 'c3', 'c1']);
+    expect(store.list().conversations.map(({ id }) => id)).toEqual(['c2', 'c3', 'c1']);
   });
 
   it('状態を残していない前の版の記録も読める', () => {
@@ -122,8 +118,8 @@ describe('決定', () => {
   });
 
   it('同じ回を送り始められるのは1つだけ', () => {
-    expect(store.claimSending('c1', 'r1', 1)).toBe(true);
-    expect(store.claimSending('c1', 'r1', 1)).toBe(false);
-    expect(store.sendingAttempts('c1', 'r1')).toBe(1);
+    expect(store.decisions.claimSending('c1', 'r1', 1)).toBe(true);
+    expect(store.decisions.claimSending('c1', 'r1', 1)).toBe(false);
+    expect(store.decisions.attempts('c1', 'r1')).toBe(1);
   });
 });

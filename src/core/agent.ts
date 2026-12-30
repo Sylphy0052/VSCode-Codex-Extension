@@ -68,13 +68,13 @@ export interface AgentProvider {
   planBlocked?(): string | undefined;
   start(options: AgentStart): AgentSession;
   /**
-   * CLIの記録に、決めた内容が残っているか。markerは送った文に入れた印、requestIdは答えた要求の番号。
+   * CLIの記録に、決めた内容が残っているか。markerは送った文に入れた印、requestIdは答えた要求の番号（次の発言として送った物には無い）。
    * 確かめる手段が無いか、記録を読めなければunknownを返す。
    */
   wasDelivered(query: {
     cwd: string;
     ref: string;
     marker: string;
-    requestId: string;
+    requestId?: string;
   }): Promise<'delivered' | 'missing' | 'unknown'>;
 }

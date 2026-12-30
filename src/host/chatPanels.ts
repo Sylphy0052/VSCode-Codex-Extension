@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { Conversation } from '../core/conversation';
+import { readOverview } from '../core/overview';
 import {
   CLI_NAMES,
   STATUS_NAMES,
@@ -13,7 +14,7 @@ import {
 import { parseFromChat } from '../shared/parse';
 import type { ConversationHub } from './hub';
 import { openLink } from './links';
-import { currentFolder, folderName, readBranch } from './place';
+import { currentFolder, focusWindow, folderName, readBranch, warnUnreadable } from './place';
 import { webviewHtml, webviewOptions } from './webviewHtml';
 
 export const CHAT_VIEW_TYPE = 'agentSessions.chat';
@@ -72,9 +73,9 @@ export class ChatPanels {
   async pick(): Promise<void> {
     const folders = vscode.workspace.workspaceFolders?.map(({ uri }) => uri.fsPath) ?? [];
     const { hub } = this.options;
-    const here = hub.store
-      .list()
-      .filter(({ id, cwd }) => folders.includes(cwd) || hub.statusOf(id) !== undefined);
+    const { conversations, unreadable } = readOverview(hub.store);
+    warnUnreadable(unreadable.length);
+    const here = conversations.filter(({ id, cwd }) => folders.includes(cwd) || hub.isOpen(id));
     if (here.length === 0) {
       void vscode.window.showInformationMessage('このフォルダーの会話は、まだ無い');
       return;
@@ -82,7 +83,11 @@ export class ChatPanels {
     const picked = await vscode.window.showQuickPick(
       here.map((meta) => ({
         label: meta.title,
-        description: [CLI_NAMES[meta.cli], STATUS_NAMES[hub.statusOf(meta.id) ?? 'idle']]
+        description: [
+          CLI_NAMES[meta.cli],
+          STATUS_NAMES[meta.status],
+          meta.owner === undefined || hub.isHere(meta.owner) ? '' : '別のウィンドウ',
+        ]
           .filter((text) => text !== '')
           .join('｜'),
         detail: new Date(meta.lastActiveAt).toLocaleString('ja-JP'),
@@ -115,8 +120,15 @@ export class ChatPanels {
     }
     const refusal = hub.close(id);
     if (refusal !== undefined) {
-      void vscode.window.showWarningMessage(`${refusal}。そのウィンドウで閉じる`);
+      const show = '動かしているウィンドウを開く';
+      const text = `${refusal}。そのウィンドウで閉じる`;
+      if ((await vscode.window.showWarningMessage(text, show)) === show) this.revealOwner(id);
     }
+  }
+
+  private revealOwner(id: string): void {
+    const target = this.options.hub.reveal(id);
+    if (target !== undefined) focusWindow(target);
   }
 
   /** VS Codeを開き直したとき、残っていたタブへ会話を戻す。 */
@@ -149,6 +161,7 @@ export class ChatPanels {
       cli: conversation?.info.cli ?? choice.cli,
       mode: conversation?.info.mode ?? choice.mode,
       status: conversation?.status ?? 'idle',
+      isRemote: conversation?.isRemote ?? false,
       folder: folderName(cwd()),
       ...(branch === undefined ? {} : { branch }),
     });
@@ -174,6 +187,8 @@ export class ChatPanels {
       stopListening = hub.listen(id, {
         onChange,
         onPlan: (version) => this.options.onPlan(id, version),
+        onUndelivered: (text, draft) =>
+          post({ type: 'refused', text, ...(draft === undefined ? {} : { draft }) }),
         onClose: () => panel.dispose(),
       });
       panel.title = next.info.title;
@@ -219,14 +234,19 @@ export class ChatPanels {
         case 'interrupt':
           conversation?.interrupt();
           break;
+        case 'reveal':
+          if (conversation !== undefined) this.revealOwner(conversation.info.id);
+          break;
         case 'answer': {
           const refusal = conversation?.answer(message.itemId, message.answer);
           if (refusal !== undefined) post({ type: 'refused', text: refusal });
           break;
         }
-        case 'redeliver':
-          conversation?.redeliver(message.itemId, message.send);
+        case 'redeliver': {
+          const refusal = conversation?.redeliver(message.itemId, message.send);
+          if (refusal !== undefined) post({ type: 'refused', text: refusal });
           break;
+        }
         case 'openPlan':
           if (conversation) this.options.openPlan(conversation.info.id, message.version);
           break;

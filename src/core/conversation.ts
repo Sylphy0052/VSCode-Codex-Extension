@@ -7,14 +7,18 @@ import {
   type ItemOf,
   type Mode,
   type Question,
-  type SavedStatus,
   type Status,
   type WaitingRequest,
 } from '../shared/model';
 import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer } from './agent';
+import { Courier } from './courier';
+import { Inbox } from './inbox';
+import { OWNER_STALE_MS } from './marks';
+import { Outbox } from './outbox';
 import { PlanDelivery } from './plan/delivery';
 import { redact, redactAndCut } from './redact';
-import { OWNER_STALE_MS, type ConversationMeta, type ConversationStore } from './store';
+import type { RequestBody } from './requests';
+import { isCutOff, type ConversationMeta, type ConversationStore } from './store';
 
 const MAX_OUTPUT = 20_000;
 const MAX_TITLE = 40;
@@ -26,6 +30,14 @@ export const REST_MS = 30 * 60_000;
 const SAVE_ACTIVE_MS = 30_000;
 const MAX_WAITING_TITLE = 200;
 const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
+const NEWER_REQUEST = '計画が届いている。読んでから、計画への指摘として送る';
+/** 頼んだことができなかったときの言い方。 */
+const UNDONE: Record<RequestBody['kind'], string> = {
+  send: '別のウィンドウへ送れなかった',
+  interrupt: '中断できなかった',
+  reveal: '動かしているウィンドウを前に出せなかった',
+  redeliver: '送り直せなかった',
+};
 const OTHER_OWNER = '別のウィンドウがこの会話を動かしている';
 
 export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd'>;
@@ -38,6 +50,10 @@ export interface ConversationOptions {
   onChange(changed: Item[]): void;
   /** 新しい計画が届いた。 */
   onPlan(version: number): void;
+  /** ほかのウィンドウから、会話のタブを前に出すよう頼まれた。 */
+  onReveal?(): void;
+  /** ほかのウィンドウへ頼んだことが、できなかった。draft: 送れなかった文。 */
+  onUndelivered?(reason: string, draft?: string): void;
 }
 
 /** できなかった理由。できたときはundefinedを返す。 */
@@ -58,7 +74,12 @@ export class Conversation {
   /** 届いている途中の本文。伏せる前の全文を持たないと、分かれて届いた認証情報を見落とす。 */
   private readonly partial = new Map<string, string>();
   private state: Status = 'idle';
+  /** 別のウィンドウが動かしているか。その間は、記録を読むだけにする。 */
+  private isRemoteNow = false;
+  private readonly courier: Courier;
   private readonly plans: PlanDelivery;
+  private readonly inbox: Inbox;
+  private readonly outbox: Outbox;
   /** このウィンドウでCLIを動かしたか。 */
   private hasWorked = false;
   private savedAt = 0;
@@ -72,14 +93,46 @@ export class Conversation {
     private meta: ConversationMeta,
     private readonly options: ConversationOptions,
   ) {
+    const { store, provider } = options;
+    const info = (): ConversationMeta => this.meta;
+    this.courier = new Courier({
+      provider,
+      info,
+      find: (id) => this.plans.letter(id) ?? this.inbox.letter(id),
+      notice: (level, text) => this.notice(level, text),
+      holdOwner: () => this.holdOwner(),
+    });
+    this.inbox = new Inbox({
+      store,
+      courier: this.courier,
+      info,
+      find: (id) => {
+        const item = this.items.get(id);
+        return item?.kind === 'user' ? item : undefined;
+      },
+      put: (item) => this.putUser(item),
+      refusal: () => (this.plans.waiting() === undefined ? this.refusal() : NEWER_REQUEST),
+      transmit: (text, mode) => this.transmit(text, mode),
+      interrupt: () => void this.interrupt(),
+      reveal: () => options.onReveal?.(),
+      redeliver: (itemId, shouldSend) => this.redeliver(itemId, shouldSend),
+    });
+    this.outbox = new Outbox({
+      store,
+      conversationId: () => this.meta.id,
+      onFail: (id, kind, reason, draft) => {
+        const item = this.items.get(id);
+        if (item?.kind === 'user') this.showOnly({ ...item, delivery: 'lost', reason });
+        options.onUndelivered?.(`${UNDONE[kind]}: ${reason}`, draft);
+      },
+    });
     this.plans = new PlanDelivery({
-      store: options.store,
-      provider: options.provider,
-      info: () => this.meta,
+      store,
+      courier: this.courier,
+      info,
       plans: () => this.allItems.filter((item) => item.kind === 'plan'),
       put: (item) => this.put(item),
       notice: (level, text) => this.notice(level, text),
-      holdOwner: () => this.holdOwner(),
       reply: (itemId, answer) => this.replyToPlan(itemId, answer),
       forget: (itemId) => void this.requests.delete(itemId),
     });
@@ -113,7 +166,10 @@ export class Conversation {
     const conversation = new Conversation(meta, options);
     for (const item of options.store.readItems(id)) conversation.items.set(item.id, item);
     if (options.store.claimOwner(id, options.owner)) conversation.restore();
-    else conversation.state = 'remote';
+    else {
+      conversation.isRemoteNow = true;
+      conversation.state = meta.status;
+    }
     return conversation;
   }
 
@@ -123,12 +179,18 @@ export class Conversation {
   get status(): Status {
     return this.state;
   }
+  /** 別のウィンドウが動かしているか。 */
+  get isRemote(): boolean {
+    return this.isRemoteNow;
+  }
   get allItems(): Item[] {
     return [...this.items.values()];
   }
   /** 見ている画面が無くても、このウィンドウで続けるか。 */
   get isKept(): boolean {
-    return (this.hasWorked || this.plans.isChecking) && this.state !== 'remote';
+    // 頼んだことは、結果を見届ける
+    if (this.outbox.isWaiting) return true;
+    return (this.hasWorked || this.courier.isChecking) && !this.isRemoteNow;
   }
   /** 今閉じると失われる作業。無ければundefined。 */
   get unfinished(): string | undefined {
@@ -138,26 +200,26 @@ export class Conversation {
     return count === 0 ? undefined : `裏の作業が${count}件残っている`;
   }
 
-  /** 発言を送る。計画への返事を待っている間は、計画への指摘として届ける。 */
+  /**
+   * 発言を送る。計画への返事を待っている間は、計画への指摘として届ける。
+   * 別のウィンドウが動かしている会話では、そのウィンドウに頼む。
+   */
   send(text: string, mode: Mode): Refusal {
-    if (!this.holdOwner()) return OTHER_OWNER;
-    if (this.plans.isChecking) return '前の返事が届いたかを確かめている。少し待ってから送る';
-    if (this.options.provider === undefined) {
-      return `${CLI_NAMES[this.meta.cli]}は、まだつながっていない`;
-    }
-    const plan = this.plans.waiting();
+    const isHere = this.holdOwner();
+    const plan = this.courier.isChecking ? undefined : this.plans.waiting();
     if (plan !== undefined) {
       return this.answer(plan.id, { kind: 'plan', approve: false, comment: text });
     }
-    if (this.state === 'running') return '作業中。終わるか、中断してから送る';
-    if (this.state === 'waiting') return '先に、許可か質問に答える';
-    if (this.items.size === 0) {
-      const firstLine = redact(text).trim().split('\n')[0] ?? '';
-      this.updateMeta({
-        title: firstLine.length > MAX_TITLE ? `${firstLine.slice(0, MAX_TITLE)}…` : firstLine,
-      });
+    const refusal = this.refusal();
+    if (refusal !== undefined) return refusal;
+    if (!isHere) {
+      // 依頼はファイルに残るので、認証情報を伏せてから渡す
+      const shown = redact(text);
+      const id = this.outbox.post({ kind: 'send', text: shown, mode }, text);
+      this.showOnly({ id, kind: 'user', text: shown, delivery: 'sending' });
+      return undefined;
     }
-    this.put({ id: randomUUID(), kind: 'user', text: redact(text) });
+    this.putUser({ id: randomUUID(), kind: 'user', text: redact(text) });
     this.transmit(text, mode);
     return undefined;
   }
@@ -183,7 +245,8 @@ export class Conversation {
 
   /** ほかのウィンドウが残した決定があれば届け、動かしている印を更新する。定期的に呼ぶ。 */
   poll(): void {
-    if (this.state === 'remote') {
+    this.outbox.poll();
+    if (this.isRemoteNow) {
       this.pollRemote();
       return;
     }
@@ -192,16 +255,35 @@ export class Conversation {
       if (!('state' in item) || item.state !== 'waiting') continue;
       if (this.options.store.readDecision(this.meta.id, item.id)) this.applyDecision(item.id);
     }
+    this.inbox.poll();
     this.restIfIdle();
   }
 
-  /** 届いたか確かめられなかった決定を、利用者の判断で送り直すか、届いた物として扱う。 */
-  redeliver(itemId: string, shouldSend: boolean): void {
-    const item = this.items.get(itemId);
-    if (item?.kind === 'plan') this.plans.redeliver(item, shouldSend);
+  /** 届いたか確かめられなかった物を、利用者の判断で送り直すか、届いた物として扱う。 */
+  redeliver(itemId: string, shouldSend: boolean): Refusal {
+    if (!this.holdOwner()) {
+      this.outbox.post({ kind: 'redeliver', itemId, send: shouldSend });
+      return undefined;
+    }
+    const letter = this.plans.letter(itemId) ?? this.inbox.letter(itemId);
+    if (letter === undefined) return '送り直す相手が見つからない';
+    // 作業の途中へ送ると、CLIが2つの作業を同時に受け取る
+    const refusal = shouldSend ? this.refusal() : undefined;
+    if (refusal === undefined) this.courier.redeliver(letter, shouldSend);
+    return refusal;
+  }
+
+  /** 動かしているウィンドウに、この会話のタブを前に出すよう頼む。 */
+  reveal(): void {
+    if (this.holdOwner()) this.options.onReveal?.();
+    else this.outbox.post({ kind: 'reveal' });
   }
 
   interrupt(): void {
+    if (!this.holdOwner()) {
+      this.outbox.post({ kind: 'interrupt' });
+      return;
+    }
     if (this.session === undefined || !this.isActive) return;
     clearTimeout(this.interruptTimer);
     this.interruptTimer = setTimeout(() => {
@@ -229,29 +311,41 @@ export class Conversation {
 
   /** CLIを止めて手放す。残した記録から、また開ける。 */
   dispose(): void {
-    this.plans.stopChecking();
+    this.courier.stopChecking();
     clearTimeout(this.interruptTimer);
     this.dropSession();
-    if (this.state !== 'remote') {
+    if (!this.isRemoteNow) {
       this.options.store.releaseOwner(this.meta.id, this.options.owner);
     }
   }
 
   /** 動かしているのがこのウィンドウか。ほかが引き取っていれば手放す。CLIへ送る前に必ず確かめる。 */
   private holdOwner(): boolean {
-    if (this.state === 'remote') return false;
+    if (this.isRemoteNow) return false;
     if (this.options.store.touchOwner(this.meta.id, this.options.owner)) {
       this.heldAt = Date.now();
       return true;
     }
     // 長く止まっている間に引き取られた。記録は新しい持ち主の物なので、ここからは書かない
-    this.state = 'remote';
-    this.plans.abandon();
+    this.isRemoteNow = true;
+    this.courier.abandon();
     this.isActive = false;
     clearTimeout(this.interruptTimer);
     this.dropSession();
+    this.readRecord();
     this.options.onChange([]);
     return false;
+  }
+
+  /** 今は発言を送れない理由。計画への返事待ちは、呼ぶ側が先に見る。 */
+  private refusal(): Refusal {
+    if (this.courier.isChecking) return '前に送った物が届いたかを確かめている。少し待ってから送る';
+    if (this.options.provider === undefined) {
+      return `${CLI_NAMES[this.meta.cli]}は、まだつながっていない`;
+    }
+    if (this.state === 'running') return '作業中。終わるか、中断してから送る';
+    if (this.state === 'waiting') return '先に、許可か質問に答える';
+    return undefined;
   }
 
   /** 応答も返事待ちも裏の作業も無いまま時間がたったら、CLIだけを止める。 */
@@ -265,7 +359,8 @@ export class Conversation {
   }
 
   private restore(): void {
-    const wasStopped = this.meta.running || this.meta.status === 'failed';
+    const wasCutOff = isCutOff(this.meta);
+    const wasFailed = this.meta.status === 'failed';
     this.expireRequests();
     this.plans.repair();
     for (const item of this.items.values()) {
@@ -273,13 +368,14 @@ export class Conversation {
       if (item.kind === 'tool' && item.status === 'running')
         this.put({ ...item, status: 'failed' });
     }
-    if (this.meta.running) {
+    if (wasCutOff && !wasFailed) {
       this.notice('info', '前回は作業の途中で閉じた。続けるときは「続けて」と送る');
     }
     this.settle();
     // 止まったままなのに、開いただけで済んだ物に見せない
-    if (wasStopped && this.state === 'idle') this.setStatus('failed');
+    if (wasCutOff && this.state === 'idle') this.setStatus('failed');
     this.plans.recover();
+    this.inbox.recover();
   }
 
   /** 記録した決定を画面へ映し、CLIへ届ける。 */
@@ -298,7 +394,7 @@ export class Conversation {
     const isSent =
       answer.kind !== 'plan' &&
       requestId !== undefined &&
-      this.options.store.claimSending(this.meta.id, itemId, 1) &&
+      this.options.store.decisions.claimSending(this.meta.id, itemId, 1) &&
       this.session?.answer(requestId, this.toOriginal(itemId, answer)) === true;
     this.questions.delete(itemId);
     if (item.kind === 'permission' && answer.kind === 'permission') {
@@ -308,7 +404,7 @@ export class Conversation {
     if (item.kind === 'question' && answer.kind === 'question') {
       this.put({ ...item, state: isSent ? 'answered' : 'expired', answers: answer.answers });
     }
-    if (isSent) this.options.store.markSent(this.meta.id, itemId);
+    if (isSent) this.options.store.decisions.markSent(this.meta.id, itemId);
     this.settle();
   }
 
@@ -367,14 +463,14 @@ export class Conversation {
     this.requests.clear();
     this.questions.clear();
     this.partial.clear();
-    this.plans.lose();
+    this.courier.lose();
   }
 
   private handle(event: AgentEvent): void {
     // これより長く確かめていないと、ほかのウィンドウが引き取っていることがある
     if (Date.now() - this.heldAt > OWNER_STALE_MS && !this.holdOwner()) return;
     this.touch();
-    if (event.type !== 'failure' && event.type !== 'withdrawn') this.plans.onReply();
+    if (event.type !== 'failure' && event.type !== 'withdrawn') this.courier.onReply();
     switch (event.type) {
       case 'text':
         this.onText(event);
@@ -468,7 +564,7 @@ export class Conversation {
     if (event.fatal) this.dropSession();
     this.expireRequests();
     this.finishItems('failed');
-    this.plans.lose();
+    this.courier.lose();
     this.setStatus(this.plans.waiting() === undefined ? 'failed' : 'waiting');
   }
 
@@ -499,17 +595,26 @@ export class Conversation {
 
   private pollRemote(): void {
     const { store, owner } = this.options;
-    const meta = store.readMeta(this.meta.id);
-    if (meta !== undefined) this.meta = meta;
+    const before = JSON.stringify(this.meta);
+    this.readRecord();
     const changed = store
       .readItems(this.meta.id)
       .filter((item) => JSON.stringify(item) !== JSON.stringify(this.items.get(item.id)));
     for (const item of changed) this.items.set(item.id, item);
     if (store.claimOwner(this.meta.id, owner)) {
+      this.isRemoteNow = false;
       this.state = 'idle';
       this.restore();
       this.options.onChange(this.allItems);
-    } else if (changed.length > 0) this.options.onChange(changed);
+    } else if (changed.length > 0 || JSON.stringify(this.meta) !== before) {
+      this.options.onChange(changed);
+    }
+  }
+
+  /** 動かしているウィンドウが残した状態に合わせる。 */
+  private readRecord(): void {
+    this.meta = this.options.store.readMeta(this.meta.id) ?? this.meta;
+    this.state = this.meta.status;
   }
 
   private settle(): void {
@@ -541,6 +646,23 @@ export class Conversation {
     this.put({ id: randomUUID(), kind: 'notice', level, text });
   }
 
+  /** 利用者の発言を足す。初めの発言は、会話の題にもなる。 */
+  private putUser(item: ItemOf<'user'>): void {
+    if (this.allItems.every(({ id }) => id === item.id)) {
+      const firstLine = item.text.trim().split('\n')[0] ?? '';
+      this.updateMeta({
+        title: firstLine.length > MAX_TITLE ? `${firstLine.slice(0, MAX_TITLE)}…` : firstLine,
+      });
+    }
+    this.put(item);
+  }
+
+  /** 記録は動かしているウィンドウの物なので、この画面にだけ出す。 */
+  private showOnly(item: Item): void {
+    this.items.set(item.id, item);
+    this.options.onChange([item]);
+  }
+
   private put(item: Item): void {
     this.items.set(item.id, item);
     // 書きかけの本文は、終わったときに1回だけ残す
@@ -548,7 +670,7 @@ export class Conversation {
     this.options.onChange([item]);
   }
 
-  private setStatus(status: SavedStatus): void {
+  private setStatus(status: Status): void {
     this.state = status;
     this.updateMeta({ running: this.isActive, status, waiting: this.waitingRequests() });
   }

@@ -104,12 +104,15 @@ export const window = {
 };
 export const workspace = {
   workspaceFolders: undefined as { uri: Uri }[] | undefined,
+  workspaceFile: undefined as Uri | undefined,
+  onDidChangeWorkspaceFolders: vi.fn((_listener: () => void) => ({ dispose: vi.fn() })),
   getWorkspaceFolder: () => undefined,
   getConfiguration: () => ({ get: () => undefined }),
 };
 export const openExternal = vi.fn((_uri: Uri) => Promise.resolve(true));
 export const env = { openExternal };
 export const commands = {
+  executeCommand: vi.fn((_name: string, ..._args: unknown[]) => Promise.resolve(undefined)),
   registerCommand: vi.fn((_name: string, _run: (...args: unknown[]) => unknown) => ({
     dispose: vi.fn(),
   })),

@@ -91,8 +91,7 @@ export function App({ saved, post, save }: AppProps) {
   const isBusy = meta.status === 'running' || (waitingOther && !waitingPlan);
   const planBlocked = option?.planBlocked;
   const sendMode: Mode = planBlocked === undefined ? mode : 'default';
-  const canSend =
-    draft.trim() !== '' && !isBusy && meta.status !== 'remote' && option?.blocked === undefined;
+  const canSend = draft.trim() !== '' && !isBusy && option?.blocked === undefined;
 
   const send = (): void => {
     if (!canSend) return;
@@ -135,6 +134,12 @@ export function App({ saved, post, save }: AppProps) {
         <p class="small status" role="status">
           {STATUS_NAMES[meta.status]}
         </p>
+        {meta.isRemote && (
+          <p class="small muted remote">
+            別のウィンドウが動かしている。ここから送った物は、そのウィンドウに頼む。
+            <button onClick={() => post({ type: 'reveal' })}>そのウィンドウを開く</button>
+          </p>
+        )}
         {view.refused !== undefined && (
           <p class="refused" role="alert">
             {view.refused}

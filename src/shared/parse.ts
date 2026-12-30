@@ -35,6 +35,7 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
   switch (raw['type']) {
     case 'ready':
     case 'interrupt':
+    case 'reveal':
       return { type: raw['type'] };
     case 'send': {
       const { text, cli, mode } = raw;
