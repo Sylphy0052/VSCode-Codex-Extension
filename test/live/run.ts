@@ -349,7 +349,7 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
 
   // 承認待ちのまま閉じ、開き直してから承認する
   reopen: async (s) => {
-    s.send('greeting.txtの1行目をbyeに変えて。', 'plan');
+    s.send('worktreeは使わず、作業場所のgreeting.txtの1行目をbyeに変えて。', 'plan');
     await s.plan(1);
     s.reopen();
     assert.equal(s.chat.status, 'waiting');

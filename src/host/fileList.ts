@@ -3,7 +3,9 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import * as vscode from 'vscode';
+import { findCommand } from '../core/adapters/command';
 import { rankPaths } from '../core/mentions';
+import { canMention } from '../shared/typing';
 
 /** 画面に出す候補の数。 */
 const SHOWN = 30;
@@ -21,7 +23,9 @@ export class FileList {
   /** 入力に近いファイル。フォルダーからのパスで返す。読めなければ投げる。 */
   async find(folder: string, query: string): Promise<string[]> {
     const ranked = rankPaths(await this.all(folder), query, SHOWN * SPARE);
-    return ranked.filter((path) => existsSync(join(folder, path))).slice(0, SHOWN);
+    return ranked
+      .filter((path) => canMention(path) && existsSync(join(folder, path)))
+      .slice(0, SHOWN);
   }
 
   private all(folder: string): Promise<string[]> {
@@ -48,9 +52,22 @@ async function readFiles(folder: string): Promise<string[]> {
 
 /** Gitが無視する物を除いた一覧。Gitで管理していなければundefined。 */
 function listGit(cwd: string): Promise<string[] | undefined> {
-  const args = ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--deduplicate'];
+  // 見張りのコマンドをrepoの設定で決められるので、`@`を書いただけで動かさない
+  const safe = ['-c', 'core.fsmonitor=false'];
+  const args = [
+    ...safe,
+    'ls-files',
+    '-z',
+    '--cached',
+    '--others',
+    '--exclude-standard',
+    '--deduplicate',
+  ];
+  // 名前だけで呼ぶと、Windowsではフォルダーの中の同じ名前の物が動くことがある
+  const git = findCommand('git');
+  if (git === undefined) return Promise.resolve(undefined);
   return new Promise((resolve) => {
-    execFile('git', args, { cwd, timeout: 10_000, maxBuffer: MAX_OUTPUT }, (error, stdout) => {
+    execFile(git, args, { cwd, timeout: 10_000, maxBuffer: MAX_OUTPUT }, (error, stdout) => {
       resolve(error === null ? stdout.split('\0').filter((path) => path !== '') : undefined);
     });
   });

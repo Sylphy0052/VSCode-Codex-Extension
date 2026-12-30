@@ -20,6 +20,16 @@ export function triggerAt(text: string, caret: number): Trigger | undefined {
   return { kind: 'file', from: file.index, query: file[1] ?? '' };
 }
 
+/** `@`で指せる名前か。`"`や改行のある名前は、途中で切れて別のファイルの指定や指示になる。 */
+export function canMention(path: string): boolean {
+  return !/["\p{Cc}\p{Cf}\u2028\u2029]/u.test(path);
+}
+/** 文の中で`@`が指しているかもしれない物。CLIは、囲みの中の`@`も読む。 */
+export function mentionsIn(text: string): string[] {
+  const found = text.matchAll(/(?<!\w)@(?:"([^"\n]+)"|([^\s"]+))/g);
+  return [...new Set([...found].map(([, quoted, bare]) => quoted ?? bare ?? ''))];
+}
+
 /** `@`で指すファイル。空白があれば、CLIが1つのパスと読めるように囲む。 */
 export function mentionOf(path: string): string {
   return /\s/.test(path) ? `@"${path}"` : `@${path}`;

@@ -1,11 +1,13 @@
 /** 会話のタブで、文に付ける物を受け取る。 */
+import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import { isAbsolute, relative } from 'node:path';
+import { homedir } from 'node:os';
+import { isAbsolute, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import type { ImageBox } from '../core/images';
 import { MAX_IMAGE, TOO_LARGE } from '../shared/images';
 import type { ToChat } from '../shared/model';
-import { mentionOf, selectionText } from '../shared/typing';
+import { canMention, mentionOf, mentionsIn, selectionText } from '../shared/typing';
 
 /** 入力欄に入れる物と、付けられなかった理由。 */
 export type Insert = Omit<Extract<ToChat, { type: 'insert' }>, 'type' | 'isPasted'>;
@@ -47,7 +49,7 @@ export async function pickFiles(
       parts.push(
         IMAGE_NAME.test(fsPath)
           ? images.add(await readImage(fsPath))
-          : mentionOf(near(fsPath, folder)),
+          : mentionTo(near(fsPath, folder)),
       );
     } catch (error) {
       problems.push(`${near(fsPath, folder)}: ${reasonOf(error)}`);
@@ -57,6 +59,19 @@ export async function pickFiles(
     ...(parts.length === 0 ? {} : { text: parts.join(' ') }),
     ...(problems.length === 0 ? {} : { problem: `付けられなかった。${problems.join('。')}` }),
   };
+}
+
+function mentionTo(path: string): string {
+  if (!canMention(path)) throw new Error('名前に「"」や改行などがあり、`@`で指せない');
+  return mentionOf(path);
+}
+
+/** 範囲の中の`@`のうち、本当にあるファイルを指す物。知らないうちに、別のファイルまでAIに渡る。 */
+function filesMentioned(text: string, folder: string | undefined): string[] {
+  return mentionsIn(text).filter((name) => {
+    const path = name.replace(/^~(?=\/)/, homedir()).replace(/#.*$/, '');
+    return path !== '' && existsSync(resolve(folder ?? '/', path));
+  });
 }
 
 /** 大きすぎる物は、全部を読む前に断る。 */
@@ -85,7 +100,14 @@ export function readSelection(
   const last = end.character === 0 && end.line > start.line ? end.line - 1 : end.line;
   const path = document.isUntitled ? document.fileName : near(document.uri.fsPath, folder);
   const place = { path, from: start.line + 1, to: last + 1 };
-  return { text: selectionText({ ...place, text, language: document.languageId }) };
+  const mentioned = filesMentioned(text, folder);
+  const names = mentioned.map((name) => `「@${name}」`).join('');
+  return {
+    text: selectionText({ ...place, text, language: document.languageId }),
+    ...(mentioned.length === 0
+      ? {}
+      : { problem: `範囲の中の${names}は、送るとそのファイルの中身も読まれる。要らなければ消す` }),
+  };
 }
 
 function reasonOf(error: unknown): string {

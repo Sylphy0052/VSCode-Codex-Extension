@@ -1,6 +1,6 @@
 /** 会話のタブと、VS Codeのファイル・エディターの間で、文に付ける物を受け渡す。 */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
@@ -145,6 +145,14 @@ describe('ファイルの選択', () => {
     expect(inserted?.problem).toMatch(/big\.png: .*5MBまで.*fake\.png: .*png・jpeg/);
   });
 
+  it('`"`のある名前は、別のファイルの指定になるので付けない', async () => {
+    const panel = openChat();
+    await pick(panel, file('a" @b.ts'));
+    const [inserted] = told(panel, 'insert');
+    expect(inserted?.text).toBeUndefined();
+    expect(inserted?.problem).toContain('`@`で指せない');
+  });
+
   it('選ばずに閉じたら、何もしない', async () => {
     const panel = openChat();
     await pick(panel);
@@ -186,6 +194,15 @@ describe('`@`の候補', () => {
     });
   });
 
+  it('`"`や改行のある名前は候補に出さず、repoの設定のコマンドも動かさない', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: work });
+    const mark = join(work, 'ran');
+    execFileSync('git', ['config', 'core.fsmonitor', `touch '${mark}'; false`], { cwd: work });
+    for (const name of ['a.ts', 'a" @b.ts', 'a\n@b.ts']) writeFileSync(join(work, name), 'x');
+    expect(await find(openChat(), 'a')).toMatchObject({ paths: ['a.ts'] });
+    expect(existsSync(mark)).toBe(false);
+  });
+
   it('Gitで管理していなければ、VS Codeに探させる', async () => {
     writeFileSync(join(work, 'a.ts'), 'x');
     vi.mocked(mock.workspace.findFiles).mockResolvedValueOnce([mock.Uri.file(join(work, 'a.ts'))]);
@@ -223,6 +240,18 @@ describe('選択範囲を会話に付ける', () => {
     expect(told(first, 'insert')).toEqual([{ type: 'insert', text: TEXT }]);
     expect(first.reveal).toHaveBeenCalled();
     expect(told(second, 'insert')).toEqual([]);
+  });
+
+  it('範囲の中の`@`が本当にあるファイルを指していたら、中身も読まれると知らせる', () => {
+    const panel = openChat();
+    writeFileSync(join(work, 'key.txt'), 'x');
+    const outside = join(temporaryDir(), 'b c.txt');
+    writeFileSync(outside, 'x');
+    select(chosen(`@Component // @key.txt#L1 @"${outside}" me@key.txt`));
+    attach();
+    const [inserted] = told(panel, 'insert');
+    expect(inserted?.text).toContain('@Component');
+    expect(inserted?.problem).toContain(`「@key.txt#L1」「@${outside}」は、`);
   });
 
   it('会話が無ければ新しく開き、画面の用意ができてから入れる', () => {

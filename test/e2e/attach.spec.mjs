@@ -10,7 +10,6 @@ const makePng = (app) =>
     for (let at = 0; at < red.length; at += 4) red.set([40, 40, 220, 255], at);
     return nativeImage.createFromBitmap(red, { width: size, height: size }).toDataURL();
   });
-const bytesOf = (url) => Buffer.from(url.slice(url.indexOf(',') + 1), 'base64');
 
 async function startChat(code) {
   await code.command('Agent Sessions: 新しい会話');
