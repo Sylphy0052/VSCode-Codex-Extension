@@ -728,6 +728,31 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.match(s.lastText(), /再開/);
   },
 
+  // 中断した後も動くコマンドは、残っていると知らせ、会話を閉じると止まる
+  stopCommand: async (s) => {
+    const size = (): number => s.file('beat.txt').length;
+    s.send(
+      'シェルのツールで `for i in $(seq 60); do echo . >> beat.txt; sleep 1; done` を、前面で1回だけ実行して。背景では実行しない。',
+    );
+    await s.until('コマンドの開始', () => allowAll(s) && size() > 0);
+    s.chat.interrupt();
+    await s.until('中断', () => s.chat.status === 'idle');
+    await new Promise((done) => setTimeout(done, 3_000));
+    const before = size();
+    await new Promise((done) => setTimeout(done, 5_000));
+    const isMoving = size() > before;
+    const isTold = s.all('notice').some((n) => n.text.includes('止めるには、会話を閉じる'));
+    s.chat.dispose();
+    await new Promise((done) => setTimeout(done, 3_000));
+    const closed = size();
+    await new Promise((done) => setTimeout(done, 5_000));
+    console.log(
+      `     中断の後も動く: ${isMoving}、知らせ: ${isTold}、閉じた後も動く: ${size() > closed}`,
+    );
+    assert.ok(!isMoving || isTold, '動き続けるコマンドを知らせていない');
+    assert.equal(size(), closed, '会話を閉じても止まらない');
+  },
+
   // 利用枠と残量が読め、下位のエージェントの名前と状態、許可の要求が、親の会話に出る
   meters: (s) =>
     withOutside(s, async (path) => {

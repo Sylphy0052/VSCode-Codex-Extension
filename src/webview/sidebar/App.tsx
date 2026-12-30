@@ -128,12 +128,13 @@ function Attention({ row, now, post }: PartProps & { row: AttentionRow }) {
   const { key, conversationId, kind, title, request, canClose } = row;
   const waited = lengthSince(row.since, now);
   const isStopped = kind === 'stopped' || kind === 'stalled';
+  const place = `${row.folder} · ${CLI_NAMES[row.cli]}`;
   return (
     <li class={canClose ? 'closable' : undefined}>
       <button
         class="item"
         type="button"
-        title={[title, request].filter(Boolean).join('\n')}
+        title={[title, request, place].filter(Boolean).join('\n')}
         onClick={() => post({ type: 'answer', key })}
       >
         <Thread state={kind} />
@@ -143,9 +144,7 @@ function Attention({ row, now, post }: PartProps & { row: AttentionRow }) {
           <span class={isStopped ? 'bad' : 'wait'}>{KINDS[kind]}</span>
           {request !== undefined && <span class="request">: {request}</span>}
         </small>
-        <small class="sub">
-          {row.folder} · {CLI_NAMES[row.cli]}
-        </small>
+        <small class="sub">{place}</small>
       </button>
       {canClose && (
         <button
@@ -165,22 +164,20 @@ function Attention({ row, now, post }: PartProps & { row: AttentionRow }) {
 function Work({ row, now, post }: PartProps & { row: WorkRow }) {
   const { conversationId, title, state, tool, queued } = row;
   const isMoving = state === 'running' || state === 'long';
+  const waiting = queued === undefined ? undefined : `待ち行列 ${queued}件`;
+  const detail = [STATES[state], CLI_NAMES[row.cli], waiting, tool].filter(Boolean).join(' · ');
   return (
     <li>
       <button
         class="item"
         type="button"
-        title={[title, tool].filter(Boolean).join('\n')}
+        title={`${title}\n${detail}`}
         onClick={() => post({ type: 'open', conversationId })}
       >
         <Thread state={state} />
         <b>{title}</b>
         <small class="time">{isMoving ? '' : lengthSince(row.lastActiveAt, now)}</small>
-        <small class="sub">
-          {STATES[state]} · {CLI_NAMES[row.cli]}
-          {queued !== undefined && ` · 待ち行列 ${queued}件`}
-          {tool !== undefined && ` · ${tool}`}
-        </small>
+        <small class="sub">{detail}</small>
       </button>
     </li>
   );

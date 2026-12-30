@@ -36,14 +36,20 @@ export function describeCall(
     return { title, detail: content, edits: [{ path, change: { kind: 'write', content } }] };
   }
   if (name === 'edit_file') {
-    const parts = list(args['Edits']).map((part) => ({
-      from: text(part['Target']),
-      to: text(part['Replacement']),
-    }));
-    const edits: Edit[] = [{ path, change: { kind: 'replace', parts } }];
-    return { title, detail: showInput(args), edits };
+    return { title, detail: showInput(args), edits: [{ path, change: replaced(args) }] };
   }
   return { title, detail: showInput(args) };
+}
+
+/** 置き換えは、`Edits`に並ぶときと、1か所だけを引数に直に書くときがある。読めない形を、変更なしに見せない。 */
+function replaced(args: Raw): Edit['change'] {
+  const all = [...(typeof args['Target'] === 'string' ? [args] : []), ...list(args['Edits'])];
+  const parts = all.map((part) => ({
+    from: text(part['Target']),
+    to: text(part['Replacement']),
+  }));
+  if (parts.length === 0) return { kind: 'unknown', reason: '変更の書き方が、知らない形' };
+  return { kind: 'replace', parts };
 }
 
 /** コマンドの失敗は、道具としては成功で届く。 */

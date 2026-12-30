@@ -72,6 +72,20 @@ beforeEach(() => {
 });
 
 describe('サイドバーの画面', () => {
+  it('狭い幅で省かれる文は、行の吹き出しで全部読める', async () => {
+    const row = { conversationId: 'c', title: '題', state: 'running', cli: 'codex' } as const;
+    await show({
+      attention: [asked],
+      work: [{ ...row, lastActiveAt: ago(1), queued: 2, tool: 'Bash: npm test' }],
+    });
+    const tips = [...document.querySelectorAll<HTMLElement>('button.item')].map((b) => b.title);
+    // 最後の行は「前の会話」への入口
+    expect(tips.filter(Boolean)).toEqual([
+      '検索を速くする\nnpm test\nrepo · Claude Code',
+      '題\n作業中 · Codex · 待ち行列 2件 · Bash: npm test',
+    ]);
+  });
+
   it('要対応は、種類・中身・リポジトリ・CLI・待った時間を文字で出し、押すと開く', async () => {
     await show({ attention: [asked] });
     for (const part of ['検索を速くする', '操作の許可: npm test', 'repo · Claude Code', '3分'])

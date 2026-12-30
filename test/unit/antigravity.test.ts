@@ -349,6 +349,25 @@ describe('Antigravityの計画', () => {
     expect(events.at(-1)).toMatchObject({ type: 'permission', edits });
   });
 
+  it('置き換えは、並べて届いても1か所だけ直に届いても読み、知らない形は変更なしに見せない', async () => {
+    await begin('default');
+    const changeOf = (args: object): unknown => {
+      receive(ask(9, 'w', 'edit_file', { Path: '/work/a', ...args }));
+      return (events.at(-1) as { edits: { change: unknown }[] }).edits[0]?.change;
+    };
+    const [one, two] = [
+      { Target: 'hello', Replacement: 'five' },
+      { Target: 'a', Replacement: '' },
+    ];
+    const parts = [
+      { from: 'hello', to: 'five' },
+      { from: 'a', to: '' },
+    ];
+    expect(changeOf(one)).toEqual({ kind: 'replace', parts: parts.slice(0, 1) });
+    expect(changeOf({ Edits: [one, two] })).toEqual({ kind: 'replace', parts });
+    expect(changeOf({ NewShape: 'x' })).toMatchObject({ kind: 'unknown' });
+  });
+
   it('計画の置き場の外に書いた同じ名前のファイルは、計画として扱わない', async () => {
     const outside = join(temporaryDir(), 'implementation_plan.md');
     writeFileSync(outside, '# 古い計画');
