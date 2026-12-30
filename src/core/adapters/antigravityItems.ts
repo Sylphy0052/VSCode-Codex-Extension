@@ -1,4 +1,5 @@
 /** Antigravityの道具の見せ方。 */
+import type { Edit } from '../edits';
 import { list, near, oneLine, record, showInput, text, type Raw } from './raw';
 
 const TITLES: Record<string, string> = {
@@ -14,7 +15,7 @@ export function describeCall(
   name: string,
   args: Raw,
   cwd: string,
-): { title: string; detail?: string } {
+): { title: string; detail?: string; edits?: Edit[] } {
   const command = text(args['CommandLine']);
   if (command !== '') {
     // 場所や環境など、コマンドの外の指定も結果を変える
@@ -29,7 +30,18 @@ export function describeCall(
   const path = text(args['Path'] ?? args['TargetFile']);
   const title = `${TITLES[name] ?? name}${path === '' ? '' : `: ${near(path, cwd)}`}`;
   if (TITLES[name] === 'Read') return { title };
-  if (name === 'write_file') return { title, detail: text(args['Content']) };
+  if (name === 'write_file') {
+    const content = text(args['Content']);
+    return { title, detail: content, edits: [{ path, change: { kind: 'write', content } }] };
+  }
+  if (name === 'edit_file') {
+    const parts = list(args['Edits']).map((part) => ({
+      from: text(part['Target']),
+      to: text(part['Replacement']),
+    }));
+    const edits: Edit[] = [{ path, change: { kind: 'replace', parts } }];
+    return { title, detail: showInput(args), edits };
+  }
   return { title, detail: showInput(args) };
 }
 

@@ -11,6 +11,7 @@ import type {
   Question,
   Usage,
 } from '../shared/model';
+import type { Edit } from './edits';
 import type { ImageFile } from './images';
 import type { PastList, PastRecord, PastSession } from './past';
 
@@ -31,6 +32,8 @@ export type AgentEvent =
       detail?: string;
       output?: string;
       status: 'running' | 'done' | 'failed';
+      /** この道具が変えるファイル。 */
+      paths?: string[];
     }
   /** 下位のエージェントの状態が変わった。応答が終わった後にも届く。idが道具と同じなら、その道具が始めた物。 */
   | {
@@ -53,6 +56,8 @@ export type AgentEvent =
       reasonType?: string;
       /** 計画の承認を待つ間の要求か */
       isPlanning?: boolean;
+      /** ファイルの変更の中身。 */
+      edits?: Edit[];
     }
   | { type: 'question'; requestId: string; questions: Question[] }
   | { type: 'plan'; requestId: string; markdown: string }

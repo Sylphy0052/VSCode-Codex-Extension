@@ -49,6 +49,7 @@ export function ItemView({ item, images, post, draft, onDraft }: ItemProps) {
           <PermissionBody
             item={item}
             onAnswer={(answer) => post({ type: 'answer', itemId: item.id, answer })}
+            onDiff={(index) => post({ type: 'openEdit', itemId: item.id, index })}
           />
         </li>
       );

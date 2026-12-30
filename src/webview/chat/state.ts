@@ -14,6 +14,9 @@ export type CatalogState = Pick<Extract<ToChat, { type: 'catalog' }>, 'catalog' 
 /** 読んだ利用枠。読み直せなかったときは、前の値と理由の両方を持つ。 */
 export type UsageState = Pick<Extract<ToChat, { type: 'usage' }>, 'usage' | 'problem'>;
 
+/** 会話の全変更か、読めなかった理由。 */
+export type ChangesState = Told<'changes', 'changes' | 'problem'>;
+
 export interface ChatView {
   meta: ChatMeta;
   items: Item[];
@@ -21,6 +24,8 @@ export interface ChatView {
   catalogs: Partial<Record<CliId, CatalogState>>;
   usages: Partial<Record<CliId, UsageState>>;
   files?: FilesState;
+  /** 頼んで、まだ届いていなければ無い。 */
+  changes?: ChangesState;
   images: Readonly<Record<string, ImageState>>;
   /** できなかった理由。次に何かを送るまで出す。 */
   refused?: string | undefined;
@@ -46,6 +51,7 @@ export function reduce(view: ChatView | undefined, message: ToChat): ChatView | 
     return { ...view, usages: { ...view.usages, [cli]: state } };
   }
   if (message.type === 'files') return { ...view, files: message };
+  if (message.type === 'changes') return { ...view, changes: message };
   if (message.type === 'image') {
     return { ...view, images: { ...view.images, [message.id]: message } };
   }

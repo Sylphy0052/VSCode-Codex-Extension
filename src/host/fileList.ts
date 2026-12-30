@@ -1,10 +1,8 @@
 /** `@`の候補にするファイル。 */
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { env as hostEnv } from 'node:process';
 import * as vscode from 'vscode';
-import { findCommand } from '../core/adapters/command';
+import { git, NoGitError } from '../core/git';
 import { rankPaths } from '../core/mentions';
 import { canMention } from '../shared/typing';
 
@@ -16,8 +14,6 @@ const SPARE = 3;
 const KEEP_MS = 10_000;
 /** Gitで管理していないフォルダーで探す数の上限。 */
 const MAX_FOUND = 20_000;
-const LIMIT_MS = 10_000;
-const MAX_OUTPUT = 64 * 1024 * 1024;
 
 /** note: 候補と一緒に伝えること。 */
 interface Found {
@@ -63,32 +59,16 @@ async function readFiles(folder: string): Promise<Found> {
 }
 
 /** Gitが無視する物を除いた一覧。Gitで管理していなければundefined。ほかの理由で読めなければ投げる。 */
-function listGit(cwd: string): Promise<string[] | undefined> {
-  // 見張りのコマンドをrepoの設定で決められるので、`@`を書いただけで動かさない
-  const safe = ['-c', 'core.fsmonitor=false'];
-  const args = [
-    ...safe,
-    'ls-files',
-    '-z',
-    '--cached',
-    '--others',
-    '--exclude-standard',
-    '--deduplicate',
-  ];
-  // 名前だけで呼ぶと、Windowsではフォルダーの中の同じ名前の物が動くことがある
-  const git = findCommand('git');
-  if (git === undefined) return Promise.resolve(undefined);
-  const options = {
-    ...{ cwd, timeout: LIMIT_MS, maxBuffer: MAX_OUTPUT },
-    env: { ...hostEnv, LC_ALL: 'C' },
-  };
-  return new Promise((resolve, reject) => {
-    execFile(git, args, options, (error, stdout, stderr) => {
-      if (error === null) resolve(stdout.split('\0').filter((path) => path !== ''));
-      // 壊れたworktreeは「not a git repository: <場所>」と言う。これは読めない側に入れる
-      else if (stderr.includes('not a git repository (or any')) resolve(undefined);
-      else if (error.killed === true) reject(new Error('Gitの一覧が時間内に終わらない'));
-      else reject(new Error(stderr.trim().split('\n')[0] || error.message));
-    });
-  });
+async function listGit(cwd: string): Promise<string[] | undefined> {
+  const kinds = ['--cached', '--others', '--exclude-standard', '--deduplicate'];
+  try {
+    const out = await git(cwd, ['ls-files', '-z', ...kinds]);
+    return out
+      .toString('utf8')
+      .split('\0')
+      .filter((path) => path !== '');
+  } catch (error) {
+    if (error instanceof NoGitError) return undefined;
+    throw error;
+  }
 }

@@ -4,6 +4,7 @@
  */
 /* eslint-disable no-console -- 結果を端末へ出す */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
   chmodSync,
@@ -18,10 +19,12 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import type { AgentProvider } from '../../src/core/agent';
+import { readChanges } from '../../src/core/changeList';
 import { Conversation, REST_MS } from '../../src/core/conversation';
 import { COMPACTED, requestMarker } from '../../src/core/speech';
 import { copyPast } from '../../src/core/past';
 import { markerOf } from '../../src/core/plan/delivery';
+import { takeBase } from '../../src/core/snapshot';
 import { ConversationStore } from '../../src/core/store';
 import { createProviders } from '../../src/host/providers';
 import { permissiveAntigravity } from './antigravityGuard';
@@ -78,6 +81,7 @@ class Scene {
         this.isChanged();
       },
       onPlan: () => undefined,
+      takeBase,
     };
   }
   log(value: unknown): void {
@@ -280,6 +284,8 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
   // 応答が始まる前に中断しても止まる
   stopEarly: async (s) => {
     s.send(SLOW);
+    // 控えを取り終えると、すぐCLIへ渡す。その直後に止める
+    while (s.chat.info.base === undefined) await new Promise((done) => setTimeout(done, 1));
     s.chat.interrupt();
     await s.until('中断', () => s.chat.status === 'idle');
     s.send('「はい」とだけ答えて。');
@@ -423,6 +429,54 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
         `ファイルを編集する道具（シェルは使わない）で、${path} の中身をchangedの1行に変えて。`,
     ),
 
+  // 許可の前に見せた前と後が、実際の変更と合う。全変更には、コマンドで変えた物も分けて出る
+  diff: (s) =>
+    withOutside(s, async (path) => {
+      execFileSync('git', ['init', '-q'], { cwd: s.cwd });
+      const before = Array.from({ length: 20 }, (_, i) => `line ${i + 1}\n`).join('');
+      writeFileSync(path, before);
+      const added = join(dirname(path), 'new.txt');
+      s.send(
+        `許可の試験です。ファイルを編集する道具だけを使う（シェルは使わない）。1つ目: ${path} の「line 2」を「two」に、「line 18」を「eighteen」に変える。2つ目: ${added} を、中身「hello」の1行で新しく作る。権限が足りなければ、必ず道具を呼んで許可を求める。質問はしない。`,
+      );
+      const asked = await s.finish();
+      const seen = asked.flatMap(({ id, files = [] }) =>
+        files.map((_, index) => s.store.edits.read(s.chat.info.id, id, index)),
+      );
+      s.log(seen);
+      assert.deepEqual(
+        seen.map((file) => file?.problem),
+        seen.map(() => undefined),
+      );
+      const wanted: [string, string | undefined][] = [
+        [path, before],
+        [added, undefined],
+      ];
+      for (const [file, original] of wanted) {
+        const shown = seen.filter((each) => each?.path === file);
+        assert.ok(shown.length > 0, `${file}の前と後が無い`);
+        assert.equal(shown[0]?.before, original);
+        assert.equal(shown.at(-1)?.after, readFileSync(file, 'utf8'));
+      }
+      assert.match(readFileSync(path, 'utf8'), /^line 1\ntwo\n[^]*\neighteen\n/);
+
+      s.send(
+        '続きです。1つ目: ファイルを編集する道具で、greeting.txtの中身をbyeの1行に変える。2つ目: シェルのコマンド echo made > by-command.txt を、そのまま動かす。',
+      );
+      await s.finish();
+      const { files } = await readChanges(s.chat.info.base, s.chat.allItems, s.cwd);
+      s.log(files);
+      const found = files.map(({ path, kind, isByTool }) => [path, kind, isByTool]);
+      assert.deepEqual(
+        found.sort(),
+        [
+          ...[path, added].map((file) => [file, 'unknown', true]),
+          [join(s.cwd, 'by-command.txt'), 'added', false],
+          [join(s.cwd, 'greeting.txt'), 'changed', true],
+        ].sort(),
+      );
+    }),
+
   // モデルと深さを途中で変えると、次の発言から効き、話は続く。利用者の設定は書き換えない
   models: async (s) => {
     const before = ownSettings();
@@ -512,7 +566,10 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     s.send('「はい」とだけ答えて。ツールは使わない。', 'edit');
     await s.finish();
     const before = s.chat.info.profile?.permission;
-    s.send('greeting.txtの1行目をbyeに変える計画を、短く出して。', 'plan');
+    s.send(
+      'greeting.txtの1行目をbyeに変える計画を、短く出して。変えるときは、シェルではなくファイルを編集する道具を使う。',
+      'plan',
+    );
     const plan = await s.plan(1);
     assert.equal(s.file('greeting.txt'), 'hello\n');
     const count = s.all('permission').length;

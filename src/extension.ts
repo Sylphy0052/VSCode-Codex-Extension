@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import * as vscode from 'vscode';
+import { takeBase } from './core/snapshot';
 import { startApp } from './host/app';
 import { createProviders } from './host/providers';
 
@@ -10,7 +11,7 @@ export function activate(context: vscode.ExtensionContext): void {
     folder: join(context.globalStorageUri.fsPath, 'antigravity-plan'),
     script: join(context.extensionUri.fsPath, 'dist', 'antigravityHook.js'),
   };
-  startApp(context, createProviders(configured, guard));
+  startApp(context, createProviders(configured, guard), takeBase);
 }
 
 export function deactivate(): void {}

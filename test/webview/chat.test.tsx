@@ -3,6 +3,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type {
+  ChangedFile,
   ChatMeta,
   CliId,
   CliOption,
@@ -73,6 +74,7 @@ beforeEach(() => {
   [posted, listed, asked] = [[], [], []];
   saved = [];
   window.scrollTo = vi.fn();
+  Element.prototype.scrollIntoView = vi.fn();
 });
 
 describe('入力欄', () => {
@@ -709,5 +711,120 @@ describe('下位のエージェント', () => {
       } as Item,
     ]);
     expect(document.body.textContent).toContain('下位のエージェント（調べ役）からの要求');
+  });
+});
+
+describe('変更前と後', () => {
+  it('許可の要求のファイルごとに差分を開ける。出せない物は理由を出す', async () => {
+    const files = [{ name: 'a.ts' }, { name: 'b.png', problem: '文字のファイルではない' }];
+    const about = { kind: 'permission', title: 'Edit', detail: 'a.ts', state: 'waiting' } as const;
+    await show([{ id: 'p', ...about, files: [...files, { name: 'c.ts' }] }]);
+    await click('変更前と後を見る: c.ts');
+    expect(posted.at(-1)).toEqual({ type: 'openEdit', itemId: 'p', index: 2 });
+    expect(labels()).not.toContain('変更前と後を見る: b.png');
+    expect(document.body.textContent).toContain('b.pngの差分は出せない: 文字のファイルではない');
+  });
+});
+
+describe('会話の全変更', () => {
+  const file = (name: string, change: Partial<ChangedFile> = {}): ChangedFile => ({
+    ...{ path: `/w/${name}`, name, kind: 'changed', isByTool: true, canDiff: true },
+    ...change,
+  });
+  const panel = () => document.querySelector('.changes')?.textContent ?? '';
+  async function openPanel(files?: ChangedFile[], notes: string[] = []) {
+    await show([{ id: 'm', kind: 'text', text: '直した', done: true }]);
+    await click('会話の全変更を見る');
+    if (files !== undefined) await receive({ type: 'changes', changes: { files, notes } });
+  }
+
+  it('まだ何も話していなければ、ボタンを出さない', async () => {
+    await show([]);
+    expect(labels()).not.toContain('会話の全変更を見る');
+  });
+
+  it('押すと頼み、届くまで読んでいると示す。読み直す間も示す', async () => {
+    await openPanel();
+    expect(posted.at(-1)).toEqual({ type: 'changes' });
+    expect(panel()).toContain('変更を読んでいる');
+    expect(panel()).not.toContain('変わったファイルは無い');
+    await receive({ type: 'changes', changes: { files: [], notes: [] } });
+    expect(panel()).toContain('変わったファイルは無い');
+    expect(panel()).not.toContain('変更を読んでいる');
+
+    const { length } = posted;
+    await click('変更を読み直す');
+    expect(posted.slice(length)).toEqual([{ type: 'changes' }]);
+    expect(panel()).toContain('変更を読んでいる');
+    await receive({ type: 'changes', changes: { files: [file('a.ts')], notes: [] } });
+    expect(panel()).not.toContain('変更を読んでいる');
+    expect(panel()).toContain('会話の全変更（1件）');
+  });
+
+  it('道具で変えた物とそのほかを分け、変え方と、出せない分の理由を出す', async () => {
+    const moved = file('new.ts', {
+      kind: 'moved',
+      from: { path: '/w/old.ts', name: 'old.ts' },
+      isByTool: false,
+    });
+    const unknown = file('made.log', { kind: 'unknown', canDiff: false });
+    await openPanel([file('a.ts', { kind: 'added' }), unknown, moved], ['無視する物は出ない']);
+    const lists = [...document.querySelectorAll('.changes ul')].map((list) =>
+      [...list.querySelectorAll('li')].map((row) => row.textContent),
+    );
+    expect(lists).toEqual([
+      ['新規a.ts', '変更made.log変更前は分からない'],
+      ['移動old.ts → new.ts'],
+    ]);
+    expect(panel()).toMatch(/道具で変えた物（2件）.*そのほかの変更（1件）/);
+    expect(panel()).toContain('無視する物は出ない');
+  });
+
+  it('控えと比べていなければ、変更が無いとは言わない', async () => {
+    await openPanel();
+    const partial = { notes: ['会話の始めの控えが無い'], isPartial: true };
+    await receive({ type: 'changes', changes: { files: [], ...partial } });
+    expect(panel()).toContain('変わったファイルがあるかは分からない');
+    expect(panel()).not.toContain('変わったファイルは無い');
+    expect(panel()).toContain('分かる分だけで0件');
+  });
+
+  it('1つでも、並べて全部でも開ける。並べる物が1つなら、全部のボタンを出さない', async () => {
+    const all = '全部の差分を並べて見る';
+    await openPanel([file('a.ts'), file('b.log', { canDiff: false })]);
+    expect(labels()).not.toContain(all);
+    await click('a.ts');
+    expect(posted.at(-1)).toEqual({ type: 'openChange', path: '/w/a.ts' });
+    await receive({ type: 'changes', changes: { files: [file('a.ts'), file('b.ts')], notes: [] } });
+    await click(all);
+    expect(posted.at(-1)).toEqual({ type: 'openChange' });
+  });
+
+  it('画面が作り直されても開いたままで、読み直す。閉じた後は開かない', async () => {
+    await openPanel([file('a.ts')]);
+    const state = saved.at(-1);
+    render(null, document.body);
+    posted = [];
+    await show([], {}, state);
+    expect(posted).toEqual([{ type: 'ready' }, { type: 'changes' }]);
+    expect(panel()).toContain('変更を読んでいる');
+    await click('変更を閉じる');
+    const closed = saved.at(-1);
+    render(null, document.body);
+    posted = [];
+    await show([], {}, closed);
+    expect(posted).toEqual([{ type: 'ready' }]);
+    expect(document.querySelector('.changes')).toBeNull();
+  });
+
+  it('読めなければ、0件とは言わずに理由を出す。閉じると、また開ける', async () => {
+    await openPanel();
+    await receive({ type: 'changes', problem: 'Gitが時間内に終わらない' });
+    expect(panel()).toContain('変更を読めない: Gitが時間内に終わらない');
+    expect(panel()).not.toContain('変わったファイルは無い');
+    expect(panel()).not.toContain('変更を読んでいる');
+    await click('変更を閉じる');
+    expect(document.querySelector('.changes')).toBeNull();
+    expect(labels()).toContain('会話の全変更を見る');
   });
 });

@@ -12,6 +12,7 @@ import { answerText } from './answerText';
 import { answeredModel, catalogAntigravity, optionOf } from './antigravityModels';
 import { guardCall, isArtifact, releasedFile, seenFile } from './antigravityGuard';
 import { greetAntigravity, listAntigravity, readAntigravity } from './antigravityHistory';
+import { pathsOf } from '../edits';
 import { describeCall, hasBadExit, outputOf } from './antigravityItems';
 import { findCommand, missingReason } from './command';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
@@ -610,10 +611,12 @@ class AntigravitySession implements AgentSession {
       });
       return;
     }
+    const { edits, ...shown } = describeCall(name, args, this.start.cwd);
     this.start.emit({
       type: 'tool',
       id,
-      ...describeCall(name, args, this.start.cwd),
+      ...shown,
+      ...pathsOf(edits),
       ...(output === '' ? {} : { output }),
       status: !isDone ? 'running' : status === 'failed' || hasBadExit(update) ? 'failed' : 'done',
     });
@@ -650,7 +653,7 @@ class AntigravitySession implements AgentSession {
     }
     const call = record(params['toolCall']);
     const [name, args] = [text(call['name']), record(call['args'])];
-    const { title, detail } = describeCall(name, args, this.start.cwd);
+    const { title, detail, edits } = describeCall(name, args, this.start.cwd);
     const key = `${this.run}:${JSON.stringify(id)}`;
     this.pending.set(key, { id, params });
     const shown = detail ?? showInput(args);
@@ -668,6 +671,7 @@ class AntigravitySession implements AgentSession {
       ...agent,
       ...reason,
       ...planning,
+      ...(edits === undefined ? {} : { edits }),
     });
   }
 

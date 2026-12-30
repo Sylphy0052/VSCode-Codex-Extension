@@ -8,13 +8,14 @@ import {
   type ToChat,
 } from '../../shared/model';
 import { insertAt } from '../../shared/typing';
+import { Changes } from './Changes';
 import { Compose } from './Compose';
 import { ItemView } from './Items';
 import type { AnswerDraft } from '../common/requests';
 import { Queue, type Editing } from './Queue';
 import { ContextMeter, UsageMeter } from './Meters';
 import { Confirmed, Settings } from './Settings';
-import { reduce, type ChatView } from './state';
+import { reduce, type ChangesState, type ChatView } from './state';
 
 export interface Saved {
   conversationId?: string;
@@ -27,6 +28,8 @@ export interface Saved {
   answers?: Record<string, AnswerDraft>;
   /** 直している途中の、待ち行列の指示。 */
   editing?: Editing;
+  /** 全変更を出しているか。差分のタブから戻ると画面が作り直されるので、残す。 */
+  isShowingChanges?: boolean;
 }
 export interface AppProps {
   saved: Saved;
@@ -52,6 +55,10 @@ export function App({ saved, post, save }: AppProps) {
   const [editing, setEditing] = useState(saved.editing);
   /** 読んでいる途中の、貼り付けた画像の数。読み終わる前に送ると、画像が次の発言に付く。 */
   const [reading, setReading] = useState(0);
+  /** 全変更を出しているか。beforeは、最後に頼んだ時に出ていた物。 */
+  const [showing, setShowing] = useState<{ before: ChangesState | undefined } | undefined>(
+    saved.isShowingChanges === true ? { before: undefined } : undefined,
+  );
   const isAtBottom = useRef(true);
   const box = useRef<HTMLTextAreaElement>(null);
   const nextCaret = useRef<number | undefined>(undefined);
@@ -85,6 +92,7 @@ export function App({ saved, post, save }: AppProps) {
     window.addEventListener('message', receive);
     window.addEventListener('scroll', onScroll);
     post({ type: 'ready' });
+    if (saved.isShowingChanges === true) post({ type: 'changes' });
     return () => {
       window.removeEventListener('message', receive);
       window.removeEventListener('scroll', onScroll);
@@ -96,6 +104,7 @@ export function App({ saved, post, save }: AppProps) {
   }, [view]);
 
   const conversationId = view?.meta.conversationId;
+  const isShowingChanges = showing !== undefined;
   useEffect(() => {
     if (view === undefined) return;
     save({
@@ -106,8 +115,12 @@ export function App({ saved, post, save }: AppProps) {
       ...(conversationId === undefined ? {} : { conversationId }),
       ...(cli === undefined ? {} : { cli }),
       ...(editing === undefined ? {} : { editing }),
+      ...(isShowingChanges ? { isShowingChanges } : {}),
     });
-  }, [view === undefined, conversationId, draft, cli, mode, choice, answers, editing]);
+  }, [
+    view === undefined,
+    ...[conversationId, draft, cli, mode, choice, answers, editing, isShowingChanges],
+  ]);
 
   // 直している間に、ほかのウィンドウが送ったか消した
   const queued = view?.meta.queue?.entries;
@@ -133,6 +146,11 @@ export function App({ saved, post, save }: AppProps) {
   useEffect(() => {
     if (canList && chosen !== undefined) post({ type: 'catalog', cli: chosen });
   }, [canList, chosen]);
+
+  const readChanges = (): void => {
+    setShowing({ before: view?.changes });
+    post({ type: 'changes' });
+  };
 
   // 開いたときと、作業が終わるたびに読む。少し前に読んだ物があれば、本体がそれを返す
   const isWorking = view?.meta.status === 'running';
@@ -211,6 +229,15 @@ export function App({ saved, post, save }: AppProps) {
           </ol>
         </main>
       )}
+      {showing !== undefined && (
+        <Changes
+          state={view.changes}
+          isReading={view.changes === showing.before}
+          post={post}
+          onRead={readChanges}
+          onClose={() => setShowing(undefined)}
+        />
+      )}
       <footer class="composer">
         <p class="small status" role="status">
           {STATUS_NAMES[meta.status]}
@@ -275,6 +302,9 @@ export function App({ saved, post, save }: AppProps) {
           >
             ファイルを付ける
           </button>
+          {items.length > 0 && showing === undefined && (
+            <button onClick={readChanges}>会話の全変更を見る</button>
+          )}
           <span class="row push">
             {isBusy && (
               <>

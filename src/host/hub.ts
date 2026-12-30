@@ -46,6 +46,8 @@ export interface HubHooks {
   onUndelivered(title: string, reason: string, draft: string | undefined): void;
   /** 会話の題を自動で付けるか。 */
   canRename?(): boolean;
+  /** 会話の始めの、作業場所の控えを取る。 */
+  takeBase?: NonNullable<ConversationOptions['takeBase']>;
 }
 
 /** このウィンドウで開いている会話。同じ会話を2つ作らない。画面を閉じても、動かした会話は続ける。 */
@@ -305,11 +307,13 @@ export class ConversationHub {
     const each = (run: (listener: HubListener) => void): void => {
       for (const listener of [...(this.listeners.get(id() ?? '') ?? [])]) run(listener);
     };
+    const { takeBase } = this.hooks;
     return {
       store: this.store,
       provider: this.providers.get(cli),
       owner: this.owner,
       canRename: () => this.hooks.canRename?.() ?? true,
+      ...(takeBase === undefined ? {} : { takeBase }),
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
       onReveal: () => {

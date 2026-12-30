@@ -153,6 +153,8 @@ export type Item =
       detail?: string;
       output?: string;
       status: 'running' | 'done' | 'failed';
+      /** この道具が変えるファイル。 */
+      paths?: string[];
     }
   | {
       id: string;
@@ -176,6 +178,8 @@ export type Item =
       reasonType?: string;
       /** 計画の承認を待つ間の要求か。許可すると、承認の前に動く。 */
       isPlanning?: boolean;
+      /** 変えるファイル。problem: 変更前と後を出せない理由。 */
+      files?: { name: string; problem?: string }[];
       state: 'waiting' | 'allowed' | 'denied' | 'expired';
     }
   | {
@@ -369,6 +373,8 @@ export type FromNow =
   /** 今出している1件への操作。keyが今の物と違えば、受け付けない。 */
   | { type: 'later' | 'interrupt' | 'close' | 'openChat'; key: string }
   | { type: 'answer'; key: string; itemId: string; answer: Answer }
+  /** 許可の要求にあるファイルの、変更前と後を見る。 */
+  | { type: 'openEdit'; key: string; itemId: string; index: number }
   | { type: 'resume'; key: string; text: string }
   | { type: 'redeliver'; key: string; send: boolean };
 
@@ -408,6 +414,28 @@ export type Answer =
   | { kind: 'question'; answers: Record<string, string[]> }
   | { kind: 'plan'; approve: boolean; comment: string };
 
+/** 会話の始めから変わったファイル。 */
+export interface ChangedFile {
+  /** 絶対パス。 */
+  path: string;
+  /** 画面に出す名前。 */
+  name: string;
+  /** unknown: 変えたことだけが分かる。 */
+  kind: 'added' | 'changed' | 'deleted' | 'moved' | 'unknown';
+  /** 名前を変える前。 */
+  from?: Pick<ChangedFile, 'path' | 'name'>;
+  /** 道具の記録にあるか。無ければ、コマンドか、この会話の外の変更。 */
+  isByTool: boolean;
+  canDiff: boolean;
+}
+export interface ConversationChanges {
+  files: ChangedFile[];
+  /** 出せない分と、その理由。 */
+  notes: string[];
+  /** 控えと比べていない。ここに無いファイルも、変わったかもしれない。 */
+  isPartial?: boolean;
+}
+
 export type ToChat =
   | { type: 'reset'; meta: ChatMeta; items: Item[]; clis: CliOption[] }
   | { type: 'patch'; meta: ChatMeta; items: Item[] }
@@ -421,7 +449,9 @@ export type ToChat =
   /** 文に入れる物。画像の印、ファイル、選択範囲。isPasted: 貼り付けた画像の返事か。problem: 付けられない理由。 */
   | { type: 'insert'; text?: string; isPasted?: boolean; problem?: string }
   /** 文に付いた画像。problem: 出せない理由。 */
-  | { type: 'image'; id: string; src?: string; problem?: string };
+  | { type: 'image'; id: string; src?: string; problem?: string }
+  /** 会話の全変更。problem: 読めなかった理由。 */
+  | { type: 'changes'; changes?: ConversationChanges; problem?: string };
 
 export type FromChat =
   | { type: 'ready' }
@@ -450,6 +480,12 @@ export type FromChat =
   | { type: 'answer'; itemId: string; answer: Answer }
   | { type: 'redeliver'; itemId: string; send: boolean }
   | { type: 'openPlan'; version: number }
+  /** 許可の要求にあるファイルの、変更前と後を見る。 */
+  | { type: 'openEdit'; itemId: string; index: number }
+  /** 会話の全変更を知りたい。 */
+  | { type: 'changes' }
+  /** 会話の変更を差分で見る。pathが無ければ全部。 */
+  | { type: 'openChange'; path?: string }
   | { type: 'openLink'; href: string };
 
 export interface PlanView {

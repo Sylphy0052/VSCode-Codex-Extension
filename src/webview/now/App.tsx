@@ -258,7 +258,10 @@ function Body({ card, draft, isBusy, setDraft, post, send }: CardProps) {
       <section>
         {item.kind === 'permission' && isCut(card) && <pre>{item.title}</pre>}
         {item.kind === 'permission' ? (
-          <PermissionBody item={item} isBusy={isBusy} onAnswer={onAnswer} />
+          <PermissionBody
+            {...{ item, isBusy, onAnswer }}
+            onDiff={(index) => post({ type: 'openEdit', key, itemId: item.id, index })}
+          />
         ) : (
           <QuestionBody
             item={item}

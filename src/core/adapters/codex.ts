@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { env as hostEnv } from 'node:process';
 import type { AgentStatus, Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
+import { pathsOf } from '../edits';
 import type { ImageFile } from '../images';
 import { PLAN_ALTERNATIVE, PLAN_GUIDE, PLAN_ONLY_ELSEWHERE } from '../plan/guide';
 import { commandOf } from '../speech';
@@ -645,11 +646,12 @@ class CodexSession implements AgentSession {
     }
     const tool = describeItem(item, this.start.cwd);
     if (tool === undefined) return;
-    const { output, isFailed, ...shown } = tool;
+    const { output, isFailed, edits, ...shown } = tool;
     this.start.emit({
       type: 'tool',
       id,
       ...shown,
+      ...pathsOf(edits),
       ...(isDone && output !== undefined ? { output } : {}),
       status: !isDone ? 'running' : isFailed ? 'failed' : 'done',
     });
