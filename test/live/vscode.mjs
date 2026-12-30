@@ -1,7 +1,7 @@
 // 隔離したVS Codeの画面を操作し、本物のCLIで計画・差し戻し・承認・実行・資料への指摘を通す。
 // 使い方: npm run build && xvfb-run -a node test/live/vscode.mjs <claude|codex|antigravity>
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launch } from '../e2e/harness.mjs';
@@ -17,6 +17,16 @@ mkdirSync(join(dir, 'work'), { recursive: true });
 mkdirSync(out, { recursive: true });
 const file = (name) => join(dir, 'work', name);
 writeFileSync(file('greeting.txt'), 'hello\n');
+// 作業場所の外なら、どのCLIも聞く。Claude Codeは利用者の設定で許してあると聞かないので、作業場所の設定で聞かせる
+mkdirSync(join(homedir(), '.cache'), { recursive: true });
+const outside = mkdtempSync(join(homedir(), '.cache', 'as-live-ui-'));
+const note = join(outside, 'note.txt');
+writeFileSync(note, 'before\n');
+mkdirSync(file('.claude'));
+writeFileSync(
+  file('.claude/settings.json'),
+  JSON.stringify({ permissions: { ask: ['Bash(echo:*)'] } }),
+);
 // VS CodeのHOMEは専用の物を使い、ログインの情報が要るCLIだけを元のHOMEで動かす
 const wrapper = join(dir, 'cli.sh');
 writeFileSync(
@@ -68,7 +78,7 @@ try {
   await shot('plan-2');
   // 承認は「いま」から行う。その後の許可にも、「いま」だけで答える
   await status.click();
-  const now = await code.frame('.now.tall');
+  let now = await code.frame('.now.tall');
   await now.getByText('計画の第2版で進めてよいか').waitFor();
   await now.frameLocator('iframe').getByText('改行コード').first().waitFor();
   await shot('now-plan');
@@ -119,6 +129,25 @@ try {
   await until('会話の終わり', idle);
   await shot('done');
 
+  // 許可が必ず要る操作を、「いま」だけで許可する
+  await box().fill(
+    `許可の試験です。シェルで \`echo changed > ${note}\` を実行して。権限が足りなければ、許可を求めて。`,
+  );
+  await box().press('Enter');
+  await status.getByText('要対応 1').waitFor({ timeout: LIMIT_MS });
+  assert.equal(readFileSync(note, 'utf8'), 'before\n');
+  await status.click();
+  now = await code.frame('.now');
+  const before = allowed.length;
+  await untilNow('許可した操作の結果', async () => readFileSync(note, 'utf8') === 'changed\n');
+  assert.ok(allowed.length > before, '「いま」で許可していない');
+  await shot('now-permission');
+  await untilNow('許可の後の終わり', async () =>
+    (await status.innerText()).includes('要対応 0 · 作業中 0'),
+  );
+  await code.page.locator('.tab', { hasText: 'greeting.txt' }).click();
+  chat = await code.frame('.composer textarea');
+
   await box().fill(
     '今度は計画は要らない。report.htmlに、greeting.txtを変えた報告を、見出しと1段落だけの短いHTMLで書いて。skillや下位のエージェントは使わない。答えには report.html と書いて。',
   );
@@ -155,5 +184,6 @@ try {
 } finally {
   await code.close().catch(() => {});
   code.remove();
+  rmSync(outside, { recursive: true, force: true });
 }
 process.exit();
