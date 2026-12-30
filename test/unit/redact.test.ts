@@ -49,11 +49,21 @@ describe('認証情報を伏せる', () => {
     (name) => expect(redact(`${name}abcd1234efgh5678`)).not.toContain('1234'),
   );
 
-  it('長い繰り返しでも、すぐ終わる', () => {
-    const started = performance.now();
-    redact('a.'.repeat(200_000));
-    redact('token='.repeat(60_000));
-    redact('eyJ-'.repeat(50_000));
-    expect(performance.now() - started).toBeLessThan(1_500);
-  });
+  // 秒数で比べると、遅い機械で落ちる。長さの2乗で延びると64倍になる
+  it.each(['a.', 'token=', 'eyJ-'])(
+    '%sの繰り返しが8倍になっても、時間は長さに比例する程度で済む',
+    (unit) => {
+      const measure = (count: number): number => {
+        const text = unit.repeat(count);
+        const times = [1, 2, 3].map(() => {
+          const started = performance.now();
+          redact(text);
+          return performance.now() - started;
+        });
+        return Math.min(...times);
+      };
+      measure(5_000);
+      expect(measure(40_000) / measure(5_000)).toBeLessThan(24);
+    },
+  );
 });
