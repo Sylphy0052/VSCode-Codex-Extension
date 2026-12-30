@@ -238,6 +238,19 @@ describe('見えている物', () => {
     expect(infos()).toHaveLength(2);
   });
 
+  it('隠れた「いま」に出ていても、見えてはいないので知らせる', async () => {
+    start();
+    run('openNow');
+    const now = mock.panels.at(-1);
+    if (now === undefined) throw new Error('「いま」が無い');
+    now.receive({ type: 'ready' });
+    now.visible = false;
+    begin('作業');
+    ask();
+    await settle();
+    expect(infos()).toHaveLength(1);
+  });
+
   it('計画のタブが見えていれば出さない', async () => {
     start();
     const chat = begin('作業');
@@ -265,6 +278,23 @@ describe('見えている物', () => {
   });
 });
 
+describe('題の設定', () => {
+  it.each([
+    [undefined, '短い題'],
+    [true, '短い題'],
+    [false, '作業'],
+  ])('autoTitleが%sなら、タブの名前は「%s」になる', async (value, title) => {
+    mock.settings.set('autoTitle', value);
+    onTestFinished(() => mock.settings.clear());
+    cli.title = () => Promise.resolve('短い題');
+    start();
+    const panel = begin('作業', true);
+    end();
+    await settle();
+    expect(panel.title).toBe(title);
+  });
+});
+
 describe('まとめ方と押した先', () => {
   it('3秒以内に重なった分を、件数と名前を付けて1つにまとめる', async () => {
     start();
@@ -280,6 +310,23 @@ describe('まとめ方と押した先', () => {
     for (const name of ['「索引」', '「検索」', '「整理」']) expect(infos()[0]).toContain(name);
     expect(new Set(marks().map(({ group }) => group)).size).toBe(1);
     expect(marks()).toHaveLength(3);
+  });
+
+  it('知らせる直前に起きた物も、同じ通知に入れる', () => {
+    start();
+    begin('索引');
+    ask();
+    notice();
+    vi.advanceTimersByTime(GROUP_MS - 500);
+    begin('検索');
+    end();
+    // フォルダーの変化で、記録を読み直させる
+    vi.mocked(vscode.workspace.onDidChangeWorkspaceFolders).mock.calls.at(-1)?.[0](
+      undefined as never,
+    );
+    vi.advanceTimersByTime(500);
+    expect(infos()).toHaveLength(1);
+    expect(infos()[0]).toMatch(/許可を待っている 1件、終わった 1件/);
   });
 
   it('3秒より離れた分は、別に知らせる', async () => {
@@ -420,6 +467,19 @@ describe('複数のウィンドウ', () => {
     start();
     await settle(TAKEOVER_MS);
     expect(infos()).toHaveLength(1);
+  });
+
+  it('全部のウィンドウが落ちた後に開き直すと、止まった作業を知らせる', async () => {
+    start();
+    begin('落ちた作業');
+    // 片付けをせずに、何も動かなくなる
+    vi.clearAllTimers();
+    vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+    });
+    start();
+    await settle(TAKEOVER_MS);
+    expect(warnings()).toEqual(['「落ちた作業」 止まった（Claude Code・here）']);
   });
 
   it('作業中のウィンドウが落ちたら知らせ、普通に閉じたときは知らせない', async () => {
