@@ -472,6 +472,20 @@ describe('会話の寿命', () => {
     expect(saved(chat)).toMatchObject({ closed: true, status: 'idle', waiting: [] });
   });
 
+  it.each<[string, () => void]>([
+    ['会話の番号', () => cli.starts[0]?.onSession('古い番号')],
+    ['中断の時間切れ', () => vi.advanceTimersByTime(INTERRUPT_MS)],
+  ])('引き取られた後の%sで、新しい持ち主の記録を変えない', (_name, late) => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    chat.interrupt();
+    reopenAfterCrash(chat);
+    const before = [saved(chat), new ConversationStore(root).readItems(chat.info.id)];
+    late();
+    expect([saved(chat), new ConversationStore(root).readItems(chat.info.id)]).toEqual(before);
+    expect(chat.status).toBe('remote');
+  });
+
   it('失敗した会話を閉じて開き直しても、終わった会話に見せない', () => {
     const chat = begin();
     chat.send('作業', 'default');

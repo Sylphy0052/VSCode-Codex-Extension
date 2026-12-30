@@ -205,6 +205,7 @@ export class Conversation {
     if (this.session === undefined || !this.isActive) return;
     clearTimeout(this.interruptTimer);
     this.interruptTimer = setTimeout(() => {
+      if (!this.holdOwner()) return;
       this.dropSession();
       this.onEnd(true);
     }, INTERRUPT_MS);
@@ -349,7 +350,8 @@ export class Conversation {
       mode,
       ...(this.meta.sessionRef === undefined ? {} : { resume: this.meta.sessionRef }),
       onSession: (ref) => {
-        if (isCurrent() && ref !== this.meta.sessionRef) this.updateMeta({ sessionRef: ref });
+        if (!isCurrent() || ref === this.meta.sessionRef || !this.holdOwner()) return;
+        this.updateMeta({ sessionRef: ref });
       },
       emit: (event) => {
         if (isCurrent()) this.handle(event);

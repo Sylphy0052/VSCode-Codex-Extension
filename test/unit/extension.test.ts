@@ -265,8 +265,11 @@ describe('会話の寿命', () => {
     await run('agentSessions.openChat');
     const shown = vi.mocked(mock.window.showQuickPick).mock.calls.at(-1)?.[0] as {
       label: string;
+      description: string;
     }[];
     expect(shown.map((item) => item.label)).toEqual(['1つ目', '2つ目']);
+    // 開いていない会話の状態は、記録が作業中のままでも出さない
+    expect(shown.map((item) => item.description)).toEqual(['Claude Code', 'Claude Code']);
   });
 
   it('「前の会話を開く」は、ここで動いている会話を、フォルダーが違っても状態と一緒に出す', async () => {
