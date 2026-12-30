@@ -6,6 +6,7 @@ import { join } from 'node:path';
 const toasts = (window) =>
   window.page.locator('.notifications-toasts .notification-list-item-message');
 async function begin(window, text) {
+  await window.command('View: Close All Editors');
   await window.command('Agent Sessions: 新しい会話');
   const chat = await window.frame('.composer textarea');
   await chat.locator('.composer textarea').fill(text);
@@ -54,16 +55,16 @@ export default {
       others.push(await code.openWindow(path));
     }
     const [second, third] = others;
-    await code.page.bringToFront();
     const chat = await begin(code, '後で終わる作業');
     await chat.getByText('作業中').waitFor();
-    await second.page.bringToFront();
-    for (let i = 0; !(await second.isFocused()); i += 1) {
-      if (i > 50) throw new Error('2つ目が前に出ない');
-      await wait(second, 100);
+    // 1回目は、VS Codeが前に出ていると思い込んでいるので伝わらない。離れてから戻る
+    for (const window of [second, third, second]) {
+      await window.focus();
+      await wait(window, 500);
     }
+    await wait(second, 1_000);
     writeFileSync(join(code.work, 'finish'), '');
-    await toasts(second).getByText('終わった').waitFor();
+    await toasts(second).getByText('終わった').waitFor({ timeout: 20_000 });
     await second.page.screenshot({ path: 'test/e2e/out/notice-window.png' });
     // ほかのウィンドウが代わるまでの時間を過ぎても、重ねて出ない
     await wait(second, 15_000);

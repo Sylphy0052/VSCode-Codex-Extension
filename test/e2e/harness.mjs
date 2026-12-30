@@ -117,6 +117,18 @@ export async function launch(options = {}) {
       command: (title) => runCommand(page, title),
       frame: (selector, timeout) => findFrame(page, selector, timeout),
       isFocused: () => browserWindow.evaluate((window) => window.isFocused()),
+      /**
+       * 利用者がこのウィンドウへ切り替えたことにする。Playwrightは、どのウィンドウも前に出ていると
+       * 見せかけるので、そのままでは切替がVS Codeに伝わらない。
+       */
+      focus: async () => {
+        for (const each of app.windows()) {
+          const session = await each.context().newCDPSession(each);
+          await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+        }
+        await browserWindow.evaluate((window) => window.focus());
+        await page.waitForFunction(() => document.hasFocus());
+      },
       /** このウィンドウの拡張機能が動いているプロセス。開いている物の名前で見分ける。 */
       hostPid: (name) => hostPid(join(records, 'windows'), name),
       /** ほかのウィンドウを残して、このウィンドウだけを突然落とす。片付けは走らない。 */

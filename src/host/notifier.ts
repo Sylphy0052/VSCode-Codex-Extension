@@ -73,6 +73,8 @@ export class Notifier {
     if (this.timer !== undefined || this.pending.size === 0) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
+      // 変化の知らせが届いていないことがある。もう答えた物を知らせないように、今の記録を読む
+      this.options.hub.refreshAll();
       this.flush();
       this.schedule();
     }, this.waitOf());
