@@ -58,7 +58,7 @@ class Scene {
     this.cwd = join(base, name, 'work');
     mkdirSync(this.cwd, { recursive: true });
     writeFileSync(join(this.cwd, 'greeting.txt'), 'hello\n');
-    writeFileSync(join(this.cwd, 'CLAUDE.md'), OWN_RULES);
+    for (const name of ['CLAUDE.md', 'AGENTS.md']) writeFileSync(join(this.cwd, name), OWN_RULES);
     this.store = new ConversationStore(join(base, name, 'store'));
     this.chat = Conversation.create({ cli: live.id, cwd: this.cwd }, this.options('a'));
   }
