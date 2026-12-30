@@ -79,6 +79,12 @@ export class NowPanel {
     this.refresh();
   }
 
+  isShowing(key: string): boolean {
+    const { panel, current } = this;
+    // 返事を送った後は、その経過を出している。同じ会話がまた止まっても、見えてはいない
+    return panel?.visible === true && current?.row.key === key && isOpen(current);
+  }
+
   /** VS Codeを開き直したとき、残っていたタブを同じ1件へ戻す。 */
   restore(panel: vscode.WebviewPanel, state: unknown): void {
     if (this.panel !== undefined) {

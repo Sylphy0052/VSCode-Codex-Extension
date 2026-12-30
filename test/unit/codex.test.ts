@@ -660,3 +660,66 @@ it('使えるCLIの一覧に入っている', () => {
     expect.arrayContaining(['claude', 'codex', 'antigravity']),
   );
 });
+
+describe('Codexの題', () => {
+  const light = { data: [{ id: 'gpt-6.3-astra' }, { id: 'gpt-6-luna' }, { id: 'gpt-5.6-luna' }] };
+  const side = (method: string, more: Raw): Raw => ({
+    method,
+    params: { threadId: 'side', ...more },
+  });
+  const answer = (text: string): void =>
+    receive(
+      side('thread/status/changed', { status: { type: 'active' } }),
+      side('item/started', { item: { type: 'commandExecution', id: 'c' } }),
+      side('item/completed', { item: { type: 'agentMessage', id: 'a', text } }),
+      side('turn/completed', { turn: { id: 't', status: 'completed' } }),
+    );
+  async function ask(): Promise<{ session: AgentSession; title: Promise<string | undefined> }> {
+    results['config/read'] = { config: { mcp_servers: { own: {} } } };
+    results['model/list'] = light;
+    const session = await begin('default');
+    receive(end('completed'));
+    results['thread/start'] = { thread: { id: 'side' } };
+    const title = session.title?.('索引を作って') ?? Promise.resolve(undefined);
+    await settle();
+    return { session, title };
+  }
+
+  it('残らない会話で、道具を使えない形にして、軽いモデルに1回だけ頼む', async () => {
+    const { session, title } = await ask();
+    const start = run().sent.findLast((m) => m['method'] === 'thread/start')?.['params'] as Raw;
+    expect(start).toMatchObject({
+      ephemeral: true,
+      model: 'gpt-6-luna',
+      approvalPolicy: 'never',
+      sandbox: 'read-only',
+      config: {
+        mcp_servers: { own: { enabled: false } },
+        features: { shell_tool: false, hooks: false, plugins: false, apps: false },
+      },
+    });
+    const turn = run().sent.findLast((m) => m['method'] === 'turn/start')?.['params'] as Raw;
+    expect(turn['threadId']).toBe('side');
+    expect(JSON.stringify(turn['input'])).toContain('索引を作って');
+    const before = events.length;
+    answer('{"title":"索引の作成"}');
+    expect(await title).toBe('索引の作成');
+    // 題のための会話は、応答にも裏の作業の数にも出さない
+    expect(events).toHaveLength(before);
+    expect(session.backgroundCount()).toBe(0);
+  });
+
+  it('決めた形で返らなければ、題を付けない', async () => {
+    const { title } = await ask();
+    answer('索引の');
+    expect(await title).toBe('');
+  });
+
+  it('軽いモデルが無ければ、重いモデルでは作らない', async () => {
+    results['model/list'] = { data: [{ id: 'gpt-6.3-astra' }] };
+    const session = await begin('default');
+    const count = run().sent.filter((m) => m['method'] === 'thread/start').length;
+    expect(await session.title?.('依頼')).toBeUndefined();
+    expect(run().sent.filter((m) => m['method'] === 'thread/start')).toHaveLength(count);
+  });
+});

@@ -49,6 +49,8 @@ export interface AgentSession {
   stop(): void;
   /** 応答が終わっても動いている、裏の作業と下位のエージェントの数。分からなければundefined。 */
   backgroundCount(): number | undefined;
+  /** 依頼に付ける短い題。会話の流れには残さない。作れなければundefined。 */
+  title?(request: string): Promise<string | undefined>;
 }
 
 export interface AgentStart {

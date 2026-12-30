@@ -109,7 +109,17 @@ export class FakeStatusBarItem {
 }
 export const statusBarItems: FakeStatusBarItem[] = [];
 
+/** ウィンドウごとの、前に出たことの受け手。開いた順。 */
+export const focusListeners: Listener<{ focused: boolean }>[] = [];
+/** 設定の値。 */
+export const settings = new Map<string, unknown>();
+
 export const window = {
+  state: { focused: false },
+  onDidChangeWindowState: (listener: Listener<{ focused: boolean }>) => {
+    focusListeners.push(listener);
+    return { dispose: () => undefined };
+  },
   registerWebviewViewProvider: vi.fn((id: string, provider: never) => {
     viewProviders.set(id, provider);
     return { dispose: vi.fn() };
@@ -134,7 +144,9 @@ export const window = {
   showWarningMessage: vi.fn((_text: string, ..._more: unknown[]) =>
     Promise.resolve(undefined as string | undefined),
   ),
-  showInformationMessage: vi.fn((_text: string) => Promise.resolve(undefined)),
+  showInformationMessage: vi.fn((_text: string, ..._more: unknown[]) =>
+    Promise.resolve(undefined as string | undefined),
+  ),
   showQuickPick: vi.fn((items: unknown[]) => Promise.resolve(items[0])),
   showOpenDialog: vi.fn((_options?: unknown) => Promise.resolve(undefined as Uri[] | undefined)),
   showTextDocument: vi.fn((_uri: Uri, _options?: unknown) => Promise.resolve(undefined)),
@@ -144,7 +156,7 @@ export const workspace = {
   workspaceFile: undefined as Uri | undefined,
   onDidChangeWorkspaceFolders: vi.fn((_listener: () => void) => ({ dispose: vi.fn() })),
   getWorkspaceFolder: () => undefined,
-  getConfiguration: () => ({ get: () => undefined }),
+  getConfiguration: () => ({ get: (name: string) => settings.get(name) }),
 };
 export const openExternal = vi.fn((_uri: Uri) => Promise.resolve(true));
 export const env = {

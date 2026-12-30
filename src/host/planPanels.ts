@@ -19,6 +19,8 @@ export interface PlanPanelsOptions {
 interface OpenPlan {
   panel: vscode.WebviewPanel;
   show(version: number): void;
+  /** 出している計画の要求の番号。 */
+  itemId(): string | undefined;
 }
 
 /** 計画のタブ。1つの会話につき1枚で、版は中で切り替える。 */
@@ -53,6 +55,11 @@ export class PlanPanels {
     const current = this.open.get(conversationId);
     if (current === undefined) this.show(conversationId, version);
     else current.panel.reveal(undefined, true);
+  }
+
+  isShowing(conversationId: string, itemId: string): boolean {
+    const current = this.open.get(conversationId);
+    return current?.panel.visible === true && current.itemId() === itemId;
   }
 
   restore(panel: vscode.WebviewPanel, state: unknown): void {
@@ -94,7 +101,12 @@ export class PlanPanels {
       onPlan: arrive,
       onClose: () => panel.dispose(),
     });
-    this.open.set(id, { panel, show });
+    this.open.set(id, {
+      panel,
+      show,
+      itemId: () =>
+        conversation.allItems.find((i) => i.kind === 'plan' && i.version === version)?.id,
+    });
     panel.webview.onDidReceiveMessage((raw: unknown) => {
       const message = parseFromPlan(raw);
       if (message === undefined) return;

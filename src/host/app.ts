@@ -1,11 +1,13 @@
 import * as vscode from 'vscode';
 import type { AgentProvider } from '../core/agent';
+import { withoutLinks } from '../core/notices';
 import { ConversationStore } from '../core/store';
 import type { CliId } from '../shared/model';
 import { BoardWatch } from './boardWatch';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
 import { ConversationHub } from './hub';
 import { windowPlace } from './place';
+import { Notifier } from './notifier';
 import { NOW_VIEW_TYPE, NowPanel } from './nowPanel';
 import { PLANS_VIEW_TYPE, PlanHistoryPanel } from './planHistoryPanel';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
@@ -25,8 +27,12 @@ export function startApp(
   const hub = new ConversationHub(store, providers, {
     onReveal: (id) => chats.reveal(id),
     onUndelivered: (...notice) => void warnUndelivered(...notice),
+    canRename: () => vscode.workspace.getConfiguration('agentSessions').get('autoTitle') !== false,
   });
-  hub.announce(windowPlace());
+  let focusedAt = vscode.window.state.focused ? Date.now() : undefined;
+  const announce = (): void =>
+    hub.announce({ ...windowPlace(), ...(focusedAt === undefined ? {} : { focusedAt }) });
+  announce();
   const plans = new PlanPanels({
     extensionUri,
     hub,
@@ -70,6 +76,17 @@ export function startApp(
     openNow: (key) => now.show(key),
     closeChat: (id) => chats.close(id),
   });
+  const notifier = new Notifier({
+    hub,
+    watch,
+    isShowing: ({ conversationId, id, kind, row }) =>
+      chats.isShowing(conversationId) ||
+      (row !== undefined && now.isShowing(row)) ||
+      (kind === 'plan' && plans.isShowing(conversationId, id)),
+    openNow: (row) => now.show(row),
+    openChat: (id) => chats.reveal(id),
+    pickChat: () => void chats.pick(),
+  });
   const openHtml = async (uri: unknown): Promise<void> => {
     const target = uri instanceof vscode.Uri ? uri : await pickHtml();
     if (target !== undefined) viewers.show(target.fsPath);
@@ -81,13 +98,19 @@ export function startApp(
     },
   });
   subscriptions.push(
+    notifier,
     watch,
     hub,
     createStatusBar(watch),
     vscode.window.registerWebviewViewProvider(SIDEBAR_VIEW_ID, sidebar),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
-      hub.announce(windowPlace());
+      announce();
       hub.refreshAll();
+    }),
+    vscode.window.onDidChangeWindowState(({ focused }) => {
+      if (!focused) return;
+      focusedAt = Date.now();
+      announce();
     }),
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
     vscode.commands.registerCommand('agentSessions.openChat', () => chats.pick()),
@@ -115,11 +138,6 @@ async function warnUndelivered(
     ...(draft ? [copy] : []),
   );
   if (picked === copy && draft !== undefined) await vscode.env.clipboard.writeText(draft);
-}
-
-/** 通知の文は[名前](行き先)がリンクになる。AIや利用者の文から、コマンドを動かすリンクを作らせない。 */
-function withoutLinks(text: string): string {
-  return text.replaceAll('[', '［').replaceAll(']', '］');
 }
 
 /** 開いているHTMLのファイル。無ければ選ばせる。 */

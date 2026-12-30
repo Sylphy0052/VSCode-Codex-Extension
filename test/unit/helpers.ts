@@ -35,6 +35,9 @@ export class FakeProvider implements AgentProvider {
   /** 応答の外で動いている作業の数。 */
   background: number | undefined = 0;
   failToStart: Error | undefined;
+  /** 題を頼まれた依頼と、その返事。 */
+  readonly titled: string[] = [];
+  title: () => Promise<string | undefined> = () => Promise.resolve(undefined);
 
   constructor(readonly id: CliId = 'claude') {}
 
@@ -58,6 +61,10 @@ export class FakeProvider implements AgentProvider {
         this.open.clear();
       },
       backgroundCount: () => this.background,
+      title: (request) => {
+        this.titled.push(request);
+        return this.title();
+      },
     };
   }
 

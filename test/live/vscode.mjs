@@ -1,7 +1,16 @@
 // 隔離したVS Codeの画面を操作し、本物のCLIで計画・差し戻し・承認・実行・資料への指摘を通す。
 // 使い方: npm run build && xvfb-run -a node test/live/vscode.mjs <claude|codex|antigravity>
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launch } from '../e2e/harness.mjs';
@@ -35,6 +44,27 @@ writeFileSync(
 );
 chmodSync(wrapper, 0o755);
 
+const REQUEST = 'greeting.txtの1行目をbyeに変えて。';
+/** ただ1つの会話の記録。 */
+function records() {
+  const root = join(
+    dir,
+    'user/User/globalStorage/sylphy0052.vscode-codex-extension/v2/conversations',
+  );
+  const [id] = readdirSync(root);
+  const read = (name) => readFileSync(join(root, id, name), 'utf8');
+  const lines = read('items.jsonl').split('\n').filter(Boolean);
+  const folder = join(root, id, 'notices');
+  const marks = existsSync(folder) ? readdirSync(folder) : [];
+  return {
+    title: JSON.parse(read('meta.json')).title,
+    asked: new Set(lines.map((l) => JSON.parse(l)).flatMap((i) => ('state' in i ? [i.id] : []))),
+    marks: new Map(
+      marks.map((name) => [name.replace('.json', ''), JSON.parse(read(`notices/${name}`)).how]),
+    ),
+  };
+}
+
 const code = await launch({ dir, settings: { [`agentSessions.${cli}.path`]: wrapper } });
 const shot = (name) => code.page.screenshot({ path: join(out, `live-${cli}-${name}.png`) });
 const status = code.page.locator('[id="Sylphy0052.vscode-codex-extension.agentSessions.status"]');
@@ -61,13 +91,19 @@ try {
   const idle = async () => (await chat.locator('.composer .status').innerText()).trim() === '';
   await chat.locator('.composer select').selectOption(cli);
   await chat.getByRole('button', { name: '先に計画を出す' }).click();
-  await box().fill('greeting.txtの1行目をbyeに変えて。');
+  await box().fill(REQUEST);
   await box().press('Enter');
 
   await until('計画', () => chat.locator('.msg.plan').first().isVisible());
   assert.equal(readFileSync(file('greeting.txt'), 'utf8'), 'hello\n');
   await side.getByText('計画の承認: ').waitFor();
   await status.getByText('要対応 1 · 作業中 0').waitFor();
+  await until('短い題', () => records().title !== REQUEST);
+  const { title } = records();
+  /** 会話のタブ。題はCLIが決めるので、ほかの画面ではないことで見分ける。 */
+  const chatTab = () =>
+    code.page.locator('.tab', { hasNotText: /^(計画 第|いま|過去の計画|Untitled|資料|report)/ });
+  await chatTab().filter({ hasText: title }).waitFor();
   let plan = await code.frame('.plan textarea');
   await shot('plan-1');
   await plan.locator('textarea').fill('リスクに「改行コード」という語を入れて。');
@@ -145,7 +181,7 @@ try {
   await untilNow('許可の後の終わり', async () =>
     (await status.innerText()).includes('要対応 0 · 作業中 0'),
   );
-  await code.page.locator('.tab', { hasText: 'greeting.txt' }).click();
+  await chatTab().click();
   chat = await code.frame('.composer textarea');
 
   await box().fill(
@@ -174,6 +210,40 @@ try {
   await until('コマンドの終わり', idle);
   await status.getByText('要対応 0 · 作業中 0').waitFor();
   await shot('viewer');
+
+  // 会話を隠している間に終わると、通知から戻れる
+  await code.page.locator('.monaco-workbench').press('Escape');
+  await box().fill('シェルのコマンド sleep 6 を1回だけ実行して。ほかは何もしない。');
+  await box().press('Enter');
+  await status.getByText('作業中 1').waitFor();
+  await code.command('View: Close All Editors');
+  const toast = code.page.locator('.notifications-toasts .notification-list-item');
+  const limit = Date.now() + LIMIT_MS;
+  while (!(await toast.filter({ hasText: '終わった' }).isVisible())) {
+    if (Date.now() > limit) throw new Error('終わりの通知が来ない');
+    const now = toast.filter({ hasText: '操作の許可' }).getByText('「いま」で見る');
+    if (await now.isVisible()) {
+      await now.click();
+      const card = await code.frame('.now');
+      await card.getByRole('button', { name: '許可する', exact: true }).click();
+      await code.command('View: Close All Editors');
+    }
+    await code.page.waitForTimeout(300);
+  }
+  await shot('notice');
+  await toast.filter({ hasText: '終わった' }).getByText('会話を開く').click();
+  await code.frame('.composer textarea');
+
+  // どの要求にも、知らせたか、見えていたかの記録が1つある
+  const { asked, marks, title: last } = records();
+  assert.deepEqual(
+    [...asked].filter((id) => !marks.has(id)),
+    [],
+    '記録の無い要求がある',
+  );
+  assert.equal(last, title, '題が2回変わった');
+  const counts = Object.entries(Object.groupBy(marks.values(), (how) => how));
+  console.log(`題: ${title} / 通知: ${counts.map(([how, all]) => `${how} ${all.length}`)}`);
   console.log(
     `ok   ${cli}: 計画、差し戻し、「いま」での承認と許可${allowed.length}件、過去の計画、実行、資料への指摘、サイドバー（${[...tools][0]}）`,
   );

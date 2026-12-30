@@ -17,6 +17,7 @@ export class BoardWatch {
   private wokeAt: number | undefined;
   private readonly blocked = new Map<CliId, { reason: string | undefined; at: number }>();
   private readonly listeners = new Set<(state: ToSidebar) => void>();
+  private readonly observers = new Set<(overview: Overview, board: Board) => void>();
   private readonly timers: NodeJS.Timeout[];
   private readonly stopWatching: () => void;
 
@@ -50,10 +51,17 @@ export class BoardWatch {
     if (this.current !== undefined) listener(this.current);
   }
 
+  /** 見直すたびに、変わっていなくても渡す。画面が今の物を出した後に呼ぶ。 */
+  observe(observer: (overview: Overview, board: Board) => void): void {
+    this.observers.add(observer);
+  }
+
   refresh(): void {
     if (this.overview === undefined) return;
     try {
-      this.publish({ type: 'board', board: this.make(this.overview) });
+      const board = this.make(this.overview);
+      this.publish({ type: 'board', board });
+      for (const observer of this.observers) observer(this.overview, board);
     } catch (error) {
       // 古い表示を残さない。次の見直しで、もう一度作る
       const text = error instanceof Error ? error.message : String(error);
@@ -95,6 +103,7 @@ export class BoardWatch {
     this.stopWatching();
     for (const timer of this.timers) clearTimeout(timer);
     this.listeners.clear();
+    this.observers.clear();
   }
 
   private publish(next: ToSidebar): void {

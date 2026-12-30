@@ -128,6 +128,11 @@
     "configuration": {
       "title": "Agent Sessions",
       "properties": {
+        "agentSessions.autoTitle": {
+          "type": "boolean",
+          "default": true,
+          "description": "最初の応答の後に、会話の題を短い題へ1回だけ替える。オフにすると、依頼の1行目のままにする。"
+        },
         "agentSessions.claude.path": {
           "type": "string",
           "default": "",

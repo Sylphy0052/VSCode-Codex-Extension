@@ -13,15 +13,16 @@ import {
 import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer } from './agent';
 import { Courier } from './courier';
 import { Inbox } from './inbox';
+import { toLabel } from './label';
 import { OWNER_STALE_MS } from './marks';
 import { Outbox } from './outbox';
 import { isResuming, PlanDelivery } from './plan/delivery';
 import { redact, redactAndCut } from './redact';
 import type { RequestBody, Undelivered } from './requests';
-import { isCutOff, type ConversationMeta, type ConversationStore } from './store';
+import { isCutOff, type ConversationMeta, type ConversationStore, type EndKind } from './store';
+import { firstTitle, titleSource, usableTitle } from './title';
 
 const MAX_OUTPUT = 20_000;
-const MAX_TITLE = 40;
 /** 中断を頼んでから、CLIが終わりを知らせるのを待つ時間。過ぎたらCLIごと止める。 */
 export const INTERRUPT_MS = 10_000;
 /** 何も動いていないCLIを止めるまでの時間。次の発言で開き直す。 */
@@ -55,6 +56,8 @@ export interface ConversationOptions {
   onReveal?(): void;
   /** ほかのウィンドウへ頼んだことが、できなかった。 */
   onUndelivered?(failure: Undelivered): void;
+  /** 題を自動で付けるか。 */
+  canRename?(): boolean;
 }
 
 /** できなかった理由。できたときはundefinedを返す。 */
@@ -421,7 +424,7 @@ export class Conversation {
     const mode = answer.approve ? 'default' : 'plan';
     const item = this.items.get(itemId);
     const planWork = answer.approve && item?.kind === 'plan' ? item.version : undefined;
-    this.updateMeta({ mode, planWork });
+    this.updateMeta({ mode, planWork, ended: undefined });
     if (requestId !== undefined && this.session?.answer(requestId, answer) === true) {
       this.isActive = true;
       this.settle();
@@ -433,7 +436,7 @@ export class Conversation {
     this.turn += 1;
     this.isActive = true;
     this.touch();
-    this.updateMeta({ mode, planWork });
+    this.updateMeta({ mode, planWork, ended: undefined });
     this.settle();
     try {
       this.startSession(mode).send(text, mode);
@@ -558,6 +561,7 @@ export class Conversation {
     this.updateMeta({ planWork: undefined });
     this.ask(event.requestId, item);
     this.options.onPlan(item.version);
+    void this.rename();
   }
 
   private onEnd(isInterrupted: boolean): void {
@@ -569,7 +573,9 @@ export class Conversation {
     this.finishItems(isInterrupted ? 'failed' : 'done');
     if (isInterrupted) this.notice('info', '中断した');
     this.plans.finish(isInterrupted ? 'stopped' : 'done');
+    this.markEnd(isInterrupted ? 'interrupted' : 'done');
     this.settle();
+    if (!isInterrupted) void this.rename();
   }
 
   private onFailure(event: Extract<AgentEvent, { type: 'failure' }>): void {
@@ -581,7 +587,25 @@ export class Conversation {
     this.finishItems('failed');
     this.courier.lose();
     this.plans.finish('stopped');
+    this.markEnd('failed');
     this.setStatus(this.plans.waiting() === undefined ? 'failed' : 'waiting');
+  }
+
+  /** 記録には、この後の状態と一緒に書く。先に書くと、終わったのに作業中の記録が残る。 */
+  private markEnd(how: EndKind): void {
+    this.meta = { ...this.meta, ended: { at: new Date().toISOString(), how } };
+  }
+
+  /** 最初の応答の後に1回だけ、短い題に替える。失敗したら、依頼の1行目のままにする。 */
+  private async rename(): Promise<void> {
+    const { session } = this;
+    const request = this.allItems.find((item) => item.kind === 'user')?.text;
+    const canRename = this.meta.isFirstTitle === true && this.options.canRename?.() !== false;
+    if (!canRename || request === undefined || session?.title === undefined) return;
+    this.updateMeta({ isFirstTitle: undefined });
+    const raw = await session.title(titleSource(request)).catch(() => undefined);
+    const title = usableTitle(raw, request);
+    if (title !== undefined && this.holdOwner()) this.updateMeta({ title });
   }
 
   private ask(requestId: string, item: ItemOf<'permission' | 'question' | 'plan'>): void {
@@ -665,10 +689,7 @@ export class Conversation {
   /** 利用者の発言を足す。初めの発言は、会話の題にもなる。 */
   private putUser(item: ItemOf<'user'>): void {
     if (this.allItems.every(({ id }) => id === item.id)) {
-      const firstLine = item.text.trim().split('\n')[0] ?? '';
-      this.updateMeta({
-        title: firstLine.length > MAX_TITLE ? `${firstLine.slice(0, MAX_TITLE)}…` : firstLine,
-      });
+      this.updateMeta({ title: firstTitle(item.text), isFirstTitle: true });
     }
     this.put(item);
   }
@@ -702,8 +723,7 @@ export class Conversation {
     const tool = this.allItems.findLast(
       (item) => item.kind === 'tool' && item.status === 'running',
     );
-    // 項目の文は、伏せてから残してある
-    return tool?.kind === 'tool' ? tool.title.slice(0, MAX_TOOL_TITLE) : undefined;
+    return tool?.kind === 'tool' ? toLabel(tool.title, MAX_TOOL_TITLE) : undefined;
   }
 
   private waitingRequests(): WaitingRequest[] {
@@ -712,8 +732,7 @@ export class Conversation {
       if (!('state' in item) || item.state !== 'waiting') return [];
       const known = this.meta.waiting.find(({ itemId }) => itemId === item.id);
       const title = item.kind === 'question' ? (item.questions[0]?.text ?? '') : item.title;
-      // 項目の文は、伏せてから残してある
-      const shown = title.slice(0, MAX_WAITING_TITLE);
+      const shown = toLabel(title, MAX_WAITING_TITLE);
       return [known ?? { itemId: item.id, kind: item.kind, title: shown, since }];
     });
   }

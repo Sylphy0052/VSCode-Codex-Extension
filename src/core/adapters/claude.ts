@@ -62,6 +62,8 @@ class ClaudeSession implements AgentSession {
   private isInterrupting = false;
   /** CLIへ出した指示のうち、結果がまだの物。 */
   private readonly controls = new Map<string, string>();
+  /** 題を頼んだ指示と、その返事の渡し先。 */
+  private readonly titles = new Map<string, (title: string | undefined) => void>();
   /** 裏で動いている作業と、下位のエージェントの数。 */
   private tasks = 0;
   /** 時刻が来たら動く予約を作った道具。予約は、裏の作業の知らせに出てこない。 */
@@ -150,10 +152,23 @@ class ClaudeSession implements AgentSession {
     return this.schedules.size > 0 ? undefined : this.tasks + (this.isResponding ? 1 : 0);
   }
 
-  private control(request: Raw): void {
+  /** CLIが自分の軽いモデルで作る。`persist`を付けないと、CLIの記録には残らない。 */
+  title(request: string): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      const id = this.control({
+        subtype: 'generate_session_title',
+        description: request,
+        persist: false,
+      });
+      this.titles.set(id, resolve);
+    });
+  }
+
+  private control(request: Raw): string {
     const id = randomUUID();
     this.controls.set(id, text(request['subtype']));
     this.process.send({ type: 'control_request', request_id: id, request });
+    return id;
   }
   private respond(requestId: string, response: Raw): boolean {
     return this.process.send({
@@ -202,6 +217,13 @@ class ClaudeSession implements AgentSession {
     const id = text(response['request_id']);
     const subtype = this.controls.get(id);
     this.controls.delete(id);
+    const named = this.titles.get(id);
+    if (named !== undefined) {
+      this.titles.delete(id);
+      // 題が付かなくても、作業には関わらない
+      named(text(record(response['response'])['title']));
+      return;
+    }
     if (subtype === undefined || response['subtype'] !== 'error') return;
     this.process.stop();
     const message = `Claude Codeが指示（${subtype}）を受け付けなかったので止めた: ${text(response['error'])}`;

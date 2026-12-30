@@ -28,6 +28,8 @@ export interface AntigravityOptions {
 const BRAIN = join(homedir(), '.gemini', 'antigravity-cli', 'brain');
 /** 見張りが動いた印を待つ長さ。印はモデルを呼ぶ前に置かれる。 */
 const GUARD_WAIT_MS = 20_000;
+/** CLIが付ける題を待つ長さ。短い応答では、題のほうが後に届く。 */
+const TITLE_WAIT_MS = 15_000;
 const planRequest = (cwd: string, guardFolder: string): string =>
   `計画モードでの決まり:\n${PLAN_GUIDE}\n\n調べるのにコマンドは要らない。ファイルを読む道具だけで調べ、計画は必ずimplementation_plan.mdに書き、承認を待つ。コマンドを断られても、計画は出す。\n作業場所は ${cwd} だけ。${guardFolder} は計画中の見張りの設定で、作業とは関係ないので見ない。`;
 const PLAN_REMINDER =
@@ -104,6 +106,9 @@ class AntigravitySession implements AgentSession {
   private readonly working = new Set<string>();
   /** 下位のエージェントか予約を使ったか。どちらも、終わったという知らせが届かない。 */
   private hasUntrackable = false;
+  /** CLIが付けた題と、それを待っている相手。 */
+  private named = '';
+  private onNamed: () => void = () => undefined;
   /** 計画の前の、利用者が選んだモード。 */
   private ownMode: string | undefined;
   private readonly pending = new Map<string, { id: RequestId; params: Raw }>();
@@ -176,6 +181,20 @@ class AntigravitySession implements AgentSession {
 
   backgroundCount(): number | undefined {
     return this.hasUntrackable ? undefined : this.working.size;
+  }
+
+  /** CLIが自分で付けた題を使う。別に頼むと、その会話がCLIの一覧に残る。 */
+  title(): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer);
+        resolve(this.named);
+      };
+      const timer = setTimeout(finish, TITLE_WAIT_MS);
+      timer.unref();
+      this.onNamed = finish;
+      if (this.named !== '') finish();
+    });
   }
 
   private open(): Promise<void> {
@@ -371,6 +390,10 @@ class AntigravitySession implements AgentSession {
       case 'tool_call':
       case 'tool_call_update':
         this.onTool(update);
+        break;
+      case 'session_info_update':
+        this.named = text(update['title']) || this.named;
+        if (this.named !== '') this.onNamed();
         break;
     }
   }

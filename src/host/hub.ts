@@ -34,12 +34,14 @@ export interface HubHooks {
   onReveal(id: string): void;
   /** 頼んだことができなかったが、知らせる画面が無い。 */
   onUndelivered(title: string, reason: string, draft: string | undefined): void;
+  /** 会話の題を自動で付けるか。 */
+  canRename?(): boolean;
 }
 
 /** このウィンドウで開いている会話。同じ会話を2つ作らない。画面を閉じても、動かした会話は続ける。 */
 export class ConversationHub {
   /** 拡張機能を起動するたびに変わる、このウィンドウの印。 */
-  private readonly owner = randomUUID();
+  readonly owner = randomUUID();
   private readonly live = new Map<string, Conversation>();
   private readonly listeners = new Map<string, Set<HubListener>>();
   private readonly timers: NodeJS.Timeout[];
@@ -232,6 +234,7 @@ export class ConversationHub {
       store: this.store,
       provider: this.providers.get(cli),
       owner: this.owner,
+      canRename: () => this.hooks.canRename?.() ?? true,
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
       onReveal: () => {
