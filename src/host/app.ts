@@ -4,6 +4,7 @@ import { ConversationStore } from '../core/store';
 import type { CliId } from '../shared/model';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
 import { ConversationHub } from './hub';
+import { windowPlace } from './place';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
 import { VIEWER_VIEW_TYPE, ViewerPanels } from './viewerPanels';
 
@@ -16,7 +17,11 @@ export function startApp(
 ): void {
   const { extensionUri, globalStorageUri, subscriptions } = context;
   const store = new ConversationStore(vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath);
-  const hub = new ConversationHub(store, providers);
+  const hub = new ConversationHub(store, providers, {
+    onReveal: (id) => chats.reveal(id),
+    onUndelivered: (...notice) => void warnUndelivered(...notice),
+  });
+  hub.announce(windowPlace());
   const plans = new PlanPanels({
     extensionUri,
     hub,
@@ -27,6 +32,7 @@ export function startApp(
     hub,
     openPlan: (id, version) => plans.show(id, version),
     onPlan: (id, version) => plans.arrive(id, version),
+    warnUndelivered: (...notice) => void warnUndelivered(...notice),
     openHtml: (path, id) => viewers.show(path, id),
   });
   const viewers = new ViewerPanels({
@@ -48,6 +54,7 @@ export function startApp(
   });
   subscriptions.push(
     hub,
+    vscode.workspace.onDidChangeWorkspaceFolders(() => hub.announce(windowPlace())),
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
     vscode.commands.registerCommand('agentSessions.openChat', () => chats.pick()),
     vscode.commands.registerCommand('agentSessions.closeChat', () => chats.closeActive()),
@@ -57,6 +64,20 @@ export function startApp(
     vscode.window.registerWebviewPanelSerializer(PLAN_VIEW_TYPE, restorer(plans)),
     vscode.window.registerWebviewPanelSerializer(VIEWER_VIEW_TYPE, restorer(viewers)),
   );
+}
+
+/** 画面が見えていないので、書いた文はコピーで受け取ってもらう。 */
+async function warnUndelivered(
+  title: string,
+  reason: string,
+  draft: string | undefined,
+): Promise<void> {
+  const copy = '書いた文をコピー';
+  const picked = await vscode.window.showWarningMessage(
+    `「${title}」: ${reason}`,
+    ...(draft ? [copy] : []),
+  );
+  if (picked === copy && draft !== undefined) await vscode.env.clipboard.writeText(draft);
 }
 
 /** 開いているHTMLのファイル。無ければ選ばせる。 */

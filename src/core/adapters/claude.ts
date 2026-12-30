@@ -365,7 +365,7 @@ function cleanEnv(): NodeJS.ProcessEnv {
 async function wasDelivered(
   ref: string,
   marker: string,
-  requestId: string,
+  requestId: string | undefined,
 ): Promise<'delivered' | 'missing' | 'unknown'> {
   const root = join(hostEnv['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude'), 'projects');
   // フォルダーの名前の付け方は版で変わりうるので、会話の番号だけで探す
@@ -383,9 +383,10 @@ async function wasDelivered(
   return 'unknown';
 }
 
-export function isRecorded(log: string, marker: string, requestId: string): boolean {
+export function isRecorded(log: string, marker: string, requestId: string | undefined): boolean {
   return log.split('\n').some((line) => {
-    if (!line.includes(marker) && !line.includes(requestId)) return false;
+    if (!line.includes(marker) && (requestId === undefined || !line.includes(requestId)))
+      return false;
     let entry: Raw;
     try {
       entry = record(JSON.parse(line));

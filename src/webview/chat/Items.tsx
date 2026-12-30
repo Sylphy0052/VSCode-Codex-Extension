@@ -26,6 +26,13 @@ export function ItemView({ item, post, draft, onDraft }: ItemProps) {
       return (
         <li class="msg me">
           <p class="said">{item.text}</p>
+          {item.delivery !== undefined && item.delivery !== 'sent' && (
+            <p class="small result" role={item.delivery === 'sending' ? undefined : 'alert'}>
+              {SAID[item.delivery]}
+              {item.reason !== undefined && `: ${item.reason}`}
+            </p>
+          )}
+          {item.delivery === 'unknown' && <Redeliver itemId={item.id} post={post} />}
         </li>
       );
     case 'text':
@@ -55,6 +62,26 @@ export function ItemView({ item, post, draft, onDraft }: ItemProps) {
         </li>
       );
   }
+}
+
+/** ほかのウィンドウから送った発言の、届き具合。 */
+const SAID = {
+  sending: '送信中',
+  unknown: '届いたか確かめられない',
+  lost: '届かなかった',
+} as const;
+
+function Redeliver({ itemId, post }: { itemId: string; post: Post }) {
+  return (
+    <div class="row">
+      <button onClick={() => post({ type: 'redeliver', itemId, send: true })}>
+        確かめて送り直す
+      </button>
+      <button onClick={() => post({ type: 'redeliver', itemId, send: false })}>
+        届いたことにする
+      </button>
+    </div>
+  );
 }
 
 function TextItem({ item, post }: { item: Of<'text'>; post: Post }) {
@@ -297,16 +324,7 @@ function PlanItem({ item, post }: { item: Of<'plan'>; post: Post }) {
         </p>
       )}
       {item.comment !== undefined && <p class="said">{item.comment}</p>}
-      {item.delivery === 'unknown' && (
-        <div class="row">
-          <button onClick={() => post({ type: 'redeliver', itemId: item.id, send: true })}>
-            確かめて送り直す
-          </button>
-          <button onClick={() => post({ type: 'redeliver', itemId: item.id, send: false })}>
-            届いたことにする
-          </button>
-        </div>
-      )}
+      {item.delivery === 'unknown' && <Redeliver itemId={item.id} post={post} />}
     </li>
   );
 }

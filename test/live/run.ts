@@ -18,6 +18,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { AgentProvider } from '../../src/core/agent';
 import { Conversation, REST_MS } from '../../src/core/conversation';
+import { requestMarker } from '../../src/core/inbox';
 import { markerOf } from '../../src/core/plan/delivery';
 import { ConversationStore } from '../../src/core/store';
 import { createProviders } from '../../src/host/providers';
@@ -74,6 +75,12 @@ class Scene {
   }
   log(value: unknown): void {
     appendFileSync(join(base, this.name, 'items.log'), `${JSON.stringify(value)}\n`);
+  }
+  /** 同じ会話を、別のウィンドウで開いて見る。 */
+  view(): Conversation {
+    const chat = Conversation.load(this.chat.info.id, this.options('b'));
+    assert.ok(chat?.isRemote);
+    return chat;
   }
   /** 会話を閉じ、残した記録から開き直す。 */
   reopen(): void {
@@ -146,6 +153,24 @@ class Scene {
 }
 
 const scenes: Record<string, (s: Scene) => Promise<void>> = {
+  // 別のウィンドウから送った文が、1回だけ届き、CLIの記録から見つかる
+  window: async (s) => {
+    s.send('「はい」とだけ答えて。');
+    await s.finish();
+    const other = s.view();
+    assert.equal(other.send('「合言葉は緑」とだけ答えて。', 'default'), undefined);
+    s.chat.poll();
+    assert.equal(s.chat.status, 'running');
+    await s.finish();
+    assert.match(s.lastText(), /合言葉は緑/);
+    other.poll();
+    const said = s.all('user').at(-1);
+    assert.equal(said?.delivery, 'sent');
+    assert.deepEqual(other.allItems, s.chat.allItems);
+    const ref = s.chat.info.sessionRef ?? '';
+    const ask = (id: string) => live.wasDelivered({ cwd: s.cwd, ref, marker: requestMarker(id) });
+    assert.deepEqual([await ask(said.id), await ask('00000000-none')], ['delivered', 'missing']);
+  },
   plan: async (s) => {
     s.send('greeting.txtの1行目をbyeに変えて。', 'plan');
     const first = await s.plan(1);

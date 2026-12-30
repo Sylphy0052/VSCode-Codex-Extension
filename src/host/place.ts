@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { basename } from 'node:path';
 import * as vscode from 'vscode';
+import type { WindowPlace } from '../core/windows';
 
 /** 新しい会話の作業場。見ているファイルのフォルダーを優先する。 */
 export function currentFolder(): string | undefined {
@@ -15,6 +16,31 @@ export function currentFolder(): string | undefined {
 export function besideOf(panel: vscode.WebviewPanel): vscode.ViewColumn {
   const column = panel.viewColumn ?? vscode.ViewColumn.One;
   return column > 1 ? column - 1 : vscode.ViewColumn.Beside;
+}
+
+/** このウィンドウが開いているフォルダーと、前に出すときに開くURI。 */
+export function windowPlace(): WindowPlace {
+  const { workspaceFolders = [], workspaceFile } = vscode.workspace;
+  // 保存していないワークスペースは、開き直せない
+  const target = workspaceFile ?? workspaceFolders[0]?.uri;
+  return {
+    folders: workspaceFolders.map(({ uri }) => uri.fsPath),
+    ...(target === undefined || target.scheme === 'untitled' ? {} : { target: target.toString() }),
+  };
+}
+
+/** そのフォルダーを開いているウィンドウを前に出す。VS Codeは、同じフォルダーを2つのウィンドウで開かない。 */
+export function focusWindow(target: string): void {
+  void vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.parse(target), {
+    forceNewWindow: true,
+  });
+}
+
+export function warnUnreadable(count: number): void {
+  if (count === 0) return;
+  void vscode.window.showWarningMessage(
+    `記録が壊れていて読めない会話が${count}件ある。ほかの会話は使える`,
+  );
 }
 
 export function folderName(path: string | undefined): string {

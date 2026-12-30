@@ -4,7 +4,7 @@ import type { Conversation } from '../core/conversation';
 import { CLI_NAMES, type PlanView, type ToPlan } from '../shared/model';
 import { parseFromPlan } from '../shared/parse';
 import type { ConversationHub } from './hub';
-import { besideOf, folderName } from './place';
+import { besideOf, folderName, warnUnreadable } from './place';
 import { webviewHtml, webviewOptions } from './webviewHtml';
 
 export const PLAN_VIEW_TYPE = 'agentSessions.plan';
@@ -68,8 +68,9 @@ export class PlanPanels {
   /** 残してある計画を、新しい順に並べて選ばせる。 */
   async pick(): Promise<void> {
     const { store } = this.options.hub;
-    const plans = store
-      .list()
+    const { conversations, unreadable } = store.list();
+    warnUnreadable(unreadable.length);
+    const plans = conversations
       .flatMap((meta) =>
         store.planVersions(meta.id).flatMap((version) => {
           const plan = store.readPlan(meta.id, version);

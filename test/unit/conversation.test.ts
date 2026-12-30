@@ -483,7 +483,7 @@ describe('会話の寿命', () => {
     const before = [saved(chat), new ConversationStore(root).readItems(chat.info.id)];
     late();
     expect([saved(chat), new ConversationStore(root).readItems(chat.info.id)]).toEqual(before);
-    expect(chat.status).toBe('remote');
+    expect(chat.isRemote).toBe(true);
   });
 
   it('失敗した会話を閉じて開き直しても、終わった会話に見せない', () => {
@@ -523,7 +523,7 @@ describe('会話の寿命', () => {
     const other = reopenAfterCrash(chat);
     vi.setSystemTime(Date.now() + 26_000);
     cli.emit({ type: 'tool', id: 't', title: '古い', status: 'running' });
-    expect(chat.status).toBe('remote');
+    expect(chat.isRemote).toBe(true);
     expect(itemsOf(new ConversationStore(root).readItems(chat.info.id), 'tool')).toEqual([]);
     expect(saved(chat)?.status).toBe(other.status);
     expect(saved(chat)?.running).toBe(false);
@@ -558,10 +558,9 @@ describe('2つのウィンドウ', () => {
     cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
     const b = Conversation.load(a.info.id, options('window-b'));
     if (b === undefined) throw new Error('会話が無い');
-    expect(b.status).toBe('remote');
-    expect(b.send('割り込み', 'default')).toMatch(/別のウィンドウ/);
-
-    expect(b.answer(plan(b).id, revise('Bの指摘'))).toBeUndefined();
+    expect(b.isRemote).toBe(true);
+    // 計画の返事待ちに送った文は、動かしていないウィンドウからでも計画への指摘になる
+    expect(b.send('Bの指摘', 'default')).toBeUndefined();
     expect(a.answer(plan(a).id, approve)).toMatch(/先に決まっていた/);
     a.poll();
     b.poll();
@@ -581,6 +580,33 @@ describe('2つのウィンドウ', () => {
     expect(cli.sent.filter((s) => s.type === 'answer')).toEqual([]);
     a.poll();
     expect(cli.sent.filter((s) => s.type === 'answer')).toHaveLength(1);
+  });
+
+  it('ほかが同じ返事を送り始めていたら、重ねて送らない', () => {
+    const a = begin();
+    a.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    const b = Conversation.load(a.info.id, options('window-b'));
+    b?.answer(plan(a).id, approve);
+    new ConversationStore(root).decisions.claimSending(a.info.id, plan(a).id, 1);
+    a.poll();
+    expect(cli.sent.filter((s) => s.type === 'answer')).toEqual([]);
+  });
+
+  it('届いたかを確かめている間に新しい版が届いたら、前の版への承認は送らない', async () => {
+    const a = begin();
+    a.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    a.answer(plan(a).id, approve);
+    cli.emit({ type: 'failure', message: '落ちた', fatal: false });
+    expect(plan(a).delivery).toBe('unknown');
+    cli.delivery = 'missing';
+    const before = cli.sent.length;
+    a.redeliver(plan(a).id, true);
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: PLAN2 });
+    await settled();
+    expect(plan(a, 1).delivery).toBe('none');
+    expect(cli.sent).toHaveLength(before);
   });
 
   it('ほかのウィンドウの承認と新しい版が入れ違ったら、古い版への承認は開き直しても送らない', () => {
@@ -616,7 +642,7 @@ describe('2つのウィンドウ', () => {
     const b = reopenAfterCrash(a);
     b.answer(id, approve);
     a.answer(id, approve);
-    expect(a.status).toBe('remote');
+    expect(a.isRemote).toBe(true);
     expect(cli.sent.filter((s) => s.type === 'answer' || s.text.includes('承認'))).toHaveLength(1);
   });
 
@@ -626,7 +652,8 @@ describe('2つのウィンドウ', () => {
     const b = reopenAfterCrash(a);
     expect(b.status).toBe('failed');
     a.poll();
-    expect(a.status).toBe('remote');
+    expect(a.status).toBe('failed');
+    expect(a.isRemote).toBe(true);
     expect(cli.stops).toBe(1);
   });
 });

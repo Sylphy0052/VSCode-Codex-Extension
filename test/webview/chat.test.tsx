@@ -10,6 +10,7 @@ const meta: ChatMeta = {
   cli: 'claude',
   mode: 'default',
   status: 'idle',
+  isRemote: false,
   folder: 'repo',
 };
 const clis = [
@@ -101,6 +102,13 @@ describe('入力欄', () => {
     expect(document.querySelector('[role=alert]')?.textContent).toBe('先にフォルダーを開く');
   });
 
+  it('次の文を書き始めた後に戻ってきた文は、書きかけの前に足す', async () => {
+    await show([]);
+    await type('書きかけ');
+    await receive({ type: 'refused', text: '作業中', draft: '送れなかった文' });
+    expect(composer()?.value).toBe('送れなかった文\n書きかけ');
+  });
+
   it('書きかけを残し、開き直すと戻る', async () => {
     await show([]);
     await type('書きかけ');
@@ -108,6 +116,28 @@ describe('入力欄', () => {
     render(null, document.body);
     await show([], {}, saved.at(-1));
     expect(composer()?.value).toBe('書きかけ');
+  });
+
+  it('別のウィンドウが動かしている会話からも、送る・中断する・そのウィンドウを開くができる', async () => {
+    await show([], { conversationId: 'c', isRemote: true });
+    expect(document.body.textContent).toContain('別のウィンドウが動かしている');
+    await type('続き');
+    await press({ key: 'Enter' });
+    expect(posted.at(-1)).toMatchObject({ type: 'send', text: '続き' });
+    await click('そのウィンドウを開く');
+    expect(posted.at(-1)).toEqual({ type: 'reveal' });
+    await receive({
+      type: 'patch',
+      meta: { ...meta, isRemote: true, status: 'running' },
+      items: [],
+    });
+    await click('中断する');
+    expect(posted.at(-1)).toEqual({ type: 'interrupt' });
+  });
+
+  it('このウィンドウの会話には、別のウィンドウの案内を出さない', async () => {
+    await show([], { conversationId: 'c' });
+    expect(labels()).not.toContain('そのウィンドウを開く');
   });
 
   it('送り先を出す', async () => {
@@ -131,6 +161,28 @@ describe('経過', () => {
     });
     const texts = [...document.querySelectorAll('.markdown')].map((e) => e.textContent?.trim());
     expect(texts).toEqual(['調べます', '次']);
+  });
+
+  it.each([
+    [{ delivery: 'sending' }, '送信中'],
+    [{ delivery: 'sent' }, ''],
+    [{}, ''],
+    [{ delivery: 'lost', reason: '作業中' }, '届かなかった: 作業中'],
+    [{ delivery: 'unknown' }, '届いたか確かめられない'],
+  ] as const)('ほかのウィンドウから送った発言の届き具合を出す: %j', async (state, shown) => {
+    await show([{ id: 'u', kind: 'user', text: '続き', ...state }]);
+    expect(document.querySelector('.msg.me .result')?.textContent ?? '').toBe(shown);
+    expect(labels().includes('確かめて送り直す')).toBe(shown.includes('確かめられない'));
+  });
+
+  it('届いたか分からない発言は、送り直すか、届いたことにするかを選べる', async () => {
+    await show([{ id: 'u', kind: 'user', text: '続き', delivery: 'unknown' }]);
+    await click('確かめて送り直す');
+    await click('届いたことにする');
+    expect(posted.slice(-2)).toEqual([
+      { type: 'redeliver', itemId: 'u', send: true },
+      { type: 'redeliver', itemId: 'u', send: false },
+    ]);
   });
 
   it('AIの文のHTMLは文字として出し、リンクはVS Codeに渡す', async () => {

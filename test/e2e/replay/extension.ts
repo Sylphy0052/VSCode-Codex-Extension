@@ -51,6 +51,8 @@ class ReplaySession implements AgentSession {
         detail: 'npm test',
         ...reason,
       });
+    } else if (text.includes('反応の無い作業')) {
+      // 受け取ったが、何も返さないうちに落ちる場面を作る
     } else if (text.includes('長い作業')) {
       emit({ type: 'tool', id: 't', title: 'npm test', status: 'running' });
     } else if (text.includes('後で終わる作業')) {
@@ -109,7 +111,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const provider: AgentProvider = {
     id: 'claude',
     start: (options) => new ReplaySession(options),
-    wasDelivered: () => Promise.resolve('unknown'),
+    wasDelivered: ({ cwd, marker }) => {
+      const log = readFileSync(join(cwd, 'received.jsonl'), 'utf8');
+      return Promise.resolve(log.includes(marker) ? 'delivered' : 'missing');
+    },
   };
   startApp(context, new Map([['claude', provider]]));
 }

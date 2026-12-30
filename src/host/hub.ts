@@ -1,16 +1,30 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentProvider } from '../core/agent';
 import { Conversation, type ConversationOptions } from '../core/conversation';
+import type { SignalWatch } from '../core/changes';
+import { OverviewWatch, type Overview } from '../core/overview';
 import type { ConversationStore } from '../core/store';
-import type { CliId, Item, Status } from '../shared/model';
+import type { WindowPlace } from '../core/windows';
+import type { CliId, Item } from '../shared/model';
 
 const POLL_MS = 1_000;
+/** 知らせが届かなくても、全部の会話の記録を読み直す間隔。 */
+export const RECONCILE_MS = 5_000;
 
 export interface HubListener {
   onChange(changed: Item[]): void;
   onPlan?(version: number): void;
+  /** 別のウィンドウへ頼んだことが、できなかった。draft: 送れなかった文。 */
+  onUndelivered?(reason: string, draft: string | undefined): void;
   /** 利用者が会話を閉じた。 */
   onClose(): void;
+}
+
+export interface HubHooks {
+  /** 別のウィンドウから、会話のタブを前に出すよう頼まれた。 */
+  onReveal(id: string): void;
+  /** 頼んだことができなかったが、知らせる画面がもう無い。 */
+  onUndelivered(title: string, reason: string, draft: string | undefined): void;
 }
 
 /** このウィンドウで開いている会話。同じ会話を2つ作らない。画面を閉じても、動かした会話は続ける。 */
@@ -19,14 +33,54 @@ export class ConversationHub {
   private readonly owner = randomUUID();
   private readonly live = new Map<string, Conversation>();
   private readonly listeners = new Map<string, Set<HubListener>>();
-  private readonly timer: NodeJS.Timeout;
+  private readonly timers: NodeJS.Timeout[];
+  private readonly signal: SignalWatch;
+  private readonly overview: OverviewWatch;
+  private readonly viewers = new Set<(overview: Overview) => void>();
+  private place: WindowPlace = { folders: [] };
+  private isDisposed = false;
 
   constructor(
     readonly store: ConversationStore,
     private readonly providers: ReadonlyMap<CliId, AgentProvider>,
+    private readonly hooks: HubHooks,
   ) {
-    this.timer = setInterval(() => this.poll(), POLL_MS);
-    this.timer.unref();
+    this.overview = new OverviewWatch(store, (overview) => {
+      for (const viewer of [...this.viewers]) viewer(overview);
+    });
+    this.signal = store.changes.watch(() => {
+      try {
+        this.poll();
+      } finally {
+        this.overview.refresh();
+      }
+    });
+    // 知らせが届かないことがあるので、見張りが動いていても定期に照らす
+    this.timers = [
+      setInterval(() => this.poll(), POLL_MS),
+      setInterval(() => {
+        this.signal.ensure();
+        this.overview.refresh();
+      }, RECONCILE_MS),
+    ];
+    for (const timer of this.timers) timer.unref();
+  }
+
+  /** このウィンドウが開いているフォルダーを、ほかのウィンドウへ見せる。 */
+  announce(place: WindowPlace): void {
+    if (this.isDisposed) return;
+    this.place = place;
+    this.store.windows.announce(this.owner, place);
+  }
+
+  /** 全部のウィンドウの会話のどれかが変わるたびに、全部の状態を渡す。 */
+  watchAll(viewer: (overview: Overview) => void): () => void {
+    this.viewers.add(viewer);
+    return () => void this.viewers.delete(viewer);
+  }
+
+  isHere(owner: string | undefined): boolean {
+    return owner === this.owner;
   }
 
   /** CLIを使えない理由と、計画モードを使えない理由。 */
@@ -77,9 +131,15 @@ export class ConversationHub {
     };
   }
 
-  /** このウィンドウで開いている会話の状態。開いていなければundefined。 */
-  statusOf(id: string): Status | undefined {
-    return this.live.get(id)?.status;
+  isOpen(id: string): boolean {
+    return this.live.has(id);
+  }
+
+  /** 会話を動かしているウィンドウに、そのタブを前に出させる。返すのは、そのウィンドウを前に出すURI。 */
+  reveal(id: string): string | undefined {
+    const owner = this.store.ownerOf(id);
+    this.live.get(id)?.reveal();
+    return this.store.windows.list().find((window) => window.owner === owner)?.target;
   }
 
   /** 利用者が会話を閉じる。CLIを止め、見ている画面も閉じさせる。できなければ理由を返す。 */
@@ -93,9 +153,12 @@ export class ConversationHub {
   }
 
   dispose(): void {
-    clearInterval(this.timer);
+    this.isDisposed = true;
+    for (const timer of this.timers) clearInterval(timer);
+    this.signal.dispose();
     for (const conversation of this.live.values()) conversation.dispose();
     this.live.clear();
+    this.store.windows.remove(this.owner);
   }
 
   /** 見ている画面が無く、ここで動かしてもいない会話を手放す。 */
@@ -108,14 +171,23 @@ export class ConversationHub {
 
   private poll(): void {
     const errors: unknown[] = [];
-    for (const [id, conversation] of this.live) {
+    // 1つの失敗で、ほかの会話の持ち主の印まで古くしない
+    const attempt = (run: () => void): void => {
       try {
-        conversation.poll();
-        this.releaseUnused(id);
+        run();
       } catch (error) {
-        // 1つの失敗で、ほかの会話の持ち主の印まで古くしない
         errors.push(error);
       }
+    };
+    attempt(() => {
+      // スリープの間に、ほかのウィンドウが印を片付けていることがある
+      if (!this.store.windows.touch(this.owner)) this.announce(this.place);
+    });
+    for (const [id, conversation] of this.live) {
+      attempt(() => {
+        conversation.poll();
+        this.releaseUnused(id);
+      });
     }
     if (errors.length > 0) throw new AggregateError(errors, '会話の照合に失敗した');
   }
@@ -130,6 +202,16 @@ export class ConversationHub {
       owner: this.owner,
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
+      onReveal: () => {
+        const opened = id();
+        if (opened !== undefined) this.hooks.onReveal(opened);
+      },
+      onUndelivered: (reason, draft) => {
+        const viewers = [...(this.listeners.get(id() ?? '') ?? [])].filter((l) => l.onUndelivered);
+        for (const viewer of viewers) viewer.onUndelivered?.(reason, draft);
+        if (viewers.length > 0) return;
+        this.hooks.onUndelivered(this.live.get(id() ?? '')?.info.title ?? '', reason, draft);
+      },
     };
   }
 }

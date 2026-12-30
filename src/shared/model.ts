@@ -25,7 +25,15 @@ export type PlanState = 'waiting' | 'approved' | 'revised' | 'superseded';
 export type Delivery = 'none' | 'sending' | 'sent' | 'unknown';
 
 export type Item =
-  | { id: string; kind: 'user'; text: string }
+  | {
+      id: string;
+      kind: 'user';
+      text: string;
+      /** ほかのウィンドウから送った発言が届いたか。lostは、届かなかった。 */
+      delivery?: Exclude<Delivery, 'none'> | 'lost';
+      /** 届かなかった理由。 */
+      reason?: string;
+    }
   | { id: string; kind: 'text'; text: string; done: boolean }
   | {
       id: string;
@@ -66,18 +74,18 @@ export type Item =
   | { id: string; kind: 'notice'; level: 'info' | 'error'; text: string };
 export type ItemOf<K extends Item['kind']> = Extract<Item, { kind: K }>;
 
-/** idle: 送れる。running: 作業中。waiting: 返事待ち。failed: 止まった。remote: 別のウィンドウが動かしている。 */
-export type Status = SavedStatus | 'remote';
+/**
+ * 会話の状態。記録に残し、どのウィンドウから見ても同じ。
+ * idle: 送れる。running: 作業中。waiting: 返事待ち。failed: 止まった。
+ */
+export type Status = 'idle' | 'running' | 'waiting' | 'failed';
 /** 画面に出す名前。idleは、出すことが無い。 */
 export const STATUS_NAMES: Record<Status, string> = {
   idle: '',
   running: '作業中',
   waiting: '返事待ち',
   failed: '止まった',
-  remote: '別のウィンドウが動かしている',
 };
-/** 記録に残す状態。どのウィンドウから見ても同じ。 */
-export type SavedStatus = 'idle' | 'running' | 'waiting' | 'failed';
 
 /** 利用者の返事を待っている要求。 */
 export interface WaitingRequest {
@@ -104,6 +112,8 @@ export interface ChatMeta {
   cli: CliId;
   mode: Mode;
   status: Status;
+  /** 別のウィンドウが動かしているか。送った物は、そのウィンドウへ頼む。 */
+  isRemote: boolean;
   /** 送り先。 */
   folder: string;
   branch?: string;
@@ -123,6 +133,8 @@ export type FromChat =
   | { type: 'ready' }
   | { type: 'send'; text: string; cli: CliId; mode: Mode }
   | { type: 'interrupt' }
+  /** 動かしているウィンドウを前に出す。 */
+  | { type: 'reveal' }
   | { type: 'answer'; itemId: string; answer: Answer }
   | { type: 'redeliver'; itemId: string; send: boolean }
   | { type: 'openPlan'; version: number }
