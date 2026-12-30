@@ -48,7 +48,11 @@ function replaced(args: Raw): Edit['change'] {
     from: text(part['Target']),
     to: text(part['Replacement']),
   }));
-  if (parts.length === 0) return { kind: 'unknown', reason: '変更の書き方が、知らない形' };
+  const isKnown = all.every((part) =>
+    [part['Target'], part['Replacement']].some((side) => typeof side === 'string'),
+  );
+  if (parts.length === 0 || !isKnown)
+    return { kind: 'unknown', reason: '変更の書き方が、知らない形' };
   return { kind: 'replace', parts };
 }
 

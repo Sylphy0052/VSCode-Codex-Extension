@@ -366,6 +366,7 @@ describe('Antigravityの計画', () => {
     expect(changeOf(one)).toEqual({ kind: 'replace', parts: parts.slice(0, 1) });
     expect(changeOf({ Edits: [one, two] })).toEqual({ kind: 'replace', parts });
     expect(changeOf({ NewShape: 'x' })).toMatchObject({ kind: 'unknown' });
+    expect(changeOf({ Edits: [one, { NewShape: 'x' }] })).toMatchObject({ kind: 'unknown' });
   });
 
   it('計画の置き場の外に書いた同じ名前のファイルは、計画として扱わない', async () => {

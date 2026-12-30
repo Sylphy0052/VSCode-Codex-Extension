@@ -65,6 +65,8 @@ export function reporter(cli) {
     },
     end() {
       console.log(`件数: ok ${counts.ok} / fail ${counts.fail} / none ${counts.none} → ${file}`);
+      // 1件も流れなかったときも、合格にしない
+      if (counts.fail > 0 || counts.ok === 0) process.exitCode = 1;
     },
   };
 }

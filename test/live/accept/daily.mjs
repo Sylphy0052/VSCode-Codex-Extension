@@ -1,6 +1,7 @@
 // 毎日使う24機能を、本物のCLIと隔離したVS Codeの画面で1件ずつ確かめる。
 // 使い方: npm run build && VSCODE_BIN=<VS Code> xvfb-run -a node test/live/accept/daily.mjs <claude|codex|antigravity> [番号の一部,…]
 // 結果は test/e2e/out/accept/daily-<cli>.jsonl に足す。同じ件は、最後の行が今の結果。
+// 本物のCLIとその認証を使う。CLIの側に、会話の記録と、一時フォルダーを信頼した記録が残る。
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { loadavg } from 'node:os';
 import { join } from 'node:path';
@@ -81,4 +82,5 @@ try {
 }
 console.log(`${cli}: 合格${counts.ok} 不合格${counts.fail} 手段なし${counts.none}`);
 if (tests.length > 0) console.log(`残り: ${tests.map(([name]) => name).join(',')}`);
-process.exit(counts.fail === 0 ? 0 : 1);
+// 流していない件が残っていれば、合格にしない
+process.exit(counts.fail === 0 && counts.ok > 0 && tests.length === 0 ? 0 : 1);
