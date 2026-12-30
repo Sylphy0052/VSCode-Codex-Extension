@@ -199,6 +199,13 @@ summary,
   border-top: 1px solid var(--border);
 }
 
+/* 狭く低い枠では、入力欄が枠のほとんどを占める。貼り付けると、許可のボタンまで隠れて押せない */
+@media (width < 560px) and (height < 900px) {
+  .composer {
+    position: static;
+  }
+}
+
 .composer select {
   max-width: 100%;
 }

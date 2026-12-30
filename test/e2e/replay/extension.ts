@@ -37,6 +37,22 @@ ${step === '測る' ? '初めの版' : '測る枚数を書いた'}
 - 索引の置き場。推奨はキャッシュのフォルダー
 `;
 
+/** ファイルの変更の許可の番号。 */
+const EDIT_ASK = 'ask-edit';
+const edited = (cwd: string, name: string): string =>
+  readFileSync(join(cwd, name), 'utf8')
+    .replace('line 2\n', 'two\n')
+    .replace('line 18\n', 'eighteen\n');
+const editsOf = (cwd: string) =>
+  [
+    { name: 'src/search.ts', content: edited(cwd, 'src/search.ts') },
+    { name: 'src/new.ts', content: 'export {};\n' },
+    { name: 'logo.bin', content: 'text\n' },
+  ].map(({ name, content }) => {
+    const change = { kind: 'write' as const, content };
+    return { path: join(cwd, name), content, change };
+  });
+
 class ReplaySession implements AgentSession {
   constructor(private readonly options: AgentStart) {
     options.onSession(options.resume ?? 'replay-session');
@@ -49,6 +65,17 @@ class ReplaySession implements AgentSession {
     emit({ type: 'profile', permission: mode, model: `claude-${model}`, effort });
     if (mode === 'plan') {
       emit({ type: 'plan', requestId: 'plan-1', markdown: planText('測る') });
+    } else if (text.includes('200個の編集')) {
+      const { cwd } = this.options;
+      for (let at = 0; at < 200; at += 1) {
+        writeFileSync(join(cwd, `src/${at}.ts`), at < 100 ? edited(cwd, `src/${at}.ts`) : 'new\n');
+      }
+      emit({ type: 'text', id: 'm', text: '200個を変えました。', part: 'full' });
+      emit({ type: 'end', interrupted: false });
+    } else if (text.includes('編集')) {
+      const edits = editsOf(this.options.cwd);
+      const detail = edits.map(({ path }) => path).join('\n');
+      emit({ type: 'permission', requestId: EDIT_ASK, title: 'Edit', detail, edits });
     } else if (text.includes('許可')) {
       const reason = { reason: '作業場所の外に書く', reasonType: 'workingDir' };
       const ask = (): void =>
@@ -113,6 +140,14 @@ class ReplaySession implements AgentSession {
       const result = '42件あった';
       emit({ type: 'agent', id: 'a', name: '索引の調査', status: 'done', result });
       emit({ type: 'context', used: 31_400, compactAt: 167_000, max: 200_000 });
+    }
+    if (requestId === EDIT_ASK) {
+      const { cwd } = this.options;
+      const edits = editsOf(cwd);
+      for (const { path, content } of edits) writeFileSync(path, content);
+      writeFileSync(join(cwd, 'by-command.txt'), 'made\n');
+      const paths = edits.map(({ path }) => path);
+      emit({ type: 'tool', id: 'e', title: 'Edit', status: 'done', paths });
     }
     const approve = (answer as { approve?: boolean }).approve;
     if (approve === false) {

@@ -146,6 +146,11 @@ textarea::placeholder {
   color: var(--err);
 }
 
+.edits {
+  display: grid;
+  gap: 4px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

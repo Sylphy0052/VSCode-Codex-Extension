@@ -66,17 +66,21 @@ export function PermissionBody({ item, isBusy = false, onAnswer, onDiff }: Permi
       )}
       <Reason item={item} />
       <pre>{item.detail}</pre>
-      {item.files?.map(({ name, problem }, index) => (
-        <p key={index} class="small">
-          {problem === undefined ? (
-            <button onClick={() => onDiff(index)}>変更前と後を見る: {name}</button>
-          ) : (
-            <span class="muted">
-              {name}の差分は出せない: {problem}
-            </span>
-          )}
-        </p>
-      ))}
+      {item.files !== undefined && (
+        <div class="edits">
+          {item.files.map(({ name, problem }, index) => (
+            <p key={index} class="small">
+              {problem === undefined ? (
+                <button onClick={() => onDiff(index)}>変更前と後を見る: {name}</button>
+              ) : (
+                <span class="muted">
+                  {name}の差分は出せない: {problem}
+                </span>
+              )}
+            </p>
+          ))}
+        </div>
+      )}
       {item.state === 'waiting' && isPlanning && (
         <p class="early">まだ計画を承認していない。許可すると、承認の前に動きます。</p>
       )}

@@ -1,6 +1,6 @@
 /** 会話の全変更。会話の始めの控えとの違いを、道具の記録と突き合わせる。 */
-import { existsSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ChangedFile, ConversationChanges, Item } from '../shared/model';
 import { near } from './adapters/raw';
 import { compare, ignoredOf, type Base } from './snapshot';
@@ -9,6 +9,7 @@ const NO_BASE =
   '道具で変えたファイルだけを出している。コマンドによる変更と、変更前の中身は分からない';
 const LATE = '前からある会話なので、この版で最初に発言を送った時からの変更を出している';
 const IGNORED = 'Gitが無視するファイルは、道具で変えた物だけを出している';
+const NESTED = '中にある別のリポジトリの中身は、道具で変えた物だけを出している';
 const MIXED =
   '「そのほかの変更」には、コマンドと下位のエージェントのほか、同じフォルダーの別の会話や、あなたが変えた分も入る';
 
@@ -19,6 +20,17 @@ function realOf(path: string): string {
   return parent === path ? path : join(realOf(parent), relative(parent, path));
 }
 
+/** サブモジュールなど、中にある別のリポジトリの物か。外側のGitは、その中身を答えない。 */
+function isNested(root: string, path: string): boolean {
+  if (!path.startsWith(join(root, sep))) return false;
+  for (let dir = dirname(path); dir.length > root.length; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) return true;
+  }
+  return false;
+}
+const isFolder = (path: string): boolean =>
+  statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+
 /** 道具が変えたと、CLIが知らせたファイル。 */
 function editedPaths(items: readonly Item[], cwd: string): string[] {
   const paths = items.flatMap((item) =>
@@ -27,7 +39,8 @@ function editedPaths(items: readonly Item[], cwd: string): string[] {
   return [...new Set(paths.map((path) => realOf(resolve(cwd, path))))];
 }
 
-const byPath = (a: ChangedFile, b: ChangedFile): number => a.path.localeCompare(b.path);
+const byPath = (a: ChangedFile, b: ChangedFile): number =>
+  a.path.localeCompare(b.path, 'en', { numeric: true });
 
 /** 変わったファイル。pathは絶対パス。控えと比べられなければ、その理由を投げる。 */
 export async function readChanges(
@@ -49,8 +62,9 @@ export async function readChanges(
   const found = await compare(base);
   const files = found.map(({ path, kind, from }): ChangedFile => {
     const full = join(root, path);
+    // 中にある別のリポジトリは、フォルダーのまま1件になる
     return {
-      ...{ path: full, name: show(full), kind, canDiff: true },
+      ...{ path: full, name: show(full), kind, canDiff: !isFolder(full) },
       ...(from === undefined ? {} : { from: show(join(root, from)) }),
       isByTool: edited.includes(full),
     };
@@ -61,7 +75,8 @@ export async function readChanges(
   const inside = new Map(
     rest.flatMap((path) => {
       const inRoot = relative(root, path);
-      return inRoot.startsWith('..') || isAbsolute(inRoot) ? [] : [[path, inRoot]];
+      const isOutside = inRoot.startsWith('..') || isAbsolute(inRoot);
+      return isOutside || isNested(root, path) ? [] : [[path, inRoot]];
     }),
   );
   const ignored = await ignoredOf(root, [...inside.values()]);
@@ -74,6 +89,9 @@ export async function readChanges(
     notes: [
       ...(base.isLate === true ? [LATE] : []),
       IGNORED,
+      ...(files.some(({ path }) => isFolder(path)) || extra.some((path) => isNested(root, path))
+        ? [NESTED]
+        : []),
       ...(files.some(({ isByTool }) => !isByTool) ? [MIXED] : []),
     ],
   };

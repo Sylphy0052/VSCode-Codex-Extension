@@ -42,7 +42,7 @@ async function withIndex<T>(
   keepsObjects: boolean,
   use: (vars: Record<string, string>) => Promise<T>,
 ): Promise<T> {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-sessions-'));
+  const dir = await mkdtemp(join(tmpdir(), 'agent-sessions-index-'));
   try {
     const [index, objects] = await Promise.all([pathOf(root, 'index'), pathOf(root, 'objects')]);
     const vars: Record<string, string> = { GIT_INDEX_FILE: join(dir, 'index') };

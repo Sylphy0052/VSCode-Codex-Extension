@@ -1,4 +1,5 @@
 /** 変更前と後を、VS Codeの差分画面で開く。 */
+import { statSync } from 'node:fs';
 import { basename, relative } from 'node:path';
 import * as vscode from 'vscode';
 import { readBase } from '../core/snapshot';
@@ -65,7 +66,9 @@ export class Diffs implements vscode.TextDocumentContentProvider {
     const [only] = files;
     if (files.length === 1 && only !== undefined) {
       if (!only.canDiff) {
-        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(only.path));
+        const isFolder = statSync(only.path, { throwIfNoEntry: false })?.isDirectory() === true;
+        const command = isFolder ? 'revealInExplorer' : 'vscode.open';
+        await vscode.commands.executeCommand(command, vscode.Uri.file(only.path));
         return;
       }
       const [before, after] = this.sides(id, only);

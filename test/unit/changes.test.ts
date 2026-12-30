@@ -235,6 +235,24 @@ describe('会話の始めの控え', () => {
     expect(files).toMatchObject([{ name: outside, canDiff: false, isByTool: true }]);
   });
 
+  it('中にある別のリポジトリを道具で変えても、一覧の全部を読めなくしない', async () => {
+    const inner = join(work, 'inner');
+    mkdirSync(inner);
+    execFileSync('git', ['init', '-q'], { cwd: inner });
+    const who = ['-c', 'user.name=a', '-c', 'user.email=a@localhost'];
+    execFileSync('git', [...who, 'commit', '-q', '--allow-empty', '-m', 'x'], { cwd: inner });
+    git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', './inner', 'sub');
+    const base = await takeBase(work, 'a', false);
+    write('sub/x.txt', 'x\n');
+    write('kept.txt', 'changed\n');
+    const { files, notes } = await readChanges(base, [tool('sub/x.txt')], work);
+    expect(files.map(({ name, canDiff }) => [name, canDiff])).toEqual([
+      ['kept.txt', true],
+      ['sub/x.txt', false],
+    ]);
+    expect(notes.join()).toContain('中にある別のリポジトリ');
+  });
+
   it('比べられなければ、0件にせず理由を投げる', async () => {
     const base = await takeBase(work, 'c1', false);
     rmSync(join(work, '.git'), { recursive: true });

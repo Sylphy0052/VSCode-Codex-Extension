@@ -96,6 +96,23 @@ describe('「いま」の画面', () => {
     expect(button('許可する')?.disabled).toBe(true);
   });
 
+  it('許可の要求のファイルの、変更前と後を開ける', async () => {
+    await open();
+    const files = [{ name: 'a.ts' }, { name: 'b.ts' }];
+    const asked = {
+      id: '1',
+      kind: 'permission',
+      title: 'Edit',
+      detail: '',
+      state: 'waiting',
+    } as const;
+    await show({ ...permission, item: { ...asked, files } });
+    await click('変更前と後を見る: b.ts');
+    expect(posted.at(-1)).toEqual({ type: 'openEdit', key: 'a:1', itemId: '1', index: 1 });
+    // 見ただけでは答えたことにならない
+    expect(button('許可する')?.disabled).toBe(false);
+  });
+
   it('計画の本文を閉じ込めた枠に出し、差し戻しは指摘を書くまで押せない', async () => {
     await open();
     await show(plan);

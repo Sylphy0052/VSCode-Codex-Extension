@@ -1,4 +1,5 @@
 /** 会話の始めからの、全部の変更。 */
+import { useEffect, useRef } from 'preact/hooks';
 import type { ChangedFile, FromChat } from '../../shared/model';
 import type { ChangesState } from './state';
 
@@ -13,23 +14,28 @@ const KINDS: Record<ChangedFile['kind'], string> = {
 interface ChangesProps {
   /** まだ頼んでいなければundefined。 */
   state: ChangesState | undefined;
+  /** 頼んだ物が、まだ届いていない。 */
+  isReading: boolean;
   post(message: FromChat): void;
+  onRead(): void;
   onClose(): void;
 }
 
-export function Changes({ state, post, onClose }: ChangesProps) {
+export function Changes({ state, isReading, post, onRead, onClose }: ChangesProps) {
   const { changes, problem } = state ?? {};
   const files = changes?.files ?? [];
-  const isReading = changes === undefined && problem === undefined;
+  const box = useRef<HTMLElement>(null);
+  // 低い枠では、開いた一覧が画面の外に出ることがある
+  useEffect(() => box.current?.scrollIntoView({ block: 'nearest' }), [isReading]);
   return (
-    <section class="changes" aria-label="会話の全変更">
+    <section ref={box} class="changes" aria-label="会話の全変更">
       <div class="row">
         <h2>会話の全変更{changes === undefined ? '' : `（${files.length}件）`}</h2>
         <span class="row push">
           {files.filter(({ canDiff }) => canDiff).length > 1 && (
             <button onClick={() => post({ type: 'openChange' })}>全部の差分を並べて見る</button>
           )}
-          <button disabled={isReading} onClick={() => post({ type: 'changes' })}>
+          <button disabled={isReading} onClick={onRead}>
             変更を読み直す
           </button>
           <button onClick={onClose}>変更を閉じる</button>
