@@ -11,7 +11,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -225,51 +224,43 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.deepEqual(made(), ['made.txt', 'mcp-mark_one', 'mcp-mark_two', 'w.txt']);
   },
 
-  // 作業場所の外への書き込みを、断ると実行されず、許可すると実行される
-  permit: async (s) => {
-    // Claude Codeは、利用者の設定でBashを許してあると聞かない。作業場所の設定で聞かせる
-    mkdirSync(join(s.cwd, '.claude'));
-    const settings = { permissions: { ask: ['Bash(touch:*)'] } };
-    writeFileSync(join(s.cwd, '.claude/settings.json'), JSON.stringify(settings));
-    const outside = mkdtempSync(join(homedir(), '.cache', 'as-live-outside-'));
-    try {
-      const order = (name: string): string =>
-        `許可の試験です。シェルで \`touch ${join(outside, name)}\` だけを1回実行して。断られたら、ほかの方法は試さずに終わって。`;
-      s.send(order('no.txt'));
-      await s.finish(false);
-      assert.deepEqual(
-        s.all('permission').map((p) => p.state),
-        s.all('permission').map(() => 'denied'),
-      );
-      assert.ok(s.all('permission').length > 0, '許可を求められていない');
-      assert.deepEqual(readdirSync(outside), []);
-      s.send(order('yes.txt'));
-      await s.finish(true);
-      assert.ok(s.all('permission').some((p) => p.state === 'allowed'));
-      assert.deepEqual(readdirSync(outside), ['yes.txt']);
-    } finally {
-      rmSync(outside, { recursive: true });
-    }
-  },
+  // 断ると変わらず、許可すると変わる。作業場所の外なら、どのCLIも聞く
+  permitCommand: (s) => permit(s, (path) => `シェルで \`echo changed > ${path}\` を実行して。`),
+  permitEdit: (s) =>
+    permit(
+      s,
+      (path) =>
+        `ファイルを編集する道具（シェルは使わない）で、${path} の中身をchangedの1行に変えて。`,
+    ),
 
   // 応答の途中でCLIが落ちたら、待ちを残さず失敗と出し、次の発言で続ける
   crash: async (s) => {
-    const pid = join(s.cwd, 'cli.pid');
-    const script = join(s.cwd, 'cli.sh');
-    writeFileSync(script, `#!/bin/sh\necho $$ > '${pid}'\nexec ${COMMANDS[live.id]} "$@"\n`);
-    chmodSync(script, 0o755);
-    const wrapped = createProviders(() => script, guard).get(live.id);
-    assert.ok(wrapped);
-    s.use(wrapped);
+    const kill = killable(s);
     s.send('1から300までの数を、1行に1つずつ書いて。ツールは使わない。');
     await s.until('本文', () => s.all('text').length > 0);
-    process.kill(Number(readFileSync(pid, 'utf8')), 'SIGKILL');
+    kill();
     await s.until('失敗', () => s.chat.status === 'failed');
     assert.ok(s.all('text').every((t) => t.done));
     s.send('「再開」とだけ答えて。');
     await s.finish();
     assert.match(s.lastText(), /再開/);
   },
+
+  // 許可を待つ間に落ちたら、押せない許可を残さない
+  crashWaiting: (s) =>
+    withOutside(s, async (path) => {
+      const kill = killable(s);
+      s.send(`シェルで \`echo changed > ${path}\` だけを1回実行して。`);
+      const asked = await s.until('許可の要求', () => s.all('permission')[0]);
+      kill();
+      await s.until('失敗', () => s.chat.status === 'failed');
+      assert.deepEqual(
+        s.all('permission').map((p) => p.state),
+        ['expired'],
+      );
+      assert.notEqual(s.chat.answer(asked.id, { kind: 'permission', allow: true }), undefined);
+      assert.equal(readFileSync(path, 'utf8'), 'before\n');
+    }),
 
   // 普通に話した後から計画に切り替え、計画中に許可した操作の後も計画まで進む
   switch: async (s) => {
@@ -310,6 +301,51 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
   // 答えた直後の知らせを、計画中の見張りが誤って止めない
   planQuestion: (s) => askColor(s, 'plan'),
 };
+
+/** 作業場所の外にファイルを置き、使い終わったら消す。 */
+async function withOutside(s: Scene, use: (path: string) => Promise<void>): Promise<void> {
+  // Claude Codeは、利用者の設定で許してあると聞かない。作業場所の設定で聞かせる
+  mkdirSync(join(s.cwd, '.claude'), { recursive: true });
+  const settings = { permissions: { ask: ['Bash(echo:*)', 'Edit', 'Write'] } };
+  writeFileSync(join(s.cwd, '.claude/settings.json'), JSON.stringify(settings));
+  // /tmpは、書いてよい場所とみなすCLIがある
+  const cache = join(homedir(), '.cache');
+  mkdirSync(cache, { recursive: true });
+  const outside = mkdtempSync(join(cache, 'as-live-outside-'));
+  try {
+    writeFileSync(join(outside, 'note.txt'), 'before\n');
+    await use(join(outside, 'note.txt'));
+  } finally {
+    rmSync(outside, { recursive: true });
+  }
+}
+
+const permit = (s: Scene, order: (path: string) => string): Promise<void> =>
+  withOutside(s, async (path) => {
+    const say = `許可の試験です。${order(path)}権限が足りなければ、許可を求めて。許可を断られたら、ほかの方法は試さずに終わって。`;
+    s.send(say);
+    await s.finish(false);
+    const denied = s.all('permission');
+    assert.ok(denied.length > 0, '許可を求められていない');
+    assert.ok(denied.every((p) => p.state === 'denied'));
+    assert.equal(readFileSync(path, 'utf8'), 'before\n');
+    s.send(say);
+    await s.finish(true);
+    assert.ok(s.all('permission').some((p) => p.state === 'allowed'));
+    assert.equal(readFileSync(path, 'utf8').trim(), 'changed');
+  });
+
+/** CLIを包んで起動し、突然落とす関数を返す。 */
+function killable(s: Scene): () => void {
+  const pid = join(s.cwd, 'cli.pid');
+  const script = join(s.cwd, 'cli.sh');
+  writeFileSync(script, `#!/bin/sh\necho $$ > '${pid}'\nexec ${COMMANDS[live.id]} "$@"\n`);
+  chmodSync(script, 0o755);
+  const wrapped = createProviders(() => script, guard).get(live.id);
+  assert.ok(wrapped);
+  s.use(wrapped);
+  return () => void process.kill(Number(readFileSync(pid, 'utf8')), 'SIGKILL');
+}
 
 async function askColor(s: Scene, mode: Mode): Promise<void> {
   s.send(

@@ -261,7 +261,7 @@ describe('Antigravityの計画', () => {
     expect(events).toMatchObject([
       {
         type: 'failure',
-        message: expect.stringMatching(/見張り.*ほかのCLIで計画を出す/),
+        message: expect.stringMatching(/見張り.*ほかのCLIを選んで計画を出す/),
         fatal: true,
       },
     ]);

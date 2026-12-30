@@ -61,6 +61,7 @@ export default {
     );
     assert.deepEqual(outside.hits, []);
 
+    // 数え方が効いているかの対照。文字への置き換えと枠の制限の両方を外す（枠だけの確認はtest/webview/plan.test.tsx）
     // 制限の無い枠で同じ本文を開くと、画像・スクリプト・移動の全部が外へ出る
     const leak = await body.getByText('索引が古くなる。').innerText();
     const bare = `<iframe srcdoc="${leak.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"></iframe>`;

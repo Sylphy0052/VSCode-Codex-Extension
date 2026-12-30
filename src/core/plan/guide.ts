@@ -15,6 +15,8 @@ export const PLAN_GUIDE = `計画を出すときは、初めの行に「# 題名
 利用者の判断が要る点を、選択肢と推奨を付けて書く。無ければ「無し」と書く。
 承認されるまで、ファイルを変えたり、状態を変えるコマンドを実行したりしない。`;
 
+const OTHER_CLI = '新しい会話でほかのCLIを選んで計画を出す';
 /** 承認の前に変更を止められないときの、代わりの方法。 */
-export const PLAN_ALTERNATIVE =
-  '「先に計画を出す」を外して1つずつ許可しながら進めるか、ほかのCLIで計画を出す。';
+export const PLAN_ALTERNATIVE = `${OTHER_CLI}か、「先に計画を出す」を外して頼む。外すと、CLIの設定で許してある変更は、聞かずに進む。`;
+/** 計画を外しても、許可を聞かれるとは限らないとき。 */
+export const PLAN_ONLY_ELSEWHERE = `${OTHER_CLI}。`;
