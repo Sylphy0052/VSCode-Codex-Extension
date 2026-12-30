@@ -273,6 +273,11 @@ describe('会話の画面', () => {
     expect(cli.usageReads).toBe(2);
     await ask({ isForced: true });
     expect(cli.usageReads).toBe(3);
+    const later = Date.now() + 5 * 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    onTestFinished(() => clock.mockRestore());
+    await ask();
+    expect(cli.usageReads).toBe(4);
   });
 
   it('モデルの候補は1度だけ読む。読めなければ理由を出し、次に頼まれたら読み直す', async () => {

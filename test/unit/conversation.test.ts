@@ -1025,6 +1025,27 @@ describe('下位のエージェントと残量', () => {
     expect(JSON.stringify(rows(chat))).not.toContain(FAKE_KEY);
   });
 
+  it('許可の要求に、認証情報を伏せたエージェントの名前を残す', () => {
+    const chat = begin();
+    chat.send('調べて', 'default');
+    const ask = { type: 'permission', requestId: 'r', title: 'Bash', detail: 'ls' } as const;
+    cli.emit({ ...ask, agent: `調べ役 ${FAKE_KEY}` });
+    const [asked] = itemsOf(chat.allItems, 'permission');
+    expect(asked?.agent).toContain('調べ役');
+    expect(asked?.agent).not.toContain(FAKE_KEY);
+  });
+
+  it('エージェントの状態と残量が届いても、返事が届いた印にしない', () => {
+    const chat = begin();
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    chat.answer(plan(chat).id, approve);
+    cli.emit({ ...agent, status: 'done' }, { type: 'context', used: 10 });
+    expect(plan(chat).delivery).toBe('sending');
+    cli.emit({ type: 'text', id: 'm', text: '始める', part: 'full' });
+    expect(plan(chat).delivery).toBe('sent');
+  });
+
   it('CLIが止まれば、動いていたエージェントも止めたと残す。不明な物はそのまま', () => {
     const chat = begin();
     chat.send('調べて', 'default');
