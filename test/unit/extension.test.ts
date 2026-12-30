@@ -212,6 +212,7 @@ describe('会話の寿命', () => {
   /** 会話を選んで開き、その画面を返す。 */
   async function reopen(): Promise<mock.FakePanel> {
     pick().accept();
+    await new Promise((done) => setTimeout(done, 5)); // CLIの一覧が届いてから開く
     const panel = chats().at(-1);
     if (panel === undefined) throw new Error('タブが無い');
     panel.receive({ type: 'ready' });

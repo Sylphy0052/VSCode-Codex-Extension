@@ -11,6 +11,9 @@ import { warnUnreadable } from './place';
 /** 最後に動いてからこれより短ければ、ほかの画面で開いているかを確かめさせる。 */
 const JUST_USED_MS = 2 * 60_000;
 
+/** 選ばれた会話がよそで進んでいないかを、一覧が届くまで待って確かめる長さの上限。 */
+const WAIT_MS = 5_000;
+
 interface Row extends vscode.QuickPickItem {
   /** 並べ直しても、選んでいる行を保つための番号。 */
   key: string;
@@ -33,6 +36,7 @@ export function pickConversation(hub: ConversationHub, open: (id: string) => voi
   const stored = conversations.filter(({ id, cwd }) => folders.includes(cwd) || hub.isOpen(id));
   const found: PastRow[] = [];
   const notes: Row[] = [];
+  const loading = new Map<CliId, Promise<void>>();
   const picker = vscode.window.createQuickPick<Row>();
   let isClosed = false;
 
@@ -43,7 +47,7 @@ export function pickConversation(hub: ConversationHub, open: (id: string) => voi
     const all = [
       ...stored
         .filter(({ id }) => !replaced.has(id))
-        .map((meta) => storedRow(meta, hub, elsewhere.get(meta.id), open)),
+        .map((meta) => storedRow(meta, hub, elsewhere.get(meta.id), () => openStored(meta))),
       ...rows.map((row) => toRow(row, () => openPast(hub, row, open))),
     ].sort((a, b) => b.at.localeCompare(a.at));
     picker.items = [...all, ...notes];
@@ -52,6 +56,25 @@ export function pickConversation(hub: ConversationHub, open: (id: string) => voi
     if (all.length > 0 || picker.busy) picker.placeholder = '開く会話を選ぶ';
     else if (notes.length > 0) picker.placeholder = '読めた範囲に、このフォルダーの会話は無い';
     else picker.placeholder = 'このフォルダーの会話は、まだ無い';
+  };
+  const openStored = async (meta: SeenConversation): Promise<void> => {
+    const { id, cli, title } = meta;
+    const load = loading.get(cli);
+    const isIdle = meta.owner === undefined && !hub.isOpen(id) && meta.sessionRef !== undefined;
+    if (load !== undefined && isIdle) {
+      await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: 'ほかで続けていないかを確かめている',
+        },
+        () => Promise.race([load, new Promise<void>((done) => setTimeout(done, WAIT_MS))]),
+      );
+    }
+    const { replaced, elsewhere } = pastRows(found, conversations, hub);
+    const newer = replaced.get(id);
+    if (newer !== undefined) return openPast(hub, newer, open);
+    const past = elsewhere.get(id);
+    if (past === undefined || (await mayOpen(past, title))) open(id);
   };
   const load = async (cli: CliId): Promise<void> => {
     const name = CLI_NAMES[cli];
@@ -62,6 +85,8 @@ export function pickConversation(hub: ConversationHub, open: (id: string) => voi
     } catch (error) {
       notes.push(noteRow(cli, `$(warning) ${name}の前の会話を読めない`, reasonOf(error)));
     }
+    loading.delete(cli);
+    show();
   };
 
   picker.title = '前の会話';
@@ -79,8 +104,8 @@ export function pickConversation(hub: ConversationHub, open: (id: string) => voi
   });
   if (folders.length > 0) {
     picker.busy = true;
-    const all = (Object.keys(CLI_NAMES) as CliId[]).map((cli) => load(cli).then(show));
-    void Promise.all(all).then(() => {
+    for (const cli of Object.keys(CLI_NAMES) as CliId[]) loading.set(cli, load(cli));
+    void Promise.all(loading.values()).then(() => {
       if (isClosed) return;
       picker.busy = false;
       show();
@@ -93,27 +118,30 @@ export function pickConversation(hub: ConversationHub, open: (id: string) => voi
 /**
  * CLIの履歴として出す物。作り直し版の会話になっている物は除く。
  * 写しただけの会話で、その後にCLIの側だけが進んだ物は、写し直すために履歴として出す（replaced）。
- * ここでは動かしておらず、CLIの側で開いたままか、そちらで進んだ物も返す（elsewhere）。
+ * ここでは動かしておらず、よその画面で開いているか、進んだかもしれない物も返す（elsewhere）。
  */
 function pastRows(
   found: PastRow[],
   conversations: SeenConversation[],
   hub: ConversationHub,
-): { rows: PastRow[]; replaced: Set<string>; elsewhere: Map<string, PastSession> } {
+): { rows: PastRow[]; replaced: Map<string, PastRow>; elsewhere: Map<string, PastSession> } {
   // 続けたときにCLIが番号を変えても、写した番号で見分ける
   const byRef = new Map(conversations.map((c) => [`${c.cli}:${c.sessionRef}`, c]));
   const byId = new Map(conversations.map((c) => [c.id, c]));
-  const replaced = new Set<string>();
+  const replaced = new Map<string, PastRow>();
   const elsewhere = new Map<string, PastSession>();
-  const rows = found.filter(({ cli, past }) => {
+  const rows = found.filter((row) => {
+    const { cli, past } = row;
     const copy = byRef.get(`${cli}:${past.ref}`) ?? byId.get(pastId(cli, past.ref));
     if (copy === undefined) return true;
     if (copy.owner !== undefined || hub.isOpen(copy.id)) return false;
     if (isOutdated(copy, past)) {
-      replaced.add(copy.id);
+      replaced.set(copy.id, row);
       return true;
     }
-    if (past.isLive === true || isAhead(copy, past)) elsewhere.set(copy.id, past);
+    // ここで続けた会話は、CLIの記録の時刻も進む。写しただけの会話なら、動かしたのはよその画面
+    const isCopy = copy.copiedAt !== undefined;
+    if (past.isLive === true || isCopy || isAhead(copy, past)) elsewhere.set(copy.id, past);
     return false;
   });
   return { rows, replaced, elsewhere };
@@ -136,7 +164,7 @@ function storedRow(
   meta: SeenConversation,
   hub: ConversationHub,
   elsewhere: PastSession | undefined,
-  open: (id: string) => void,
+  run: () => Promise<void>,
 ): Row {
   const isElsewhere = meta.owner !== undefined && !hub.isHere(meta.owner);
   const past = elsewhere !== undefined && isAhead(meta, elsewhere) ? elsewhere : undefined;
@@ -154,9 +182,7 @@ function storedRow(
       .filter((text) => text !== '')
       .join('｜'),
     detail: `${toTime(at)}${past === undefined ? '' : '　この後の続きは、CLIの側にだけある'}`,
-    run: async () => {
-      if (elsewhere === undefined || (await mayOpen(elsewhere, meta.title))) open(meta.id);
-    },
+    run,
   };
 }
 

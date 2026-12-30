@@ -112,11 +112,21 @@ describe('Claude Codeの会話の一覧', () => {
   it.each<[string, Raw[]]>([
     ['種類の名前', [{ ...first('依頼'), type: 'human' }]],
     ['発言の置き場所', [{ type: 'user', cwd: CWD, body: '依頼' }]],
+    ['発言の中身の名前', [{ ...first(''), message: { parts: '依頼' } }]],
   ])('%sが変わって1つも読めなければ、0件にせず失敗にする', async (_name, rows) => {
     save(1, rows);
     await expect(listClaude([CWD])).rejects.toThrow('形が変わっていて読めない');
     save(2, [first('読める依頼'), reply()]);
     expect(await titles()).toEqual(['読める依頼']);
+  });
+
+  it('1行目を書いている途中の記録だけなら、失敗にせず0件にする', async () => {
+    save(1, []);
+    const path = join(home, 'projects', FOLDER, `${refOf(1)}.jsonl`);
+    writeFileSync(path, '{"type":"us');
+    expect(await titles()).toEqual([]);
+    writeFileSync(path, '読めない行\n');
+    await expect(titles()).rejects.toThrow('形が変わっていて読めない');
   });
 
   it('題は、利用者が付けた物、CLIが付けた物、初めの依頼の順に選ぶ', async () => {

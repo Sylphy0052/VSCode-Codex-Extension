@@ -52,9 +52,10 @@ export function listCodex(options: CodexOptions, folders: string[]): Promise<Pas
 }
 
 function toSession(thread: Raw): ReadSession {
-  const [ref, updatedAt] = [text(thread['id']), thread['updatedAt']];
-  const title = text(thread['name']) || text(thread['preview']);
-  if (ref === '' || typeof updatedAt !== 'number') return BROKEN;
+  const { updatedAt, preview } = thread;
+  const ref = text(thread['id']);
+  if (ref === '' || typeof updatedAt !== 'number' || typeof preview !== 'string') return BROKEN;
+  const title = text(thread['name']) || preview;
   // 発言が1つも無い会話は、続きから開けない
   if (title === '') return undefined;
   const at = new Date(updatedAt * 1_000).toISOString();

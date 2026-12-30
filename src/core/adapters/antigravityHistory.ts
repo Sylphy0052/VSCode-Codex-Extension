@@ -49,10 +49,11 @@ export function listAntigravity(options: Command, folders: string[]): Promise<Pa
 }
 
 function toSession(raw: Raw): ReadSession {
-  const [ref, at] = [text(raw['sessionId']), Date.parse(text(raw['updatedAt']))];
-  if (ref === '' || Number.isNaN(at)) return BROKEN;
+  const [ref, cwd] = [text(raw['sessionId']), text(raw['cwd'])];
+  const at = Date.parse(text(raw['updatedAt']));
+  if (ref === '' || cwd === '' || Number.isNaN(at)) return BROKEN;
   const updatedAt = new Date(at).toISOString();
-  return { ref, cwd: text(raw['cwd']), title: text(raw['title']), updatedAt };
+  return { ref, cwd, title: text(raw['title']), updatedAt };
 }
 
 /** 会話を開くと、返事の前に過去のやり取りが全部流れてくる。 */

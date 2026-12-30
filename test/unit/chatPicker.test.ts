@@ -163,6 +163,33 @@ describe('CLIの履歴から開く', () => {
     expect(chats()).toHaveLength(count);
   });
 
+  it('写しただけの会話も、CLIの側で動いた直後なら、先に確かめる', async () => {
+    cli.past = [{ ...PAST, cwd: storage, updatedAt: new Date().toISOString() }];
+    mock.window.showWarningMessage.mockResolvedValueOnce('開く');
+    await choose('ターミナルの会話');
+    chats().at(-1)?.dispose();
+    const count = chats().length;
+    await choose('ターミナルの会話');
+    expect(mock.window.showWarningMessage).toHaveBeenCalledTimes(2);
+    expect(chats()).toHaveLength(count);
+  });
+
+  it('CLIの一覧が届く前に選んでも、届くのを待って、開いているかと続きの有無を確かめる', async () => {
+    await choose('ターミナルの会話');
+    chats().at(-1)?.dispose();
+    const count = chats().length;
+    cli.past = [{ ...PAST, cwd: storage, isLive: true }];
+    pick().accept('ターミナルの会話');
+    await settle();
+    expect(mock.window.showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(chats()).toHaveLength(count);
+    cli.past = [{ ...PAST, cwd: storage, updatedAt: '2021-01-01T00:00:00.000Z' }];
+    cli.talk = [...cli.talk, { kind: 'user', text: 'ターミナルでの続き' }];
+    pick().accept('ターミナルの会話');
+    await settle();
+    expect(shown().texts).toEqual(['前の依頼', 'ターミナルでの続き']);
+  });
+
   it('ここで続けた会話がCLIの側で進んだら、続きがそちらにあると出す', async () => {
     await continued();
     const detail = async (updatedAt: string) => {

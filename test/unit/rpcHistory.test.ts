@@ -97,12 +97,17 @@ it('一覧の形が変わって1つも読めなければ、0件にせず失敗�
   await expect(codex({ data: [{ id: 'a', preview: '依頼', updatedAt: '今' }] })).rejects.toThrow(
     '形が変わっていて読めない',
   );
+  await expect(codex({ data: [{ id: 'a', summary: '依頼', updatedAt: 1 }] })).rejects.toThrow(
+    '形が変わっていて読めない',
+  );
   expect((await codex({ data: [] })).sessions).toEqual([]);
   const antigravity = (page: Raw) => listAntigravity(cli(() => page).options, [CWD]);
   await expect(antigravity({})).rejects.toThrow('sessionsが無い');
   await expect(antigravity({ sessions: [{ id: 'a', cwd: CWD }] })).rejects.toThrow(
     '形が変わっていて読めない',
   );
+  const moved = { sessionId: 'a', updatedAt: '2026-12-20T10:00:00Z', folder: CWD };
+  await expect(antigravity({ sessions: [moved] })).rejects.toThrow('形が変わっていて読めない');
   expect((await antigravity({ sessions: [] })).sessions).toEqual([]);
 });
 

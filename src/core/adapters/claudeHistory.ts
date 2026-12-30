@@ -179,14 +179,18 @@ async function summarize(path: string): Promise<Summary | typeof BROKEN | undefi
       return buffer.toString('utf8', 0, bytesRead);
     };
     let end = Math.min(size, CHUNK);
-    let head = parseLines(await read(0, end));
+    let start = await read(0, end);
+    let head = parseLines(start);
     // 初めの依頼に長い文や画像があると、頭の分だけでは行が終わらない
     while (end < Math.min(size, MAX_HEAD) && !isAsked(head)) {
       end = Math.min(size, MAX_HEAD, end * 4);
-      head = parseLines(await read(0, end));
+      start = await read(0, end);
+      head = parseLines(start);
     }
     const tail = end < size ? parseLines(await read(Math.max(end, size - CHUNK), size)) : [];
-    if (size > 0 && isBroken([...head, ...tail])) return BROKEN;
+    // 1行目を書いている途中か、長い1行を読み切れないだけなら、形が変わったとはみなさない
+    const rows = [...head, ...tail];
+    if (rows.length === 0 ? start.includes('\n') : isBroken(rows)) return BROKEN;
     return summaryOf(head, tail, end === size);
   } finally {
     await file.close();
@@ -225,9 +229,10 @@ function isAsked(rows: Raw[]): boolean {
 
 /** 発言らしい行はあるのに、知っている形の発言が1つも無いか。題だけの記録は、壊れた物に数えない。 */
 function isBroken(rows: Raw[]): boolean {
-  const hasMessage = (row: Raw): boolean => isRecord(row['message']);
-  if (rows.some((row) => isTalk(row) && hasMessage(row))) return false;
-  return rows.length === 0 || rows.some((row) => isTalk(row) || hasMessage(row));
+  if (rows.some((row) => isTalk(row) && record(row['message'])['content'] !== undefined)) {
+    return false;
+  }
+  return rows.some((row) => isTalk(row) || isRecord(row['message']));
 }
 
 /** 途中で切れた行と、書いている途中の行は捨てる。 */
