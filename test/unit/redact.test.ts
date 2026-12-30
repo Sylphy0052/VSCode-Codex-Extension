@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { REDACTED, redact, redactAndCut } from '../../src/core/redact';
-import { FAKE_KEY } from './helpers';
+import { FAKE_KEY, growth } from './helpers';
 
 const DIGITS = '0123456789abcdefABCDEF';
 const pem = (head: string): string => `-----${head} ${'PRIVATE'} KEY-----`;
@@ -53,17 +53,7 @@ describe('認証情報を伏せる', () => {
   it.each(['a.', 'token=', 'eyJ-'])(
     '%sの繰り返しが8倍になっても、時間は長さに比例する程度で済む',
     (unit) => {
-      const measure = (count: number): number => {
-        const text = unit.repeat(count);
-        const times = [1, 2, 3].map(() => {
-          const started = performance.now();
-          redact(text);
-          return performance.now() - started;
-        });
-        return Math.min(...times);
-      };
-      measure(5_000);
-      expect(measure(40_000) / measure(5_000)).toBeLessThan(24);
+      expect(growth(unit, redact)).toBeLessThan(24);
     },
   );
 });

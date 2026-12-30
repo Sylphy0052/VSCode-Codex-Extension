@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { env as hostEnv } from 'node:process';
 import type { Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
-import { PLAN_GUIDE } from '../plan/guide';
+import { PLAN_ALTERNATIVE, PLAN_GUIDE, PLAN_ONLY_ELSEWHERE } from '../plan/guide';
 import { missingReason, findCommand } from './command';
 import { answerText } from './answerText';
 import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
@@ -78,11 +78,15 @@ function planSettings(config: Raw, approvers: string[]): Raw {
 function approversOf(found: Raw | undefined): string[] {
   const errors = found?.['errors'];
   if (!Array.isArray(found?.['hooks']) || (Array.isArray(errors) && errors.length > 0)) {
-    throw new Error('Codexのフックの一覧を読めないので、計画中に変更を止められない');
+    throw new Error(
+      `Codexのフックの一覧を読めないので、計画中に変更を止められない。${PLAN_ONLY_ELSEWHERE}`,
+    );
   }
   const approvers = list(found['hooks']).filter((h) => h['eventName'] === 'permissionRequest');
   if (approvers.some((hook) => hook['isManaged'] === true)) {
-    throw new Error('組織が決めた、許可を代わりに返すフックがあるので、計画モードを使えない');
+    throw new Error(
+      `組織が決めた、許可を代わりに返すフックがあるので、計画を始められない。${PLAN_ONLY_ELSEWHERE}`,
+    );
   }
   return approvers.map((hook) => text(hook['key']));
 }
@@ -306,7 +310,7 @@ class CodexSession implements AgentSession {
         : await rpc.call('thread/resume', { ...settings, threadId: this.ref, excludeTurns: true });
     const active = text(record(opened['activePermissionProfile'])['id']);
     if (this.mode === 'plan' && active !== PLAN_PROFILE) {
-      throw new Error('計画中に変更を止める設定が効かなかった');
+      throw new Error(`計画中に変更を止める設定が効かなかった。${PLAN_ALTERNATIVE}`);
     }
     this.model = { model: opened['model'], reasoning_effort: opened['reasoningEffort'] ?? null };
     this.ref = text(record(opened['thread'])['id']);
