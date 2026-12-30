@@ -37,6 +37,8 @@ ${step === '測る' ? '初めの版' : '測る枚数を書いた'}
 - 索引の置き場。推奨はキャッシュのフォルダー
 `;
 
+/** 別の会話への送信の許可の番号。 */
+const SPEAK_ASK = 'ask-speak';
 /** ファイルの変更の許可の番号。 */
 const EDIT_ASK = 'ask-edit';
 const edited = (cwd: string, name: string): string =>
@@ -54,6 +56,9 @@ const editsOf = (cwd: string) =>
   });
 
 class ReplaySession implements AgentSession {
+  /** まだ送っていない伝言。 */
+  private letters: Record<string, unknown>[] = [];
+
   constructor(private readonly options: AgentStart) {
     options.onSession(options.resume ?? 'replay-session');
   }
@@ -63,7 +68,12 @@ class ReplaySession implements AgentSession {
     const { emit } = this.options;
     const { model = 'opus', effort } = choice ?? {};
     emit({ type: 'profile', permission: mode, model: `claude-${model}`, effort });
-    if (mode === 'plan') {
+    if (text.startsWith('別の会話「')) {
+      emit({ type: 'text', id: 'm', text: '伝言を読みました。', part: 'full' });
+      emit({ type: 'end', interrupted: false });
+    } else if (text.startsWith('伝言')) {
+      void this.speakToAll(text.split('\n')[0] ?? '');
+    } else if (mode === 'plan') {
       emit({ type: 'plan', requestId: 'plan-1', markdown: planText('測る') });
     } else if (text.includes('200個の編集')) {
       const { cwd } = this.options;
@@ -118,6 +128,43 @@ class ReplaySession implements AgentSession {
     }
   }
 
+  private async callTool(name: string, args: Record<string, unknown>): Promise<string> {
+    const params = { name, arguments: args };
+    const answer = await this.options.tools?.handle({ id: 1, method: 'tools/call', params });
+    const { content } = answer?.['result'] as { content: { text: string }[] };
+    return content[0]?.text ?? '';
+  }
+  /** 開いているほかの会話へ、題の順に1通ずつ送る。 */
+  private async speakToAll(body: string): Promise<void> {
+    const sessions = JSON.parse(await this.callTool('list_sessions', {})) as {
+      to: string;
+      title: string;
+      isYou: boolean;
+    }[];
+    this.letters = sessions
+      .filter(({ isYou }) => !isYou)
+      .sort((a, b) => a.title.localeCompare(b.title))
+      .map(({ to }) => ({ to, body, expectReply: false }));
+    await this.speakNext();
+  }
+  private async speakNext(): Promise<void> {
+    const { emit, tools } = this.options;
+    const [letter] = this.letters;
+    if (letter === undefined) {
+      emit({ type: 'text', id: 'm', text: '送りました。', part: 'full' });
+      emit({ type: 'end', interrupted: false });
+      return;
+    }
+    const review = tools?.review(letter);
+    if (review === undefined) await this.speak(letter);
+    else emit({ type: 'permission', requestId: SPEAK_ASK, ...review, isSpeaking: true });
+  }
+  private async speak(letter: Record<string, unknown>): Promise<void> {
+    this.letters = this.letters.slice(1);
+    this.record({ spoke: await this.callTool('send_message', letter) });
+    await this.speakNext();
+  }
+
   /** 試験がファイルを置いたら動かす。 */
   private whenFinished(act: () => void): void {
     const timer = setInterval(() => {
@@ -136,6 +183,12 @@ class ReplaySession implements AgentSession {
   answer(requestId: string, answer: unknown): boolean {
     this.record({ requestId, answer });
     const { emit } = this.options;
+    const [letter] = this.letters;
+    if (requestId === SPEAK_ASK && letter !== undefined) {
+      this.options.tools?.permit(letter);
+      void this.speak(letter);
+      return true;
+    }
     if (requestId === AGENT_ASK) {
       const result = '42件あった';
       emit({ type: 'agent', id: 'a', name: '索引の調査', status: 'done', result });
