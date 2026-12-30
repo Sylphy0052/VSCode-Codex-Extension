@@ -146,6 +146,7 @@ export class ChatPanels {
       mode: conversation?.info.mode ?? choice.mode,
       ...(conversation?.info.profile === undefined ? {} : { profile: conversation.info.profile }),
       status: conversation?.status ?? 'idle',
+      ...(conversation?.queue === undefined ? {} : { queue: conversation.queue }),
       isRemote: conversation?.isRemote ?? false,
       folder: folderName(cwd()),
       ...(branch === undefined ? {} : { branch }),
@@ -225,6 +226,20 @@ export class ChatPanels {
         case 'send':
           send(message);
           break;
+        case 'tell': {
+          const refusal = conversation?.tell(message.text, message.mode);
+          if (refusal !== undefined) post({ type: 'refused', text: refusal, draft: message.text });
+          break;
+        }
+        case 'queue': {
+          const { op } = message;
+          const refusal = conversation?.editQueue(op);
+          if (refusal === undefined) break;
+          // 直している間に送られていたら、書いた文を失わせない
+          const draft = op.op === 'save' ? { draft: op.text } : {};
+          post({ type: 'refused', text: refusal, ...draft });
+          break;
+        }
         case 'interrupt':
           conversation?.interrupt();
           break;

@@ -170,7 +170,7 @@ function Attention({ row, now, post }: PartProps & { row: AttentionRow }) {
 }
 
 function Work({ row, now, post }: PartProps & { row: WorkRow }) {
-  const { conversationId, title, state, tool } = row;
+  const { conversationId, title, state, tool, queued } = row;
   const isMoving = state === 'running' || state === 'long';
   return (
     <li>
@@ -185,6 +185,7 @@ function Work({ row, now, post }: PartProps & { row: WorkRow }) {
         <small class="time">{isMoving ? '' : lengthSince(row.lastActiveAt, now)}</small>
         <small class="sub">
           {STATES[state]} · {CLI_NAMES[row.cli]}
+          {queued !== undefined && ` · 待ち行列 ${queued}件`}
           {tool !== undefined && ` · ${tool}`}
         </small>
       </button>

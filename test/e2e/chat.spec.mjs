@@ -88,6 +88,37 @@ export default {
     assert.deepEqual(code.received().at(-1)?.answer, { kind: 'permission', allow: false });
   },
 
+  '応答中に送った指示を待ち行列に入れ、直し、途中へ伝え、終わると続けて送る': async (
+    open,
+    shot,
+  ) => {
+    const code = await open({ replay: true });
+    const chat = await startChat(code);
+    const queue = chat.locator('.queue');
+    const sent = () => code.received().flatMap((r) => (r.send ?? r.tell ?? '').split('\n')[0]);
+    await say(chat, '後で終わる作業');
+    await chat.getByRole('button', { name: '中断する' }).waitFor();
+    for (const text of ['1つ目の指示', '2つ目の指示', '急ぎの指示']) {
+      await say(chat, text);
+      await queue.getByText(text).waitFor();
+    }
+    await shot('chat-queue');
+    const row = (text) => queue.locator('li', { hasText: text });
+    await row('急ぎの指示').getByRole('button', { name: '今すぐ伝える' }).click();
+    await chat.locator('.talk').getByText('急ぎの指示').waitFor();
+    await row('2つ目の指示').getByRole('button', { name: '上へ動かす' }).click();
+    await row('2つ目の指示').getByRole('button', { name: '直す' }).click();
+    await queue.getByRole('textbox').fill('直した指示');
+    await queue.getByRole('button', { name: '保存する' }).click();
+    await queue.locator('li').first().getByText('直した指示').waitFor();
+
+    writeFileSync(join(code.work, 'finish'), '');
+    await queue.waitFor({ state: 'detached' });
+    await chat.locator('.talk').getByText('1つ目の指示').waitFor();
+    assert.deepEqual(sent(), ['後で終わる作業', '急ぎの指示', '直した指示', '1つ目の指示']);
+    assert.equal(await chat.getByText('送信中').count(), 0);
+  },
+
   '承認待ちのまま落ちても、過去の計画から承認できる': async (open) => {
     const before = await open({ replay: true });
     const chat = await startChat(before);

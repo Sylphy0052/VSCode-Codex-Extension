@@ -9,6 +9,7 @@ import {
 } from '../../shared/model';
 import { ItemView } from './Items';
 import type { AnswerDraft } from '../common/requests';
+import { Queue } from './Queue';
 import { reduce, type ChatView } from './state';
 
 export interface Saved {
@@ -91,18 +92,20 @@ export function App({ saved, post, save }: AppProps) {
   const waitingOther = items.some(
     (i) => (i.kind === 'permission' || i.kind === 'question') && i.state === 'waiting',
   );
-  const isBusy = meta.status === 'running' || (waitingOther && !waitingPlan);
+  const isRunning = meta.status === 'running';
+  const isBusy = isRunning || (waitingOther && !waitingPlan);
   const planBlocked = option?.planBlocked;
   const sendMode: Mode = planBlocked === undefined ? mode : 'default';
-  const canSend = draft.trim() !== '' && !isBusy && option?.blocked === undefined;
+  const canSend = draft.trim() !== '' && option?.blocked === undefined;
 
-  const send = (): void => {
+  const give = (message: FromChat): void => {
     if (!canSend) return;
     isAtBottom.current = true;
     setView({ meta, items, clis });
     setDraft('');
-    post({ type: 'send', text: draft, cli: chosen, mode: sendMode });
+    post(message);
   };
+  const send = (): void => give({ type: 'send', text: draft, cli: chosen, mode: sendMode });
   const onKeyDown = (event: KeyboardEvent): void => {
     // 変換の確定に使うEnterでは送らない
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229)
@@ -150,6 +153,7 @@ export function App({ saved, post, save }: AppProps) {
             {view.refused}
           </p>
         )}
+        {meta.queue !== undefined && <Queue queue={meta.queue} canTell={isRunning} post={post} />}
         <textarea
           aria-label={waitingPlan ? '計画への指摘' : '頼みたいこと'}
           placeholder={waitingPlan ? '計画の直してほしい所を書く' : '頼みたいことを書く'}
@@ -173,7 +177,7 @@ export function App({ saved, post, save }: AppProps) {
           </select>
           <button
             aria-pressed={sendMode === 'plan'}
-            disabled={planBlocked !== undefined || isBusy || waitingPlan}
+            disabled={planBlocked !== undefined || waitingPlan}
             title="変更の前に計画を出させ、承認してから進める"
             onClick={() => setMode(mode === 'plan' ? 'default' : 'plan')}
           >
@@ -183,15 +187,27 @@ export function App({ saved, post, save }: AppProps) {
             送り先: <b>{meta.folder}</b>
             {meta.branch !== undefined && <> › {meta.branch}</>} › {option?.name}
           </span>
-          {isBusy ? (
-            <button class="push" onClick={() => post({ type: 'interrupt' })}>
-              中断する
+          <span class="row push">
+            {isBusy && (
+              <>
+                <button onClick={() => post({ type: 'interrupt' })}>中断する</button>
+                <button
+                  disabled={!canSend || !isRunning}
+                  title={
+                    isRunning
+                      ? '作業を止めずに、応答の途中へ伝える'
+                      : '先に、許可か質問に答えると伝えられる'
+                  }
+                  onClick={() => give({ type: 'tell', text: draft, mode: sendMode })}
+                >
+                  今すぐ伝える
+                </button>
+              </>
+            )}
+            <button class="primary" disabled={!canSend} onClick={send}>
+              {waitingPlan ? '指摘を送る' : isBusy ? '待ち行列に入れる' : '送る'}
             </button>
-          ) : (
-            <button class="primary push" disabled={!canSend} onClick={send}>
-              {waitingPlan ? '指摘を送る' : '送る'}
-            </button>
-          )}
+          </span>
         </div>
         {items.length > 0 && <Confirmed profile={meta.profile} />}
         {planBlocked !== undefined && (

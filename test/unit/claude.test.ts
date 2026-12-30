@@ -470,3 +470,102 @@ it('Claude Codeが返したモデルと権限を知らせる', () => {
     { type: 'profile', permission: 'plan' },
   ]);
 });
+
+describe('Claude Codeの応答中の追加の指示と中断', () => {
+  const init: Raw = { type: 'system', subtype: 'init', session_id: 's1' };
+  const done: Raw = { type: 'result', subtype: 'success', is_error: false };
+  const aborted: Raw = { type: 'result', subtype: 'error_during_execution', is_error: true };
+  const lastSaid = (): string => String(sent.findLast((m) => m['type'] === 'user')?.['uuid']);
+  const read = (uuid: string): Raw => ({
+    type: 'user',
+    uuid,
+    isReplay: true,
+    message: { content: '' },
+  });
+  const controls = (): unknown[] =>
+    sent.flatMap((m) => {
+      const { subtype } = (m['request'] ?? {}) as Raw;
+      return subtype === undefined || subtype === 'initialize' ? [] : [subtype];
+    });
+  const cancelled = (isDone: boolean): Raw => {
+    const asked = sent.findLast(
+      (m) => (m['request'] as Raw | undefined)?.['subtype'] === 'cancel_async_message',
+    );
+    const response = { cancelled: isDone };
+    return {
+      type: 'control_response',
+      response: { subtype: 'success', request_id: asked?.['request_id'], response },
+    };
+  };
+  const begin = (): void => {
+    session.send('直して', 'plan');
+    receive(init, read(lastSaid()));
+  };
+
+  it('CLIが読み始めた発言を返す引数を付け、読んだら届いたと知らせる', () => {
+    expect(line.args).toContain('--replay-user-messages');
+    begin();
+    expect(session.tell('t1', '急ぎ')).toBe(true);
+    expect(sent.at(-1)).toMatchObject({ type: 'user', uuid: 't1' });
+    expect(events).toEqual([]);
+    receive(read('t1'));
+    expect(events).toEqual([{ type: 'told', id: 't1', isRead: true }]);
+  });
+
+  it('読んでいない指示があれば、応答が終わっても、次の応答の終わりまで続いていることにする', () => {
+    begin();
+    session.tell('t1', '急ぎ');
+    receive(done);
+    expect(events).toEqual([]);
+    receive(init, read('t1'), done);
+    expect(events.map(({ type }) => type)).toEqual(['told', 'end']);
+  });
+
+  it('中断すると、読んでいない指示を先に取り消してから止める', () => {
+    begin();
+    session.tell('t1', '急ぎ');
+    session.interrupt();
+    expect(controls().slice(-2)).toEqual(['cancel_async_message', 'interrupt']);
+    receive(cancelled(true), aborted);
+    expect(events).toEqual([
+      { type: 'told', id: 't1', isRead: false },
+      { type: 'end', interrupted: true },
+    ]);
+  });
+
+  it('取り消せずに次の応答が始まったら、それも止める', () => {
+    begin();
+    session.tell('t1', '急ぎ');
+    session.interrupt();
+    receive(cancelled(false), aborted);
+    expect(events).toEqual([]);
+    receive(init);
+    expect(controls().at(-1)).toBe('interrupt');
+    receive(read('t1'), aborted);
+    expect(events.at(-1)).toEqual({ type: 'end', interrupted: true });
+  });
+
+  it('応答が始まる前に中断しても、終わりを知らせる', () => {
+    session.send('直して', 'plan');
+    session.interrupt();
+    receive(cancelled(true));
+    expect(events).toEqual([{ type: 'end', interrupted: true }]);
+  });
+
+  it('発言を送らなくても始まった応答を、始まりとして知らせる', () => {
+    begin();
+    receive(done);
+    expect(begins).toHaveLength(1);
+    receive(init);
+    expect(begins).toHaveLength(2);
+  });
+
+  it('応答の途中で読まれた指示を、CLIの記録から見つける', () => {
+    const attachment = { type: 'queued_command', prompt: [{ type: 'text', text: '急ぎ［印］' }] };
+    const row = JSON.stringify({ type: 'attachment', attachment });
+    expect(isRecorded(row, '［印］', undefined)).toBe(true);
+    // まだ読まれていない控え
+    const waiting = JSON.stringify({ type: 'queue-operation', content: '急ぎ［印］' });
+    expect(isRecorded(waiting, '［印］', undefined)).toBe(false);
+  });
+});

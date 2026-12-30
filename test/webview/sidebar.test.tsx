@@ -103,14 +103,14 @@ describe('サイドバーの画面', () => {
       work: [
         { ...row, conversationId: 'a', state: 'running' },
         { ...row, conversationId: 'b', state: 'long', tool: 'npm test' },
-        { ...row, conversationId: 'c', state: 'stalled' },
+        { ...row, conversationId: 'c', state: 'stalled', queued: 2 },
       ],
     });
     const lines = [...document.querySelectorAll('.sub')].map((line) => line.textContent);
     expect(lines).toEqual([
       '作業中 · Claude Code',
       '長い処理 · Claude Code · npm test',
-      '応答なし · Claude Code',
+      '応答なし · Claude Code · 待ち行列 2件',
     ]);
   });
 

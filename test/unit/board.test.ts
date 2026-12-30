@@ -147,6 +147,11 @@ describe('このウィンドウの仕事', () => {
     expect(board(all).older).toBe(3);
   });
 
+  it('待ち行列に残っている指示の数を出す', () => {
+    const [row] = board([chat('a', runs({ queued: 2 }))]).work;
+    expect(row?.queued).toBe(2);
+  });
+
   it('作業中の会話は、文が届くたびに並び替わらない', () => {
     const order = (first: number, second: number) =>
       work([

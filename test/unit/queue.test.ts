@@ -162,6 +162,37 @@ describe('待ち行列', () => {
   });
 });
 
+describe('待ち行列の記録', () => {
+  it('届いた印を残した直後に落ちた物は、送り直さない', async () => {
+    const chat = working();
+    chat.send('2つ目', 'default');
+    end();
+    const id = itemsOf(chat.allItems, 'user').at(-1)?.id ?? '';
+    const store = new ConversationStore(root);
+    const { id: conversation } = chat.info;
+    store.queued.markSent(conversation, id);
+    chat.dispose();
+    const next = reopen(chat);
+    await settled();
+    next.poll();
+    expect(texts()).toEqual(['1つ目', '2つ目']);
+    expect(store.readQueue(conversation)).toMatchObject({ entries: [], sending: [] });
+    expect(itemsOf(next.allItems, 'user').at(-1)?.delivery).toBe('sent');
+  });
+
+  it('壊れていたら理由を出し、会話は開ける', () => {
+    const chat = working();
+    chat.dispose();
+    new ConversationStore(root).writeQueue(chat.info.id, {
+      entries: [{ id: '../x' }],
+      sending: [],
+    });
+    const next = reopen(chat);
+    expect(itemsOf(next.allItems, 'notice').at(-1)?.text).toMatch(/待ち行列を読めない/);
+    expect(next.queue).toBeUndefined();
+  });
+});
+
 describe('応答の途中へ伝える', () => {
   it('作業を止めずに渡し、CLIが読むまで送信中と出す', () => {
     const chat = working();

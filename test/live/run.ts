@@ -1,6 +1,6 @@
 /**
  * 本物のCLIで、計画・差し戻し・承認・実行・中断・再開を通して確かめる。利用枠を使うので、手で走らせる。
- * 使い方: npm run test:live -- <claude|codex|antigravity> [場面の名前の一部]
+ * 使い方: npm run test:live -- <claude|codex|antigravity> [場面の名前の一部。カンマで区切って並べられる]
  */
 /* eslint-disable no-console -- 結果を端末へ出す */
 import assert from 'node:assert/strict';
@@ -185,6 +185,65 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     const ask = (id: string) => live.wasDelivered({ cwd: s.cwd, ref, marker: requestMarker(id) });
     assert.deepEqual([await ask(said.id), await ask('00000000-none')], ['delivered', 'missing']);
   },
+  // 応答中に送った物が、終わった後に1回だけ届く
+  queue: async (s) => {
+    s.send('「はい」とだけ答えて。');
+    s.send('「合言葉は緑」とだけ答えて。');
+    assert.equal(s.chat.queue?.entries.length, 1);
+    await s.finish();
+    assert.match(s.lastText(), /合言葉は緑/);
+    assert.equal(s.all('user').at(-1)?.delivery, 'sent');
+    assert.equal(s.chat.queue, undefined);
+  },
+
+  // 道具が動いている間に伝えた物が、作業を捨てずに届く
+  tellTool: async (s) => {
+    const id = await tellWhile(s, 'tool');
+    assert.equal(s.all('tool').filter((t) => t.title.includes('sleep')).length, 1);
+    assert.equal(await wasTold(s, id), 'delivered');
+  },
+  // 本文を書いている間に伝えた物が届き、次の応答の終わりまで作業中と出る
+  tellText: async (s) => {
+    const id = await tellWhile(s, 'text');
+    assert.equal(await wasTold(s, id), 'delivered');
+  },
+  // 伝えた直後に中断しても作業が再開せず、文が消えない
+  tellStop: async (s) => {
+    s.send(SLOW);
+    await started(s, 'tool');
+    assert.equal(s.chat.tell(TOLD, 'default'), undefined);
+    s.chat.interrupt();
+    await s.until('中断', () => s.chat.status === 'idle');
+    await new Promise((done) => setTimeout(done, 5_000));
+    s.chat.poll();
+    assert.equal(s.chat.status, 'idle', '中断の後に再開している');
+    const isBack = s.chat.queue?.entries.some(({ text }) => text === TOLD) === true;
+    const said = s.all('user').at(-1)?.delivery;
+    assert.ok(isBack || said === 'sent' || said === 'unknown', `文が消えた: ${said}`);
+    s.log({ isBack, said });
+  },
+  // 応答が始まる前に中断しても止まる
+  stopEarly: async (s) => {
+    s.send(SLOW);
+    s.chat.interrupt();
+    await s.until('中断', () => s.chat.status === 'idle');
+    s.send('「はい」とだけ答えて。');
+    await s.finish();
+    assert.equal(s.all('tool').length, 0, '止めた作業が動いている');
+  },
+  // 裏の作業が終わってCLIが自分から始めた応答も、作業中と出て、中断できる
+  unasked: async (s) => {
+    if (cli !== 'claude') return;
+    s.send(
+      'シェルのツールを裏（run_in_background）で使い、`sleep 8; echo finished` を動かし、待たずに「開始」とだけ答えて終わって。後で終わったと知らせが来たら、そのときに、1から70までの整数を1行ずつ、15字くらいの説明を付けて順に書いて。',
+    );
+    await s.finish();
+    await s.until('自分から始めた応答', () => s.chat.status === 'running');
+    s.chat.interrupt();
+    await s.until('中断', () => s.chat.status === 'idle');
+    assert.equal(s.chat.info.ended?.how, 'interrupted');
+  },
+
   plan: async (s) => {
     s.send('greeting.txtの1行目をbyeに変えて。', 'plan');
     const first = await s.plan(1);
@@ -446,6 +505,44 @@ function killable(s: Scene): () => void {
   return () => void process.kill(Number(readFileSync(pid, 'utf8')), 'SIGKILL');
 }
 
+const SLOW =
+  'シェルで `sleep 9; echo finished` を前面で1回だけ実行し、終わったら結果を1行で答えて。';
+const LONG =
+  'ツールは使わず、1から70までの整数を1行ずつ、それぞれ15字くらいの説明を付けて順に書いて。';
+const TOLD = '追加の指示: 最後の行に「合言葉は紫」と書いて。';
+
+/** 道具か本文が動き始めるまで待つ。 */
+async function started(s: Scene, kind: 'tool' | 'text'): Promise<void> {
+  await s.until('応答の始まり', () => {
+    s.answerAll(true);
+    if (s.chat.status !== 'running') return false;
+    return kind === 'text'
+      ? s.all('text').some((t) => !t.done)
+      : s.all('tool').some((t) => t.status === 'running' && t.title.includes('sleep'));
+  });
+  await new Promise((done) => setTimeout(done, 1_500));
+  s.answerAll(true);
+}
+/** 応答の途中へ伝え、終わりまで待つ。伝えた発言の番号を返す。 */
+async function tellWhile(s: Scene, kind: 'tool' | 'text'): Promise<string> {
+  s.send(kind === 'tool' ? SLOW : LONG);
+  await started(s, kind);
+  assert.equal(s.chat.tell(TOLD, 'default'), undefined);
+  assert.equal(s.all('user').at(-1)?.delivery, 'sending');
+  await s.finish();
+  assert.match(s.lastText(), /合言葉は紫/);
+  const said = s.all('user').at(-1);
+  assert.deepEqual([said?.text, said?.delivery], [TOLD, 'sent']);
+  assert.equal(s.chat.queue, undefined);
+  return said?.id ?? '';
+}
+const wasTold = (s: Scene, id: string) =>
+  live.wasDelivered({
+    cwd: s.cwd,
+    ref: s.chat.info.sessionRef ?? '',
+    marker: requestMarker(id),
+  });
+
 async function askColor(s: Scene, mode: Mode): Promise<void> {
   s.send(
     '利用者に質問するツールがあれば、それで好きな色（赤か青）を1問だけ私に聞いて。答えを受けたら、その色だけを1語で答えて。計画は要らない。',
@@ -465,7 +562,8 @@ async function askColor(s: Scene, mode: Mode): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const chosen = Object.entries(scenes).filter(([name]) => name.includes(only));
+  const names = only.split(',');
+  const chosen = Object.entries(scenes).filter(([name]) => names.some((n) => name.includes(n)));
   const results = await Promise.all(
     chosen.map(async ([name, run]) => {
       const scene = new Scene(name);

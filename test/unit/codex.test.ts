@@ -746,3 +746,38 @@ it('Codexが返したモデルと権限を知らせる', async () => {
     { type: 'profile', permission: `${PROFILE}・on-request`, model: 'm' },
   ]);
 });
+
+describe('Codexの応答中の追加の指示', () => {
+  const heard = (clientId: string): Raw =>
+    item('completed', { type: 'userMessage', id: 'u', clientId });
+
+  it('動いている応答へ番号を付けて送り、Codexが読んだら届いたと知らせる', async () => {
+    const session = await begin('default');
+    expect(begins).toHaveLength(1);
+    expect(session.tell('t1', '急ぎ')).toBe(true);
+    expect(params('turn/steer')).toMatchObject({
+      expectedTurnId: 'turn1',
+      clientUserMessageId: 't1',
+      input: [{ type: 'text', text: '急ぎ' }],
+    });
+    await settle();
+    expect(events).toEqual([]);
+    receive(heard('t1'), heard('t1'));
+    expect(events).toEqual([{ type: 'told', id: 't1', isRead: true }]);
+  });
+
+  it('終わりと重なって断られたら、読まれなかったと知らせる', async () => {
+    results['turn/steer'] = new Error('no active turn');
+    const session = await begin('default');
+    session.tell('t1', '急ぎ');
+    await settle();
+    expect(events).toEqual([{ type: 'told', id: 't1', isRead: false }]);
+  });
+
+  it('応答が終わった後は、受け取らない', async () => {
+    const session = await begin('default');
+    receive(end('completed'));
+    expect(session.tell('t1', '急ぎ')).toBe(false);
+    expect(params('turn/steer')).toEqual({});
+  });
+});

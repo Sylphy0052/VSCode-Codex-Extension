@@ -374,7 +374,8 @@ export interface ViewerFile {
 export type ToViewer =
   | { type: 'file'; file: ViewerFile }
   | { type: 'failed'; path: string; text: string }
-  | { type: 'sent' }
+  /** isQueued: 送り先が作業中などで、待ち行列に入った。 */
+  | { type: 'sent'; isQueued?: boolean }
   | { type: 'refused'; text: string };
 export type FromViewer =
   | { type: 'ready' }

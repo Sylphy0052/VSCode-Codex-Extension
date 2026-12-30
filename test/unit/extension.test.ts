@@ -143,6 +143,28 @@ describe('拡張機能の起動', () => {
 });
 
 describe('会話の画面', () => {
+  it('待ち行列を画面へ出し、画面からの操作を会話へ渡す', async () => {
+    start();
+    const panel = openChat();
+    send(panel, '1つ目');
+    send(panel, '2つ目');
+    const queue = async () => {
+      await itemsIn(panel);
+      const last = (panel.posted as ToChat[]).findLast((m) => m.type === 'patch');
+      return last?.type === 'patch' ? last.meta.queue : undefined;
+    };
+    const [entry] = (await queue())?.entries ?? [];
+    expect(entry).toMatchObject({ text: '2つ目' });
+    panel.receive({ type: 'queue', op: { op: 'tell', id: entry?.id } });
+    expect(cli.sent.at(-1)).toMatchObject({ type: 'tell' });
+    expect(await queue()).toBeUndefined();
+    panel.receive({ type: 'tell', text: '急ぎ', mode: 'default' });
+    expect(cli.sent.at(-1)).toMatchObject({ text: expect.stringMatching(/^急ぎ/) as string });
+    // もう無い指示を直した文は、手元へ戻す
+    panel.receive({ type: 'queue', op: { op: 'save', id: 'none', text: '直した文' } });
+    expect(panel.posted.at(-1)).toMatchObject({ type: 'refused', draft: '直した文' });
+  });
+
   it('送ると会話が始まり、応答が画面へ届く', async () => {
     start();
     const panel = openChat();
@@ -759,6 +781,9 @@ describe('HTMLの資料の画面', () => {
       text: expect.stringMatching(/「report\.html」への指摘[^]*短く$/),
     });
     expect(posted().at(-1)).toEqual({ type: 'sent' });
+    // 直している途中に送った物は、待ち行列に入る
+    reply(false, 'もっと短く');
+    expect(posted().at(-1)).toEqual({ type: 'sent', isQueued: true });
   });
 
   it('承認すると、計画モードを終えて進める', async () => {

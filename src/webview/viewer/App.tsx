@@ -74,7 +74,10 @@ export function App({ saved, post, save }: AppProps) {
           break;
         case 'sent':
           setDraft('');
-          setNote({ text: '会話へ送った', isError: false });
+          setNote({
+            text: message.isQueued === true ? '会話の待ち行列に入れた' : '会話へ送った',
+            isError: false,
+          });
           break;
         case 'refused':
           setNote({ text: message.text, isError: true });

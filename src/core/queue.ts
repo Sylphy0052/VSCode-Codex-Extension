@@ -191,8 +191,11 @@ export class SendQueue {
     if (held === undefined || held === 'editing') this.save({ held: 'reopened' });
     for (const { id } of sending) {
       const letter = this.letter(id);
+      const mark = this.host.store.queued.mark(this.conversationId, id);
       // 渡す前に落ちた
-      if (this.host.store.queued.mark(this.conversationId, id) === 'none') this.putBack(id);
+      if (mark === 'none') this.putBack(id);
+      // 届いた印を残した後に落ちた
+      else if (mark === 'sent') letter?.show('sent');
       else if (letter !== undefined) this.host.courier.recover(letter);
     }
   }
@@ -225,9 +228,11 @@ export class SendQueue {
     return { text: safe, hasSecret: safe !== text };
   }
 
-  /** 空のときに止めた理由は、新しく預かる物には関わらない。 */
+  /** 空のときに止めた理由は、新しく預かる物には関わらない。確かめている途中の物は、戻ってくることがある。 */
   private freshHold(): Partial<Saved> {
-    return this.count === 0 ? { held: undefined } : {};
+    const isEmpty =
+      this.count === 0 && !this.saved.sending.some(({ id }) => this.host.courier.isWaitingFor(id));
+    return isEmpty ? { held: undefined } : {};
   }
 
   private save(change: Partial<Saved>): void {

@@ -433,7 +433,7 @@ export class Conversation {
   }
 
   /** 今すぐは発言を送れない理由。待てば送れる。 */
-  get busyReason(): Refusal {
+  private get busyReason(): Refusal {
     if (this.courier.isChecking) return '前に送った物が届いたかを確かめている。少し待ってから送る';
     if (this.isWaiting()) return ANSWER_FIRST;
     if (this.isActive) return '作業中。終わるか、中断してから送る';
