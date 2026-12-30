@@ -155,6 +155,15 @@ describe('Claude Codeの応答', () => {
     ]);
   });
 
+  it('中断した後に始まった応答は、始まったと知らせずに止める', () => {
+    receive({ type: 'system', subtype: 'init', session_id: 's1' });
+    session.interrupt();
+    sent.length = 0;
+    receive({ type: 'system', subtype: 'init', session_id: 's1' });
+    expect(begins).toHaveLength(1);
+    expect(sent.map((m) => (m['request'] as Raw)['subtype'])).toEqual(['interrupt']);
+  });
+
   it('CLIが止まったら、もう送れない失敗として知らせる', () => {
     line.onExit({ reason: 'CLIが止まった（終了コード1）', code: 1 });
     expect(events).toEqual([

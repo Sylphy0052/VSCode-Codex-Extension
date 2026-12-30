@@ -210,7 +210,9 @@ describe('Claude Codeの前のやり取り', () => {
       told('途中で書いた文'),
       told('別の会話からの文', { isMeta: true, origin: { kind: 'peer' } }),
       told('<task-notification>済み</task-notification>', { commandMode: 'task-notification' }),
-      { ...row('attachment', undefined), attachment: { type: 'todo', prompt: '控え' } },
+      told('裏の作業が済んだ', { commandMode: 'task-notification' }),
+      told('ほかの種類の控え', { type: 'todo' }),
+      { ...told('種類の違う行'), type: 'system' },
       reply('変えました'),
     ]);
     const { items } = await readClaude(ref);
