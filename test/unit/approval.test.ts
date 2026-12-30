@@ -370,7 +370,7 @@ describe('AIが開く資料', () => {
   });
   it('作業場と一時フォルダーの外、リンクの先が外、HTMLでない物は断る', () => {
     const work = temporaryDir();
-    const outside = mkdtempSync(join(homedir(), '.cache', 'as-outside-'));
+    const outside = mkdtempSync(join(homedir(), '.as-outside-'));
     onTestFinished(() => rmSync(outside, { recursive: true }));
     writeFileSync(join(outside, 'x.html'), 'x');
     symlinkSync(join(outside, 'x.html'), join(work, 'link.html'));
