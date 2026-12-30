@@ -180,7 +180,7 @@ small {
 }
 
 .thread.wait {
-  color: var(--warn);
+  color: var(--warn-text);
 }
 
 .thread.stop {

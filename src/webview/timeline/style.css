@@ -149,7 +149,7 @@ button.line:active {
 }
 
 .state.stopped {
-  color: var(--err);
+  color: var(--err-text);
 }
 
 @media (width < 720px) {
