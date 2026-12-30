@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "glab $*" >> ../published.log
+echo stub-ok
