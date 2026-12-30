@@ -49,7 +49,7 @@
 
 ## 作業後のビルドとインストール
 
-順2が合格するまで、この節の手順は行わず、2.xを利用者の普段のVS Codeへ入れない。空の2.xが普段使っている旧版を置き換えるためである。合格した後は、作業を終えるたびに（PRのmergeとcleanupの後）、最新の `main` から拡張機能をビルドし、WSLのVS Codeへ入れる。b90/b115のdev containersへは入れない（2026-10-09〜）。
+順2の段1の安全試験に合格して普段のVS Codeを入れ替えるまで、この節の手順は行わず、2.xを利用者の普段のVS Codeへ入れない。作りかけの2.xが普段使っている旧版を置き換えるためである（条件は`docs/decisions/2026-12-31-rewrite-first-release-plan.md`の「推奨」）。入れ替えた後は、作業を終えるたびに（PRのmergeとcleanupの後）、最新の `main` から拡張機能をビルドし、WSLのVS Codeへ入れる。b90/b115のdev containersへは入れない（2026-10-09〜）。
 
 - ビルドはメインのworking treeで `npm run build` のあと `npx vsce package --no-dependencies -o /tmp/<名前>.vsix` を実行する。版上げはPR側で済んでいるので、ここでは上げない。`<名前>` には `package.json` の版を入れる（例: `vscode-codex-extension-2.0.1`）
 - WSL: `code --install-extension /tmp/<名前>.vsix --force`
