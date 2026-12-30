@@ -211,6 +211,15 @@ describe('Claude Codeへの返事', () => {
     expect(events.at(-1)).toEqual({ type: 'withdrawn', requestId: 'toolu_1' });
   });
 
+  it('ファイルを変える道具は、変えるファイルと変更の中身を知らせる', () => {
+    const input = { file_path: '/work/a', content: 'x' };
+    receive(assistant('m1', { type: 'tool_use', id: 'w', name: 'Write', input }));
+    expect(events.at(-1)).toMatchObject({ type: 'tool', paths: ['/work/a'] });
+    receive(ask('Write', input, 'w'));
+    const edits = [{ path: '/work/a', change: { kind: 'write', content: 'x' } }];
+    expect(events.at(-1)).toMatchObject({ type: 'permission', edits });
+  });
+
   it('確認の理由と種類を、届いたときだけ付ける', () => {
     const outside = ask('Write', { file_path: '/tmp/a', content: 'a' });
     Object.assign(outside['request'] as Raw, {

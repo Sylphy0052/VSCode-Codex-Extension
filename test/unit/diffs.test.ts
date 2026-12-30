@@ -1,6 +1,6 @@
 /** 許可の前の差分と会話の全変更を、会話と画面につなぐ所。 */
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
@@ -31,12 +31,14 @@ describe('会話とのつなぎ', () => {
     store = new ConversationStore(temporaryDir());
     taken = [];
   });
-  function begin(): Conversation {
+  function chatOptions() {
     const silent = { onChange: () => undefined, onPlan: () => undefined };
     const wait = (_cwd: string, _id: string, isLate: boolean): Promise<Base> =>
       new Promise((done) => taken.push({ isLate, done }));
-    const options = { store, provider: cli, owner: 'a', ...silent, takeBase: wait };
-    const chat = Conversation.create({ cli: 'claude', cwd: work }, options);
+    return { store, provider: cli, owner: 'a', ...silent, takeBase: wait };
+  }
+  function begin(): Conversation {
+    const chat = Conversation.create({ cli: 'claude', cwd: work }, chatOptions());
     chat.send('1つ目', 'default');
     return chat;
   }
@@ -62,7 +64,24 @@ describe('会話とのつなぎ', () => {
     taken[0]?.done(BASE);
     await settle();
     expect(cli.sent).toEqual([]);
-    expect(JSON.stringify([chat.allItems, chat.queue])).toContain('1つ目');
+    expect(chat.queue?.entries.map(({ text }) => text)).toEqual(['1つ目']);
+  });
+
+  it('CLIの側に前からある会話では、途中からの控えだと残す', async () => {
+    const chat = begin();
+    taken[0]?.done(BASE);
+    await settle();
+    chat.dispose();
+    const meta = store.readMeta(chat.info.id);
+    if (meta === undefined) throw new Error('記録が無い');
+    store.writeMeta({ ...meta, sessionRef: 'r1', base: undefined });
+    const again = Conversation.load(chat.info.id, chatOptions());
+    again?.send('続き', 'default');
+    expect(taken.map(({ isLate }) => isLate)).toEqual([false, true]);
+  });
+
+  it('控えの外を指す番号では、変更前と後を読まない', () => {
+    expect(() => store.edits.read('c1', '../x', 0)).toThrow();
   });
 
   it('許可の要求の前と後を、許可する前に残す。残せなければ理由を出す', async () => {
@@ -166,6 +185,9 @@ describe('画面から開く', () => {
     panel().receive({ type: 'openEdit', key: key(), itemId, index: 0 });
     await settle();
     expect(opened().at(-1)?.[0]).toBe('vscode.diff');
+    panel().receive({ type: 'openEdit', key: key(), itemId, index: 5 });
+    await settle();
+    expect(JSON.stringify(panel().posted.at(-1))).toContain('変更前と後の記録が残っていない');
   });
 
   it('全変更を読み、1つでも全部でも開ける。一覧に無いパスは開かない', async () => {
@@ -192,6 +214,45 @@ describe('画面から開く', () => {
       [uriA, before, uriA],
       [uriB, undefined, uriB],
     ]);
+  });
+
+  it('名前を変えたファイルは、変える前の中身と比べる', async () => {
+    renameSync(join(work, 'a.txt'), join(work, 'to.txt'));
+    panel().receive({ type: 'changes' });
+    await vi.waitFor(() => expect(last('changes')?.changes?.files).toHaveLength(1));
+    panel().receive({ type: 'openChange', path: last('changes')?.changes?.files[0]?.path });
+    await settle();
+    const [, before, after] = opened().at(-1) ?? [];
+    expect(await textOf(before)).toBe('old\n');
+    expect(after).toEqual(mock.Uri.file(join(work, 'to.txt')));
+  });
+
+  it('消したファイルは、今の側を空にして開く', async () => {
+    rmSync(join(work, 'a.txt'));
+    panel().receive({ type: 'changes' });
+    await vi.waitFor(() => expect(last('changes')?.changes?.files).toHaveLength(1));
+    panel().receive({ type: 'openChange', path: join(work, 'a.txt') });
+    await settle();
+    const [, before, after] = opened().at(-1) ?? [];
+    expect([await textOf(before), await textOf(after)]).toEqual(['old\n', '']);
+  });
+
+  it('中にある別のリポジトリは、フォルダーとして開き、並べる差分には入れない', async () => {
+    const inner = join(work, 'inner');
+    execFileSync('git', ['init', '-q', inner]);
+    const who = ['-c', 'user.name=a', '-c', 'user.email=a@localhost'];
+    const args = [...who, 'commit', '-q', '--allow-empty', '-m', 'x'];
+    execFileSync('git', args, { cwd: inner });
+    writeFileSync(join(work, 'b.txt'), 'b\n');
+    writeFileSync(join(work, 'c.txt'), 'c\n');
+    panel().receive({ type: 'changes' });
+    await vi.waitFor(() => expect(last('changes')?.changes?.files).toHaveLength(3));
+    panel().receive({ type: 'openChange', path: inner });
+    await settle();
+    expect(opened().at(-1)).toEqual(['revealInExplorer', mock.Uri.file(inner)]);
+    panel().receive({ type: 'openChange' });
+    await settle();
+    expect(opened().at(-1)?.[2]).toHaveLength(2);
   });
 
   it('変更を読めなければ、0件にせず理由を出す', async () => {

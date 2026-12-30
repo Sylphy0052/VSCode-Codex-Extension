@@ -30,7 +30,12 @@ export function Changes({ state, isReading, post, onRead, onClose }: ChangesProp
   return (
     <section ref={box} class="changes" aria-label="会話の全変更">
       <div class="row">
-        <h2>会話の全変更{changes === undefined ? '' : `（${files.length}件）`}</h2>
+        <h2>
+          会話の全変更
+          {changes === undefined
+            ? ''
+            : `（${changes.isPartial === true ? '分かる分だけで' : ''}${files.length}件）`}
+        </h2>
         <span class="row push">
           {files.filter(({ canDiff }) => canDiff).length > 1 && (
             <button onClick={() => post({ type: 'openChange' })}>全部の差分を並べて見る</button>
@@ -51,7 +56,13 @@ export function Changes({ state, isReading, post, onRead, onClose }: ChangesProp
           変更を読めない: {problem}
         </p>
       )}
-      {changes !== undefined && files.length === 0 && <p class="muted">変わったファイルは無い</p>}
+      {changes !== undefined && files.length === 0 && (
+        <p class="muted">
+          {changes.isPartial === true
+            ? '変わったファイルがあるかは分からない'
+            : '変わったファイルは無い'}
+        </p>
+      )}
       <Files title="道具で変えた物" files={files.filter((f) => f.isByTool)} post={post} />
       <Files title="そのほかの変更" files={files.filter((f) => !f.isByTool)} post={post} />
       {changes?.notes.map((note) => (
@@ -82,7 +93,7 @@ function Files(props: { title: string; files: ChangedFile[]; post: ChangesProps[
               }
               onClick={() => post({ type: 'openChange', path })}
             >
-              {from === undefined ? name : `${from} → ${name}`}
+              {from === undefined ? name : `${from.name} → ${name}`}
             </button>
             {!canDiff && <span class="small muted">変更前は分からない</span>}
           </li>

@@ -332,6 +332,16 @@ describe('Antigravityの計画', () => {
     expect(events.at(-1)).toMatchObject({ type: 'failure', fatal: true });
   });
 
+  it('ファイルを変える道具は、変えるファイルと変更の中身を知らせる', async () => {
+    await begin('default');
+    const args = { Path: '/work/a', Content: 'x' };
+    receive(tool('w', 'write_file', args));
+    expect(events.at(-1)).toMatchObject({ type: 'tool', paths: ['/work/a'] });
+    receive(ask(9, 'w', 'write_file', args));
+    const edits = [{ path: '/work/a', change: { kind: 'write', content: 'x' } }];
+    expect(events.at(-1)).toMatchObject({ type: 'permission', edits });
+  });
+
   it('計画の置き場の外に書いた同じ名前のファイルは、計画として扱わない', async () => {
     const outside = join(temporaryDir(), 'implementation_plan.md');
     writeFileSync(outside, '# 古い計画');

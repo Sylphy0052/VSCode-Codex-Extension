@@ -3,7 +3,7 @@
  * 一時の索引を使うので、利用者のファイルと索引は変わらない。控えはリポジトリの専用の参照に残す。
  */
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toText } from './edits';
@@ -47,7 +47,15 @@ async function withIndex<T>(
     const [index, objects] = await Promise.all([pathOf(root, 'index'), pathOf(root, 'objects')]);
     const vars: Record<string, string> = { GIT_INDEX_FILE: join(dir, 'index') };
     // 今の索引から始めると、変わっていないファイルを読まずに済む
-    if (existsSync(index)) await copyFile(index, join(dir, 'index'));
+    if (existsSync(index)) {
+      const copy = join(dir, 'index');
+      const { mtimeMs } = await stat(index);
+      await copyFile(index, copy);
+      // Gitは、索引より後に変わったファイルだけを読み直す。写した時刻のままだと、
+      // 索引を書いた直後に同じ大きさで変えたファイルを見落とす
+      const seconds = Math.floor(mtimeMs / 1000);
+      await utimes(copy, seconds, seconds);
+    }
     if (!keepsObjects) {
       // 比べるだけのときは、利用者のリポジトリに中身を残さない
       const own = join(dir, 'objects');

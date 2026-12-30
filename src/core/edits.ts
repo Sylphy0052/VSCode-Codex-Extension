@@ -15,7 +15,9 @@ export interface Edit {
     | { kind: 'replace'; parts: { from: string; to: string; isAll?: boolean }[] }
     /** `@@`から始まる差分。 */
     | { kind: 'patch'; diff: string }
-    | { kind: 'delete' };
+    | { kind: 'delete' }
+    /** 変えることは分かるが、変えた後の全文は作れない。 */
+    | { kind: 'unknown'; reason: string };
 }
 /** beforeが無ければ新しいファイル、afterが無ければ消すファイル。problemがあれば、どちらも無い。 */
 export interface EditedFile {
@@ -64,10 +66,18 @@ export function applyEdit(before: string | undefined, { change }: Edit): string 
       return change.content;
     case 'delete':
       return undefined;
+    case 'unknown':
+      throw new Error(change.reason);
     case 'patch':
       return applyPatch(before ?? '', change.diff);
     case 'replace':
-      return change.parts.reduce((now, { from, to, isAll }) => {
+      return change.parts.reduce((now, part) => {
+        // CLIは、改行がCRLFのファイルも、LFに直した文で変更を示す
+        const isCrlf = now.includes('\r\n') && !now.includes(part.from);
+        const [from, to] = [part.from, part.to].map((text) =>
+          isCrlf ? text.replace(/\r?\n/g, '\r\n') : text,
+        ) as [string, string];
+        const { isAll } = part;
         // 空の文からの置き換えは、新しいファイルか空のファイルへの書き込み
         if (from === '' && now === '') return to;
         if (from === '' || !now.includes(from)) throw new Error(NOT_MATCHED);

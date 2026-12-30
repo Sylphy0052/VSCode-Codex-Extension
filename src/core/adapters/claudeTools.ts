@@ -1,6 +1,6 @@
 /** Claude Codeの道具の見せ方と、計画モードで使わせてよいかの見分け。 */
 import type { Edit } from '../edits';
-import { near, oneLine, showInput, text } from './raw';
+import { list, near, oneLine, showInput, text } from './raw';
 import { isReadCommand, isReadTool } from './readOnly';
 
 export type Input = Record<string, unknown>;
@@ -17,6 +17,12 @@ function lines(mark: string, value: unknown): string {
     .map((line) => `${mark} ${line}`)
     .join('\n');
 }
+
+const toPart = (input: Input): { from: string; to: string; isAll: boolean } => ({
+  from: text(input['old_string']),
+  to: text(input['new_string']),
+  isAll: input['replace_all'] === true,
+});
 
 /** 経過に出す1行と、開いたときに見せる中身。許可を求めるときは、実行する内容を省かずに見せる。 */
 export function describeTool(name: string, input: Input, cwd: string): Described {
@@ -36,21 +42,21 @@ export function describeTool(name: string, input: Input, cwd: string): Described
       return {
         title: `Edit: ${near(path, cwd)}`,
         detail: `${lines('-', input['old_string'])}\n${lines('+', input['new_string'])}`,
-        edits: [
-          {
-            path,
-            change: {
-              kind: 'replace',
-              parts: [
-                {
-                  from: text(input['old_string']),
-                  to: text(input['new_string']),
-                  isAll: input['replace_all'] === true,
-                },
-              ],
-            },
-          },
-        ],
+        edits: [{ path, change: { kind: 'replace', parts: [toPart(input)] } }],
+      };
+    case 'MultiEdit': {
+      const parts = list(input['edits']).map(toPart);
+      return {
+        title: `MultiEdit: ${near(path, cwd)}`,
+        detail: showInput(input),
+        edits: [{ path, change: { kind: 'replace', parts } }],
+      };
+    }
+    case 'NotebookEdit':
+      return {
+        title: `NotebookEdit: ${near(path, cwd)}`,
+        detail: showInput(input),
+        edits: [{ path, change: { kind: 'unknown', reason: 'ノートブックのセルの変更' } }],
       };
     case 'Grep':
     case 'Glob':

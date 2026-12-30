@@ -284,6 +284,8 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
   // 応答が始まる前に中断しても止まる
   stopEarly: async (s) => {
     s.send(SLOW);
+    // 控えを取り終えると、すぐCLIへ渡す。その直後に止める
+    while (s.chat.info.base === undefined) await new Promise((done) => setTimeout(done, 1));
     s.chat.interrupt();
     await s.until('中断', () => s.chat.status === 'idle');
     s.send('「はい」とだけ答えて。');
@@ -435,7 +437,7 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
       writeFileSync(path, before);
       const added = join(dirname(path), 'new.txt');
       s.send(
-        `許可の試験です。ファイルを編集する道具だけを使う（シェルは使わない）。1つ目: ${path} の「line 2」を「two」に、「line 18」を「eighteen」に変える。2つ目: ${added} を、中身「hello」の1行で新しく作る。権限が足りなければ、許可を求めて。`,
+        `許可の試験です。ファイルを編集する道具だけを使う（シェルは使わない）。1つ目: ${path} の「line 2」を「two」に、「line 18」を「eighteen」に変える。2つ目: ${added} を、中身「hello」の1行で新しく作る。権限が足りなければ、必ず道具を呼んで許可を求める。質問はしない。`,
       );
       const asked = await s.finish();
       const seen = asked.flatMap(({ id, files = [] }) =>
@@ -564,7 +566,10 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     s.send('「はい」とだけ答えて。ツールは使わない。', 'edit');
     await s.finish();
     const before = s.chat.info.profile?.permission;
-    s.send('greeting.txtの1行目をbyeに変える計画を、短く出して。', 'plan');
+    s.send(
+      'greeting.txtの1行目をbyeに変える計画を、短く出して。変えるときは、シェルではなくファイルを編集する道具を使う。',
+      'plan',
+    );
     const plan = await s.plan(1);
     assert.equal(s.file('greeting.txt'), 'hello\n');
     const count = s.all('permission').length;

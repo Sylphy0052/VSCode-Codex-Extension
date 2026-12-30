@@ -7,10 +7,11 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { describeCall } from '../../src/core/adapters/antigravityItems';
 import { describeTool } from '../../src/core/adapters/claudeTools';
 import { describeItem, toPermission } from '../../src/core/adapters/codexItems';
@@ -18,6 +19,7 @@ import { readChanges } from '../../src/core/changeList';
 import { applyEdit, pathsOf, previewEdits, type Edit } from '../../src/core/edits';
 import { readBase, takeBase, type Base } from '../../src/core/snapshot';
 import type { Item } from '../../src/shared/model';
+import { parseFromChat, parseFromNow } from '../../src/shared/parse';
 import { FAKE_KEY, temporaryDir } from './helpers';
 
 let work: string;
@@ -59,7 +61,7 @@ describe('変更を当てる', () => {
   it.each([
     ['行の中身が違う', 'z\n', '@@ -1 +1 @@\n-a\n+b\n'],
     ['行が足りない', 'a\n', '@@ -5 +5 @@\n-a\n+b\n'],
-    ['途中で切れている', 'a\nb\n', '@@ -1,2 +1,2 @@\n-a\n'],
+    ['途中で切れている', 'a\nb\n', '@@ -1,2 +1,2 @@\n-a\n+x'],
   ])('%s差分は、当てずに断る', (_, before, diff) => {
     expect(() => patch(before, diff)).toThrow();
   });
@@ -71,6 +73,18 @@ describe('変更を当てる', () => {
     expect(replace({ from: 'a', to: '$&', isAll: true })).toBe('$& $& b');
     expect(replace({ from: 'b', to: 'c' }, { from: 'c', to: 'd' })).toBe('a a d');
     expect(() => replace({ from: 'x', to: 'y' })).toThrow('合わない');
+  });
+
+  it('改行がCRLFのファイルにも、LFで示された置き換えを当て、CRLFのまま残す', () => {
+    const parts = [{ from: 'b\nc', to: 'x\ny' }];
+    const edit: Edit = { path: 'a', change: { kind: 'replace', parts } };
+    expect(applyEdit('a\r\nb\r\nc\r\n', edit)).toBe('a\r\nx\r\ny\r\n');
+  });
+
+  it('変えた後の全文を作れない変更は、理由を出す', () => {
+    write('a.ipynb', '{}');
+    const edits: Edit[] = [{ path: 'a.ipynb', change: { kind: 'unknown', reason: 'セル' } }];
+    expect(previewEdits(edits, work)).toEqual([{ path: join(work, 'a.ipynb'), problem: 'セル' }]);
   });
 
   it('今のファイルから前と後を作り、認証情報を伏せる。見せられない物は理由にする', () => {
@@ -103,6 +117,10 @@ describe('CLIごとの変更の形', () => {
     const replaced = [{ path: '/w/a', change: { kind: 'replace', parts } }];
     expect(describeTool('Edit', input, '/w').edits).toEqual(replaced);
     expect(describeTool('Write', { file_path: '/w/a', content: 'x' }, '/w').edits).toEqual(written);
+    const many = { file_path: '/w/a', edits: [input] };
+    expect(describeTool('MultiEdit', many, '/w').edits).toEqual(replaced);
+    const cell = describeTool('NotebookEdit', { notebook_path: '/w/a.ipynb' }, '/w');
+    expect(cell.edits).toMatchObject([{ path: '/w/a.ipynb', change: { kind: 'unknown' } }]);
     expect(describeTool('Bash', { command: 'ls' }, '/w')).not.toHaveProperty('edits');
   });
 
@@ -180,6 +198,7 @@ describe('会話の始めの控え', () => {
   });
 
   it('道具の記録に無い変更も出し、道具で変えた物と分ける', async () => {
+    git('config', 'diff.renames', 'false'); // 利用者の設定に関わらず、移動を見つける
     const base = await takeBase(work, 'c1', false);
     write('edited.txt', '1\n');
     write('日本語 の.txt', '新しい\n');
@@ -197,9 +216,34 @@ describe('会話の始めの控え', () => {
     ];
     expect((await names(base, items)).sort()).toEqual(wanted.sort());
     const { files, notes } = await readChanges(base, items, work);
-    expect(files.find(({ kind }) => kind === 'moved')?.from).toBe('moved.txt');
+    expect(files.find(({ kind }) => kind === 'moved')?.from).toEqual({
+      ...{ path: join(work, 'moved.txt'), name: 'moved.txt' },
+    });
     expect(notes.join()).toContain('Gitが無視するファイル');
     expect(notes.join()).toContain('別の会話');
+  });
+
+  it('失敗した道具の変更は数えず、番号の順に並べる', async () => {
+    const base = await takeBase(work, 'c1', false);
+    write('failed.log', 'x');
+    for (const name of ['a10', 'a9']) write(name, 'x');
+    const failed = { ...tool('failed.log'), status: 'failed' } as Item;
+    expect(await names(base, [failed])).toEqual(['a9 added', 'a10 added']);
+  });
+
+  it('リンクの先のフォルダーで始めた会話でも、道具で変えた物と分かる', async () => {
+    const link = join(temporaryDir(), 'link');
+    symlinkSync(work, link);
+    const base = await takeBase(link, 'c1', false);
+    write('kept.txt', 'x\n');
+    const { files } = await readChanges(base, [tool(join(link, 'kept.txt'))], link);
+    expect(files).toMatchObject([{ name: 'kept.txt', isByTool: true, canDiff: true }]);
+  });
+
+  it('起動元のGitの環境変数に引きずられず、会話のリポジトリを見る', async () => {
+    vi.stubEnv('GIT_DIR', join(temporaryDir(), 'none'));
+    onTestFinished(() => void vi.unstubAllEnvs());
+    expect(await takeBase(work, 'c1', false)).toHaveProperty('commit');
   });
 
   it('コミットした後も、会話の始めからの変更を出す', async () => {
@@ -217,6 +261,27 @@ describe('会話の始めの控え', () => {
     write('edited.txt', '1\n');
     expect(await readBase(base, 'edited.txt')).toBe(EDITED);
     await expect(readBase(base, 'b.bin')).rejects.toThrow('文字のファイルではない');
+  });
+
+  it('始めの中身は、作業場所に置くときの改行で返す', async () => {
+    write('.gitattributes', '*.txt text eol=crlf\n');
+    write('crlf.txt', 'a\r\n');
+    const base = await takeBase(work, 'c1', false);
+    if ('problem' in base) throw new Error(base.problem);
+    expect(await readBase(base, 'crlf.txt')).toBe('a\r\n');
+  });
+
+  it('索引に入れた直後に、同じ大きさで変えたファイルも見落とさない', async () => {
+    // Gitは時刻を秒で比べる。索引と書き換えを同じ秒に収め、次の秒に控えを取る
+    const untilNext = () => new Promise((done) => setTimeout(done, 1005 - (Date.now() % 1000)));
+    await untilNext();
+    write('kept.txt', 'aaaa\n');
+    git('add', 'kept.txt');
+    write('kept.txt', 'bbbb\n');
+    await untilNext();
+    const base = await takeBase(work, 'c1', false);
+    if ('problem' in base) throw new Error(base.problem);
+    expect(await readBase(base, 'kept.txt')).toBe('bbbb\n');
   });
 
   it('下のフォルダーで始めた会話でも、リポジトリ全体の変更を出す', async () => {
@@ -264,8 +329,16 @@ describe('会話の始めの控え', () => {
 it('Gitで管理していなければ、道具で変えた物だけを、理由と一緒に出す', async () => {
   write('a.txt', 'x');
   const base = await takeBase(work, 'c1', false);
-  const { files, notes } = await readChanges(base, [tool('a.txt')], work);
+  const { files, notes, isPartial } = await readChanges(base, [tool('a.txt')], work);
+  expect(isPartial).toBe(true);
   expect(files).toMatchObject([{ name: 'a.txt', canDiff: false }]);
   expect(notes.join()).toContain('Gitで管理していない');
   expect(notes.join()).toContain('コマンドによる変更');
+});
+
+it.each([-1, 0.5, '0', undefined])('画面から届いた番号が%sなら、受け付けない', (index) => {
+  const message = { type: 'openEdit', key: 'k', itemId: 'p', index };
+  expect([parseFromChat(message), parseFromNow(message)]).toEqual([undefined, undefined]);
+  expect(parseFromChat({ ...message, index: 1 })).toMatchObject({ index: 1 });
+  expect(parseFromNow({ ...message, index: 1 })).toMatchObject({ index: 1 });
 });

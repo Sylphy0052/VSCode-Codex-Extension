@@ -423,7 +423,7 @@ export interface ChangedFile {
   /** unknown: 変えたことだけが分かる。 */
   kind: 'added' | 'changed' | 'deleted' | 'moved' | 'unknown';
   /** 名前を変える前。 */
-  from?: string;
+  from?: Pick<ChangedFile, 'path' | 'name'>;
   /** 道具の記録にあるか。無ければ、コマンドか、この会話の外の変更。 */
   isByTool: boolean;
   canDiff: boolean;
@@ -432,6 +432,8 @@ export interface ConversationChanges {
   files: ChangedFile[];
   /** 出せない分と、その理由。 */
   notes: string[];
+  /** 控えと比べていない。ここに無いファイルも、変わったかもしれない。 */
+  isPartial?: boolean;
 }
 
 export type ToChat =

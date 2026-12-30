@@ -1,6 +1,6 @@
 /** 会話の全変更。会話の始めの控えとの違いを、道具の記録と突き合わせる。 */
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { ChangedFile, ConversationChanges, Item } from '../shared/model';
 import { near } from './adapters/raw';
 import { compare, ignoredOf, type Base } from './snapshot';
@@ -8,8 +8,8 @@ import { compare, ignoredOf, type Base } from './snapshot';
 const NO_BASE =
   '道具で変えたファイルだけを出している。コマンドによる変更と、変更前の中身は分からない';
 const LATE = '前からある会話なので、この版で最初に発言を送った時からの変更を出している';
-const IGNORED = 'Gitが無視するファイルは、道具で変えた物だけを出している';
-const NESTED = '中にある別のリポジトリの中身は、道具で変えた物だけを出している';
+const LIMITED =
+  'Gitが無視するファイルと、中にある別のリポジトリの中身は、道具で変えた物だけを出している';
 const MIXED =
   '「そのほかの変更」には、コマンドと下位のエージェントのほか、同じフォルダーの別の会話や、あなたが変えた分も入る';
 
@@ -22,7 +22,6 @@ function realOf(path: string): string {
 
 /** サブモジュールなど、中にある別のリポジトリの物か。外側のGitは、その中身を答えない。 */
 function isNested(root: string, path: string): boolean {
-  if (!path.startsWith(join(root, sep))) return false;
   for (let dir = dirname(path); dir.length > root.length; dir = dirname(dir)) {
     if (existsSync(join(dir, '.git'))) return true;
   }
@@ -56,7 +55,7 @@ export async function readChanges(
   if (base === undefined) return { files: [], notes: ['まだ発言を送っていない'] };
   if ('problem' in base) {
     const notes = [`会話の始めの控えが無い: ${base.problem}`, NO_BASE];
-    return { files: edited.map(byTool).sort(byPath), notes };
+    return { files: edited.map(byTool).sort(byPath), notes, isPartial: true };
   }
   const { root } = base;
   const found = await compare(base);
@@ -65,7 +64,9 @@ export async function readChanges(
     // 中にある別のリポジトリは、フォルダーのまま1件になる
     return {
       ...{ path: full, name: show(full), kind, canDiff: !isFolder(full) },
-      ...(from === undefined ? {} : { from: show(join(root, from)) }),
+      ...(from === undefined
+        ? {}
+        : { from: { path: join(root, from), name: show(join(root, from)) } }),
       isByTool: edited.includes(full),
     };
   });
@@ -88,10 +89,7 @@ export async function readChanges(
     files: [...files, ...extra.map(byTool)].sort(byPath),
     notes: [
       ...(base.isLate === true ? [LATE] : []),
-      IGNORED,
-      ...(files.some(({ path }) => isFolder(path)) || extra.some((path) => isNested(root, path))
-        ? [NESTED]
-        : []),
+      LIMITED,
       ...(files.some(({ isByTool }) => !isByTool) ? [MIXED] : []),
     ],
   };

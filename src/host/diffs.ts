@@ -91,7 +91,8 @@ export class Diffs implements vscode.TextDocumentContentProvider {
   private sides(id: string, file: ChangedFile): [vscode.Uri | undefined, vscode.Uri | undefined] {
     const base = this.store.readMeta(id)?.base;
     if (base === undefined || 'problem' in base) throw new Error('会話の始めの控えが無い');
-    const { path, kind, from = path } = file;
+    const { path, kind } = file;
+    const from = file.from?.path ?? path;
     const inRoot = relative(base.root, from).replaceAll('\\', '/');
     return [
       kind === 'added' ? undefined : uriOf(from, { from: 'base', id, path: inRoot }),

@@ -762,7 +762,11 @@ describe('会話の全変更', () => {
   });
 
   it('道具で変えた物とそのほかを分け、変え方と、出せない分の理由を出す', async () => {
-    const moved = file('new.ts', { kind: 'moved', from: 'old.ts', isByTool: false });
+    const moved = file('new.ts', {
+      kind: 'moved',
+      from: { path: '/w/old.ts', name: 'old.ts' },
+      isByTool: false,
+    });
     const unknown = file('made.log', { kind: 'unknown', canDiff: false });
     await openPanel([file('a.ts', { kind: 'added' }), unknown, moved], ['無視する物は出ない']);
     const lists = [...document.querySelectorAll('.changes ul')].map((list) =>
@@ -774,6 +778,15 @@ describe('会話の全変更', () => {
     ]);
     expect(panel()).toMatch(/道具で変えた物（2件）.*そのほかの変更（1件）/);
     expect(panel()).toContain('無視する物は出ない');
+  });
+
+  it('控えと比べていなければ、変更が無いとは言わない', async () => {
+    await openPanel();
+    const partial = { notes: ['会話の始めの控えが無い'], isPartial: true };
+    await receive({ type: 'changes', changes: { files: [], ...partial } });
+    expect(panel()).toContain('変わったファイルがあるかは分からない');
+    expect(panel()).not.toContain('変わったファイルは無い');
+    expect(panel()).toContain('分かる分だけで0件');
   });
 
   it('1つでも、並べて全部でも開ける。並べる物が1つなら、全部のボタンを出さない', async () => {
