@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { FromPlan, PlanView, ToPlan } from '../../shared/model';
+import { PlanFrame } from '../common/PlanFrame';
 
 export interface AppProps {
   post(message: FromPlan): void;
@@ -29,22 +30,10 @@ const DELIVERY = {
   unknown: '｜届いたか確かめられない。会話の画面で選ぶ',
 } as const;
 
-function useIsLight(): boolean {
-  const read = (): boolean => document.body.matches('.vscode-light, .vscode-high-contrast-light');
-  const [isLight, setIsLight] = useState(read);
-  useEffect(() => {
-    const observer = new MutationObserver(() => setIsLight(read()));
-    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-    return () => observer.disconnect();
-  }, []);
-  return isLight;
-}
-
 export function App({ post, save, drafts: first }: AppProps) {
   const [plan, setPlan] = useState<PlanView | undefined>(undefined);
   const [drafts, setDrafts] = useState<Drafts>(first ?? {});
   const [refused, setRefused] = useState<string | undefined>(undefined);
-  const isLight = useIsLight();
   const lastSent = useRef({ version: 0, text: '' });
 
   useEffect(() => {
@@ -68,10 +57,6 @@ export function App({ post, save, drafts: first }: AppProps) {
     save({ conversationId: plan.conversationId, version: plan.version, drafts });
   }, [plan?.version, drafts]);
 
-  const html = useMemo(
-    () => plan?.html.replace('data-theme="dark"', `data-theme="${isLight ? 'light' : 'dark'}"`),
-    [plan?.html, isLight],
-  );
   if (plan === undefined) return <p class="loading muted">読み込み中</p>;
 
   const latest = plan.versions.at(-1);
@@ -112,12 +97,12 @@ export function App({ post, save, drafts: first }: AppProps) {
         {latest !== undefined && latest !== plan.version && (
           <button onClick={() => post({ type: 'show', version: latest })}>最新の版を見る</button>
         )}
-        <button class="push" onClick={() => post({ type: 'openChat' })}>
-          会話を開く
+        <button class="push" onClick={() => post({ type: 'openHistory' })}>
+          過去の計画
         </button>
+        <button onClick={() => post({ type: 'openChat' })}>会話を開く</button>
       </header>
-      {/* 本文は枠の中に閉じ込める。スクリプトも移動も許さないので、承認を押せるのは下のボタンだけ */}
-      <iframe title="計画の本文" sandbox="" srcdoc={html} />
+      <PlanFrame html={plan.html} />
       <footer>
         {refused !== undefined && (
           <p class="refused" role="alert">

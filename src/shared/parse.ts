@@ -3,7 +3,9 @@ import {
   isCliId,
   type Answer,
   type FromChat,
+  type FromNow,
   type FromPlan,
+  type FromPlans,
   type FromSidebar,
   type FromViewer,
 } from './model';
@@ -80,6 +82,8 @@ export function parseFromSidebar(raw: unknown): FromSidebar | undefined {
       const { type, conversationId } = raw;
       return isText(conversationId) ? { type, conversationId } : undefined;
     }
+    case 'answer':
+      return isText(raw['key']) ? { type: 'answer', key: raw['key'] } : undefined;
     case 'focusFolder':
       return isText(raw['path']) ? { type: 'focusFolder', path: raw['path'] } : undefined;
     default:
@@ -87,11 +91,46 @@ export function parseFromSidebar(raw: unknown): FromSidebar | undefined {
   }
 }
 
+export function parseFromNow(raw: unknown): FromNow | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { type, key } = raw;
+  if (type === 'ready' || type === 'newChat' || type === 'openFolder') return { type };
+  if (!isText(key)) return undefined;
+  switch (type) {
+    case 'show':
+    case 'later':
+    case 'interrupt':
+    case 'close':
+    case 'openChat':
+      return { type, key };
+    case 'answer': {
+      const answer = parseAnswer(raw['answer']);
+      if (!isText(raw['itemId']) || answer === undefined) return undefined;
+      return { type, key, itemId: raw['itemId'], answer };
+    }
+    case 'resume':
+      return isText(raw['text']) ? { type, key, text: raw['text'] } : undefined;
+    case 'redeliver':
+      return typeof raw['send'] === 'boolean' ? { type, key, send: raw['send'] } : undefined;
+    default:
+      return undefined;
+  }
+}
+
+export function parseFromPlans(raw: unknown): FromPlans | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (raw['type'] === 'ready') return { type: 'ready' };
+  const { conversationId, version } = raw;
+  if (raw['type'] !== 'open' || !isText(conversationId) || !isVersion(version)) return undefined;
+  return { type: 'open', conversationId, version };
+}
+
 export function parseFromPlan(raw: unknown): FromPlan | undefined {
   if (!isRecord(raw)) return undefined;
   switch (raw['type']) {
     case 'ready':
     case 'openChat':
+    case 'openHistory':
       return { type: raw['type'] };
     case 'show':
       return isVersion(raw['version']) ? { type: 'show', version: raw['version'] } : undefined;

@@ -6,7 +6,8 @@ import {
   type Mode,
   type ToChat,
 } from '../../shared/model';
-import { ItemView, type AnswerDraft } from './Items';
+import { ItemView } from './Items';
+import type { AnswerDraft } from '../common/requests';
 import { reduce, type ChatView } from './state';
 
 export interface Saved {

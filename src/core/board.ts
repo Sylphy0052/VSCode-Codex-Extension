@@ -112,7 +112,7 @@ function attentionOf(
   const common = { conversationId: id, title, cli, folder: nameOf(cwd), canClose: false };
   if (state === 'waiting') {
     return waiting.map(({ itemId, kind, title: request, since }) => {
-      return { ...common, key: `${id}:${itemId}`, kind, request, since };
+      return { ...common, key: `${id}:${itemId}`, itemId, kind, request, since };
     });
   }
   if (state !== 'failed' && state !== 'stalled') return [];

@@ -19,6 +19,7 @@ import {
   type CliId,
   type Item,
   type Mode,
+  type PlanOutcome,
   type Status,
   type WaitingRequest,
 } from '../shared/model';
@@ -233,6 +234,15 @@ export class ConversationStore {
     }
   }
 
+  /** 承認した計画の作業が、どう終わったか。まだ終わっていなければundefined。 */
+  readPlanOutcome(id: string, version: number): PlanOutcome | undefined {
+    const saved = readJson<{ outcome?: unknown }>(this.planPath(id, version, 'outcome'))?.outcome;
+    return saved === 'done' || saved === 'stopped' ? saved : undefined;
+  }
+  writePlanOutcome(id: string, version: number, outcome: PlanOutcome): void {
+    replace(this.planPath(id, version, 'outcome'), JSON.stringify({ outcome }));
+  }
+
   /** 決定を残す。先に決まっていれば、それを返して何も変えない。 */
   decide(id: string, itemId: string, decision: Decision): { isFirst: boolean; decision: Decision } {
     const path = this.decisionPath(id, itemId, 'json');
@@ -275,7 +285,7 @@ export class ConversationStore {
     return join(this.root, 'conversations', id, ...parts);
   }
 
-  private planPath(id: string, version: number, type: 'json' | 'html'): string {
+  private planPath(id: string, version: number, type: 'json' | 'html' | 'outcome'): string {
     return this.path(id, 'plans', `${String(version).padStart(4, '0')}.${type}`);
   }
 

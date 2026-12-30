@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentProvider } from '../core/agent';
 import { Conversation, type ConversationOptions } from '../core/conversation';
 import type { SignalWatch } from '../core/changes';
-import { OverviewWatch, type Overview } from '../core/overview';
+import { OverviewWatch, readOverview, type Overview } from '../core/overview';
 import type { ConversationStore } from '../core/store';
 import type { WindowPlace } from '../core/windows';
 import type { CliId, Item } from '../shared/model';
@@ -89,6 +89,18 @@ export class ConversationHub {
   watchAll(viewer: OverviewViewer): () => void {
     this.viewers.add(viewer);
     return () => void this.viewers.delete(viewer);
+  }
+
+  /** 今の全部の状態を、1回だけ読んで渡す。 */
+  readAll(viewer: OverviewViewer): void {
+    let overview: Overview;
+    try {
+      overview = readOverview(this.store);
+    } catch (error) {
+      viewer.onError(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    viewer.onChange(overview);
   }
 
   /** 次の照合を待たずに、全部の会話の状態を読む。 */

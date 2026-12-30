@@ -70,7 +70,11 @@ button:active {
 button.primary {
   color: var(--vscode-button-foreground);
   background: var(--vscode-button-background);
-  border-color: var(--vscode-button-background);
+  /* ハイコントラストでは背景の色が無いので、枠線で区切る */
+  border-color: var(
+    --vscode-button-border,
+    var(--vscode-contrastBorder, var(--vscode-button-background))
+  );
 }
 
 button.primary:hover {

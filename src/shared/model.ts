@@ -102,6 +102,8 @@ export interface AttentionRow {
   /** 同じ会話に2つの要求があるので、行の印は会話の番号とは別に持つ。 */
   key: string;
   conversationId: string;
+  /** 答える相手の要求。止まった物には無い。 */
+  itemId?: string;
   kind: AttentionKind;
   title: string;
   /** 求められている操作や質問。止まった物には無い。 */
@@ -150,7 +152,69 @@ export type ToSidebar = { type: 'board'; board: Board } | { type: 'failed'; text
 export type FromSidebar =
   | { type: 'ready' | 'newChat' | 'openFolder' | 'pick' }
   | { type: 'open' | 'close'; conversationId: string }
+  /** 要対応の1件を「いま」に出す。 */
+  | { type: 'answer'; key: string }
   | { type: 'focusFolder'; path: string };
+
+/**
+ * 送った返事が、どこまで進んだか。
+ * sent: 送った。delivered: CLIに届いた。resumed: 作業が動き出した。unknown: 届いたか分からない。
+ * missed: 届かなかった。stopped: 届いた後に、作業が止まった。
+ */
+export type ReplyStep = 'sent' | 'delivered' | 'resumed' | 'unknown' | 'missed' | 'stopped';
+export interface ReplyView {
+  step: ReplyStep;
+  /** 許可しないか、差し戻す返事か。届いても、求められた操作は実行されない。 */
+  isNo: boolean;
+  /** 届かなかった理由。 */
+  reason?: string;
+  /** 送ろうとした文。 */
+  text: string;
+}
+/** 「いま」に出す1件と、答える材料。 */
+export interface NowCard {
+  row: AttentionRow;
+  branch?: string;
+  /** 頼んだこと。 */
+  asked?: string;
+  /** 答える相手。止まった物には無い。 */
+  item?: ItemOf<'permission' | 'question' | 'plan'>;
+  /** 計画の全文。 */
+  html?: string;
+  /** 止まる前の、最後の応答とエラー。 */
+  lastText?: string;
+  error?: string;
+  /** 答える材料を読めなかった理由。 */
+  problem?: string;
+  /** 見ている間に、返事を待つ物ではなくなった理由。 */
+  gone?: string;
+  /** 同じ会話に届いた、新しい版の計画。 */
+  newer?: { key: string };
+  reply?: ReplyView;
+}
+export interface NowView {
+  card?: NowCard;
+  /** 要対応の中の何件目か。もう要対応に無ければ0。 */
+  at: number;
+  count: number;
+  /** 次に出す1件。 */
+  next?: { key: string; title: string };
+  hasFolder: boolean;
+  hasConversations: boolean;
+}
+export type ToNow =
+  | { type: 'now'; view: NowView }
+  | { type: 'failed'; text: string }
+  | { type: 'refused'; text: string };
+export type FromNow =
+  | { type: 'ready' | 'newChat' | 'openFolder' }
+  /** keyの1件へ移る。 */
+  | { type: 'show'; key: string }
+  /** 今出している1件への操作。keyが今の物と違えば、受け付けない。 */
+  | { type: 'later' | 'interrupt' | 'close' | 'openChat'; key: string }
+  | { type: 'answer'; key: string; itemId: string; answer: Answer }
+  | { type: 'resume'; key: string; text: string }
+  | { type: 'redeliver'; key: string; send: boolean };
 
 export interface CliOption {
   id: CliId;
@@ -212,7 +276,37 @@ export type FromPlan =
   | { type: 'ready' }
   | { type: 'show'; version: number }
   | { type: 'answer'; itemId: string; answer: Answer }
-  | { type: 'openChat' };
+  | { type: 'openChat' }
+  /** 過去の計画の一覧を開く。 */
+  | { type: 'openHistory' };
+
+/** 承認した計画の作業が、どう終わったか。 */
+export type PlanOutcome = 'done' | 'stopped';
+/**
+ * 承認した計画の、その後。running: 作業中。unsent: 承認がCLIに届いたか確かめられていない。
+ * unknown: 終わり方の記録が無い（結果を残す前の版で作った計画など）。
+ */
+export type PlanResult = PlanOutcome | 'running' | 'unsent' | 'unknown';
+export interface PlanRow {
+  conversationId: string;
+  version: number;
+  title: string;
+  summary: string;
+  /** 計画を出した会話の題。 */
+  conversation: string;
+  folder: string;
+  cli: CliId;
+  createdAt: string;
+  state: PlanState;
+  decidedAt?: string;
+  /** 承認した計画にだけある。 */
+  result?: PlanResult;
+}
+export type ToPlans =
+  | { type: 'plans'; rows: PlanRow[]; /** 記録を読めない会話の数。 */ unreadable: number }
+  | { type: 'failed'; text: string };
+export type FromPlans =
+  { type: 'ready' } | { type: 'open'; conversationId: string; version: number };
 
 /** 資料への返事の送り先になる会話。 */
 export interface ViewerTarget {

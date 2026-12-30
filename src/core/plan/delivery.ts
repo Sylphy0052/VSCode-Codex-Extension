@@ -1,6 +1,6 @@
 /** 計画の版を残し、それへの返事をCLIへ渡す形にする。1回だけ届けるのは、courier.tsが受け持つ。 */
 import { randomUUID } from 'node:crypto';
-import { CLI_NAMES, type Answer, type ItemOf } from '../../shared/model';
+import { CLI_NAMES, type Answer, type ItemOf, type PlanOutcome } from '../../shared/model';
 import type { AgentEvent, PlanAnswer } from '../agent';
 import type { Courier, Letter } from '../courier';
 import { redact } from '../redact';
@@ -90,6 +90,16 @@ export class PlanDelivery {
       state: 'waiting',
       delivery: 'none',
     });
+  }
+
+  /** 承認した計画の作業が、どう終わったかを残す。終わった後の、別の頼みの結果では変えない。 */
+  finish(outcome: PlanOutcome): void {
+    const plan = this.host.plans().at(-1);
+    // 計画モードの応答は、止まった後の作り直しの相談で、承認した作業ではない
+    if (plan?.state !== 'approved' || this.host.info().mode === 'plan') return;
+    const { store } = this.host;
+    if (store.readPlanOutcome(this.conversationId, plan.version) === 'done') return;
+    store.writePlanOutcome(this.conversationId, plan.version, outcome);
   }
 
   /** 途中で落ちた送信を、記録から続ける。 */

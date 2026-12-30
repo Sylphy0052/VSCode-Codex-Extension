@@ -187,7 +187,12 @@ async function runCommand(page, title) {
   const row = page.locator('.quick-input-list .monaco-list-row', { hasText: title }).first();
   for (let attempt = 0; attempt < 15; attempt += 1) {
     await page.keyboard.press('F1');
-    await input.waitFor();
+    // 画面を読み直している間に押したキーは、VS Codeに届かないことがある
+    const isOpen = await input.waitFor({ timeout: 2_000 }).then(
+      () => true,
+      () => false,
+    );
+    if (!isOpen) continue;
     await input.fill(`>${title}`);
     const found = await row.waitFor({ timeout: 1_000 }).then(
       () => true,

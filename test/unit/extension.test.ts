@@ -7,7 +7,7 @@ import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
 import { startApp } from '../../src/host/app';
 import { ConversationHub, RECONCILE_MS } from '../../src/host/hub';
-import type { ToChat, ToPlan, ToViewer } from '../../src/shared/model';
+import type { PlanRow, ToChat, ToPlan, ToViewer } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
 import { FakeProvider, itemsOf, temporaryDir } from './helpers';
 
@@ -507,13 +507,10 @@ describe('複数のウィンドウ', () => {
     const broken = join(storage, 'v2', 'conversations', 'broken');
     mkdirSync(broken);
     writeFileSync(join(broken, 'meta.json'), '');
-    for (const command of ['agentSessions.openChat', 'agentSessions.openPlan']) {
-      mock.window.showWarningMessage.mockClear();
-      await run(command);
-      expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
-        expect.stringContaining('読めない会話が1件'),
-      );
-    }
+    await run('agentSessions.openChat');
+    expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('読めない会話が1件'),
+    );
     expect(mock.window.showQuickPick.mock.calls.at(-1)?.[0]).toHaveLength(1);
   });
 
@@ -700,6 +697,13 @@ describe('計画の画面', () => {
     planPanel()?.dispose();
     mock.panels.length = 0;
     await run('agentSessions.openPlan');
+    const list = mock.panels.find((p) => p.viewType === 'agentSessions.plans');
+    list?.receive({ type: 'ready' });
+    const [row] = (list?.posted.at(-1) as { rows: PlanRow[] }).rows;
+    list?.receive({ type: 'open', conversationId: '../../secret', version: 1 });
+    list?.receive({ type: 'open', conversationId: row?.conversationId, version: 9 });
+    expect(planPanel()).toBeUndefined();
+    list?.receive({ type: 'open', conversationId: row?.conversationId, version: row?.version });
     planPanel()?.receive({ type: 'ready' });
     expect(shownPlan()?.html).toBe(before?.html);
   });

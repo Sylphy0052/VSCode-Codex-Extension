@@ -29,7 +29,7 @@ const code = await launch({ dir, settings: { [`agentSessions.${cli}.path`]: wrap
 const shot = (name) => code.page.screenshot({ path: join(out, `live-${cli}-${name}.png`) });
 const status = code.page.locator('[id="Sylphy0052.vscode-codex-extension.agentSessions.status"]');
 try {
-  await status.click();
+  await code.page.locator('.activitybar a.action-label[aria-label^="Agent Sessions"]').click();
   const side = await code.frame('section[aria-label="要対応"]');
   /** サイドバーの「作業中」の行に出た、道具の名前。 */
   const tools = new Set();

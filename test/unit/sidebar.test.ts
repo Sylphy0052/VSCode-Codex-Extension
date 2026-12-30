@@ -79,12 +79,12 @@ const ask = () =>
   cli.emit({ type: 'permission', requestId: 'r', title: 'Bash', detail: 'npm test' });
 
 describe('ステータスバーとバッジ', () => {
-  it('サイドバーを開かなくても、起動の直後から件数を出し、押すとサイドバーが開く', () => {
+  it('サイドバーを開かなくても、起動の直後から件数を出し、押すと「いま」が開く', () => {
     start();
     expect(status()).toMatchObject({
       isShown: true,
       text: '要対応 0 · 作業中 0',
-      command: 'agentSessions.sidebar.focus',
+      command: 'agentSessions.openNow',
     });
     begin('作業');
     settle();

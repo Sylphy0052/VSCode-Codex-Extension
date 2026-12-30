@@ -3,7 +3,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AttentionRow, Board, FromSidebar, ToSidebar } from '../../src/shared/model';
-import { lengthSince } from '../../src/webview/sidebar/ago';
+import { lengthSince } from '../../src/webview/common/ago';
 import { App, type Saved } from '../../src/webview/sidebar/App';
 
 const empty: Board = {
@@ -77,7 +77,7 @@ describe('サイドバーの画面', () => {
     for (const part of ['検索を速くする', '操作の許可: npm test', 'repo · Claude Code', '3分'])
       expect(text()).toContain(part);
     await click('検索を速くする');
-    expect(posted.at(-1)).toEqual({ type: 'open', conversationId: 'a' });
+    expect(posted.at(-1)).toEqual({ type: 'answer', key: 'a:1' });
   });
 
   it('閉じるボタンは閉じられる物だけに出て、押すとその会話を閉じる', async () => {

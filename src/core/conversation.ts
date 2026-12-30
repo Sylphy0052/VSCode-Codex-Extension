@@ -557,6 +557,7 @@ export class Conversation {
     this.expireRequests();
     this.finishItems(isInterrupted ? 'failed' : 'done');
     if (isInterrupted) this.notice('info', '中断した');
+    this.plans.finish(isInterrupted ? 'stopped' : 'done');
     this.settle();
   }
 
@@ -568,6 +569,7 @@ export class Conversation {
     this.expireRequests();
     this.finishItems('failed');
     this.courier.lose();
+    this.plans.finish('stopped');
     this.setStatus(this.plans.waiting() === undefined ? 'failed' : 'waiting');
   }
 
