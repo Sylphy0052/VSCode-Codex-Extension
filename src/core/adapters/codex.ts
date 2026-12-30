@@ -8,7 +8,8 @@ import type { Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { PLAN_GUIDE } from '../plan/guide';
 import { missingReason, findCommand } from './command';
-import { answerText, describeItem, toAsides, toPermission, toQuestions } from './codexItems';
+import { answerText } from './answerText';
+import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
 import { list, record, text, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
 
