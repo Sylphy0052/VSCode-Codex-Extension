@@ -259,7 +259,11 @@ describe('Antigravityの計画', () => {
     receive(tool('r', 'read_file', { Path: '/work/a' }));
     expect(run().isStopped).toBe(true);
     expect(events).toMatchObject([
-      { type: 'failure', message: expect.stringContaining('見張り'), fatal: true },
+      {
+        type: 'failure',
+        message: expect.stringMatching(/見張り.*ほかのCLIで計画を出す/),
+        fatal: true,
+      },
     ]);
   });
 

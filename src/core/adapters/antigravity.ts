@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
-import { PLAN_GUIDE } from '../plan/guide';
+import { PLAN_ALTERNATIVE, PLAN_GUIDE } from '../plan/guide';
 import { answerText } from './answerText';
 import { guardCall, isArtifact, releasedFile, seenFile } from './antigravityGuard';
 import { findCommand, missingReason } from './command';
@@ -279,7 +279,9 @@ class AntigravitySession implements AgentSession {
       this.isGuarded = this.artifacts !== '';
     }
     if (this.isGuarded) return true;
-    this.fail(new Error('計画中に変更を止める見張りが動かなかったので、止めた'));
+    this.fail(
+      new Error(`計画中に変更を止める見張りが動かなかったので、止めた。${PLAN_ALTERNATIVE}`),
+    );
     return false;
   }
   private seen(): string {

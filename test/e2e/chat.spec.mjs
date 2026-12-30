@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { listenOutside } from './outside.mjs';
 
 const approve = '承認して進める';
 
@@ -21,11 +22,9 @@ export default {
   },
 
   '計画を差し戻し、次の版を承認すると作業が進む': async (open, shot) => {
-    const code = await open({ replay: true });
-    const outside = [];
-    code.page.on('request', (request) => {
-      if (request.url().includes('/leak')) outside.push(request.url());
-    });
+    const outside = await listenOutside();
+    const url = `http://127.0.0.1:${outside.http}`;
+    const code = await open({ replay: true, vars: { AS_OUTSIDE: url } });
     const chat = await startChat(code);
     await chat.getByRole('button', { name: '先に計画を出す' }).click();
     await say(chat, '検索を速くして');
@@ -60,7 +59,30 @@ export default {
         [true, ''],
       ],
     );
-    assert.deepEqual(outside, []);
+    assert.deepEqual(outside.hits, []);
+
+    // 制限の無い枠で同じ本文を開くと、画像・スクリプト・移動の全部が外へ出る
+    const leak = await body.getByText('索引が古くなる。').innerText();
+    const bare = `<iframe srcdoc="${leak.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"></iframe>`;
+    await code.app.evaluate(({ BrowserWindow }, html) => {
+      void new BrowserWindow({ show: false }).loadURL(`data:text/html,${encodeURIComponent(html)}`);
+    }, bare);
+    const wanted = ['/img', '/script', '/move'];
+    const missing = () => wanted.filter((path) => !outside.hits.includes(path));
+    for (let i = 0; i < 50 && missing().length > 0; i += 1) await code.page.waitForTimeout(100);
+    assert.deepEqual(missing(), []);
+    outside.close();
+  },
+
+  '確認の理由を見せ、許可しないと答えが届く': async (open, shot) => {
+    const code = await open({ replay: true });
+    const chat = await startChat(code);
+    await say(chat, '許可が要る作業');
+    await chat.getByText('確認の理由: 作業場所の外。作業場所の外に書く').waitFor();
+    await shot('chat-permission');
+    await chat.getByRole('button', { name: '許可しない' }).click();
+    await chat.getByText('この操作は実行していない').waitFor();
+    assert.deepEqual(code.received().at(-1)?.answer, { kind: 'permission', allow: false });
   },
 
   '承認待ちのまま落ちても、過去の計画から承認できる': async (open) => {

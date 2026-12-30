@@ -83,3 +83,18 @@ export function itemsOf<K extends Item['kind']>(
 
 /** 本物ではない認証情報。検査に引っ掛からないよう、つないで作る。 */
 export const FAKE_KEY = ['sk', 'ant', 'fake0123456789abcdefghij'].join('-');
+
+/** 文の長さを8倍にしたとき、時間が何倍になるか。長さの2乗で延びると64倍になる。 */
+export function growth(unit: string, run: (text: string) => unknown): number {
+  const measure = (count: number): number => {
+    const text = unit.repeat(count);
+    const times = [1, 2, 3].map(() => {
+      const started = performance.now();
+      run(text);
+      return performance.now() - started;
+    });
+    return Math.min(...times);
+  };
+  measure(5_000);
+  return measure(40_000) / measure(5_000);
+}

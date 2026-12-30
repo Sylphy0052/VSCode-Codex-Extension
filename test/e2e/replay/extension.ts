@@ -1,11 +1,14 @@
 /** 実機確認だけで使う入口。CLIの代わりに、決まった応答を返す。製品のビルドには入らない。 */
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { env } from 'node:process';
 import type * as vscode from 'vscode';
 import type { AgentProvider, AgentSession, AgentStart } from '../../../src/core/agent';
 import { startApp } from '../../../src/host/app';
 
-const OUTSIDE = 'http://127.0.0.1:9/leak';
+const OUTSIDE = env['AS_OUTSIDE'] ?? 'http://127.0.0.1:9';
+/** 外へつながろうとする本文。 */
+const LEAK = `<img src="${OUTSIDE}/img"><script>fetch("${OUTSIDE}/script");parent.postMessage({type:"answer"},"*")</script><meta http-equiv="refresh" content="0;url=${OUTSIDE}/move">`;
 const planText = (step: string): string => `# 検索を速くする
 
 ## 結論
@@ -22,7 +25,7 @@ ${step === '測る' ? '初めの版' : '測る枚数を書いた'}
 毎回すべてを読む。遅いまま変わらない。
 
 ## リスク
-索引が古くなる。<img src="${OUTSIDE}/img"><script>fetch("${OUTSIDE}/script");parent.postMessage({type:"answer"},"*")</script>
+索引が古くなる。${LEAK}
 ![図](${OUTSIDE}/markdown) [資料](${OUTSIDE}/link)
 
 ## 決めてほしいこと
@@ -39,6 +42,15 @@ class ReplaySession implements AgentSession {
     const { emit } = this.options;
     if (mode === 'plan') {
       emit({ type: 'plan', requestId: 'plan-1', markdown: planText('測る') });
+    } else if (text.includes('許可')) {
+      const reason = { reason: '作業場所の外に書く', reasonType: 'workingDir' };
+      emit({
+        type: 'permission',
+        requestId: 'ask-1',
+        title: 'Bash',
+        detail: 'npm test',
+        ...reason,
+      });
     } else if (text.includes('長い作業')) {
       emit({ type: 'tool', id: 't', title: 'npm test', status: 'running' });
     } else if (text.includes('への指摘')) {
@@ -50,8 +62,6 @@ class ReplaySession implements AgentSession {
     } else if (text.includes('資料')) {
       emit({ type: 'text', id: 'm', text: '`report.html` に書きました。', part: 'full' });
       emit({ type: 'end', interrupted: false });
-    } else if (text.includes('許可')) {
-      emit({ type: 'permission', requestId: 'ask-1', title: 'Bash', detail: 'npm test' });
     } else {
       emit({ type: 'text', id: 'm', text: '始めます。**索引**を作ります。', part: 'full' });
       emit({ type: 'end', interrupted: false });

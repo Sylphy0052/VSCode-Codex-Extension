@@ -154,7 +154,7 @@ describe('Codexの計画中の制限', () => {
     expect(events).toEqual([
       {
         type: 'failure',
-        message: expect.stringContaining('止める設定が効かなかった'),
+        message: expect.stringMatching(/止める設定が効かなかった.*ほかのCLIで計画を出す/),
         fatal: true,
       },
     ]);
@@ -171,7 +171,11 @@ describe('Codexの計画中の制限', () => {
     expect(run().isStopped).toBe(true);
     expect(run().sent.some((m) => m['method'] === 'thread/start')).toBe(false);
     expect(events).toEqual([
-      { type: 'failure', message: expect.stringContaining('フック'), fatal: true },
+      {
+        type: 'failure',
+        message: expect.stringMatching(/フック.*ほかのCLIで計画を出す/),
+        fatal: true,
+      },
     ]);
   });
 

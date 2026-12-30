@@ -3,6 +3,7 @@ import { viewerMessage } from '../../src/core/viewer/message';
 import { fromWslPath, htmlPaths } from '../../src/shared/htmlPaths';
 import { parseFromViewer } from '../../src/shared/parse';
 import { frameHtml, neutralize, parseFromFrame } from '../../src/webview/viewer/frame';
+import { growth } from './helpers';
 
 describe('応答に出てくる資料の場所', () => {
   it.each([
@@ -23,11 +24,11 @@ describe('応答に出てくる資料の場所', () => {
     expect(htmlPaths(text)).toEqual(expected);
   });
 
-  it('長い繰り返しでも、すぐ終わる', () => {
-    const started = performance.now();
-    htmlPaths('](a'.repeat(60_000));
-    neutralize('<link title="'.repeat(20_000));
-    expect(performance.now() - started).toBeLessThan(1_500);
+  it.each([
+    ['](a', (text: string) => htmlPaths(text)],
+    ['<link title="', (text: string) => neutralize(text)],
+  ])('%sの繰り返しが8倍になっても、時間は長さに比例する程度で済む', (unit, run) => {
+    expect(growth(unit, run)).toBeLessThan(24);
   });
 
   it('WSLの外から見た場所を、中の場所へ直す', () => {

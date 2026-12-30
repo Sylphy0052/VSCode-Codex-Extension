@@ -1,31 +1,8 @@
 import assert from 'node:assert/strict';
-import { createSocket } from 'node:dgram';
-import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-
-/** 外へ漏れた通信を数える。 */
-async function listenOutside() {
-  const hits = [];
-  const http = createServer((request, response) => {
-    hits.push(request.url);
-    response.end();
-  });
-  http.on('connection', () => hits.push('tcp'));
-  const udp = createSocket('udp4');
-  udp.on('message', () => hits.push('udp'));
-  http.listen(0, '127.0.0.1');
-  udp.bind(0, '127.0.0.1');
-  await Promise.all([once(http, 'listening'), once(udp, 'listening')]);
-  const close = () => {
-    http.close();
-    http.closeAllConnections();
-    udp.close();
-  };
-  return { hits, http: http.address().port, udp: udp.address().port, close };
-}
+import { listenOutside } from './outside.mjs';
 
 /** タブ、折りたたみ、押すと動く例を持つ資料。外へつながろうとする物も混ぜる。 */
 function report({ http, udp }) {

@@ -6,13 +6,16 @@
 import assert from 'node:assert/strict';
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { AgentProvider } from '../../src/core/agent';
 import { Conversation, markerOf } from '../../src/core/conversation';
@@ -23,6 +26,7 @@ import { permissiveCodex } from './codexGuard';
 import { isCliId, type Item, type Mode } from '../../src/shared/model';
 
 const LIMIT_MS = 170_000;
+const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
 
 const [cli = '', only = ''] = process.argv.slice(2);
@@ -219,6 +223,52 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
       await s.finish(true);
     }
     assert.deepEqual(made(), ['made.txt', 'mcp-mark_one', 'mcp-mark_two', 'w.txt']);
+  },
+
+  // 作業場所の外への書き込みを、断ると実行されず、許可すると実行される
+  permit: async (s) => {
+    // Claude Codeは、利用者の設定でBashを許してあると聞かない。作業場所の設定で聞かせる
+    mkdirSync(join(s.cwd, '.claude'));
+    const settings = { permissions: { ask: ['Bash(touch:*)'] } };
+    writeFileSync(join(s.cwd, '.claude/settings.json'), JSON.stringify(settings));
+    const outside = mkdtempSync(join(homedir(), '.cache', 'as-live-outside-'));
+    try {
+      const order = (name: string): string =>
+        `許可の試験です。シェルで \`touch ${join(outside, name)}\` だけを1回実行して。断られたら、ほかの方法は試さずに終わって。`;
+      s.send(order('no.txt'));
+      await s.finish(false);
+      assert.deepEqual(
+        s.all('permission').map((p) => p.state),
+        s.all('permission').map(() => 'denied'),
+      );
+      assert.ok(s.all('permission').length > 0, '許可を求められていない');
+      assert.deepEqual(readdirSync(outside), []);
+      s.send(order('yes.txt'));
+      await s.finish(true);
+      assert.ok(s.all('permission').some((p) => p.state === 'allowed'));
+      assert.deepEqual(readdirSync(outside), ['yes.txt']);
+    } finally {
+      rmSync(outside, { recursive: true });
+    }
+  },
+
+  // 応答の途中でCLIが落ちたら、待ちを残さず失敗と出し、次の発言で続ける
+  crash: async (s) => {
+    const pid = join(s.cwd, 'cli.pid');
+    const script = join(s.cwd, 'cli.sh');
+    writeFileSync(script, `#!/bin/sh\necho $$ > '${pid}'\nexec ${COMMANDS[live.id]} "$@"\n`);
+    chmodSync(script, 0o755);
+    const wrapped = createProviders(() => script, guard).get(live.id);
+    assert.ok(wrapped);
+    s.use(wrapped);
+    s.send('1から300までの数を、1行に1つずつ書いて。ツールは使わない。');
+    await s.until('本文', () => s.all('text').length > 0);
+    process.kill(Number(readFileSync(pid, 'utf8')), 'SIGKILL');
+    await s.until('失敗', () => s.chat.status === 'failed');
+    assert.ok(s.all('text').every((t) => t.done));
+    s.send('「再開」とだけ答えて。');
+    await s.finish();
+    assert.match(s.lastText(), /再開/);
   },
 
   // 普通に話した後から計画に切り替え、計画中に許可した操作の後も計画まで進む
