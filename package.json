@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Claude Code・Codex・Antigravityを同じ操作で使う会話の画面",
-  "version": "2.0.8",
+  "version": "2.0.9",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
