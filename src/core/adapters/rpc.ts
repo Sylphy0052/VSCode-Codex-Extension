@@ -94,16 +94,17 @@ export async function withRpc<T>(
     cwd: string;
     connect?: Connect | undefined;
     onNotification?: RpcOptions['onNotification'];
+    limitMs?: number;
   },
   run: (rpc: Rpc) => Promise<T>,
 ): Promise<T> {
-  const { connect, args, cwd, onNotification } = options;
+  const { connect, args, cwd, onNotification, limitMs = ERRAND_MS } = options;
   const command = options.command();
   let fail: (error: Error) => void = () => undefined;
   const failed = new Promise<never>((_, reject) => {
     fail = reject;
   });
-  const timer = setTimeout(() => fail(new Error('CLIの返事が来ない')), ERRAND_MS);
+  const timer = setTimeout(() => fail(new Error('CLIの返事が来ない')), limitMs);
   let rpc: Rpc | undefined;
   try {
     rpc = new Rpc({

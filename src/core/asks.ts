@@ -24,7 +24,8 @@ export class Asks {
   ) {}
 
   addPermission(event: Extract<AgentEvent, { type: 'permission' }>): void {
-    const { requestId, title, detail, agent, reason, reasonType, isPlanning, edits = [] } = event;
+    const { requestId, title, detail, agent, reason, reasonType, isPlanning, isSpeaking } = event;
+    const { edits = [] } = event;
     const id = randomUUID();
     const files = edits.length === 0 ? undefined : this.keepEdits(id, edits);
     this.add(requestId, {
@@ -36,6 +37,7 @@ export class Asks {
       ...(reason === undefined ? {} : { reason: redactAndCut(reason, MAX_DETAIL) }),
       ...(reasonType === undefined ? {} : { reasonType }),
       ...(isPlanning === true ? { isPlanning } : {}),
+      ...(isSpeaking === true ? { isSpeaking } : {}),
       ...(files === undefined ? {} : { files }),
       state: 'waiting',
     });

@@ -33,7 +33,8 @@ function isVersion(value: unknown): value is number {
 function parseAnswer(raw: unknown): Answer | undefined {
   if (!isRecord(raw)) return undefined;
   if (raw['kind'] === 'permission' && typeof raw['allow'] === 'boolean') {
-    return { kind: 'permission', allow: raw['allow'] };
+    const isForAll = raw['allow'] && raw['isForAll'] === true;
+    return { kind: 'permission', allow: raw['allow'], ...(isForAll ? { isForAll } : {}) };
   }
   if (raw['kind'] === 'plan' && typeof raw['approve'] === 'boolean' && isText(raw['comment'])) {
     return { kind: 'plan', approve: raw['approve'], comment: raw['comment'] };

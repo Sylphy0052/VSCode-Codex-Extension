@@ -65,6 +65,14 @@ export function wrapLetter(
   ].join('\n\n');
 }
 
+/** 質問への答え。答えたのも別の会話のAIなので、同じ囲いに入れて渡す。 */
+export function wrapAnswer(id: string, text: string): string {
+  return [
+    `別の会話から、質問への答えが届いた。${NOT_THE_USER}`,
+    `<session-message id="${id}">\n${withoutMentions(text)}\n</session-message id="${id}">`,
+  ].join('\n\n');
+}
+
 /** 会話の流れに混ぜずに聞く質問。 */
 export function wrapQuestion(id: string, { from, text }: { from: Peer; text: string }): string {
   return [

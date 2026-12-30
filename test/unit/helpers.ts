@@ -8,6 +8,8 @@ import type {
   AgentProvider,
   AgentSession,
   AgentStart,
+  SpeechReview,
+  ToolLink,
 } from '../../src/core/agent';
 import { newestItems, newestSessions, type PastItem, type PastSession } from '../../src/core/past';
 import type { Catalog, Choice, CliId, Item, Usage, Mode } from '../../src/shared/model';
@@ -139,8 +141,47 @@ export class FakeProvider implements AgentProvider {
     return this.pastError === undefined ? Promise.resolve(make()) : Promise.reject(this.pastError);
   }
 
+  /** 会話を開かずにされた質問と、その答え。 */
+  readonly asked: { cwd: string; ref: string; question: string }[] = [];
+  answerAside: () => Promise<string> = () => Promise.resolve('答え');
+  ask = (query: { cwd: string; ref: string; question: string }): Promise<string> => {
+    this.asked.push(query);
+    return this.answerAside();
+  };
+
   wasDelivered(): Promise<'delivered' | 'missing' | 'unknown'> {
     return Promise.resolve(this.delivery);
+  }
+}
+
+/** 会話間のツールの代わり。許可された送信と、届いた要求を残す。 */
+export class FakeTools implements ToolLink {
+  readonly name = 'task-messaging';
+  readonly permits: Record<string, unknown>[] = [];
+  readonly handled: unknown[] = [];
+  /** 聞かずに送ってよいか。 */
+  isAllowed = false;
+  handle(message: unknown): Promise<Record<string, unknown> | undefined> {
+    this.handled.push(message);
+    const { id } = message as { id?: number };
+    return Promise.resolve(id === undefined ? undefined : { jsonrpc: '2.0', id, result: {} });
+  }
+  endpoint(): Promise<{ url: string; token: string }> {
+    return Promise.resolve({ url: 'http://127.0.0.1:1/mcp', token: 'fake' });
+  }
+  review(args: Record<string, unknown>): SpeechReview | undefined {
+    return this.isAllowed
+      ? undefined
+      : { title: '別の会話へ送る: 相手', detail: String(args['body']) };
+  }
+  permit(args: Record<string, unknown>): void {
+    this.permits.push(args);
+  }
+  canSpeak(): boolean {
+    return this.isAllowed;
+  }
+  close(): void {
+    // 残す物が無い
   }
 }
 

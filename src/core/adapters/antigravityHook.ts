@@ -4,7 +4,7 @@ import { respond } from './antigravityGuard';
 
 let answer: Record<string, unknown>;
 try {
-  answer = respond(readFileSync(0, 'utf8'), process.argv[2] ?? '');
+  answer = respond(readFileSync(0, 'utf8'), process.argv[2] ?? '', process.argv[3] === 'deny');
 } catch {
   answer = { decision: 'deny', reason: 'The plan guard failed. Stop and tell the user.' };
 }

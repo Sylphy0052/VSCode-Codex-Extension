@@ -1,5 +1,5 @@
 /** ほかのウィンドウから届いた依頼を、会話を動かしているウィンドウが処理する。 */
-import type { Choice, HoldReason, ItemOf, Mode, QueueOp } from '../shared/model';
+import type { Choice, HoldReason, ItemOf, Mode, Peer, QueueOp } from '../shared/model';
 import type { Courier, Letter } from './courier';
 import { isResuming } from './plan/delivery';
 import { markerFor, withMarker } from './speech';
@@ -11,7 +11,8 @@ import {
   type RequestResult,
   type WindowRequest,
 } from './requests';
-import type { Direct } from './queue';
+import type { Direct, Incoming } from './queue';
+import { redact, redactAndCut } from './redact';
 import type { ConversationMeta, ConversationStore } from './store';
 
 type UserItem = ItemOf<'user'>;
@@ -20,6 +21,9 @@ type Message = RequestOf<'send' | 'tell'>;
 
 /** 受け付けた後に落ちた発言を、利用者に聞かずに送り直してよい時間。過ぎた物は、本人がもう忘れていることがある。 */
 export const RESUME_LIMIT_MS = 5 * 60_000;
+
+/** 質問への答えの長さの上限。 */
+const MAX_ANSWER = 8_000;
 
 export interface InboxHost {
   readonly store: ConversationStore;
@@ -42,6 +46,10 @@ export interface InboxHost {
   takeBack(direct: Direct, held?: HoldReason): void;
   /** 応答の途中へ伝える。できなければ理由を返す。 */
   tell(id: string, text: string, mode: Mode): string | undefined;
+  /** 別の会話から届いた文を待ち行列に入れる。できなければ理由を返す。 */
+  receive(letter: Incoming): string | undefined;
+  /** 会話の流れに混ぜずに質問する。答えられなければ投げる。 */
+  ask(id: string, question: string, from: Peer): Promise<string>;
   /** 待ち行列を操作する。できなければ理由を返す。 */
   editQueue(op: QueueOp): string | undefined;
   /** 権限と、選んでいればモデルと深さを変える。 */
@@ -54,12 +62,19 @@ export interface InboxHost {
 }
 
 export class Inbox {
+  /** 今答えている質問。 */
+  private readonly asking = new Set<string>();
+
   constructor(private readonly host: InboxHost) {}
 
   /** 終わっていない依頼を、古い順に処理する。会話の持ち主だけが、定期的に呼ぶ。 */
   poll(): void {
     const { store, courier } = this.host;
     for (const request of store.requests.pending(this.conversationId)) {
+      if (request.kind === 'ask') {
+        if (!this.asking.has(request.id) && this.accept(request)) this.respond(request);
+        continue;
+      }
       // 前に送った物が届いたかを確かめてから、次を受け付ける
       if (courier.isChecking) return;
       if (courier.isWaitingFor(request.id)) continue;
@@ -114,8 +129,29 @@ export class Inbox {
     const { requests } = this.host.store;
     const refusal = this.perform(request);
     if (refusal !== undefined) this.fail(request, { state: 'refused', reason: refusal });
-    // 発言は、待ち行列に入れたか、CLIが反応したときに印を付ける
-    else if (!isMessage(request)) requests.markSent(this.conversationId, request.id);
+    // 発言は、待ち行列に入れたか、CLIが反応したときに印を付ける。別の会話から届いた文は、待ち行列が進み具合を書く
+    else if (!isMessage(request) && request.kind !== 'message')
+      requests.markSent(this.conversationId, request.id);
+  }
+
+  /** 質問に答える。答えは、会話の項目には残さない。 */
+  private respond({ id, question, from }: RequestOf<'ask'>): void {
+    const { requests } = this.host.store;
+    const { conversationId } = this;
+    this.asking.add(id);
+    this.host
+      .ask(id, question, from)
+      .then(
+        (answer) => requests.answer(conversationId, id, redactAndCut(answer, MAX_ANSWER)),
+        (error: unknown) => {
+          const reason = redact(error instanceof Error ? error.message : String(error));
+          requests.setResult(conversationId, id, { state: 'refused', reason });
+        },
+      )
+      .catch(() => {
+        // 記録に書けない。次に見たときに、もう一度答える
+      })
+      .finally(() => this.asking.delete(id));
   }
 
   /** 送り手のウィンドウがもう無くても分かるように、届かなかった発言を会話に残す。 */
@@ -167,6 +203,10 @@ export class Inbox {
         return undefined;
       case 'redeliver':
         return this.host.redeliver(request.itemId, request.send);
+      case 'message': {
+        const { id: requestId, text, from, expectReply } = request;
+        return this.host.receive({ requestId, text, from, expectReply });
+      }
       default:
         // 新しい版のウィンドウから届いた物
         return 'このウィンドウの拡張機能が古く、頼まれた操作を知らない';

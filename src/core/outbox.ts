@@ -1,12 +1,6 @@
 /** ほかのウィンドウが動かしている会話へ頼み、届いたかを見届ける。 */
 import { randomUUID } from 'node:crypto';
-import {
-  LATE,
-  REQUEST_LIMIT_MS,
-  type RequestBody,
-  type RequestState,
-  type Undelivered,
-} from './requests';
+import type { RequestBody, Undelivered } from './requests';
 import type { ConversationStore } from './store';
 
 /** 続けて頼まれたら1つにまとめる物。ほかは、同じ中身でも1つずつ頼む。 */
@@ -21,6 +15,8 @@ const UNDONE: Record<RequestBody['kind'], string> = {
   interrupt: '中断できなかった',
   reveal: '動かしているウィンドウを前に出せなかった',
   redeliver: '送り直せなかった',
+  message: '別の会話へ送れなかった',
+  ask: '別の会話へ質問できなかった',
 };
 
 export interface OutboxHost {
@@ -70,7 +66,7 @@ export class Outbox {
   /** 結果を見る。受け付けられないまま時間が過ぎた物は取り消す。定期的に呼ぶ。 */
   poll(): void {
     for (const [id, { body, postedAt, draft }] of this.waiting) {
-      const state = this.check(id, postedAt);
+      const state = this.host.store.requests.stateOrLate(this.host.conversationId(), id, postedAt);
       if (state.state === 'delivered' || state.state === 'unknown') this.waiting.delete(id);
       if (state.state !== 'lost' && state.state !== 'refused') continue;
       this.waiting.delete(id);
@@ -78,16 +74,5 @@ export class Outbox {
       const failure = { id, body, reason, ...(draft === undefined ? {} : { draft }) };
       this.host.onFail(failure, `${UNDONE[body.kind]}: ${reason}`);
     }
-  }
-
-  private check(id: string, postedAt: number): RequestState {
-    const { requests } = this.host.store;
-    const conversationId = this.host.conversationId();
-    const state = requests.state(conversationId, id);
-    if (state.state !== 'posted' || Date.now() - postedAt < REQUEST_LIMIT_MS) return state;
-    // 取り消すより先に受け付けられていたら、そのまま結果を待つ
-    if (!requests.take(conversationId, id, 'sender')) return requests.state(conversationId, id);
-    requests.setResult(conversationId, id, LATE);
-    return LATE;
   }
 }

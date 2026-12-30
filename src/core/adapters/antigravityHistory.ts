@@ -11,11 +11,13 @@ import {
   type ReadSession,
 } from '../past';
 import type { AntigravityOptions } from './antigravity';
+import { isFork } from './antigravityGuard';
 import { describeCall, hasBadExit, outputOf } from './antigravityItems';
 import { list, pageOf, record, text, type Raw } from './raw';
 import { withRpc, type Rpc } from './rpc';
 
 type Command = Pick<AntigravityOptions, 'command' | 'connect'>;
+type Guarded = Command & Pick<AntigravityOptions, 'guard'>;
 
 export async function greetAntigravity(rpc: Rpc): Promise<void> {
   await rpc.call('initialize', {
@@ -25,7 +27,7 @@ export async function greetAntigravity(rpc: Rpc): Promise<void> {
   });
 }
 
-export function listAntigravity(options: Command, folders: string[]): Promise<PastList> {
+export function listAntigravity(options: Guarded, folders: string[]): Promise<PastList> {
   const [cwd] = folders;
   if (cwd === undefined) return Promise.resolve({ sessions: [], hasMore: false });
   const { command, connect } = options;
@@ -44,7 +46,9 @@ export function listAntigravity(options: Command, folders: string[]): Promise<Pa
         cursor = page['nextCursor'];
       } while (typeof cursor === 'string');
     }
-    return newestSessions(readable(sessions).filter(({ cwd: at }) => folders.includes(at)));
+    const isWanted = ({ cwd: at, ref }: PastSession): boolean =>
+      folders.includes(at) && !isFork(options.guard.folder, ref);
+    return newestSessions(readable(sessions).filter(isWanted));
   });
 }
 

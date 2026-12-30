@@ -59,6 +59,16 @@ export function PermissionBody({ item, isBusy = false, onAnswer, onDiff }: Permi
   );
   const allow = button(true, '許可する');
   const deny = button(false, '許可しない');
+  const always = (
+    <button
+      key="always"
+      disabled={isBusy}
+      onClick={() => onAnswer({ kind: 'permission', allow: true, isForAll: true })}
+    >
+      この会話の間は許可する
+    </button>
+  );
+  const choices = [allow, ...(item.isSpeaking === true ? [always] : []), deny];
   return (
     <>
       {item.agent !== undefined && (
@@ -84,8 +94,13 @@ export function PermissionBody({ item, isBusy = false, onAnswer, onDiff }: Permi
       {item.state === 'waiting' && isPlanning && (
         <p class="early">まだ計画を承認していない。許可すると、承認の前に動きます。</p>
       )}
+      {item.state === 'waiting' && item.isSpeaking === true && (
+        <p class="small muted">
+          「この会話の間は許可する」を選ぶと、この会話のAIは、開いているどの会話へも聞かずに送れる。会話を閉じると戻る。
+        </p>
+      )}
       {item.state === 'waiting' ? (
-        <div class="row">{isPlanning ? [deny, allow] : [allow, deny]}</div>
+        <div class="row">{isPlanning ? [deny, allow] : choices}</div>
       ) : (
         <p class="result">{PERMISSION_RESULT[item.state]}</p>
       )}

@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { antigravityProvider, hasUserInput } from '../../src/core/adapters/antigravity';
 import {
+  askFolder,
   guardCall,
+  isFork,
   releasedFile,
   respond,
   seenFile,
@@ -12,7 +14,7 @@ import {
 import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import type { Mode } from '../../src/shared/model';
-import { temporaryDir } from './helpers';
+import { FakeTools, temporaryDir } from './helpers';
 
 // やり取りの形は、Antigravity CLI 1.6.4の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -32,10 +34,13 @@ let brain: string;
 let currentMode: string;
 /** 見張りが動いて、印を置くか。 */
 let isGuardAlive: boolean;
+/** 会話に渡す、会話間のツール。 */
+let tools: FakeTools | undefined;
 
 beforeEach(() => {
   [runs, events, profiles, folder] = [[], [], [], join(temporaryDir(), "it's a guard")];
   script = '/ext/dist/hook.js';
+  tools = undefined;
   [currentMode, isGuardAlive, brain] = ['default', true, temporaryDir()];
   mkdirSync(join(brain, 's1'));
 });
@@ -74,6 +79,7 @@ function open(mode: Mode, resume?: string): AgentSession {
   }).start({
     cwd: '/work',
     mode,
+    ...(tools === undefined ? {} : { tools }),
     ...(resume === undefined ? {} : { resume }),
     onSession: () => undefined,
     emit: (event) => void (event.type === 'profile' ? profiles : events).push(event),
@@ -737,5 +743,112 @@ describe('Antigravityの残量と下位のエージェント', () => {
       { ...agent, id: 't1', status: 'unknown' },
       { ...agent, id: 't2', status: 'failed' },
     ]);
+  });
+});
+
+describe('会話間のツール', () => {
+  const ARGS = { to: 'c2', body: '型を変えた', expectReply: false };
+  const use = (ToolName: string, ServerName = 'task-messaging'): Raw =>
+    ask(9, 'c1', 'call_mcp_tool', { Arguments: ARGS, ServerName, ToolName });
+
+  it.each([
+    ['session/new', undefined],
+    ['session/load', 's1'],
+  ])('会話を開くたびに（%s）、受け口を渡す', async (method, ref) => {
+    tools = new FakeTools();
+    open('default', ref);
+    await settle();
+    const headers = [{ name: 'Authorization', value: 'Bearer fake' }];
+    expect(paramsOf(calls(method)[0])['mcpServers']).toEqual([
+      { type: 'http', name: 'task-messaging', url: 'http://127.0.0.1:1/mcp', headers },
+    ]);
+  });
+
+  it('送信は利用者に聞き、許可したときだけ1回分を通す', async () => {
+    tools = new FakeTools();
+    const session = await begin('default');
+    receive(use('send_message'));
+    expect(events.at(-1)).toMatchObject({
+      ...{ type: 'permission', detail: '型を変えた', isSpeaking: true },
+    });
+    session.answer(asked(), { kind: 'permission', allow: false });
+    expect(answerTo(9)).toMatchObject({ result: { outcome: { optionId: 'no' } } });
+    expect(tools.permits).toEqual([]);
+    receive(use('send_message'));
+    session.answer(asked(), { kind: 'permission', allow: true });
+    expect(answerTo(9)).toMatchObject({ result: { outcome: { optionId: 'yes' } } });
+    expect(tools.permits).toEqual([ARGS]);
+  });
+
+  it('計画中でも、送信のほかのツールは聞かずに通し、見張りを抜けた操作とみなさない', async () => {
+    tools = new FakeTools();
+    await begin('plan');
+    receive(use('list_sessions'));
+    expect(answerTo(9)).toMatchObject({ result: { outcome: { optionId: 'yes' } } });
+    const args = { ServerName: 'task-messaging', ToolName: 'list_sessions' };
+    receive(tool('c1', 'call_mcp_tool', args), tool('c1', 'call_mcp_tool', args, 'completed'));
+    expect(types()).not.toContain('failure');
+    expect(types()).not.toContain('permission');
+  });
+
+  it('ほかのMCPは、今までどおり聞く', async () => {
+    tools = new FakeTools();
+    await begin('default');
+    receive(use('send_message', 'mine'));
+    expect(events.at(-1)).toMatchObject({ type: 'permission', title: 'mine: send_message' });
+    expect(events.at(-1)).not.toHaveProperty('isSpeaking');
+  });
+});
+
+describe('Antigravityへの、流れに残さない質問', () => {
+  /** updates: 質問の後に届く物。hasGuard: 見張りが動いて、印を置くか。 */
+  const askWith = (updates: Raw[], hasGuard = true): Promise<string> | undefined =>
+    antigravityProvider({
+      command: () => 'agy',
+      guard: { folder, script },
+      connect: (line) => {
+        const it: Run = { line, sent: [], isStopped: false };
+        runs.push(it);
+        const send = (message: unknown): boolean => {
+          const { id, method } = message as Raw;
+          it.sent.push(message as Raw);
+          queueMicrotask(() => {
+            if (method === 'session/fork') line.onMessage(say('前のやり取り'));
+            if (method === 'session/prompt') {
+              if (hasGuard) writeFileSync(seenFile(askFolder(folder), 'fork1'), '');
+              updates.forEach((each) => line.onMessage(each));
+            }
+            line.onMessage({ id, result: { sessionId: 'fork1', stopReason: 'end_turn' } });
+          });
+          return true;
+        };
+        return { send, stop: () => void (it.isStopped = true) };
+      },
+    }).ask?.({ cwd: '/work', ref: 's1', question: '型は？' });
+
+  it('全部の道具を断る見張りを付けた複製に聞き、複製の番号を残す', async () => {
+    expect(await askWith([say('Peer'), say('型')])).toBe('Peer型');
+    expect(paramsOf(calls('session/fork')[0])).toMatchObject({ sessionId: 's1', mcpServers: [] });
+    expect(paramsOf(calls('session/prompt')[0])['sessionId']).toBe('fork1');
+    expect(run().line.args).toEqual(['acp', '--add-dir', askFolder(folder)]);
+    expect(isFork(folder, 'fork1')).toBe(true);
+    expect(isFork(folder, 's1')).toBe(false);
+    const hooks = readFileSync(join(askFolder(folder), '.agents', 'hooks.json'), 'utf8');
+    expect(hooks).toContain("'deny'");
+  });
+
+  it('見張りが動かなかったときと、道具が動いたときは、答えを使わない', async () => {
+    await expect(askWith([say('Peer型')], false)).rejects.toThrow('見張りが動かなかった');
+    const ran = tool('c1', 'write_file', {}, 'completed');
+    await expect(askWith([ran, say('書いた')])).rejects.toThrow('write_file');
+  });
+
+  it('質問の見張りは、読むだけの道具も断る', () => {
+    const input = JSON.stringify({
+      ...{ hookEventName: 'PreToolUse', conversationId: 'fork1' },
+      toolCall: { name: 'read_file', args: {} },
+    });
+    expect(respond(input, folder, true)).toMatchObject({ decision: 'deny' });
+    expect(respond(input, folder)).toEqual({});
   });
 });

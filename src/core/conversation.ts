@@ -13,7 +13,7 @@ import {
 } from '../shared/model';
 import { imageIds } from '../shared/images';
 import { isCommand } from './speech';
-import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer } from './agent';
+import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer, ToolLink } from './agent';
 import { Asks } from './asks';
 import { Courier, isReply, type Letter } from './courier';
 import { previewEdits, type Edit } from './edits';
@@ -21,8 +21,11 @@ import { near } from './adapters/raw';
 import { Inbox } from './inbox';
 import { OWNER_STALE_MS } from './marks';
 import { Outbox } from './outbox';
+import { Dispatch, type LetterItem } from './peers/dispatch';
+import type { Speaker } from './peers/tools';
+import { wrapQuestion } from './peers/words';
 import { isResuming, PlanDelivery } from './plan/delivery';
-import { SendQueue, type Direct } from './queue';
+import { SendQueue, type Direct, type Incoming } from './queue';
 import { mergeProfile } from './profile';
 import { redact, redactAndCut } from './redact';
 import { keep } from './redactItems';
@@ -71,6 +74,8 @@ export interface ConversationOptions {
   takeBase?(cwd: string, id: string, isLate: boolean): Promise<Base>;
   /** 題を自動で付けるか。 */
   canRename?(): boolean;
+  /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
+  makeTools?(speaker: Speaker): ToolLink;
 }
 
 /** できなかった理由。できたときはundefinedを返す。 */
@@ -80,6 +85,12 @@ export class Conversation {
   private readonly talk: Talk;
   private readonly asks: Asks;
   private session: AgentSession | undefined;
+  /** 動いているCLIに渡した、会話間のツール。 */
+  private tools: ToolLink | undefined;
+  /** 今の応答の権限。応答の途中で選び直した物は、次の発言まで効かない。 */
+  private turnMode: Mode | undefined;
+  /** 別の会話へ送った文の見届け。 */
+  private readonly dispatch: Dispatch;
   /** CLIを起動し直すたびに変える。前のCLIから遅れて届いた出来事を捨てるため。 */
   private run = '';
   /** 作業場所の控えを取っていて、発言をまだCLIへ渡していないか。 */
@@ -124,6 +135,11 @@ export class Conversation {
     };
     const transmit = (text: string, mode: Mode, isResume: boolean): void =>
       this.transmit(text, mode, this.plans.resumed(mode, isResume));
+    this.dispatch = new Dispatch({
+      store,
+      letters: () => this.letters,
+      put: (item) => this.talk.put(item),
+    });
     this.courier = new Courier({
       provider,
       info,
@@ -144,6 +160,8 @@ export class Conversation {
       enqueue: (id, text, mode) => this.sendQueue.add(text, mode, id),
       takeBack: (direct, held) => this.sendQueue.takeBack(direct, held),
       tell: (id, text, mode) => this.sendQueue.tell(text, mode, id),
+      receive: (letter) => this.receive(letter),
+      ask: (id, question, from) => this.answerPeer(wrapQuestion(id, { from, text: question })),
       editQueue: (op) => this.sendQueue.apply(op),
       choose: (mode, choice) => this.setChosen(mode, choice),
       transmit,
@@ -162,6 +180,7 @@ export class Conversation {
       transmit,
       tell: (id, text) => this.passOn(id, text),
       onChange: () => this.updateMeta({ queued: this.sendQueue.count || undefined }),
+      busyReason: () => this.queueReason,
     });
     this.outbox = new Outbox({
       store,
@@ -398,6 +417,8 @@ export class Conversation {
     }
     this.inbox.poll();
     this.sendQueue.next();
+    this.sendQueue.report();
+    this.dispatch.poll();
     this.restIfIdle();
   }
 
@@ -451,7 +472,7 @@ export class Conversation {
     // 許可と質問は、応答が終わった後に下位のエージェントから届くこともある
     this.asks.expire();
     if (this.state === 'waiting') this.settle();
-    this.updateMeta({ closed: true });
+    this.updateMeta({ closed: true, isSpeakAllowed: undefined });
     this.dispose();
     return undefined;
   }
@@ -506,6 +527,52 @@ export class Conversation {
   private mustQueue(): boolean {
     return this.busyReason !== undefined || this.sendQueue.isMoving;
   }
+  /** 待ち行列の指示を送れない理由。別の会話のAIと利用者が読む。 */
+  private get queueReason(): Refusal {
+    if (this.isWaiting()) return '相手の会話が、利用者の返事を待っている';
+    return this.isActive ? '相手の会話が作業中' : undefined;
+  }
+  private get letters(): LetterItem[] {
+    return this.allItems.filter((item) => item.kind === 'letter');
+  }
+
+  /** 別の会話から届いた文を、待ち行列に入れる。前の作業が途中で止まっていれば、利用者が続けるまで送らない。 */
+  private receive(letter: Incoming): Refusal {
+    const refusal = this.refusal();
+    if (refusal !== undefined) return refusal;
+    const how = this.isActive ? undefined : this.meta.ended?.how;
+    const held = how === 'done' ? undefined : how === 'lost' ? 'reopened' : how;
+    this.sendQueue.receive(letter, held);
+    return undefined;
+  }
+
+  /** 別の会話からの質問に、会話の流れに残さずに答える。 */
+  private async answerPeer(question: string): Promise<string> {
+    const { cwd, sessionRef: ref } = this.meta;
+    if (this.session?.ask !== undefined) return this.session.ask(question);
+    const ask = this.options.provider?.ask;
+    if (ask === undefined || ref === undefined) throw new Error('この会話には質問できない');
+    return ask({ cwd, ref, question });
+  }
+
+  /** 会話間のツールから見た、この会話。 */
+  private get speaker(): Speaker {
+    return {
+      info: () => this.meta,
+      isCurrent: () => this.holdOwner(),
+      isPlanning: () =>
+        this.turnMode === 'plan' ||
+        this.meta.profile?.permission === 'plan' ||
+        this.plans.waiting() !== undefined,
+      letters: () => this.letters,
+      putLetter: (item) => this.talk.put(item),
+      choose: (choice, note) => {
+        this.setChosen(this.meta.mode, choice);
+        this.talk.notice('info', note);
+      },
+    };
+  }
+
   private whyNotTell(): Refusal {
     if (this.isWaiting()) return ANSWER_FIRST;
     return this.isActive ? undefined : '作業中ではないので、途中へは伝えられない';
@@ -579,6 +646,8 @@ export class Conversation {
       this.session?.answer(requestId, this.asks.toOriginal(itemId, answer)) === true;
     if (item.kind === 'permission' && answer.kind === 'permission') {
       const state = !isSent ? 'expired' : answer.allow ? 'allowed' : 'denied';
+      const isForAll = answer.isForAll === true && item.isSpeaking === true;
+      if (state === 'allowed' && isForAll) this.updateMeta({ isSpeakAllowed: true });
       this.talk.put({ ...item, state });
     }
     if (item.kind === 'question' && answer.kind === 'question') {
@@ -597,6 +666,7 @@ export class Conversation {
     this.updateMeta({ mode, planWork, ended: undefined });
     const full = { ...answer, mode, choice: this.meta.choice };
     if (requestId !== undefined && this.session?.answer(requestId, full) === true) {
+      this.turnMode = mode;
       this.isActive = true;
       this.settle();
     } else this.transmit(answer.text, mode, planWork);
@@ -608,6 +678,7 @@ export class Conversation {
    */
   private transmit(text: string, mode: Mode, planWork: number | undefined, direct?: Direct): void {
     this.direct = direct;
+    this.turnMode = mode;
     this.talk.startTurn();
     this.isActive = true;
     this.isUnasked = false;
@@ -673,7 +744,9 @@ export class Conversation {
     this.hasWorked = true;
     this.updateMeta({ profile: undefined });
     const isCurrent = (): boolean => this.run === run;
+    this.tools = this.options.makeTools?.(this.speaker);
     this.session = provider.start({
+      ...(this.tools === undefined ? {} : { tools: this.tools }),
       cwd: this.meta.cwd,
       mode,
       ...(this.meta.sessionRef === undefined ? {} : { resume: this.meta.sessionRef }),
@@ -702,6 +775,8 @@ export class Conversation {
     this.run = '';
     this.session?.stop();
     this.session = undefined;
+    this.tools?.close();
+    this.tools = undefined;
     this.asks.clear();
     this.talk.dropPartial();
     this.courier.lose();

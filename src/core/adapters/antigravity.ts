@@ -1,5 +1,5 @@
 /** Antigravity。`agy acp`とJSON-RPC（Agent Client Protocol）で話す（1.6.4で確かめた形）。 */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -10,13 +10,15 @@ import { PLAN_ALTERNATIVE, PLAN_GUIDE } from '../plan/guide';
 import { commandOf, COMPACTED } from '../speech';
 import { answerText } from './answerText';
 import { answeredModel, catalogAntigravity, optionOf } from './antigravityModels';
-import { guardCall, isArtifact, releasedFile, seenFile } from './antigravityGuard';
+import { askAntigravity } from './antigravityAsk';
+import { guardCall, isArtifact, releasedFile, seenFile, writeHooks } from './antigravityGuard';
 import { greetAntigravity, listAntigravity, readAntigravity } from './antigravityHistory';
 import { pathsOf } from '../edits';
 import { describeCall, hasBadExit, outputOf } from './antigravityItems';
 import { findCommand, missingReason } from './command';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
+import { toSpeaking } from './speaking';
 import { usageAntigravity } from './usage';
 
 /** 計画中の見張り。 */
@@ -56,6 +58,7 @@ export function antigravityProvider(options: AntigravityOptions): AgentProvider 
     wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),
     listPast: (folders) => listAntigravity(options, folders),
     readPast: (past) => readAntigravity(options, past),
+    ask: (query) => askAntigravity(options, query),
   };
 }
 
@@ -83,21 +86,6 @@ interface Asked {
   isEnded?: boolean;
   /** 許可待ちなどのため、CLIが受け取らなかったか。 */
   isRefused?: boolean;
-}
-
-/** 見張りのフックを、作業場所とは別のフォルダーに置く。利用者の設定と作業場所は書き換えない。 */
-function writeGuard({ folder, script }: PlanGuard): void {
-  const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
-  const run = [process.execPath, script, folder].map(quote).join(' ');
-  const handler = { type: 'command', command: `ELECTRON_RUN_AS_NODE=1 ${run}`, timeout: 25 };
-  const hooks = {
-    'agent-sessions-plan': {
-      PreInvocation: [handler],
-      PreToolUse: [{ matcher: '*', hooks: [handler] }],
-    },
-  };
-  mkdirSync(join(folder, '.agents'), { recursive: true });
-  writeFileSync(join(folder, '.agents', 'hooks.json'), JSON.stringify(hooks, null, 2));
 }
 
 const toTextPart = (part: string): Raw => ({ type: 'text', text: part });
@@ -160,7 +148,8 @@ class AntigravitySession implements AgentSession {
   /** 設定の深さを使えないモデルで、CLIが決めた深さ。 */
   private readonly modelEfforts = new Map<string, string>();
   private cliMode = '';
-  private readonly pending = new Map<string, { id: RequestId; params: Raw }>();
+  /** speech: 別の会話への送信なら、その中身。 */
+  private readonly pending = new Map<string, { id: RequestId; params: Raw; speech?: Raw }>();
 
   constructor(
     private readonly start: AgentStart,
@@ -213,7 +202,7 @@ class AntigravitySession implements AgentSession {
   tell(id: string, message: string, images: ImageFile[] = []): boolean {
     if (this.asked === undefined || this.isAsking || this.pending.size > 0) return false;
     this.told.set(id, this.messageId);
-    void this.ask([...images.map(toImagePart), toTextPart(message)], id);
+    void this.pass([...images.map(toImagePart), toTextPart(message)], id);
     return true;
   }
   private onTold(id: string, isRead: boolean): void {
@@ -233,6 +222,7 @@ class AntigravitySession implements AgentSession {
     // 計画は作業の終わりに出るので、返事は次の発言として送る
     if (waiting === undefined || answer.kind === 'plan') return false;
     this.pending.delete(requestId);
+    if (waiting.speech !== undefined && answer.allow) this.start.tools?.permit(waiting.speech);
     if (answer.allow) this.allowed.add(text(record(waiting.params['toolCall'])['toolCallId']));
     else this.hasRefused = true;
     return this.choose(waiting, answer.allow);
@@ -316,7 +306,7 @@ class AntigravitySession implements AgentSession {
   /** 計画の間だけ見張りを効かせる。印が無ければ止める側に倒れる。 */
   private setGuard(): void {
     const { guard } = this.options;
-    if (this.mode === 'plan') writeGuard(guard);
+    if (this.mode === 'plan') writeHooks(guard, 'agent-sessions-plan');
     if (this.ref === undefined) return;
     const released = releasedFile(guard.folder, this.ref);
     if (this.mode === 'plan') rmSync(released, { force: true });
@@ -325,7 +315,7 @@ class AntigravitySession implements AgentSession {
 
   private async openSession(rpc: Rpc): Promise<void> {
     await greetAntigravity(rpc);
-    const place = { cwd: this.start.cwd, mcpServers: [] };
+    const place = { cwd: this.start.cwd, mcpServers: await this.peerServers() };
     const opened =
       this.ref === undefined
         ? await rpc.call('session/new', place)
@@ -339,6 +329,15 @@ class AntigravitySession implements AgentSession {
     this.cliMode = text(record(opened['modes'])['currentModeId']);
     await this.applySettings(rpc);
     this.isOpening = false;
+  }
+
+  /** 会話間のツールの受け口。設定ファイルには書かず、会話を開くたびに渡す。 */
+  private async peerServers(): Promise<Raw[]> {
+    const { tools } = this.start;
+    if (tools === undefined) return [];
+    const { url, token } = await tools.endpoint();
+    const headers = [{ name: 'Authorization', value: `Bearer ${token}` }];
+    return [{ type: 'http', name: tools.name, url, headers }];
   }
 
   /** 権限・モデル・深さを、頼まれた値にする。CLIが受け付けた値だけを知らせる。 */
@@ -395,7 +394,7 @@ class AntigravitySession implements AgentSession {
     if (this.mode === 'plan') this.watchGuard();
     const guide = planRequest(this.start.cwd, this.options.guard.folder);
     this.isCompacting = commandOf(message)?.name === 'compact';
-    await this.ask([
+    await this.pass([
       ...(this.mode === 'plan' && isFirst ? [toTextPart(guide)] : []),
       ...images.map(toImagePart),
       toTextPart(message),
@@ -403,7 +402,7 @@ class AntigravitySession implements AgentSession {
   }
 
   /** toldId: 応答の途中へ伝える物の番号。CLIは前の発言をその場で終わったことにし、続きは後の発言が受け持つ。 */
-  private async ask(prompt: Raw[], toldId?: string): Promise<void> {
+  private async pass(prompt: Raw[], toldId?: string): Promise<void> {
     const run = this.run;
     const asked: Asked = { before: this.asked };
     this.asked = asked;
@@ -653,16 +652,30 @@ class AntigravitySession implements AgentSession {
     }
     const call = record(params['toolCall']);
     const [name, args] = [text(call['name']), record(call['args'])];
-    const { title, detail, edits } = describeCall(name, args, this.start.cwd);
     const key = `${this.run}:${JSON.stringify(id)}`;
+    // 下位のエージェントの道具の番号は「<会話の番号>:<道具の番号>」。どれのことかは、CLIが知らせない
+    const agent = text(call['toolCallId']).includes(':') ? { agent: '名前は不明' } : {};
+    const { tools } = this.start;
+    if (tools !== undefined && name === 'call_mcp_tool' && args['ServerName'] === tools.name) {
+      const speech = record(args['Arguments']);
+      const speaking = toSpeaking(tools, text(args['ToolName']), speech);
+      if (speaking === undefined) {
+        // 計画中の見張りは、許可した番号の道具だけを通す
+        this.allowed.add(text(call['toolCallId']));
+        this.choose({ id, params }, true);
+        return;
+      }
+      this.pending.set(key, { id, params, speech });
+      this.start.emit({ ...{ type: 'permission', requestId: key }, ...speaking, ...agent });
+      return;
+    }
+    const { title, detail, edits } = describeCall(name, args, this.start.cwd);
     this.pending.set(key, { id, params });
     const shown = detail ?? showInput(args);
     // CLIは理由を送ってこない。計画中は、見張りが聞かせた物だと分かる
     const isGuarded = this.mode === 'plan' && guardCall(name, args, this.artifacts) !== undefined;
     const reason = isGuarded ? toReason('計画を承認する前の操作', 'hook') : {};
     const planning = this.mode === 'plan' ? { isPlanning: true } : {};
-    // 下位のエージェントの道具の番号は「<会話の番号>:<道具の番号>」。どれのことかは、CLIが知らせない
-    const agent = text(call['toolCallId']).includes(':') ? { agent: '名前は不明' } : {};
     this.start.emit({
       type: 'permission',
       requestId: key,

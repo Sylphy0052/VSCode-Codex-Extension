@@ -155,6 +155,9 @@ PR13を始めるときに、ツールの渡し方を測った（Claude Code 2.1.
 
 - Claude Codeは、HTTPを使わずに渡せる。`--mcp-config`に`type: "sdk"`で名前を書き、`initialize`の`sdkMcpServers`に同じ名前を入れると、MCPのやり取りが標準入出力の制御要求`mcp_message`で届く。受け口の番号も秘密の文字列も要らない
 - ツールの返事を待てる長さは、CLIで違う。65秒は3つとも待った。25分待たせると、Claude Codeは待ち続けて返事を受け取った。Codexは`tool_timeout_sec`を1日にしても、約10分でAIが待つのをやめて応答を終えた。Antigravityは3分で打ち切り、失敗として扱った（各1回）。利用者の返事を、ツールの中で待ってはいけない
+- 送信の許可は、CLIが元から持つ許可の要求で聞く。許可の返事は、Antigravityで270秒、CodexとClaude Codeで720秒待たせても切れず、そのままツールが呼ばれた（各1回）。ツールの返事と違い、上の時間の壁は掛からない
+- 許可の要求の引数と、その後の`tools/call`の引数は、3つとも一致した。同時に2つ送らせても、要求は1つずつ届き、許可した物から順に呼ばれた（各1回）。許可した中身と同じ送信を1回だけ通す形にできる
+- CLIの設定で自動承認にすると、許可の要求が届かないことがある。Claude Codeの`permissions.allow`では届かないが、`PreToolUse`フックが`ask`を返すと届いた。Codexは、ツールごとの`approval_mode: "prompt"`で必ず聞く（`approvalPolicy: "never"`では、聞かずに失敗する）。Antigravityは、起動の引数`--settings`の`permissions.allow`では届き、`--dangerously-skip-permissions`では届かなかった。利用者の設定ファイルに書いた場合は測っていない。要求が届かなかった送信は、拡張機能の側で断る
 - Codexは`default_tools_approval_mode: "approve"`で、Antigravityは届いた許可の要求（`call_mcp_tool`）に答えることで、CLIの側の確認を省ける
 - Antigravityは、同じフォルダーの3つの会話に、同じ名前で別の受け口を渡しても混ざらなかった。後から開いた会話の定義は、先の会話を変えない
 - 質問は、どのCLIも別のプロセスからできる。Claude Codeは`--no-session-persistence`と`--resume`で開いて`side_question`を送ると約1.3秒で答え、元の記録は1バイトも変わらなかった。Codexの`thread/fork`には`excludeTurns: true`も要る。Antigravityは、全部断るフックを付けた複製で、書き込みが止まることを確かめた
