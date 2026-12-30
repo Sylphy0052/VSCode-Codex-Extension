@@ -57,6 +57,9 @@ export function PermissionBody({ item, isBusy = false, onAnswer }: BodyProps<'pe
   const deny = button(false, '許可しない');
   return (
     <>
+      {item.agent !== undefined && (
+        <p class="small">下位のエージェント（{item.agent}）からの要求</p>
+      )}
       <Reason item={item} />
       <pre>{item.detail}</pre>
       {item.state === 'waiting' && isPlanning && (

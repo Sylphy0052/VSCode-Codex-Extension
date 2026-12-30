@@ -90,6 +90,29 @@ export interface Start {
   choice: Choice;
 }
 
+/** 会話が使っている量。単位はトークン。 */
+export interface ContextUse {
+  used: number;
+  /** 自動で要約が始まる量。分からなければ無い。 */
+  compactAt?: number;
+  /** モデルが1度に読める量。要約が始まる量より多いことがある。分からなければ無い。 */
+  max?: number;
+}
+/** 利用枠の1つ。 */
+export interface UsageWindow {
+  name: string;
+  /** 使った割合。0〜100。 */
+  usedPercent: number;
+  resetsAt?: string;
+}
+/** アカウントの利用枠。 */
+export interface Usage {
+  windows: UsageWindow[];
+  readAt: string;
+  /** CLIが枠を1つも返さない理由。 */
+  missing?: string;
+}
+
 /** 作業中のまま何も届かないとき、応答なしとみなすまでの時間。 */
 export const STALL_MS = 10 * 60_000;
 /** 止まった作業の続きを頼む発言。 */
@@ -105,6 +128,9 @@ export interface Question {
 export type PlanState = 'waiting' | 'approved' | 'revised' | 'superseded';
 /** 決めた内容がCLIに届いたか。unknownは、届いたかどうかを確かめられなかった。 */
 export type Delivery = 'none' | 'sending' | 'sent' | 'unknown';
+
+/** unknown: 始めたが、CLIがその後を知らせない。stopped: 途中で止めた。 */
+export type AgentStatus = 'running' | 'done' | 'failed' | 'stopped' | 'unknown';
 
 export type Item =
   | {
@@ -130,9 +156,21 @@ export type Item =
     }
   | {
       id: string;
+      kind: 'agent';
+      /** 下位のエージェントの名前。 */
+      name: string;
+      status: AgentStatus;
+      /** 頼まれたことと、その結果。CLIが知らせなければ無い。 */
+      task?: string;
+      result?: string;
+    }
+  | {
+      id: string;
       kind: 'permission';
       title: string;
       detail: string;
+      /** 要求した、下位のエージェントの名前。 */
+      agent?: string;
       /** CLIが確認を求めた理由と、その種類 */
       reason?: string;
       reasonType?: string;
@@ -353,6 +391,8 @@ export interface ChatMeta {
   /** 1度も選んでいなければ無い。 */
   choice?: Choice;
   profile?: Profile;
+  /** CLIがまだ返していなければ無い。 */
+  context?: ContextUse;
   status: Status;
   /** 1件も無ければ無い。 */
   queue?: QueueView;
@@ -374,6 +414,8 @@ export type ToChat =
   | { type: 'refused'; text: string; draft?: string }
   /** problem: 候補を読めなかった理由。 */
   | { type: 'catalog'; cli: CliId; catalog?: Catalog; problem?: string }
+  /** problem: 利用枠を読めなかった理由。 */
+  | { type: 'usage'; cli: CliId; usage?: Usage; problem?: string }
   /** `@`の候補。problem: 読めなかった理由。note: 候補と一緒に伝えること。 */
   | { type: 'files'; query: string; paths: string[]; problem?: string; note?: string }
   /** 文に入れる物。画像の印、ファイル、選択範囲。isPasted: 貼り付けた画像の返事か。problem: 付けられない理由。 */
@@ -389,6 +431,8 @@ export type FromChat =
   | { type: 'choose'; cli: CliId; mode: Mode; choice?: Choice }
   /** 選べるモデルを知りたい。 */
   | { type: 'catalog'; cli: CliId }
+  /** 利用枠を知りたい。isForced: 少し前に読んだ物があっても、読み直す。 */
+  | { type: 'usage'; cli: CliId; isForced?: boolean }
   /** 応答の途中へ、作業を止めずに伝える。 */
   | { type: 'tell'; text: string; mode: Mode }
   | { type: 'queue'; op: QueueOp }

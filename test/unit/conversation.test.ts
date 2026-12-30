@@ -1005,3 +1005,66 @@ describe('モデルと権限の切替', () => {
     expect(cli.sent.at(-1)).toMatchObject({ answer: { approve: true, mode: 'default' } });
   });
 });
+
+describe('下位のエージェントと残量', () => {
+  const agent = { type: 'agent', id: 't1', name: '調べ役' } as const;
+  const rows = (chat: Conversation) => itemsOf(chat.allItems, 'agent');
+
+  it('道具の行を引き継ぎ、次の応答に入ってから終わっても、同じ行を直す', () => {
+    const chat = begin();
+    chat.send('調べて', 'default');
+    cli.emit({ type: 'tool', id: 't1', title: 'Agent', status: 'running' });
+    cli.emit({ ...agent, status: 'running', task: FAKE_KEY });
+    expect(itemsOf(chat.allItems, 'tool')).toEqual([]);
+    expect(chat.info.runningTool).toBe('下位のエージェント: 調べ役');
+    cli.emit({ type: 'end', interrupted: false });
+    expect(rows(chat)).toMatchObject([{ status: 'running' }]);
+    chat.send('次', 'default');
+    cli.emit({ ...agent, status: 'done', result: '結果' });
+    expect(rows(chat)).toMatchObject([{ status: 'done', result: '結果' }]);
+    expect(JSON.stringify(rows(chat))).not.toContain(FAKE_KEY);
+  });
+
+  it('許可の要求に、認証情報を伏せたエージェントの名前を残す', () => {
+    const chat = begin();
+    chat.send('調べて', 'default');
+    const ask = { type: 'permission', requestId: 'r', title: 'Bash', detail: 'ls' } as const;
+    cli.emit({ ...ask, agent: `調べ役 ${FAKE_KEY}` });
+    const [asked] = itemsOf(chat.allItems, 'permission');
+    expect(asked?.agent).toContain('調べ役');
+    expect(asked?.agent).not.toContain(FAKE_KEY);
+  });
+
+  it('エージェントの状態と残量が届いても、返事が届いた印にしない', () => {
+    const chat = begin();
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    chat.answer(plan(chat).id, approve);
+    cli.emit({ ...agent, status: 'done' }, { type: 'context', used: 10 });
+    expect(plan(chat).delivery).toBe('sending');
+    cli.emit({ type: 'text', id: 'm', text: '始める', part: 'full' });
+    expect(plan(chat).delivery).toBe('sent');
+  });
+
+  it('CLIが止まれば、動いていたエージェントも止めたと残す。不明な物はそのまま', () => {
+    const chat = begin();
+    chat.send('調べて', 'default');
+    cli.emit({ ...agent, status: 'running' }, { ...agent, id: 't2', status: 'unknown' });
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    expect(rows(chat).map(({ status }) => status)).toEqual(['stopped', 'unknown']);
+  });
+
+  it('落ちた後に開き直すと、動いていたエージェントは止めたと出る', () => {
+    const chat = begin();
+    chat.send('調べて', 'default');
+    cli.emit({ ...agent, status: 'running' });
+    expect(rows(reopenAfterCrash(chat))).toMatchObject([{ status: 'stopped' }]);
+  });
+
+  it('残量を記録に残し、開き直しても出す', () => {
+    const chat = begin();
+    chat.send('調べて', 'default');
+    cli.emit({ type: 'context', used: 10, max: 100 });
+    expect(reopenAfterCrash(chat).info.context).toEqual({ used: 10, max: 100 });
+  });
+});

@@ -4,7 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { env as hostEnv } from 'node:process';
-import type { Choice, Mode, Question } from '../../shared/model';
+import type { AgentStatus, Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import type { ImageFile } from '../images';
 import { PLAN_ALTERNATIVE, PLAN_GUIDE, PLAN_ONLY_ELSEWHERE } from '../plan/guide';
@@ -17,6 +17,7 @@ import { catalogCodex, pickModel, readModels, type CodexModels } from './codexMo
 import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
 import { list, record, text, toReason, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
+import { usageCodex } from './usage';
 
 export interface CodexOptions {
   command(): string;
@@ -49,6 +50,7 @@ export function codexProvider(options: CodexOptions): AgentProvider {
     whyNotSay,
     start: (start) => new CodexSession(start, options),
     catalog: (cwd) => catalogCodex(options, cwd),
+    usage: (cwd) => usageCodex(options, cwd),
     wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),
     listPast: (folders) => listCodex(options, folders),
     readPast: (past) => readCodex(options, past),
@@ -128,6 +130,17 @@ const RANGES: Record<Exclude<Mode, 'plan'>, string> = {
   edit: 'workspace-write',
 };
 const ASK = 'on-request';
+/** 下位のエージェントの知らせの、Codexの言い方。話しかけただけの知らせでは変わらない。 */
+const ACTIVITIES = new Map<string, AgentStatus>([
+  ['started', 'running'],
+  ['completed', 'done'],
+  ['interrupted', 'stopped'],
+]);
+const TURN_ENDS = new Map<string, AgentStatus>([
+  ['completed', 'done'],
+  ['interrupted', 'stopped'],
+  ['failed', 'failed'],
+]);
 
 interface Waiting {
   id: RequestId;
@@ -186,6 +199,10 @@ class CodexSession implements AgentSession {
   private hasSession = false;
   /** 動いているコマンドと、下位のエージェントの会話。応答が終わっても残ることがある。 */
   private readonly working = new Set<string>();
+  /** 下位のエージェント。鍵は、そのエージェントの会話の番号。 */
+  private readonly agents = new Map<string, { name: string; status: AgentStatus }>();
+  /** 利用者の設定で、自動の要約が始まる量。 */
+  private compactAt: number | undefined;
   /** 変更の中身。許可の要求には番号しか無い。 */
   private readonly changes = new Map<string, Raw>();
 
@@ -379,6 +396,10 @@ class CodexSession implements AgentSession {
     this.turnId = undefined;
     this.pending.clear();
     this.working.clear();
+    // 前のプロセスと一緒に止まった
+    for (const [id, { status }] of this.agents)
+      if (status === 'running') this.onAgent(id, 'stopped');
+    this.agents.clear();
     this.dropAsides();
     this.told.clear();
     this.steering = 0;
@@ -407,6 +428,8 @@ class CodexSession implements AgentSession {
     await greetCodex(rpc);
     const { cwd } = this.start;
     const config = record((await rpc.call('config/read', { cwd, includeLayers: false }))['config']);
+    const compactAt = config['model_auto_compact_token_limit'];
+    this.compactAt = typeof compactAt === 'number' ? compactAt : undefined;
     const own = text(config['developer_instructions']);
     const settings: Raw = {
       cwd,
@@ -506,6 +529,7 @@ class CodexSession implements AgentSession {
     // 許可の要求には中身が無い。下位のエージェントの変更も、見せられるように覚える
     if (item['type'] === 'fileChange') this.changes.set(text(item['id']), item);
     this.watchWork(method, params, item);
+    this.watchAgents(method, params, item);
     // 下位のエージェントは別の会話として届く。細かい経過は出さない
     if (params['threadId'] !== this.ref) return;
     switch (method) {
@@ -515,6 +539,9 @@ class CodexSession implements AgentSession {
         this.unconfirmed = { model: text(now['model']), effort };
         break;
       }
+      case 'thread/tokenUsage/updated':
+        this.onTokens(record(params['tokenUsage']));
+        break;
       case 'model/rerouted':
         this.start.emit({ type: 'profile', model: text(params['toModel']) });
         break;
@@ -550,6 +577,40 @@ class CodexSession implements AgentSession {
     if (method === 'thread/status/changed' && params['threadId'] !== this.ref) {
       mark(text(params['threadId']), record(params['status'])['type'] === 'active');
     }
+  }
+
+  /** 始まりは親の会話に、その後の細かい状態はエージェントの会話に届く。さらに下位の物も同じ形で届く。 */
+  private watchAgents(method: string, params: Raw, item: Raw): void {
+    const id = text(params['threadId']);
+    if (item['type'] === 'subAgentActivity') {
+      if (method !== 'item/started') return; // 同じ知らせが、すぐ後にもう1度届く
+      const status = ACTIVITIES.get(text(item['kind']));
+      if (status !== undefined) this.onAgent(text(item['agentThreadId']), status, item);
+    } else if (method === 'turn/started') this.onAgent(id, 'running');
+    else if (method === 'turn/completed') {
+      this.onAgent(id, TURN_ENDS.get(text(record(params['turn'])['status'])) ?? 'unknown');
+    }
+  }
+  private onAgent(id: string, status: AgentStatus, activity?: Raw): void {
+    const known = this.agents.get(id);
+    // 親から話しかけた知らせなどで、この会話そのものが相手として届くことがある
+    if (id === this.ref || (known === undefined && activity === undefined)) return;
+    const name = known?.name ?? (text(activity?.['agentPath']).replace(/^\/root\//, '') || id);
+    if (known?.status === status) return;
+    this.agents.set(id, { name, status });
+    this.start.emit({ type: 'agent', id, name, status });
+  }
+
+  /** 合計は、送るたびに積み上がる課金の量。会話の長さは、最後の1回の量で分かる。 */
+  private onTokens(usage: Raw): void {
+    const used = record(usage['last'])['totalTokens'];
+    const max = usage['modelContextWindow'];
+    if (typeof used !== 'number') return;
+    this.start.emit({
+      ...{ type: 'context', used },
+      ...(this.compactAt === undefined ? {} : { compactAt: this.compactAt }),
+      ...(typeof max === 'number' ? { max } : {}),
+    });
   }
 
   /** モデルが答え始めた。 */
@@ -661,7 +722,12 @@ class CodexSession implements AgentSession {
     this.pending.set(key, { id, method, params });
     const reason = toReason(text(params['reason']));
     const planning = this.mode === 'plan' ? { isPlanning: true } : {};
-    this.start.emit({ type: 'permission', requestId: key, ...shown, ...reason, ...planning });
+    const name = this.agents.get(text(params['threadId']))?.name;
+    const agent = name === undefined ? {} : { agent: name };
+    this.start.emit({
+      ...{ type: 'permission', requestId: key, ...shown },
+      ...{ ...agent, ...reason, ...planning },
+    });
   }
 }
 

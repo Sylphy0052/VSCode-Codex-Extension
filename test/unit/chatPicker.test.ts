@@ -227,6 +227,16 @@ describe('CLIの履歴から開く', () => {
     });
   });
 
+  it('CLIが返した残量を、画面へ渡す', async () => {
+    await choose('ターミナルの会話');
+    const { panel } = shown();
+    send(panel, '続き');
+    cli.emit({ type: 'context', used: 10, max: 100 });
+    panel.receive({ type: 'ready' });
+    const reset = (panel.posted as ToChat[]).findLast((m) => m.type === 'reset');
+    expect(reset?.meta.context).toEqual({ used: 10, max: 100 });
+  });
+
   it('1つも出せないとき、読めなかったのか、無いのかを分けて言う', async () => {
     cli.past = [];
     cli.pastError = new Error('token=abcdefghijklmnop1234 で断られた');

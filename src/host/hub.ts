@@ -8,7 +8,15 @@ import type { Undelivered } from '../core/requests';
 import type { ConversationStore } from '../core/store';
 import type { WindowPlace } from '../core/windows';
 import { imageIds } from '../shared/images';
-import { CLI_NAMES, type Catalog, type Choice, type CliId, type Item } from '../shared/model';
+import {
+  CLI_NAMES,
+  type Catalog,
+  type Choice,
+  type CliId,
+  type Item,
+  type Usage,
+} from '../shared/model';
+import { USAGE_FRESH_MS } from '../shared/usage';
 
 const POLL_MS = 1_000;
 /** 知らせが届かなくても、全部の会話の記録を読み直す間隔。 */
@@ -52,6 +60,8 @@ export class ConversationHub {
   private readonly viewers = new Set<OverviewViewer>();
   /** 読んだ、選べるモデル。CLIと作業場所ごと。読むのに数秒かかる。 */
   private readonly catalogs = new Map<string, Promise<Catalog>>();
+  /** 読んだ利用枠。アカウントごとの物なので、作業場所では分けない。 */
+  private readonly usages = new Map<CliId, { at: number; reading: Promise<Usage> }>();
   private place: WindowPlace = { folders: [] };
   private isDisposed = false;
 
@@ -180,6 +190,21 @@ export class ConversationHub {
       return await reading;
     } catch (error) {
       if (this.catalogs.get(key) === reading) this.catalogs.delete(key);
+      throw error;
+    }
+  }
+
+  /** 利用枠。CLIを使えないか、読めなければ投げる。少し前に読んだ物があれば、それを返す。 */
+  async usage(cli: CliId, cwd: string, isForced = false): Promise<Usage> {
+    const now = Date.now();
+    const last = this.usages.get(cli);
+    if (last !== undefined && !isForced && now - last.at < USAGE_FRESH_MS) return last.reading;
+    const reading = this.usable(cli).usage(cwd);
+    this.usages.set(cli, { at: now, reading });
+    try {
+      return await reading;
+    } catch (error) {
+      if (this.usages.get(cli)?.reading === reading) this.usages.delete(cli);
       throw error;
     }
   }

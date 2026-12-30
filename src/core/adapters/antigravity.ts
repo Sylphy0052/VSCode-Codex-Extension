@@ -16,6 +16,7 @@ import { describeCall, hasBadExit, outputOf } from './antigravityItems';
 import { findCommand, missingReason } from './command';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
+import { usageAntigravity } from './usage';
 
 /** 計画中の見張り。 */
 export interface PlanGuard {
@@ -27,6 +28,8 @@ export interface PlanGuard {
 export interface AntigravityOptions {
   command(): string;
   connect?: Connect;
+  /** 1回だけ動かして、出力を返す。 */
+  run?(command: string, args: string[], cwd: string): Promise<string>;
   guard: PlanGuard;
 }
 
@@ -48,6 +51,7 @@ export function antigravityProvider(options: AntigravityOptions): AgentProvider 
     blocked: () => missingReason(options.command()),
     start: (start) => new AntigravitySession(start, options),
     catalog: (cwd) => catalogAntigravity(options, cwd),
+    usage: (cwd) => usageAntigravity(options, cwd),
     wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),
     listPast: (folders) => listAntigravity(options, folders),
     readPast: (past) => readAntigravity(options, past),
@@ -551,6 +555,14 @@ class AntigravitySession implements AgentSession {
       case 'tool_call_update':
         this.onTool(update);
         break;
+      case 'usage_update': {
+        const [used, max] = [update['used'], update['size']];
+        // 会話を開いた直後は、続きからでも0で届く
+        if (typeof used !== 'number' || used === 0) break;
+        const limit = typeof max === 'number' && max > 0 ? { max } : {};
+        this.start.emit({ type: 'context', used, ...limit });
+        break;
+      }
       case 'session_info_update':
         this.named = text(update['title']) || this.named;
         if (this.named !== '') this.onNamed();
@@ -587,6 +599,17 @@ class AntigravitySession implements AgentSession {
     }
     if (this.mode === 'plan' && this.checkPlanning({ id, name, args, status, isNew })) return;
     const output = isDone ? outputOf(update) : '';
+    if (name === 'invoke_subagent') {
+      const [role, task] = [text(args['Role']) || text(args['TypeName']), text(args['Prompt'])];
+      this.start.emit({
+        ...{ type: 'agent', id, name: role || '名前は無い' },
+        // この道具は、始めただけで終わる。その後どうなったかは届かない
+        status: !isDone ? 'running' : status === 'failed' ? 'failed' : 'unknown',
+        ...(task === '' ? {} : { task }),
+        ...(output === '' ? {} : { result: output }),
+      });
+      return;
+    }
     this.start.emit({
       type: 'tool',
       id,
@@ -635,11 +658,14 @@ class AntigravitySession implements AgentSession {
     const isGuarded = this.mode === 'plan' && guardCall(name, args, this.artifacts) !== undefined;
     const reason = isGuarded ? toReason('計画を承認する前の操作', 'hook') : {};
     const planning = this.mode === 'plan' ? { isPlanning: true } : {};
+    // 下位のエージェントの道具の番号は「<会話の番号>:<道具の番号>」。どれのことかは、CLIが知らせない
+    const agent = text(call['toolCallId']).includes(':') ? { agent: '名前は不明' } : {};
     this.start.emit({
       type: 'permission',
       requestId: key,
       title,
       detail: shown,
+      ...agent,
       ...reason,
       ...planning,
     });

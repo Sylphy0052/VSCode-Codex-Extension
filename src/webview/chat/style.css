@@ -151,6 +151,11 @@ summary,
   border: 2px solid var(--accent);
 }
 
+.dot.open {
+  background: none;
+  border: 2px solid var(--muted);
+}
+
 .dot.failed {
   background: var(--err);
   border-radius: 0;
@@ -196,6 +201,17 @@ summary,
 
 .composer select {
   max-width: 100%;
+}
+
+.composer .low {
+  color: var(--warn);
+}
+
+.composer .usage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
 }
 
 .composer .status {

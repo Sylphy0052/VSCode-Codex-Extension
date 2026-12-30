@@ -10,7 +10,7 @@ import type {
   AgentStart,
 } from '../../src/core/agent';
 import { newestItems, newestSessions, type PastItem, type PastSession } from '../../src/core/past';
-import type { Catalog, Choice, CliId, Item, Mode } from '../../src/shared/model';
+import type { Catalog, Choice, CliId, Item, Usage, Mode } from '../../src/shared/model';
 
 export function temporaryDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'agent-sessions-'));
@@ -99,6 +99,17 @@ export class FakeProvider implements AgentProvider {
     return this.catalogError === undefined
       ? Promise.resolve(this.models)
       : Promise.reject(this.catalogError);
+  }
+
+  /** 利用枠と、読まれた回数。 */
+  limits: Usage = { windows: [], readAt: '2026-01-01T00:00:00.000Z', missing: '無い' };
+  usageError: Error | undefined;
+  usageReads = 0;
+  usage(): Promise<Usage> {
+    this.usageReads += 1;
+    return this.usageError === undefined
+      ? Promise.resolve(this.limits)
+      : Promise.reject(this.usageError);
   }
 
   /** いちばん新しいCLIから届いたことにする。 */

@@ -257,6 +257,29 @@ describe('会話の画面', () => {
     });
   });
 
+  it('利用枠は少しの間使い回す。読み直しのボタンと、読めなかった後は読み直す', async () => {
+    start();
+    const panel = openChat();
+    const ask = async (more = {}) => {
+      panel.receive({ type: 'usage', cli: 'claude', ...more });
+      await new Promise((done) => setTimeout(done, 0));
+      return (panel.posted as ToChat[]).findLast((m) => m.type === 'usage');
+    };
+    cli.usageError = new Error('通信できない');
+    expect(await ask()).toEqual({ type: 'usage', cli: 'claude', problem: '通信できない' });
+    cli.usageError = undefined;
+    expect(await ask()).toEqual({ type: 'usage', cli: 'claude', usage: cli.limits });
+    await ask();
+    expect(cli.usageReads).toBe(2);
+    await ask({ isForced: true });
+    expect(cli.usageReads).toBe(3);
+    const later = Date.now() + 5 * 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    onTestFinished(() => clock.mockRestore());
+    await ask();
+    expect(cli.usageReads).toBe(4);
+  });
+
   it('モデルの候補は1度だけ読む。読めなければ理由を出し、次に頼まれたら読み直す', async () => {
     start();
     const ask = async (panel: mock.FakePanel, id = 'claude') => {

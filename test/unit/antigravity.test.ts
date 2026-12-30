@@ -694,3 +694,38 @@ describe('Antigravityの画像と`/`コマンド', () => {
     expect(types()).toEqual(['end']);
   });
 });
+
+describe('Antigravityの残量と下位のエージェント', () => {
+  it('残量を返す。会話を開いた直後に届く0は、使った量ではないので捨てる', async () => {
+    await begin('default');
+    receive(update('usage_update', { used: 0, size: 100 }));
+    receive(update('usage_update', { used: 40, size: 100 }), update('usage_update', { used: 50 }));
+    expect(events.filter((e) => e.type === 'context')).toEqual([
+      { type: 'context', used: 40, max: 100 },
+      { type: 'context', used: 50 },
+    ]);
+  });
+
+  it('エージェントからの許可の要求は、親の会話からの物と分ける', async () => {
+    await begin('default');
+    receive(ask(7, 'child:t1', 'run_command', { CommandLine: 'ls' }));
+    expect(events.at(-1)).toMatchObject({ type: 'permission', agent: '名前は不明' });
+    receive(ask(8, 't2', 'run_command', { CommandLine: 'ls' }));
+    expect(events.at(-1)).toMatchObject({ type: 'permission' });
+    expect(events.at(-1)).not.toHaveProperty('agent');
+  });
+
+  it('始めた後は届かないので、不明と知らせる。始められなければ失敗とする', async () => {
+    await begin('default');
+    const args = { Role: 'Reader', Prompt: '読んで' };
+    receive(tool('t1', 'invoke_subagent', args));
+    receive(tool('t1', 'invoke_subagent', args, 'completed'));
+    receive(tool('t2', 'invoke_subagent', args, 'failed'));
+    const agent = { type: 'agent', name: 'Reader', task: '読んで' };
+    expect(events.filter((e) => e.type === 'agent')).toEqual([
+      { ...agent, id: 't1', status: 'running' },
+      { ...agent, id: 't1', status: 'unknown' },
+      { ...agent, id: 't2', status: 'failed' },
+    ]);
+  });
+});

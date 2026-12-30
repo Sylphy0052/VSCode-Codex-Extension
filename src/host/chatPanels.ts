@@ -175,6 +175,7 @@ export class ChatPanels {
       mode: conversation?.info.mode ?? 'default',
       ...(conversation?.info.choice === undefined ? {} : { choice: conversation.info.choice }),
       ...(conversation?.info.profile === undefined ? {} : { profile: conversation.info.profile }),
+      ...(conversation?.info.context === undefined ? {} : { context: conversation.info.context }),
       status: conversation?.status ?? 'idle',
       ...(conversation?.queue === undefined ? {} : { queue: conversation.queue }),
       isRemote: conversation?.isRemote ?? false,
@@ -266,6 +267,17 @@ export class ChatPanels {
         (error: unknown) => post({ type: 'catalog', cli, problem: reasonOf(error) }),
       );
     };
+    const sendUsage = (cli: CliId, isForced: boolean): void => {
+      const folder = cwd();
+      if (folder === undefined) {
+        post({ type: 'usage', cli, problem: '先にフォルダーを開く' });
+        return;
+      }
+      hub.usage(cli, folder, isForced).then(
+        (usage) => post({ type: 'usage', cli, usage }),
+        (error: unknown) => post({ type: 'usage', cli, problem: reasonOf(error) }),
+      );
+    };
     const insert = (part: Insert, isPasted = false): void => {
       if (isReady && panel.visible) {
         post({ type: 'insert', ...part, ...(isPasted ? { isPasted } : {}) });
@@ -300,6 +312,9 @@ export class ChatPanels {
           break;
         case 'catalog':
           sendCatalog(message.cli);
+          break;
+        case 'usage':
+          sendUsage(message.cli, message.isForced === true);
           break;
         case 'ready':
           isReady = true;

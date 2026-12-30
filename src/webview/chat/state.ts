@@ -11,11 +11,15 @@ export type ImageState = Told<'image', 'src' | 'problem'>;
 /** 選べるモデルか、読めなかった理由。 */
 export type CatalogState = Pick<Extract<ToChat, { type: 'catalog' }>, 'catalog' | 'problem'>;
 
+/** 読んだ利用枠。読み直せなかったときは、前の値と理由の両方を持つ。 */
+export type UsageState = Pick<Extract<ToChat, { type: 'usage' }>, 'usage' | 'problem'>;
+
 export interface ChatView {
   meta: ChatMeta;
   items: Item[];
   clis: CliOption[];
   catalogs: Partial<Record<CliId, CatalogState>>;
+  usages: Partial<Record<CliId, UsageState>>;
   files?: FilesState;
   images: Readonly<Record<string, ImageState>>;
   /** できなかった理由。次に何かを送るまで出す。 */
@@ -26,11 +30,20 @@ export interface ChatView {
 export function reduce(view: ChatView | undefined, message: ToChat): ChatView | undefined {
   if (message.type === 'reset') {
     const { meta, items, clis } = message;
-    return { meta, items, clis, catalogs: view?.catalogs ?? {}, images: view?.images ?? {} };
+    const { catalogs = {}, usages = {}, images = {} } = view ?? {};
+    return { meta, items, clis, catalogs, usages, images };
   }
   if (view === undefined) return view;
   if (message.type === 'catalog') {
     return { ...view, catalogs: { ...view.catalogs, [message.cli]: message } };
+  }
+  if (message.type === 'usage') {
+    const { cli, usage = view.usages[cli]?.usage, problem } = message;
+    const state = {
+      ...(usage === undefined ? {} : { usage }),
+      ...(problem === undefined ? {} : { problem }),
+    };
+    return { ...view, usages: { ...view.usages, [cli]: state } };
   }
   if (message.type === 'files') return { ...view, files: message };
   if (message.type === 'image') {
