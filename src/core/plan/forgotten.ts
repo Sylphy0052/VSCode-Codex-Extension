@@ -4,21 +4,41 @@ import type { Item } from '../../shared/model';
 /** 承認を求める言い回し。応答の最後の数行だけを見る。 */
 const CAN = '(?:よい|良い|いい|よろしい|大丈夫|構わない|問題(?:は)?ない)';
 const YOURS = '(?:ご|(?:あなた|利用者|ユーザー)の)';
+const ACT = '(?:着手|開始|変更|編集|実装|作業|始め|書き|書か|触|進め|何も)';
+const REPLY = '(?:承認|返事|返信|OK|ＯＫ|ゴーサイン|了解|了承|合意|許可|合図)';
+const GOT = '(?:いただ|頂|もら|得)';
+/** 返事があるまで手を付けない、と書いた文。求めの中でも、取り違えにくい。 */
+const HOLDING = new RegExp(
+  [
+    `${REPLY}[^。\\n]{0,8}まで[^。\\n]{0,20}${ACT}[^。\\n]{0,10}(?:ません|ない|せず)`,
+    `${REPLY}[^。\\n]{0,8}まで[^。\\n]{0,8}(?:待機し|待ちし|待ちます)`,
+    `${REPLY}[^。\\n]{0,8}${GOT}[^。\\n]{0,5}から[^。\\n]{0,12}${ACT}`,
+    `${ACT}[^。\\n]{0,12}${REPLY}[^。\\n]{0,5}${GOT}[^。\\n]{0,3}から`,
+    'until you (?:approve|confirm|say|give)|(?:wait|waiting) for your (?:approval|go-ahead|ok|confirmation)',
+  ].join('|'),
+  'i',
+);
 const ASKING = new RegExp(
   [
+    HOLDING.source,
+    '(?:返事|返信|ゴーサイン|OK)(?:を|の)?(?:お?待ち|待つ(?!間)|待って[いお])',
+    `(?:これ|こちら|内容|計画|方針|進め方|手順|案|段取り|どおり|通り)(?:で|に)(?:も)?(?:よければ|良ければ|よろしければ|(?:問題|異論)(?:が)?なければ)`,
+    `(?:推奨|計画|上記|案)の?(?:どおり|通り)で${CAN}`,
     `(?:進めて|着手して|始めて|開始して|実装して|実行して|変更して|作業して)も?${CAN}`,
     '承認(?:を(?:お願い|求める|求めます|いただ|頂|もらえ|ください)|して(?:ください|いただ|頂|もらえ|よい|ほし)|いただけ)',
     // 「PRはレビューの承認待ち」のような状況の報告とは分ける
     `(?:^|[。、！!？?*・\\n-]\\s*|(?:計画|方針|進め方|手順|案)(?:の|への|に(?:は)?)?)${YOURS}?承認(?:を?(?:お待ち|待ち(?!の)|待つ|待って[いお])|が必要)`,
     `(?:着手|実装|変更|作業|進める)[^。\\n]{0,12}(?:${YOURS}|(?<!の))承認が必要`,
-    `(?:計画|方針|進め方|手順|案)で(?:も)?(?:${CAN}|進めて|お願い)`,
+    `(?:計画|方針|進め方|手順|案|順番|順序|流れ|段取り)で(?:も)?(?:${CAN}|進めて|お願い)`,
+    'ここで(?:止まり|止め|待ち|待機し)ます',
     '(?:shall|should|may|can) I (?:proceed|go ahead|start|begin)',
     '(?:please|do you|could you) approve',
     'does (?:this|the) (?:plan|approach) (?:look|sound)',
   ].join('|'),
   'i',
 );
-const PLAN = /計画|方針|進め方|手順|実装案|変更案|\b(?:plan|approach|proposal)\b/i;
+const PLAN =
+  /計画|方針|進め方|手順|段取り|順番|順序|流れ|実装案|変更案|修正案|\b(?:plan|approach|proposal)\b/i;
 /** 見出しの行か、行の全体を太字にした物。 */
 const HEADING = /^\s*(?:#{1,6}\s+|\*\*[^*]+\*\*[:：]?\s*$)/;
 const ENTRY = /^\s*(?:[-*・]\s+|・|\d+[.)．]\s*|\|)/;
@@ -30,10 +50,17 @@ const QUOTED = /「[^」]*」|"[^"]*"|`[^`]*`/g;
 
 const linesOf = (text: string): string[] => text.split('\n').filter((line) => line.trim() !== '');
 
-/** 見出しに計画とあるか、最後に計画の承認を求めていて、手順が並んでいるか。 */
+/**
+ * 見出しか1行目に計画とあるか、最後に計画の承認を求めていて、手順が並んでいるか。
+ * 手順だけを並べた応答は、返事があるまで手を付けないと書いてあるときだけ、計画とみなす。
+ */
 function isPlan(text: string, asking: string): boolean {
   const lines = linesOf(text);
-  const isNamed = PLAN.test(asking) || lines.some((line) => HEADING.test(line) && PLAN.test(line));
+  const [first = ''] = lines;
+  const isNamed =
+    [asking, first].some((line) => PLAN.test(line)) ||
+    lines.some((line) => HEADING.test(line) && PLAN.test(line)) ||
+    (ENTRY.test(first) && HOLDING.test(asking));
   return isNamed && lines.filter((line) => ENTRY.test(line)).length >= MIN_ENTRIES;
 }
 
@@ -45,7 +72,11 @@ export function forgottenPlan(items: readonly Item[]): string | undefined {
   const texts = items.slice(start + 1).flatMap((item) => (item.kind === 'text' ? item.text : []));
   const last = texts.at(-1);
   if (last === undefined) return undefined;
-  const asking = linesOf(last).slice(-LAST_LINES).join('\n');
+  const lines = linesOf(last);
+  // 返事があるまで手を付けないことは、初めに断ってから計画を書くことがある
+  const [first = ''] = lines;
+  const opening = HOLDING.test(first) ? [first] : [];
+  const asking = [...opening, ...lines.slice(-LAST_LINES)].join('\n');
   if (!ASKING.test(asking.replace(QUOTED, ''))) return undefined;
   if (isPlan(last, asking)) return last;
   // 計画を書いた後で、別の文として承認を求めることがある
