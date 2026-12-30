@@ -22,6 +22,8 @@ export class Reply {
   /** 渡している最中か。その間に届いた変化は途中の物なので、渡し終えてから見る。 */
   private isSending = true;
   private stopListening: (() => void) | undefined;
+  /** ここから頼んだ送り直しの、結果を待っているか。 */
+  private isRedelivering = false;
   /** 送り直しを頼めなかった理由。 */
   private failure: string | undefined;
 
@@ -76,6 +78,7 @@ export class Reply {
     if (this.itemId === undefined) return '送り直す相手が見つからない';
     this.failure = undefined;
     const refusal = this.conversation.redeliver(this.itemId, shouldSend);
+    this.isRedelivering = refusal === undefined;
     this.update();
     return refusal;
   }
@@ -96,7 +99,9 @@ export class Reply {
   private takeUndelivered({ id, body, reason }: Undelivered): boolean {
     // 送れなかった発言は、会話の項目に残った理由から出す
     if (body.kind === 'send') return id === this.itemId;
-    if (body.kind !== 'redeliver' || body.itemId !== this.itemId) return false;
+    const isMine = body.kind === 'redeliver' && body.itemId === this.itemId;
+    if (!isMine || !this.isRedelivering) return false;
+    this.isRedelivering = false;
     this.failure = reason;
     this.update();
     return true;
@@ -113,6 +118,7 @@ export class Reply {
     if (this.isSending) return;
     const { hasMoved, failure } = this;
     const next = replyStep(this.conversation, this.itemId, { hasMoved, isNo: this.start.isNo });
+    if (next.step !== 'unknown') this.isRedelivering = false;
     const isFailed = next.step === 'unknown' && failure !== undefined;
     this.set(isFailed ? { ...next, reason: failure } : next);
   }

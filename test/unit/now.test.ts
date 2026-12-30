@@ -719,6 +719,21 @@ describe('別のウィンドウの会話', () => {
       expect(sends('承認')).toHaveLength(1);
     });
 
+    it('会話のタブから頼んだ送り直しができなければ、そのタブに理由を出す', () => {
+      press('redeliver', { send: true });
+      ignoreRequests();
+      const itemId = card()?.row.itemId;
+      press('openChat');
+      const chat = tabs('agentSessions.chat').at(-1);
+      chat?.receive({ type: 'ready' });
+      chat?.receive({ type: 'redeliver', itemId, send: true });
+      ignoreRequests();
+      expect(chat?.posted.at(-1)).toMatchObject({
+        type: 'refused',
+        text: expect.stringContaining('送り直せなかった'),
+      });
+    });
+
     it('同じ会話へ頼んだ別のことができなくても、返事が届かなかったことにしない', () => {
       press('openChat');
       const chat = tabs('agentSessions.chat').at(-1);
