@@ -128,23 +128,22 @@ const PERMISSION_RESULT = {
   expired: '返事の前に作業が終わった。この操作は実行していない',
 } as const;
 
-/** 理由の種類の言い方。ここに無い種類は、理由の文だけを出す。 */
-const REASON_TYPES: Record<string, string> = {
-  safetyCheck: '安全確認',
-  workingDir: '作業場所の外',
-  rule: '許可のルール',
-  hook: 'フック',
-};
+/** 理由の種類の言い方。ここに無い種類は、届いた名前のまま出す。 */
+const REASON_TYPES = new Map([
+  ['safetyCheck', '安全確認'],
+  ['workingDir', '作業場所の外'],
+  ['rule', '許可のルール'],
+  ['hook', 'フック'],
+  ['mode', '権限のモード'],
+  ['classifier', '自動の判定'],
+  ['subcommandResults', '組み合わせたコマンド'],
+  ['other', ''],
+]);
 
 function Reason({ item }: { item: Of<'permission'> }) {
-  const type = REASON_TYPES[item.reasonType ?? ''];
-  const text = item.reason ?? '';
-  if (type === undefined && text === '') return null;
-  return (
-    <p class="reason">
-      確認の理由: {[type, text].filter((part) => part !== undefined && part !== '').join('。')}
-    </p>
-  );
+  const type = item.reasonType ?? '';
+  const parts = [REASON_TYPES.get(type) ?? type, item.reason ?? ''].filter((part) => part !== '');
+  return parts.length === 0 ? null : <p class="reason">確認の理由: {parts.join('。')}</p>;
 }
 
 function PermissionItem({ item, post }: { item: Of<'permission'>; post: Post }) {

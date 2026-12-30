@@ -173,13 +173,17 @@ describe('Claude Codeへの返事', () => {
       decision_reason: 'Path is outside allowed working directories',
       decision_reason_type: 'workingDir',
     });
-    receive(outside, ask('Bash', { command: 'ls' }, 'toolu_2'));
+    const joined = ask('Bash', { command: 'a && b' }, 'toolu_3');
+    Object.assign(joined['request'] as Raw, { decision_reason_type: 'subcommandResults' });
+    receive(outside, ask('Bash', { command: 'ls' }, 'toolu_2'), joined);
     expect(events[0]).toMatchObject({
       reason: 'Path is outside allowed working directories',
       reasonType: 'workingDir',
     });
     expect(events[1]).not.toHaveProperty('reason');
     expect(events[1]).not.toHaveProperty('reasonType');
+    expect(events[2]).toMatchObject({ reasonType: 'subcommandResults' });
+    expect(events[2]).not.toHaveProperty('reason');
   });
 
   it('許可は、見せた内容のまま通す。断ると理由が届く', () => {

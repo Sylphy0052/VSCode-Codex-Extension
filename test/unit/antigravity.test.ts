@@ -277,7 +277,10 @@ describe('Antigravityの計画', () => {
     const session = await begin('plan');
     const command = { CommandLine: 'touch a' };
     receive(tool('c1', 'run_command', command), ask(1, 'c1', 'run_command', command));
-    expect(events.at(-1)).toMatchObject({ reason: '計画を承認する前の操作' });
+    expect(events.at(-1)).toMatchObject({
+      reason: '計画を承認する前の操作',
+      reasonType: 'hook',
+    });
     session.answer(asked(), { kind: 'permission', allow: true });
     receive(tool('c1', 'run_command', command, 'completed'));
     expect(types()).not.toContain('failure');
@@ -340,6 +343,14 @@ describe('Antigravityの計画', () => {
     session.send('次', 'default');
     await settle();
     expect(paramsOf(calls('session/set_mode')[0])).toMatchObject({ modeId: 'accept-edits' });
+  });
+
+  it('計画中でも、見張りが聞かせた物でなければ、理由を付けない', async () => {
+    await begin('plan');
+    const args = { Path: '/work/a' };
+    receive(tool('r', 'read_file', args), ask(1, 'r', 'read_file', args));
+    expect(events.at(-1)).toMatchObject({ type: 'permission', title: 'Read: a' });
+    expect(events.at(-1)).not.toHaveProperty('reason');
   });
 
   it('断られて計画を出さずに終わったら、1回だけ促す', async () => {

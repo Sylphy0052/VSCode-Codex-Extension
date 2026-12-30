@@ -209,6 +209,7 @@ summary,
 
 .reason {
   margin: 0 0 8px;
+  white-space: pre-wrap;
 }
 
 fieldset {

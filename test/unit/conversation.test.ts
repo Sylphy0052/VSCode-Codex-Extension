@@ -130,6 +130,9 @@ describe('会話', () => {
     expect(item?.reason).toContain('変数が空かもしれない');
     expect(item?.reason).not.toContain(FAKE_KEY);
     expect(item?.reasonType).toBe('safetyCheck');
+    const typed = { title: 'Bash', detail: 'a && b', reasonType: 'subcommandResults' };
+    cli.emit({ type: 'permission', requestId: 'r2', ...typed });
+    expect(itemsOf(chat.allItems, 'permission')[1]?.reasonType).toBe('subcommandResults');
   });
 
   it('中断した場で終わりが届いても、次の作業を後から止めない', () => {
