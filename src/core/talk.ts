@@ -18,6 +18,8 @@ export class Talk {
   private readonly partial = new Map<string, string>();
   private run = '';
   private turn = 0;
+  /** 下位のエージェントの番号と、その項目。次の応答に入ってから状態が変わることがある。 */
+  private readonly agents = new Map<string, string>();
 
   constructor(private readonly host: TalkHost) {}
 
@@ -40,6 +42,7 @@ export class Talk {
   /** CLIを起動し直した。同じ番号が使い回されても、前の物とは別の項目にする。 */
   startRun(run: string): void {
     this.run = run;
+    this.agents.clear();
   }
   /** 次の応答が始まる。CLIは、次の発言で同じ番号を使い回すことがある。 */
   startTurn(): void {
@@ -87,6 +90,32 @@ export class Talk {
       ...(detail === undefined ? {} : { detail }),
       ...(output === undefined ? {} : { output }),
     });
+  }
+
+  addAgent(event: Extract<AgentEvent, { type: 'agent' }>): void {
+    const id = this.agents.get(event.id) ?? this.itemId(event.id);
+    this.agents.set(event.id, id);
+    const before = this.items.get(id);
+    const old = before?.kind === 'agent' ? before : undefined;
+    const task = event.task === undefined ? old?.task : redactAndCut(event.task, MAX_OUTPUT);
+    const result =
+      event.result === undefined ? old?.result : redactAndCut(event.result, MAX_OUTPUT);
+    this.put({
+      id,
+      kind: 'agent',
+      name: redact(event.name),
+      status: event.status,
+      ...(task === undefined ? {} : { task }),
+      ...(result === undefined ? {} : { result }),
+    });
+  }
+  /** CLIごと止まった。下位のエージェントも、もう動いていない。 */
+  stopAgents(): void {
+    for (const item of this.items.values()) {
+      if (item.kind === 'agent' && item.status === 'running') {
+        this.put({ ...item, status: 'stopped' });
+      }
+    }
   }
 
   /** CLIが止まった。書きかけの本文の続きは、もう届かない。 */

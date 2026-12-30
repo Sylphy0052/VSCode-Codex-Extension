@@ -1,9 +1,20 @@
 /** CLIごとの違いを閉じ込める境目。会話の側は、CLIの種類を知らずにこの形だけを使う。 */
-import type { Answer, Catalog, Choice, CliId, Mode, Profile, Question } from '../shared/model';
+import type {
+  AgentStatus,
+  Answer,
+  Catalog,
+  Choice,
+  CliId,
+  ContextUse,
+  Mode,
+  Profile,
+  Question,
+  Usage,
+} from '../shared/model';
 import type { ImageFile } from './images';
 import type { PastList, PastRecord, PastSession } from './past';
 
-/** CLIから届く出来事は、この12種だけ。 */
+/** CLIから届く出来事は、この14種だけ。 */
 export type AgentEvent =
   /** 応答が始まった。裏の作業が終わったときなど、発言を送らなくても始まることがある。 */
   | { type: 'begin' }
@@ -21,11 +32,22 @@ export type AgentEvent =
       output?: string;
       status: 'running' | 'done' | 'failed';
     }
+  /** 下位のエージェントの状態が変わった。応答が終わった後にも届く。idが道具と同じなら、その道具が始めた物。 */
+  | {
+      type: 'agent';
+      id: string;
+      name: string;
+      status: AgentStatus;
+      task?: string;
+      result?: string;
+    }
   | {
       type: 'permission';
       requestId: string;
       title: string;
       detail: string;
+      /** 要求した、下位のエージェントの名前 */
+      agent?: string;
       /** CLIが確認を求めた理由と、その種類。CLIが言わなければ無い */
       reason?: string;
       reasonType?: string;
@@ -35,6 +57,7 @@ export type AgentEvent =
   | { type: 'question'; requestId: string; questions: Question[] }
   | { type: 'plan'; requestId: string; markdown: string }
   | ({ type: 'profile' } & Profile)
+  | ({ type: 'context' } & ContextUse)
   | { type: 'withdrawn'; /** CLIが答えを待つのをやめた要求 */ requestId: string }
   | {
       type: 'told';
@@ -98,6 +121,8 @@ export interface AgentProvider {
   start(options: AgentStart): AgentSession;
   /** 選べるモデルと`/`コマンド。読めなければ投げる。CLIの側に会話は残さない。 */
   catalog(cwd: string): Promise<Catalog>;
+  /** アカウントの利用枠。読めなければ投げる。CLIの側に会話は残さない。 */
+  usage(cwd: string): Promise<Usage>;
   /**
    * CLIの記録に、決めた内容が残っているか。markerは送った文に入れた印、requestIdは答えた要求の番号（次の発言として送った物には無い）。
    * 確かめる手段が無いか、記録を読めなければunknownを返す。

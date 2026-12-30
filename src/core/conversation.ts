@@ -516,6 +516,7 @@ export class Conversation {
     this.asks.expire();
     this.plans.repair();
     this.talk.finish('failed');
+    this.talk.stopAgents();
     if (wasCutOff && !wasFailed) {
       this.talk.notice('info', '前回は作業の途中で閉じた。続けるときは「続けて」と送る');
     }
@@ -645,6 +646,7 @@ export class Conversation {
 
   private dropSession(): void {
     if (this.session?.hasUnread?.() === true && this.holdOwner()) this.takeBackDirect();
+    if (this.session !== undefined && this.holdOwner()) this.talk.stopAgents();
     this.run = '';
     this.session?.stop();
     this.session = undefined;
@@ -675,6 +677,19 @@ export class Conversation {
         this.talk.addTool(event);
         const runningTool = this.runningTool();
         if (runningTool !== this.meta.runningTool) this.updateMeta({ runningTool });
+        break;
+      }
+      case 'agent':
+        this.talk.addAgent(event);
+        this.updateMeta({ runningTool: this.runningTool() });
+        break;
+      case 'context': {
+        const { used, compactAt, max } = event;
+        const limits = {
+          ...(compactAt === undefined ? {} : { compactAt }),
+          ...(max === undefined ? {} : { max }),
+        };
+        this.updateMeta({ context: { used, ...limits } });
         break;
       }
       case 'permission':

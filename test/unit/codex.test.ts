@@ -834,3 +834,64 @@ describe('Codexの画像と`/`コマンド', () => {
     expect(events).toMatchObject([{ type: 'failure', message: expect.stringContaining('broken') }]);
   });
 });
+
+describe('Codexの残量と下位のエージェント', () => {
+  const activity = (kind: string, thread = 'th2', path = '/root/reader'): Raw =>
+    item('started', { type: 'subAgentActivity', kind, agentThreadId: thread, agentPath: path });
+  const childTurn = (status: string): Raw => ({
+    method: 'turn/completed',
+    params: { threadId: 'th2', turn: { id: 'c1', status } },
+  });
+  const states = () => events.flatMap((e) => (e.type === 'agent' ? [`${e.name}:${e.status}`] : []));
+
+  it('最後の1回の量を残量にし、利用者が決めた要約の量を上限と分けて返す', async () => {
+    results['config/read'] = { config: { model_auto_compact_token_limit: 90 } };
+    await begin('default');
+    const tokenUsage = {
+      ...{ total: { totalTokens: 500 }, last: { totalTokens: 40 } },
+      modelContextWindow: 100,
+    };
+    receive(note('thread/tokenUsage/updated', { tokenUsage }));
+    expect(events.at(-1)).toEqual({ type: 'context', used: 40, compactAt: 90, max: 100 });
+    const before = events.length;
+    receive({ method: 'thread/tokenUsage/updated', params: { threadId: 'th2', tokenUsage } });
+    expect(events).toHaveLength(before);
+  });
+
+  it('始まりと終わりを、同じ物は1回だけ知らせる', async () => {
+    await begin('default');
+    receive(activity('started'), activity('started'), activity('interacted'));
+    receive(activity('completed'), childTurn('completed'));
+    expect(states()).toEqual(['reader:running', 'reader:done']);
+  });
+
+  it.each([
+    ['interrupted', 'stopped'],
+    ['failed', 'failed'],
+  ])('エージェントの会話が%sで終われば、%sと知らせる', async (status, expected) => {
+    await begin('default');
+    receive(activity('started'), childTurn(status));
+    expect(states()).toEqual(['reader:running', `reader:${expected}`]);
+  });
+
+  it('知らない会話と、親の会話そのものは、エージェントにしない', async () => {
+    await begin('default');
+    receive(childTurn('completed'), activity('started', 'th1', '/root'));
+    expect(states()).toEqual([]);
+  });
+
+  it('エージェントの会話に届いた許可の要求に、名前を添える', async () => {
+    await begin('default');
+    receive(activity('started'));
+    const params = { threadId: 'th2', itemId: 'c', command: 'touch a', cwd: '/work' };
+    receive({ id: 9, method: 'item/commandExecution/requestApproval', params });
+    expect(events.at(-1)).toMatchObject({ type: 'permission', agent: 'reader' });
+  });
+
+  it('権限を変えてCLIを開き直すと、動いていたエージェントは止めたと知らせる', async () => {
+    const session = await begin('default');
+    receive(activity('started'));
+    session.send('任せる', 'edit');
+    expect(states()).toEqual(['reader:running', 'reader:stopped']);
+  });
+});

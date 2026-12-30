@@ -145,6 +145,17 @@ export function activate(context: vscode.ExtensionContext): void {
           { name: 'review', note: '変更を見直し、直す所を挙げる', hint: '<見る所>' },
         ],
       }),
+    usage: () => {
+      const after = (hours: number): string =>
+        new Date(Date.now() + hours * 3_600_000).toISOString();
+      return Promise.resolve({
+        readAt: new Date().toISOString(),
+        windows: [
+          { name: '5時間', usedPercent: 38, resetsAt: after(3) },
+          { name: '1週間', usedPercent: 94, resetsAt: after(80) },
+        ],
+      });
+    },
     listPast: ([cwd = '']) =>
       Promise.resolve({
         sessions: [

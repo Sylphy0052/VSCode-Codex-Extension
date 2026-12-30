@@ -1,7 +1,7 @@
 /** Claude Code。1つの会話につき1つのプロセスを、1行ずつのJSONで動かす（2.1.358で確かめた形）。 */
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import type { Choice, Mode, Question } from '../../shared/model';
+import type { AgentStatus, Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { LineProcess, type LineProcessOptions } from '../lineProcess';
 import { base64Of, type ImageFile } from '../images';
@@ -12,6 +12,7 @@ import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { describeTool, guardPlan, isPlanFile, type Input } from './claudeTools';
 import { claudeEnv, findCommand, missingReason } from './command';
 import { isRecord, list, record, showInput, text, toReason, type Raw } from './raw';
+import { usageClaude } from './usage';
 
 type Transport = Pick<LineProcess, 'send' | 'stop'>;
 
@@ -22,6 +23,16 @@ export interface ClaudeOptions {
 }
 
 const GUARD = 'plan-guard';
+/** 会話が使っている量を聞く指示。 */
+const CONTEXT = 'get_context_usage';
+/** 裏の作業の状態の、CLIの言い方。 */
+const AGENT_STATUSES = new Map<string, AgentStatus>([
+  ['running', 'running'],
+  ['completed', 'done'],
+  ['failed', 'failed'],
+  ['killed', 'stopped'],
+  ['stopped', 'stopped'],
+]);
 const NOT_CHOSEN: Choice = {};
 const CLI_MODES: Record<Mode, string> = { default: 'default', edit: 'acceptEdits', plan: 'plan' };
 /** CLIが返した権限の名前から。知らない名前でも、計画中でないことだけは分かる。 */
@@ -38,6 +49,7 @@ export function claudeProvider(options: ClaudeOptions): AgentProvider {
     blocked: () => missingReason(options.command()),
     start: (start) => new ClaudeSession(start, options),
     catalog: (cwd) => catalogClaude(options, cwd),
+    usage: (cwd) => usageClaude(options, cwd),
     wasDelivered: ({ ref, marker, requestId }) => wasDelivered(ref, marker, requestId),
     listPast: listClaude,
     readPast: ({ ref }) => readClaude(ref),
@@ -85,6 +97,8 @@ class ClaudeSession implements AgentSession {
   private readonly titles = new Map<string, (title: string | undefined) => void>();
   /** 裏で動いている作業と、下位のエージェントの数。 */
   private tasks = 0;
+  /** 下位のエージェント。鍵はCLIの作業の番号で、idは始めた道具の番号。 */
+  private readonly agents = new Map<string, { id: string; name: string }>();
   /** 時刻が来たら動く予約を作った道具。予約は、裏の作業の知らせに出てこない。 */
   private readonly schedules = new Set<string>();
   /** 応答の途中か。裏の作業が終わると、発言を送らなくても始まる。 */
@@ -384,6 +398,12 @@ class ClaudeSession implements AgentSession {
       } else this.onSettings(record(response['response']), id === this.firstSettings);
       return;
     }
+    if (subtype === CONTEXT) {
+      // 読めなくても作業には関わらない。前に読んだ値のままにする
+      const found = record(response['response']);
+      if (response['subtype'] !== 'error') this.onContext(found);
+      return;
+    }
     if (subtype !== undefined && response['subtype'] === 'error') {
       this.fail(
         `Claude Codeが指示（${subtype}）を受け付けなかったので止めた: ${text(response['error'])}`,
@@ -391,6 +411,18 @@ class ClaudeSession implements AgentSession {
       return;
     }
     if (this.changes.delete(id)) this.advance();
+  }
+  private onContext(found: Raw): void {
+    const { totalTokens: used, rawMaxTokens: max, autoCompactThreshold: compactAt } = found;
+    if (typeof used !== 'number') return;
+    this.start.emit({
+      type: 'context',
+      used,
+      ...(found['isAutoCompactEnabled'] === true && typeof compactAt === 'number'
+        ? { compactAt }
+        : {}),
+      ...(typeof max === 'number' ? { max } : {}),
+    });
   }
   private fail(message: string): void {
     this.process.stop();
@@ -435,6 +467,7 @@ class ClaudeSession implements AgentSession {
     if (message['subtype'] === 'background_tasks_changed') {
       this.tasks = list(message['tasks']).length;
     }
+    this.onTask(message);
     const mode = message['permissionMode'];
     const model = message['subtype'] === 'init' ? text(message['model']) : '';
     if (typeof mode !== 'string') return;
@@ -442,6 +475,34 @@ class ClaudeSession implements AgentSession {
     this.cliMode = mode;
     this.start.emit({ type: 'profile', permission: mode });
     this.onModel(model);
+  }
+
+  /** 下位のエージェントの始まりと終わり。裏のコマンドも同じ形で届くので、種類で分ける。 */
+  private onTask(message: Raw): void {
+    const taskId = text(message['task_id']);
+    if (message['subtype'] === 'task_started' && message['task_type'] === 'local_agent') {
+      const id = text(message['tool_use_id']) || taskId;
+      const name = text(message['description']) || text(message['subagent_type']) || '名前は無い';
+      this.agents.set(taskId, { id, name });
+      // 始めた道具の行を、このエージェントの行に替える
+      this.tools.delete(id);
+      const task = text(message['prompt']);
+      this.start.emit({
+        ...{ type: 'agent', id, name, status: 'running' },
+        ...(task === '' ? {} : { task }),
+      });
+      return;
+    }
+    const agent = this.agents.get(taskId);
+    if (agent === undefined) return;
+    const told = text(message['status']) || text(record(message['patch'])['status']);
+    const status = AGENT_STATUSES.get(told);
+    if (status === undefined) return;
+    const result = text(message['summary']);
+    this.start.emit({
+      ...{ type: 'agent', ...agent, status },
+      ...(result === '' ? {} : { result }),
+    });
   }
 
   /** 混雑などで、CLIが別のモデルに替えて答えることがある。 */
@@ -531,11 +592,13 @@ class ClaudeSession implements AgentSession {
       const { title, detail } = describeTool(name, input, this.start.cwd);
       const why = text(request['description']) || text(input['description']);
       const shown = detail ?? showInput(input);
+      const agent = this.agents.get(text(request['agent_id']))?.name;
       this.start.emit({
         type: 'permission',
         requestId: id,
         title,
         detail: name === 'Bash' && why !== '' ? `# ${why}\n${shown}` : shown,
+        ...(agent === undefined ? {} : { agent }),
         ...(this.mode === 'plan' ? { isPlanning: true } : {}),
         ...toReason(text(request['decision_reason']), text(request['decision_reason_type'])),
       });
@@ -561,6 +624,7 @@ class ClaudeSession implements AgentSession {
   private onResult(message: Raw): void {
     this.isResponding = false;
     this.pending.clear();
+    this.control({ subtype: CONTEXT });
     // 利用者のフックが断った発言は、読んだという知らせが無いまま、成功として終わる
     const isBlocked = record(message['prompt_ending'])['kind'] === 'blocked_by_hook';
     const ids = message['user_message_uuids'];

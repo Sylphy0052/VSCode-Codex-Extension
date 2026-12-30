@@ -16,12 +16,13 @@ export class Asks {
   constructor(private readonly talk: Talk) {}
 
   addPermission(event: Extract<AgentEvent, { type: 'permission' }>): void {
-    const { requestId, title, detail, reason, reasonType, isPlanning } = event;
+    const { requestId, title, detail, agent, reason, reasonType, isPlanning } = event;
     this.add(requestId, {
       id: randomUUID(),
       kind: 'permission',
       title: redact(title),
       detail: redactAndCut(detail, MAX_DETAIL),
+      ...(agent === undefined ? {} : { agent: redact(agent) }),
       ...(reason === undefined ? {} : { reason: redactAndCut(reason, MAX_DETAIL) }),
       ...(reasonType === undefined ? {} : { reasonType }),
       ...(isPlanning === true ? { isPlanning } : {}),

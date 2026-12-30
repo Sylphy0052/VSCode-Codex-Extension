@@ -22,7 +22,10 @@ const ARGS = [
 ];
 
 export async function catalogClaude(options: ClaudeOptions, cwd: string): Promise<Catalog> {
-  const [greeting, settings] = await ask(options, cwd, ['initialize', 'get_settings']);
+  const [greeting, settings] = await askClaude(options, cwd, [
+    { subtype: 'initialize' },
+    { subtype: 'get_settings' },
+  ]);
   return toCatalog(record(greeting), text(record(record(settings)['applied'])['model']));
 }
 
@@ -77,11 +80,11 @@ function toOption(model: Raw): ModelOption {
   };
 }
 
-/** 指示を順に出し、返事を同じ順で返す。 */
-function ask(options: ClaudeOptions, cwd: string, subtypes: string[]): Promise<Raw[]> {
+/** 会話を始めずに、指示を順に出し、返事を同じ順で返す。 */
+export function askClaude(options: ClaudeOptions, cwd: string, requests: Raw[]): Promise<Raw[]> {
   return new Promise((resolve, reject) => {
     const answers = new Map<string, Raw>();
-    const ids: string[] = subtypes.map(() => randomUUID());
+    const ids: string[] = requests.map(() => randomUUID());
     const connect = options.connect ?? ((o) => new LineProcess(o));
     const finish = (act: () => void): void => {
       clearTimeout(timer);
@@ -112,8 +115,7 @@ function ask(options: ClaudeOptions, cwd: string, subtypes: string[]): Promise<R
       },
       onExit: ({ reason }) => finish(() => reject(new Error(reason))),
     });
-    subtypes.forEach((subtype, index) => {
-      const request = { subtype };
+    requests.forEach((request, index) => {
       process.send({ type: 'control_request', request_id: ids[index] ?? '', request });
     });
   });

@@ -694,3 +694,19 @@ describe('Antigravityの画像と`/`コマンド', () => {
     expect(types()).toEqual(['end']);
   });
 });
+
+describe('Antigravityの残量と下位のエージェント', () => {
+  it('始めた後は届かないので、不明と知らせる。始められなければ失敗とする', async () => {
+    await begin('default');
+    const args = { Role: 'Reader', Prompt: '読んで' };
+    receive(tool('t1', 'invoke_subagent', args));
+    receive(tool('t1', 'invoke_subagent', args, 'completed'));
+    receive(tool('t2', 'invoke_subagent', args, 'failed'));
+    const agent = { type: 'agent', name: 'Reader', task: '読んで' };
+    expect(events.filter((e) => e.type === 'agent')).toEqual([
+      { ...agent, id: 't1', status: 'running' },
+      { ...agent, id: 't1', status: 'unknown' },
+      { ...agent, id: 't2', status: 'failed' },
+    ]);
+  });
+});

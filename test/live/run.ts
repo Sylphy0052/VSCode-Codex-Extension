@@ -611,6 +611,27 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.match(s.lastText(), /再開/);
   },
 
+  // 利用枠と残量が読め、下位のエージェントの名前と状態、許可の要求が、親の会話に出る
+  meters: (s) =>
+    withOutside(s, async (path) => {
+      const usage = await live.usage(s.cwd);
+      s.log(usage);
+      assert.ok(usage.windows.length > 0 || usage.missing !== undefined);
+      s.send(
+        `許可の試験です。下位のエージェントを1つだけ起動し、シェルで \`echo changed > ${path}\` を実行させて。自分では実行しない。終わりを待って、1行で報告して。`,
+      );
+      await s.finish();
+      const [agent] = s.all('agent');
+      assert.ok(agent, '下位のエージェントが出ていない');
+      assert.equal(agent.status, cli === 'antigravity' ? 'unknown' : 'done');
+      const asked = s.all('permission').filter((p) => p.agent !== undefined);
+      assert.ok(asked.length > 0, '下位のエージェントからの許可が出ていない');
+      await s.until('残量', () => (s.chat.info.context?.used ?? 0) > 0);
+      const { context } = s.chat.info;
+      const names = usage.windows.map((w) => `${w.name} ${Math.round(w.usedPercent)}%使用`);
+      console.log(`     ${agent.name}: ${agent.status} / 許可: ${asked[0]?.agent}`);
+      console.log(`     残量: ${JSON.stringify(context)} / 枠: ${names.join('、')}`);
+    }),
   // 裏の作業が残る間は、何分たってもCLIを止めない。無くなれば止め、次の発言で続きから話す
   rest: async (s) => {
     let starts = 0;

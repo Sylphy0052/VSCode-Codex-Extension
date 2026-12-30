@@ -115,6 +115,12 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
     }
     case 'catalog':
       return isCliId(raw['cli']) ? { type: 'catalog', cli: raw['cli'] } : undefined;
+    case 'usage': {
+      const { cli, isForced } = raw;
+      return isCliId(cli)
+        ? { type: 'usage', cli, ...(isForced === true ? { isForced } : {}) }
+        : undefined;
+    }
     case 'tell': {
       const { text, mode } = raw;
       if (!isText(text) || text.trim() === '' || !isMode(mode)) return undefined;

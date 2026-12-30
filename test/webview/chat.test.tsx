@@ -31,8 +31,11 @@ const clis: CliOption[] = [
 let posted: FromChat[];
 /** モデルの候補を頼んだCLI。画面を開くと必ず頼むので、ほかの操作とは別に見る。 */
 let listed: CliId[];
+/** 利用枠の頼み。画面を開くと必ず頼む。 */
+let asked: FromChat[];
 const post = (message: FromChat): void => {
   if (message.type === 'catalog') listed.push(message.cli);
+  else if (message.type === 'usage') asked.push(message);
   else posted.push(message);
 };
 let saved: Saved[];
@@ -67,7 +70,7 @@ const labels = () => [...document.querySelectorAll('button')].map((b) => b.textC
 
 beforeEach(() => {
   render(null, document.body);
-  [posted, listed] = [[], []];
+  [posted, listed, asked] = [[], [], []];
   saved = [];
   window.scrollTo = vi.fn();
 });
@@ -607,4 +610,104 @@ it.each([
   expect(document.body.textContent?.includes('承認の前に動きます')).toBe(flag === true);
   await click('許可しない');
   expect(posted.at(-1)).toMatchObject({ answer: { kind: 'permission', allow: false } });
+});
+
+describe('残量と利用枠', () => {
+  const said: Item = { id: 'u', kind: 'user', text: '頼み' };
+  const body = () => document.body.textContent;
+  const usage = (usedPercent: number, minutesAgo: number, resetsInMinutes: number) => ({
+    windows: [
+      {
+        ...{ name: '1週間', usedPercent },
+        resetsAt: new Date(Date.now() + resetsInMinutes * 60_000).toISOString(),
+      },
+    ],
+    readAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+  });
+
+  it.each([
+    [{ used: 30_000, compactAt: 100_000, max: 200_000 }, '残り70%', '自動で要約する'],
+    [{ used: 30_000, max: 200_000 }, '残り85%', 'モデルが1度に読める量'],
+  ])('要約が始まる量を上限にし、無ければモデルの上限にする: %o', async (context, rest, why) => {
+    await show([said], { context });
+    expect(body()).toContain(`会話の残量: ${rest}`);
+    expect(body()).toContain(why);
+  });
+
+  it('上限が分からなければ、割合を出さない', async () => {
+    await show([said], { context: { used: 5_000 } });
+    expect(body()).toContain('5,000トークンを使用。上限は分からない');
+    expect(body()).not.toContain('%');
+  });
+
+  it('利用枠の残りと戻る時刻を出し、残りは切り捨てる', async () => {
+    await show([]);
+    await receive({ type: 'usage', cli: 'claude', usage: usage(5.2, 1, 60) });
+    expect(body()).toContain('1週間 残り94%');
+    expect(body()).toContain('に戻る');
+    expect(body()).not.toContain('古い');
+  });
+
+  it.each([
+    ['10分を過ぎた', 11, 60],
+    ['枠が戻る時刻を過ぎた', 1, -1],
+  ])('%s値は、古いと出す', async (_, minutesAgo, resetsInMinutes) => {
+    await show([]);
+    await receive({ type: 'usage', cli: 'claude', usage: usage(50, minutesAgo, resetsInMinutes) });
+    expect(body()).toContain('古い値');
+  });
+
+  it('読み直せなければ、前の値と理由の両方を出す', async () => {
+    await show([]);
+    await receive({ type: 'usage', cli: 'claude', usage: usage(50, 1, 60) });
+    await receive({ type: 'usage', cli: 'claude', problem: '通信できない' });
+    expect(body()).toContain('残り50%');
+    expect(body()).toContain('読み直せない: 通信できない');
+  });
+
+  it('枠が無いCLIでは、その理由を出す', async () => {
+    await show([]);
+    const readAt = new Date().toISOString();
+    await receive({
+      ...{ type: 'usage', cli: 'claude' },
+      usage: { windows: [], readAt, missing: '契約に無い' },
+    });
+    expect(body()).toContain('利用枠: 契約に無い');
+  });
+
+  it('開いたときと作業が終わったときに頼み、ボタンでは必ず読み直させる', async () => {
+    await show([said], { status: 'running' });
+    expect(asked).toEqual([]);
+    await receive({ type: 'patch', meta, items: [] });
+    expect(asked).toEqual([{ type: 'usage', cli: 'claude' }]);
+    await click('利用枠を読み直す').catch(() => undefined);
+    await receive({ type: 'usage', cli: 'claude', usage: usage(50, 1, 60) });
+    await click('利用枠を読み直す');
+    expect(asked.at(-1)).toEqual({ type: 'usage', cli: 'claude', isForced: true });
+  });
+});
+
+describe('下位のエージェント', () => {
+  it.each([
+    ['running', '作業中'],
+    ['done', '終わった'],
+    ['failed', '失敗'],
+    ['stopped', '止めた'],
+    ['unknown', '不明'],
+  ] as const)('%sの名前と状態を出す', async (status, label) => {
+    await show([{ id: 'a', kind: 'agent', name: '調べ役', status }]);
+    const row = document.querySelector('.talk li')?.textContent;
+    expect(row).toContain('下位のエージェント: 調べ役');
+    expect(row).toContain(label);
+  });
+
+  it('許可の要求に、どのエージェントからかを出す', async () => {
+    await show([
+      {
+        ...{ id: 'p', kind: 'permission', title: 'Bash: ls', detail: 'ls' },
+        ...{ agent: '調べ役', state: 'waiting' },
+      } as Item,
+    ]);
+    expect(document.body.textContent).toContain('下位のエージェント（調べ役）からの要求');
+  });
 });

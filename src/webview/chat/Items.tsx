@@ -1,7 +1,7 @@
 import { useMemo } from 'preact/hooks';
 import { htmlPaths } from '../../shared/htmlPaths';
 import { numberImages } from '../../shared/images';
-import type { FromChat, Item } from '../../shared/model';
+import type { AgentStatus, FromChat, Item } from '../../shared/model';
 import { EMPTY_DRAFT, PermissionBody, QuestionBody, type AnswerDraft } from '../common/requests';
 import { Images } from './Images';
 import { renderMarkdown } from './markdown';
@@ -40,6 +40,8 @@ export function ItemView({ item, images, post, draft, onDraft }: ItemProps) {
       return <TextItem item={item} post={post} />;
     case 'tool':
       return <ToolItem item={item} />;
+    case 'agent':
+      return <AgentItem item={item} />;
     case 'permission':
       return (
         <li class={`msg ask ${item.state}`}>
@@ -171,6 +173,48 @@ const DELIVERY = {
   sent: '（送信済み）',
   unknown: '（届いたか確かめられない）',
 } as const;
+
+const AGENT_STATUS: Record<AgentStatus, string> = {
+  running: '作業中',
+  done: '終わった',
+  failed: '失敗',
+  stopped: '止めた',
+  unknown: '不明（始めた後の様子を、CLIが知らせない）',
+};
+/** 道具の印と同じ形にする。 */
+const AGENT_DOT: Record<AgentStatus, string> = {
+  running: 'running',
+  done: 'done',
+  failed: 'failed',
+  stopped: 'open',
+  unknown: 'open',
+};
+
+function AgentItem({ item }: { item: Of<'agent'> }) {
+  const { name, status, task, result } = item;
+  const head = (
+    <>
+      <span class={`dot ${AGENT_DOT[status]}`} aria-hidden="true" />
+      <span class="tool-title">下位のエージェント: {name}</span>
+      <span class={`small ${status === 'failed' ? 'refused' : 'muted'}`}>
+        {AGENT_STATUS[status]}
+      </span>
+    </>
+  );
+  return (
+    <li class={status === 'running' ? 'msg tool live' : 'msg tool'}>
+      {task === undefined && result === undefined ? (
+        <p class="tool-line">{head}</p>
+      ) : (
+        <details>
+          <summary>{head}</summary>
+          {task !== undefined && <pre>{task}</pre>}
+          {result !== undefined && <pre class="muted">{result}</pre>}
+        </details>
+      )}
+    </li>
+  );
+}
 
 function PlanItem({ item, post }: { item: Of<'plan'>; post: Post }) {
   return (

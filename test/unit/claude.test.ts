@@ -660,3 +660,79 @@ describe('Claude Codeの画像と`/`コマンド', () => {
     ]);
   });
 });
+
+describe('Claude Codeの残量と下位のエージェント', () => {
+  const task = (subtype: string, more: Raw): Raw => ({
+    ...{ type: 'system', subtype, task_id: 'k1' },
+    ...more,
+  });
+  const started = task('task_started', {
+    ...{ tool_use_id: 't1', description: '調べる', prompt: '読んで', task_type: 'local_agent' },
+  });
+  const asked = () =>
+    sent.find((m) => (m['request'] as Raw | undefined)?.['subtype'] === 'get_context_usage');
+  const reply = (response: Raw): Raw => ({
+    type: 'control_response',
+    response: { request_id: asked()?.['request_id'], ...response },
+  });
+
+  it('始めた道具の行を引き継ぎ、終わりと結果を知らせる', () => {
+    receive(assistant('m', { type: 'tool_use', id: 't1', name: 'Agent', input: {} }), started);
+    receive(task('task_updated', { patch: { status: 'completed' } }));
+    receive(task('task_notification', { status: 'completed', summary: '1行だけ' }));
+    const agent = { type: 'agent', id: 't1', name: '調べる' };
+    expect(events.slice(1)).toEqual([
+      { ...agent, status: 'running', task: '読んで' },
+      { ...agent, status: 'done' },
+      { ...agent, status: 'done', result: '1行だけ' },
+    ]);
+    const before = events.length;
+    const content = [{ type: 'tool_result', tool_use_id: 't1', content: '1行だけ' }];
+    receive({ type: 'user', message: { content }, parent_tool_use_id: null });
+    expect(events).toHaveLength(before);
+  });
+
+  it.each([
+    ['failed', 'failed'],
+    ['killed', 'stopped'],
+    ['stopped', 'stopped'],
+  ])('%sは%sと知らせる', (status, expected) => {
+    receive(started, task('task_updated', { patch: { status } }));
+    expect(events.at(-1)).toMatchObject({ type: 'agent', status: expected });
+  });
+
+  it('裏のコマンドは、下位のエージェントにしない', () => {
+    receive(task('task_started', { task_type: 'local_bash', description: 'sleep' }));
+    receive(task('task_notification', { status: 'completed' }));
+    expect(events).toEqual([]);
+  });
+
+  it('許可の要求に、エージェントの名前を添える', () => {
+    receive(started);
+    const request = { ...(ask('Bash', { command: 'ls' })['request'] as Raw), agent_id: 'k1' };
+    receive({ ...ask('Bash', {}), request });
+    expect(events.at(-1)).toMatchObject({ type: 'permission', agent: '調べる' });
+  });
+
+  it('応答が終わるたびに残量を聞き、要約が始まる量とモデルの上限を分けて返す', () => {
+    receive({ type: 'result', subtype: 'success' });
+    const more = { rawMaxTokens: 400, autoCompactThreshold: 367, isAutoCompactEnabled: true };
+    receive(reply({ subtype: 'success', response: { totalTokens: 30, ...more } }));
+    expect(events.at(-1)).toEqual({ type: 'context', used: 30, compactAt: 367, max: 400 });
+  });
+
+  it('自動の要約を切ってあれば、要約が始まる量を返さない', () => {
+    receive({ type: 'result', subtype: 'success' });
+    const more = { rawMaxTokens: 400, autoCompactThreshold: 367, isAutoCompactEnabled: false };
+    receive(reply({ subtype: 'success', response: { totalTokens: 30, ...more } }));
+    expect(events.at(-1)).toEqual({ type: 'context', used: 30, max: 400 });
+  });
+
+  it('残量を聞けなくても、会話を止めない', () => {
+    receive({ type: 'result', subtype: 'success' });
+    const before = events.length;
+    receive(reply({ subtype: 'error', error: 'unknown' }));
+    expect(events).toHaveLength(before);
+    expect(stops).toBe(0);
+  });
+});

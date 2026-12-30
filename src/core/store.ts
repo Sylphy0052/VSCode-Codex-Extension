@@ -31,6 +31,7 @@ import {
   type Answer,
   type Choice,
   type CliId,
+  type ContextUse,
   type Item,
   type Mode,
   type PlanOutcome,
@@ -67,6 +68,8 @@ export interface ConversationMeta {
   sessionRef?: string;
   /** CLIが返した今の設定。CLIを動かし直すと、返ってくるまで消える。 */
   profile?: Profile | undefined;
+  /** CLIが最後に返した、会話が使っている量。 */
+  context?: ContextUse | undefined;
   /** CLIの前の会話を写した物なら、写した時のCLIの記録の時刻。ここで続けると消える。 */
   copiedAt?: string | undefined;
   /** 作業の途中か。終わらずに閉じたかを、次に開いたとき見分ける。 */

@@ -16,6 +16,8 @@ const NOT_REPLIES = new Set<AgentEvent['type']>([
   'failure',
   'withdrawn',
   'profile',
+  'agent',
+  'context',
 ]);
 export const isReply = ({ type }: AgentEvent): boolean => !NOT_REPLIES.has(type);
 

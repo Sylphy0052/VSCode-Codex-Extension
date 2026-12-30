@@ -12,6 +12,7 @@ import { Compose } from './Compose';
 import { ItemView } from './Items';
 import type { AnswerDraft } from '../common/requests';
 import { Queue, type Editing } from './Queue';
+import { ContextMeter, UsageMeter } from './Meters';
 import { Confirmed, Settings } from './Settings';
 import { reduce, type ChatView } from './state';
 
@@ -132,6 +133,12 @@ export function App({ saved, post, save }: AppProps) {
   useEffect(() => {
     if (canList && chosen !== undefined) post({ type: 'catalog', cli: chosen });
   }, [canList, chosen]);
+
+  // 開いたときと、作業が終わるたびに読む。少し前に読んだ物があれば、本体がそれを返す
+  const isWorking = view?.meta.status === 'running';
+  useEffect(() => {
+    if (canList && chosen !== undefined && !isWorking) post({ type: 'usage', cli: chosen });
+  }, [canList, chosen, isWorking]);
 
   if (view === undefined || chosen === undefined) return <p class="loading muted">読み込み中</p>;
   const { meta, items, clis } = view;
@@ -299,6 +306,13 @@ export function App({ saved, post, save }: AppProps) {
           onReload={() => post({ type: 'catalog', cli: chosen })}
         />
         {items.length > 0 && <Confirmed profile={meta.profile} />}
+        {items.length > 0 && <ContextMeter context={meta.context} />}
+        {canList && (
+          <UsageMeter
+            state={view.usages[chosen]}
+            onReload={() => post({ type: 'usage', cli: chosen, isForced: true })}
+          />
+        )}
       </footer>
     </div>
   );
