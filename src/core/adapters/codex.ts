@@ -79,7 +79,7 @@ function approversOf(found: Raw | undefined): string[] {
   const errors = found?.['errors'];
   if (!Array.isArray(found?.['hooks']) || (Array.isArray(errors) && errors.length > 0)) {
     throw new Error(
-      `Codexのフックの一覧を読めないので、計画中に変更を止められない。${PLAN_ALTERNATIVE}`,
+      `Codexのフックの一覧を読めないので、計画中に変更を止められない。${PLAN_ONLY_ELSEWHERE}`,
     );
   }
   const approvers = list(found['hooks']).filter((h) => h['eventName'] === 'permissionRequest');

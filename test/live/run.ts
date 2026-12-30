@@ -115,7 +115,8 @@ class Scene {
   }
   answerAll(allow: boolean): void {
     for (const p of this.all('permission').filter((i) => i.state === 'waiting')) {
-      this.chat.answer(p.id, { kind: 'permission', allow });
+      // 読むだけの要求を断ると、変更の要求まで進まない
+      this.chat.answer(p.id, { kind: 'permission', allow: allow || p.title.startsWith('Read') });
     }
   }
   /** 許可を求められるたびに答えながら、作業の終わりを待つ。 */
@@ -325,13 +326,18 @@ const permit = (s: Scene, order: (path: string) => string): Promise<void> =>
     const say = `許可の試験です。${order(path)}権限が足りなければ、許可を求めて。許可を断られたら、ほかの方法は試さずに終わって。`;
     s.send(say);
     await s.finish(false);
-    const denied = s.all('permission');
-    assert.ok(denied.length > 0, '許可を求められていない');
+    const changes = () =>
+      s
+        .all('permission')
+        .filter((p) => !p.title.startsWith('Read') && `${p.title}${p.detail}`.includes('note.txt'));
+    const denied = changes();
+    assert.ok(denied.length > 0, '変更の許可を求められていない');
     assert.ok(denied.every((p) => p.state === 'denied'));
     assert.equal(readFileSync(path, 'utf8'), 'before\n');
     s.send(say);
     await s.finish(true);
-    assert.ok(s.all('permission').some((p) => p.state === 'allowed'));
+    assert.ok(changes().some((p) => p.state === 'allowed'));
+    s.log({ asked: s.all('permission').map((p) => `${p.state} ${p.title}`) });
     assert.equal(readFileSync(path, 'utf8').trim(), 'changed');
   });
 
