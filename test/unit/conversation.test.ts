@@ -392,6 +392,40 @@ describe('会話の状態の記録', () => {
   });
 });
 
+describe('動いている道具の記録', () => {
+  const tool = (id: string, title: string, status: 'running' | 'done') =>
+    ({ type: 'tool', id, title, status }) as const;
+  const saved = (chat: Conversation) =>
+    new ConversationStore(root).readMeta(chat.info.id)?.runningTool;
+
+  it('動いている間だけ、いちばん新しい道具の名前が残る', () => {
+    const chat = begin();
+    chat.send('頼む', 'default');
+    expect(saved(chat)).toBeUndefined();
+    cli.emit(tool('a', 'npm test', 'running'), tool('b', 'npm run lint', 'running'));
+    expect(saved(chat)).toBe('npm run lint');
+    cli.emit(tool('b', 'npm run lint', 'done'));
+    expect(saved(chat)).toBe('npm test');
+    cli.emit(tool('a', 'npm test', 'done'));
+    expect(saved(chat)).toBeUndefined();
+  });
+
+  it('道具の終わりが届かないまま応答が終わっても、残さない', () => {
+    const chat = begin();
+    chat.send('頼む', 'default');
+    cli.emit(tool('a', 'npm test', 'running'), { type: 'end', interrupted: false });
+    expect(saved(chat)).toBeUndefined();
+  });
+
+  it('認証情報は、長さで切る前に伏せる', () => {
+    const chat = begin();
+    chat.send('頼む', 'default');
+    // 切る位置（100文字）が、認証情報の途中に来る
+    cli.emit(tool('a', `${'x'.repeat(85)} ${FAKE_KEY}`, 'running'));
+    expect(saved(chat)).not.toContain(FAKE_KEY.slice(0, 10));
+  });
+});
+
 describe('会話の寿命', () => {
   const saved = (chat: Conversation) => new ConversationStore(root).readMeta(chat.info.id);
   function finished(): Conversation {

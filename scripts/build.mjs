@@ -25,6 +25,7 @@ const targets = [
       chat: 'src/webview/chat/main.tsx',
       plan: 'src/webview/plan/main.tsx',
       viewer: 'src/webview/viewer/main.tsx',
+      sidebar: 'src/webview/sidebar/main.tsx',
     },
     outdir: 'dist/webview',
     format: 'iife',

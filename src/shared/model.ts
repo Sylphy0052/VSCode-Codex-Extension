@@ -96,6 +96,62 @@ export interface WaitingRequest {
   since: string;
 }
 
+/** サイドバーに出す、利用者が見るべき物の種類。stopped: 止まった。stalled: 長い間、何も届かない。 */
+export type AttentionKind = WaitingRequest['kind'] | 'stopped' | 'stalled';
+export interface AttentionRow {
+  /** 同じ会話に2つの要求があるので、行の印は会話の番号とは別に持つ。 */
+  key: string;
+  conversationId: string;
+  kind: AttentionKind;
+  title: string;
+  /** 求められている操作や質問。止まった物には無い。 */
+  request?: string;
+  folder: string;
+  cli: CliId;
+  since: string;
+  /** 止まった会話を、このウィンドウから閉じられるか。 */
+  canClose: boolean;
+}
+/** long: 道具が長く動いている。stalled: 長い間、何も届かない。 */
+export type WorkState = Status | 'long' | 'stalled';
+export interface WorkRow {
+  conversationId: string;
+  title: string;
+  state: WorkState;
+  /** 動いている道具。 */
+  tool?: string;
+  cli: CliId;
+  lastActiveAt: string;
+}
+/** ほかのウィンドウで開いているリポジトリ。 */
+export interface FolderRow {
+  path: string;
+  name: string;
+  waiting: number;
+  stopped: number;
+  running: number;
+}
+export interface Board {
+  attention: AttentionRow[];
+  work: WorkRow[];
+  /** 一覧に出していない、前の会話の数。 */
+  older: number;
+  others: FolderRow[];
+  /** 起動できないCLIと、その理由。 */
+  blocked: { name: string; reason: string }[];
+  /** 開いている全部のリポジトリで、作業中の会話の数。 */
+  running: number;
+  /** 記録が壊れていて読めない会話の数。 */
+  unreadable: number;
+  /** このウィンドウで開いているフォルダーの名前。無ければ、会話を始められない。 */
+  here: string[];
+}
+export type ToSidebar = { type: 'board'; board: Board } | { type: 'failed'; text: string };
+export type FromSidebar =
+  | { type: 'ready' | 'newChat' | 'openFolder' | 'pick' }
+  | { type: 'open' | 'close'; conversationId: string }
+  | { type: 'focusFolder'; path: string };
+
 export interface CliOption {
   id: CliId;
   name: string;

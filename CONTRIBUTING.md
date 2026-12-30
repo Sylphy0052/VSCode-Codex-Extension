@@ -47,11 +47,13 @@ src/
     agent.ts      CLIごとの差を吸収する約束。CLIを足すときはこれを実装する
     conversation.ts 会話1つ分の状態。発言、許可、計画、中断
     store.ts      会話・計画・返事の保存
+    overview.ts   全部のウィンドウの会話の、今の状態
+    board.ts      要対応・仕事・件数など、サイドバーに出す物を選ぶ
     adapters/     CLIごとの実装。Claude Code・Codex・Antigravity
     plan/         計画の書き方の指示、版の比較、HTML
     viewer/       資料への返事を、会話へ送る文にする
   host/           VS Codeとの接続。タブの開閉と、画面へ送る値の組み立て
-  webview/        画面（Preact）。chatは会話、planは計画、viewerはHTMLの資料
+  webview/        画面（Preact）。chatは会話、planは計画、viewerはHTMLの資料、sidebarは左の列
 test/
   unit/           VS Codeを起動しないテスト
   webview/        画面のテスト（jsdom）

@@ -14,6 +14,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   isCliId,
+  STATUS_NAMES,
   type Answer,
   type CliId,
   type Item,
@@ -43,6 +44,8 @@ export interface ConversationMeta {
   /** 利用者かCLIが最後に動いた時刻。開いただけでは変わらない。 */
   lastActiveAt: string;
   waiting: WaitingRequest[];
+  /** 動いている道具の名前。長い処理と、応答が無いことを見分ける。 */
+  runningTool?: string | undefined;
   /** 利用者が閉じたか。その後に、利用者かCLIが動くと戻る。 */
   closed: boolean;
 }
@@ -52,6 +55,19 @@ export function isCutOff(meta: Readonly<ConversationMeta>): boolean {
     meta.running ||
     meta.status === 'failed' ||
     meta.waiting.some(({ kind }) => kind === 'permission' || kind === 'question')
+  );
+}
+
+function isTime(value: unknown): value is string {
+  return typeof value === 'string' && !Number.isNaN(Date.parse(value));
+}
+function isWaitingRequest(value: Partial<WaitingRequest> | null): boolean {
+  return (
+    typeof value?.itemId === 'string' &&
+    isId(value.itemId) &&
+    ['permission', 'question', 'plan'].includes(value.kind ?? '') &&
+    typeof value.title === 'string' &&
+    isTime(value.since)
   );
 }
 
@@ -127,16 +143,19 @@ export class ConversationStore {
     const isWhole =
       meta?.id === id &&
       isCliId(meta.cli) &&
-      [meta.cwd, meta.title, meta.createdAt].every((text) => typeof text === 'string');
+      [meta.cwd, meta.title].every((text) => typeof text === 'string') &&
+      isTime(meta.createdAt);
     if (!isWhole) throw new Error(`会話の記録が壊れている: ${id}`);
     const full: ConversationMeta = {
       ...{ status: 'idle', lastActiveAt: meta.createdAt, waiting: [], closed: false },
       ...meta,
     };
     const isUsable =
-      typeof full.lastActiveAt === 'string' &&
+      isTime(full.lastActiveAt) &&
+      Object.hasOwn(STATUS_NAMES, full.status) &&
+      ['string', 'undefined'].includes(typeof full.runningTool) &&
       Array.isArray(full.waiting) &&
-      full.waiting.every(({ itemId }) => isId(itemId));
+      full.waiting.every(isWaitingRequest);
     if (!isUsable) throw new Error(`会話の記録が壊れている: ${id}`);
     return full;
   }
@@ -245,6 +264,10 @@ export class ConversationStore {
   /** 会話を動かしている、生きているウィンドウ。 */
   ownerOf(id: string): string | undefined {
     return this.marks.holder(this.path(id, 'owner.json'));
+  }
+  /** 動かしていたウィンドウが、片付けをせずに落ちたか。普通に閉じたときは、印が消えている。 */
+  isAbandoned(id: string): boolean {
+    return this.marks.isAbandoned(this.path(id, 'owner.json'));
   }
 
   private path(id: string, ...parts: string[]): string {

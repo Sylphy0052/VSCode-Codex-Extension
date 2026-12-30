@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Claude Code・Codex・Antigravityを同じ操作で使う会話の画面",
-  "version": "2.0.13",
+  "version": "2.0.14",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -21,6 +21,7 @@
     "Other"
   ],
   "activationEvents": [
+    "onStartupFinished",
     "onWebviewPanel:agentSessions.chat",
     "onWebviewPanel:agentSessions.plan",
     "onWebviewPanel:agentSessions.viewer"
@@ -32,12 +33,13 @@
         "command": "agentSessions.newChat",
         "title": "新しい会話",
         "category": "Agent Sessions",
-        "icon": "$(comment-discussion)"
+        "icon": "$(add)"
       },
       {
         "command": "agentSessions.openChat",
         "title": "前の会話を開く",
-        "category": "Agent Sessions"
+        "category": "Agent Sessions",
+        "icon": "$(history)"
       },
       {
         "command": "agentSessions.closeChat",
@@ -57,6 +59,25 @@
         "category": "Agent Sessions"
       }
     ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentSessionsBar",
+          "title": "Agent Sessions",
+          "icon": "resources/agents.svg"
+        }
+      ]
+    },
+    "views": {
+      "agentSessionsBar": [
+        {
+          "type": "webview",
+          "id": "agentSessions.sidebar",
+          "name": "仕事",
+          "icon": "resources/agents.svg"
+        }
+      ]
+    },
     "menus": {
       "explorer/context": [
         {
@@ -76,6 +97,18 @@
         {
           "command": "agentSessions.openHtml",
           "when": "resourceExtname =~ /^\\.html?$/i"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "agentSessions.newChat",
+          "when": "view == 'agentSessions.sidebar'",
+          "group": "navigation@1"
+        },
+        {
+          "command": "agentSessions.openChat",
+          "when": "view == 'agentSessions.sidebar'",
+          "group": "navigation@2"
         }
       ]
     },

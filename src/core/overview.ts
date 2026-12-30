@@ -5,6 +5,8 @@ import type { WindowInfo } from './windows';
 export interface SeenConversation extends ConversationMeta {
   /** 動かしている、生きているウィンドウ。居なければ無い。 */
   owner?: string;
+  /** 動かしていたウィンドウが、片付けをせずに落ちた。 */
+  isAbandoned: boolean;
 }
 export interface Overview {
   /** 新しく動いた順。状態と返事待ちは、動かすウィンドウが無くなった分を直してある。 */
@@ -33,7 +35,8 @@ function see(store: ConversationStore, meta: ConversationMeta): SeenConversation
       (owner !== undefined || kind === 'plan'),
   );
   const status = statusOf(meta, waiting.length > 0, owner !== undefined);
-  return { ...meta, waiting, status, ...(owner === undefined ? {} : { owner }) };
+  if (owner !== undefined) return { ...meta, waiting, status, owner, isAbandoned: false };
+  return { ...meta, waiting, status, isAbandoned: store.isAbandoned(meta.id) };
 }
 
 function statusOf(
@@ -53,10 +56,19 @@ export class OverviewWatch {
   constructor(
     private readonly store: ConversationStore,
     private readonly onChange: (overview: Overview) => void,
+    private readonly onError: (reason: string) => void,
   ) {}
 
+  /** 読めなければ理由を知らせ、次に読めたときは、前と同じ中身でも知らせる。 */
   refresh(): void {
-    const overview = readOverview(this.store);
+    let overview: Overview;
+    try {
+      overview = readOverview(this.store);
+    } catch (error) {
+      this.last = undefined;
+      this.onError(error instanceof Error ? error.message : String(error));
+      return;
+    }
     const text = JSON.stringify(overview);
     if (text === this.last) return;
     this.last = text;

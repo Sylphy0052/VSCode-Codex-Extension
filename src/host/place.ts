@@ -29,11 +29,16 @@ export function windowPlace(): WindowPlace {
   };
 }
 
-/** そのフォルダーを開いているウィンドウを前に出す。VS Codeは、同じフォルダーを2つのウィンドウで開かない。 */
-export function focusWindow(target: string): void {
-  void vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.parse(target), {
-    forceNewWindow: true,
-  });
+/** そのフォルダーを開いているウィンドウを前に出す。出せなければfalse。VS Codeは、同じフォルダーを2つのウィンドウで開かない。 */
+export function focusWindow(target: string | undefined): boolean {
+  if (target === undefined) return false;
+  const uri = vscode.Uri.parse(target);
+  // 行き先はファイルから読むので、このウィンドウと同じ場所の物だけを開く。共有フォルダー（file://機械名/…）は、
+  // このウィンドウも同じ機械名で開いているときだけ通す。断っても、利用者が自分で切り替えれば済む
+  const own = vscode.workspace.workspaceFolders?.[0]?.uri ?? { scheme: 'file', authority: '' };
+  if (uri.scheme !== own.scheme || uri.authority !== own.authority) return false;
+  void vscode.commands.executeCommand('vscode.openFolder', uri, { forceNewWindow: true });
+  return true;
 }
 
 export function warnUnreadable(count: number): void {

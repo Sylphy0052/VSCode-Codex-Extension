@@ -100,7 +100,7 @@ export class ChatPanels {
     if (picked !== undefined) this.reveal(picked.id);
   }
 
-  /** 前に出ている会話を閉じる。途中の作業があれば、止めてよいかを先に聞く。 */
+  /** 前に出ている会話を閉じる。 */
   async closeActive(): Promise<void> {
     const [panel, idOf] = [...this.tabs].find(([tab]) => tab.active) ?? [];
     const id = idOf?.();
@@ -108,6 +108,11 @@ export class ChatPanels {
       panel?.dispose();
       return;
     }
+    await this.close(id);
+  }
+
+  /** 会話を閉じる。途中の作業があれば、止めてよいかを先に聞く。 */
+  async close(id: string): Promise<void> {
     const { hub } = this.options;
     const conversation = hub.open(id);
     const reason = conversation?.unfinished;
@@ -129,9 +134,7 @@ export class ChatPanels {
   }
 
   private revealOwner(id: string): void {
-    const target = this.options.hub.reveal(id);
-    if (target !== undefined) focusWindow(target);
-    else {
+    if (!focusWindow(this.options.hub.reveal(id))) {
       const text = '会話のタブを前に出すよう頼んだ。そのウィンドウへは、自分で切り替える';
       void vscode.window.showInformationMessage(text);
     }

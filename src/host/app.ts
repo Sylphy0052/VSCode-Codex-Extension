@@ -2,10 +2,13 @@ import * as vscode from 'vscode';
 import type { AgentProvider } from '../core/agent';
 import { ConversationStore } from '../core/store';
 import type { CliId } from '../shared/model';
+import { BoardWatch } from './boardWatch';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
 import { ConversationHub } from './hub';
 import { windowPlace } from './place';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
+import { Sidebar, SIDEBAR_VIEW_ID } from './sidebar';
+import { createStatusBar } from './statusBar';
 import { VIEWER_VIEW_TYPE, ViewerPanels } from './viewerPanels';
 
 /** 旧版と同じ保存先なので、専用のフォルダーだけへ書き、旧版のファイルには触れない。 */
@@ -40,6 +43,15 @@ export function startApp(
     hub,
     openChat: (id, column) => chats.reveal(id, column),
   });
+  const watch = new BoardWatch(hub);
+  const sidebar = new Sidebar({
+    extensionUri,
+    watch,
+    newChat: () => chats.create(),
+    pickChat: () => void chats.pick(),
+    openChat: (id) => chats.reveal(id),
+    closeChat: (id) => chats.close(id),
+  });
   const openHtml = async (uri: unknown): Promise<void> => {
     const target = uri instanceof vscode.Uri ? uri : await pickHtml();
     if (target !== undefined) viewers.show(target.fsPath);
@@ -53,8 +65,14 @@ export function startApp(
     },
   });
   subscriptions.push(
+    watch,
     hub,
-    vscode.workspace.onDidChangeWorkspaceFolders(() => hub.announce(windowPlace())),
+    createStatusBar(watch),
+    vscode.window.registerWebviewViewProvider(SIDEBAR_VIEW_ID, sidebar),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      hub.announce(windowPlace());
+      hub.refreshAll();
+    }),
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
     vscode.commands.registerCommand('agentSessions.openChat', () => chats.pick()),
     vscode.commands.registerCommand('agentSessions.closeChat', () => chats.closeActive()),

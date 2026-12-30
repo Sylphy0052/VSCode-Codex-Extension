@@ -1,5 +1,12 @@
 /** 画面から届いた値を確かめる。形が違う物は捨てる。 */
-import { isCliId, type Answer, type FromChat, type FromPlan, type FromViewer } from './model';
+import {
+  isCliId,
+  type Answer,
+  type FromChat,
+  type FromPlan,
+  type FromSidebar,
+  type FromViewer,
+} from './model';
 
 type Raw = Record<string, unknown>;
 const MAX_TEXT = 1_000_000;
@@ -55,6 +62,26 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
       return isVersion(raw['version']) ? { type: 'openPlan', version: raw['version'] } : undefined;
     case 'openLink':
       return isText(raw['href']) ? { type: 'openLink', href: raw['href'] } : undefined;
+    default:
+      return undefined;
+  }
+}
+
+export function parseFromSidebar(raw: unknown): FromSidebar | undefined {
+  if (!isRecord(raw)) return undefined;
+  switch (raw['type']) {
+    case 'ready':
+    case 'newChat':
+    case 'openFolder':
+    case 'pick':
+      return { type: raw['type'] };
+    case 'open':
+    case 'close': {
+      const { type, conversationId } = raw;
+      return isText(conversationId) ? { type, conversationId } : undefined;
+    }
+    case 'focusFolder':
+      return isText(raw['path']) ? { type: 'focusFolder', path: raw['path'] } : undefined;
     default:
       return undefined;
   }

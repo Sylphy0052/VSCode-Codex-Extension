@@ -13,7 +13,7 @@ import { FakeProvider, itemsOf, temporaryDir } from './helpers';
 
 const manifest = JSON.parse(readFileSync('package.json', 'utf8')) as {
   activationEvents: string[];
-  contributes: { commands: { command: string }[] };
+  contributes: { commands: { command: string }[]; views: Record<string, { id: string }[]> };
 };
 const PLAN = '## 結論\n索引を作る。\n## 進め方\n- 甲';
 
@@ -23,6 +23,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mock.panels.length = 0;
   mock.serializers.clear();
+  mock.viewProviders.clear();
   storage = temporaryDir();
   cli = new FakeProvider();
   mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
@@ -72,13 +73,20 @@ const shownPlan = () =>
   (planPanel()?.posted as ToPlan[]).flatMap((m) => (m.type === 'plan' ? m.plan : [])).at(-1);
 
 describe('拡張機能の起動', () => {
-  it('package.jsonに載せたコマンドを全部登録し、残っていたタブを戻せる', () => {
+  it('package.jsonに載せたコマンドと画面を全部登録し、残っていたタブを戻せる', () => {
     activate(context());
     const names = vi.mocked(vscode.commands.registerCommand).mock.calls.map(([name]) => name);
     expect(names.sort()).toEqual(manifest.contributes.commands.map((c) => c.command).sort());
-    expect([...mock.serializers.keys()].map((type) => `onWebviewPanel:${type}`).sort()).toEqual(
+    const restored = [...mock.serializers.keys()].map((type) => `onWebviewPanel:${type}`);
+    // 件数を、画面を開く前から出すため、起動の後にも動き出す
+    expect([...restored, 'onStartupFinished'].sort()).toEqual(
       [...manifest.activationEvents].sort(),
     );
+    expect([...mock.viewProviders.keys()]).toEqual(
+      Object.values(manifest.contributes.views).flatMap((views) => views.map(({ id }) => id)),
+    );
+    // この名前はVS Code本体が使っていて、使うとアイコンが出ない
+    expect(Object.keys(manifest.contributes.views)).not.toContain('agentSessions');
   });
 
   it('設定に書いた場所にCLIが無ければ、送らずに理由を返す', () => {
@@ -517,7 +525,10 @@ describe('複数のウィンドウ', () => {
     const hub = new ConversationHub(store, new Map([['claude', cli]]), none);
     onTestFinished(() => hub.dispose());
     const seen: number[] = [];
-    const stop = hub.watchAll(({ conversations }) => void seen.push(conversations.length));
+    const stop = hub.watchAll({
+      onChange: ({ conversations }) => void seen.push(conversations.length),
+      onError: vi.fn(),
+    });
     vi.advanceTimersByTime(RECONCILE_MS);
     hub.create('claude', storage);
     vi.advanceTimersByTime(RECONCILE_MS * 2);
@@ -539,7 +550,7 @@ describe('変化の知らせ', () => {
     onTestFinished(() => hub.dispose());
     const poll = vi.spyOn(hub.create('claude', storage), 'poll');
     const seen = vi.fn();
-    hub.watchAll(seen);
+    hub.watchAll({ onChange: seen, onError: vi.fn() });
     watched.mock.calls[0]?.[0]();
     expect(poll).toHaveBeenCalledTimes(1);
     expect(seen).toHaveBeenCalledTimes(1);
@@ -565,7 +576,10 @@ describe('変化の知らせ', () => {
     };
     const [here, there] = [hubOf(), hubOf()];
     const seen: string[] = [];
-    here.watchAll(({ conversations }) => void seen.push(conversations[0]?.status ?? ''));
+    here.watchAll({
+      onChange: ({ conversations }) => void seen.push(conversations[0]?.status ?? ''),
+      onError: vi.fn(),
+    });
     const started = Date.now();
     there.create('claude', storage).send('作業', 'default');
     await vi.waitFor(() => expect(seen.at(-1)).toBe('running'), { timeout: 3_000 });

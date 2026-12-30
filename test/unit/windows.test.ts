@@ -83,6 +83,25 @@ function brokenMeta(change: object): string {
   return JSON.stringify({ ...whole, ...change });
 }
 
+describe('落ちたウィンドウの見分け', () => {
+  const isAbandoned = () => readOverview(store()).conversations[0]?.isAbandoned;
+
+  it('突然落ちたときだけ印が残り、普通に閉じたときと、動いている間は違う', () => {
+    const { owner } = pair();
+    owner.send('続き', 'default');
+    expect(isAbandoned()).toBe(false);
+    kill();
+    expect(isAbandoned()).toBe(true);
+  });
+
+  it('作業の途中でも、普通に閉じたときは落ちた物に数えない', () => {
+    const { owner } = pair();
+    owner.send('続き', 'default');
+    owner.dispose();
+    expect(isAbandoned()).toBe(false);
+  });
+});
+
 describe('別のウィンドウの会話へ送る', () => {
   it('動かしているウィンドウが1回だけ送り、届くまで「送信中」と出る', () => {
     const { owner, other } = pair();
