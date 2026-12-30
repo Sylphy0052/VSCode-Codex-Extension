@@ -118,7 +118,7 @@ export class Inbox {
   private letterOf(item: UserItem, request: RequestOf<'send'>): Letter {
     const { requests } = this.host.store;
     const { id, text, mode } = request;
-    const marker = `［発言の番号 ${id}］`;
+    const marker = requestMarker(id);
     return {
       id,
       box: requests,
@@ -134,6 +134,11 @@ export class Inbox {
       send: () => this.host.transmit(`${text}\n\n${marker}`, mode),
     };
   }
+}
+
+/** CLIの記録から、この発言を探すための印。 */
+export function requestMarker(id: string): string {
+  return `［発言の番号 ${id}］`;
 }
 
 const UNKNOWN: RequestResult = {
