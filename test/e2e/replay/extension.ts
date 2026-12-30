@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { env } from 'node:process';
 import type * as vscode from 'vscode';
 import type { AgentProvider, AgentSession, AgentStart } from '../../../src/core/agent';
+import type { ImageFile } from '../../../src/core/images';
 import type { Choice } from '../../../src/shared/model';
 import { startApp } from '../../../src/host/app';
 
@@ -38,8 +39,8 @@ class ReplaySession implements AgentSession {
     options.onSession(options.resume ?? 'replay-session');
   }
 
-  send(text: string, mode: string, choice?: Choice): void {
-    this.record({ send: text, mode, choice });
+  send(text: string, mode: string, choice?: Choice, images: ImageFile[] = []): void {
+    this.record({ send: text, mode, choice, images });
     const { emit } = this.options;
     const { model = 'opus', effort } = choice ?? {};
     emit({ type: 'profile', permission: mode, model: `claude-${model}`, effort });
@@ -139,6 +140,10 @@ export function activate(context: vscode.ExtensionContext): void {
           { id: 'haiku', name: 'Haiku', note: '速い', efforts: ['low'] },
         ],
         unset: { name: 'Opus', efforts: ['low', 'high'] },
+        commands: [
+          { name: 'compact', note: 'ここまでの会話を要約して縮める' },
+          { name: 'review', note: '変更を見直し、直す所を挙げる', hint: '<見る所>' },
+        ],
       }),
     listPast: ([cwd = '']) =>
       Promise.resolve({

@@ -16,15 +16,17 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 import type { AgentProvider } from '../../src/core/agent';
 import { Conversation, REST_MS } from '../../src/core/conversation';
-import { requestMarker } from '../../src/core/speech';
+import { COMPACTED, requestMarker } from '../../src/core/speech';
 import { copyPast } from '../../src/core/past';
 import { markerOf } from '../../src/core/plan/delivery';
 import { ConversationStore } from '../../src/core/store';
 import { createProviders } from '../../src/host/providers';
 import { permissiveAntigravity } from './antigravityGuard';
 import { permissiveCodex } from './codexGuard';
+import { mentionOf } from '../../src/shared/typing';
 import { isCliId, type Choice, type Item, type Mode } from '../../src/shared/model';
 
 const LIMIT_MS = 170_000;
@@ -194,6 +196,55 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.match(s.lastText(), /合言葉は緑/);
     assert.equal(s.all('user').at(-1)?.delivery, 'sent');
     assert.equal(s.chat.queue, undefined);
+  },
+
+  // 空白のあるパスのファイルと画像が、始めの発言でも、応答の途中へ伝えた物でも読まれる
+  attach: async (s) => {
+    writeFileSync(join(s.cwd, 'a memo.txt'), '合言葉は「みかん」\n');
+    const red = s.store.images.add(solidPng([220, 30, 30]));
+    s.send(
+      `${mentionOf('a memo.txt')} の合言葉と、${red} の色（赤・青・緑のどれか）を、1行で答えて。`,
+    );
+    await s.finish();
+    assert.match(s.lastText(), /みかん/);
+    assert.match(s.lastText(), /赤/);
+    s.send(SLOW);
+    await started(s, 'tool');
+    const blue = s.store.images.add(solidPng([30, 30, 220]));
+    const text = `追加の指示: ${blue} の色（赤・青・緑のどれか）を、最後の行に書いて。`;
+    assert.equal(s.chat.tell(text, 'default'), undefined);
+    await s.finish();
+    assert.match(s.lastText(), /青/);
+    assert.equal(s.all('user').at(-1)?.delivery, 'sent');
+  },
+  // 候補に出たコマンドが、引数に印を混ぜずに動く。待ち行列からも動く。要約した後も、続きから話せる
+  command: async (s) => {
+    for (const folder of ['.claude', '.agents']) {
+      const skill = join(s.cwd, folder, 'skills', 'echo-args');
+      mkdirSync(skill, { recursive: true });
+      writeFileSync(join(skill, 'SKILL.md'), ECHO_SKILL);
+    }
+    const { commands = [] } = await live.catalog(s.cwd);
+    s.log(commands);
+    const names = commands.map(({ name }) => name);
+    for (const name of ['echo-args', 'compact']) assert.ok(names.includes(name), `${name}が無い`);
+    s.send('/echo-args 甲 乙');
+    s.send('/echo-args 丙');
+    await s.until('1つ目の結果', () => s.all('text').some((t) => /受け取った.*甲 乙/.test(t.text)));
+    await s.finish();
+    assert.match(s.lastText(), /受け取った.*丙/);
+    assert.ok(!s.all('text').some((t) => t.text.includes('発言の番号')), '引数に印が混ざった');
+    s.send('合言葉は「すいか」。覚えて「はい」とだけ答えて。');
+    await s.finish();
+    s.send('/compact');
+    await s.finish();
+    assert.ok(
+      s.all('tool').some((t) => t.title === COMPACTED),
+      '要約したと出ない',
+    );
+    s.send('合言葉を1語で答えて。');
+    await s.finish();
+    assert.match(s.lastText(), /すいか/);
   },
 
   // 道具が動いている間に伝えた物が、作業を捨てずに届く
@@ -672,6 +723,36 @@ function killable(s: Scene): () => void {
   return () => void process.kill(Number(readFileSync(pid, 'utf8')), 'SIGKILL');
 }
 
+const ECHO_SKILL = `---
+name: echo-args
+description: 受け取った引数をそのまま返す
+---
+
+ツールは使わず、「受け取った: 」に続けて、このskillに渡された引数を、一字も変えずに1行で答える。
+
+$ARGUMENTS
+`;
+/** 1色で塗った画像。 */
+function solidPng(color: [number, number, number]): Buffer {
+  const size = 64;
+  const chunk = (name: string, data: Buffer): Buffer => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const [length, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 2], 8);
+  const row = Buffer.from([0, ...Array.from({ length: size }, () => color).flat()]);
+  const pixels = deflateSync(Buffer.concat(Array.from({ length: size }, () => row)));
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    ...[chunk('IHDR', header), chunk('IDAT', pixels), chunk('IEND', Buffer.alloc(0))],
+  ]);
+}
 const SLOW =
   'シェルで `sleep 9; echo finished` を前面で1回だけ実行し、終わったら結果を1行で答えて。';
 const LONG =

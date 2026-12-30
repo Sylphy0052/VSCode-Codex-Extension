@@ -716,7 +716,10 @@ describe('Antigravity', () => {
     const lines = [{ type: 'USER_INPUT' }, { type: 'PLANNER_RESPONSE', model: 'neon-high' }];
     writeFileSync(log, lines.map((l) => JSON.stringify(l)).join('\n'));
     await talk(start(provider, 'default'), 'default', {});
-    expect(profiles().at(-1)).toEqual({ type: 'profile', model: 'neon-high' });
+    // 記録はファイルから読むので、終わりの知らせより遅れて届く
+    await vi.waitFor(() =>
+      expect(profiles().at(-1)).toEqual({ type: 'profile', model: 'neon-high' }),
+    );
   });
 
   it('記録の中の、最後の発言に答えたモデルだけを使う', () => {

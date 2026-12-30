@@ -759,3 +759,70 @@ describe('Codexの応答中の追加の指示', () => {
     expect(params('turn/steer')).toEqual({});
   });
 });
+
+describe('Codexの画像と`/`コマンド', () => {
+  const images = [{ path: '/images/a.png', type: 'image/png' }];
+  const local = { type: 'localImage', path: '/images/a.png' };
+  const skills = [
+    { name: 'deploy', path: '/s/deploy/SKILL.md', enabled: true },
+    { name: 'off', path: '/s/off/SKILL.md', enabled: false },
+  ];
+  beforeEach(() => void (results['skills/list'] = { data: [{ cwd: '/work', skills }] }));
+  const say = async (text: string, withImages = false): Promise<AgentSession> => {
+    const session = open('default');
+    session.send(text, 'default', undefined, withImages ? images : []);
+    await settle();
+    return session;
+  };
+  const input = (): unknown => params('turn/start')['input'];
+
+  it('画像は、始めの発言にも、応答の途中へ伝える物にも、場所を付ける', async () => {
+    const session = await say('見て', true);
+    expect(input()).toEqual([{ type: 'text', text: '見て', text_elements: [] }, local]);
+    session.tell('t1', 'これも', images);
+    expect(params('turn/steer')['input']).toEqual([
+      { type: 'text', text: 'これも', text_elements: [] },
+      local,
+    ]);
+  });
+
+  it('`/名前`がskillなら、引数と画像ごとCodexの呼び方に直す', async () => {
+    await say('/deploy 本番', true);
+    expect(input()).toEqual([
+      { type: 'text', text: '$deploy 本番', text_elements: [] },
+      local,
+      { type: 'skill', name: 'deploy', path: '/s/deploy/SKILL.md' },
+    ]);
+  });
+
+  it.each(['/off 本番', '/nothing', '/home/me/a.ts を見て'])(
+    '使えるskillでなければ、書いたとおりに渡す: %s',
+    async (text) => {
+      await say(text);
+      expect(input()).toEqual([{ type: 'text', text, text_elements: [] }]);
+    },
+  );
+
+  it('`/compact`は要約の操作にし、発言としては送らない', async () => {
+    const session = await say('/compact');
+    expect(params('thread/compact/start')).toEqual({ threadId: 'th1' });
+    expect(input()).toBeUndefined();
+    expect(session.hasUnread?.()).toBe(false);
+    receive(
+      note('turn/started', { turn: { id: 'turn1' } }),
+      item('completed', { type: 'contextCompaction', id: 'c' }),
+      end('completed'),
+    );
+    expect(events).toMatchObject([
+      { type: 'tool', id: 'c', title: '会話を要約して縮めた', status: 'done' },
+      { type: 'end', interrupted: false },
+    ]);
+  });
+
+  it('skillの一覧を読めなければ、コマンドを文として送らず、失敗を知らせる', async () => {
+    results['skills/list'] = new Error('broken');
+    await say('/deploy 本番');
+    expect(input()).toBeUndefined();
+    expect(events).toMatchObject([{ type: 'failure', message: expect.stringContaining('broken') }]);
+  });
+});

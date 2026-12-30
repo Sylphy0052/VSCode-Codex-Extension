@@ -1,15 +1,15 @@
 import type { RefObject } from 'preact';
-import { useEffect, useLayoutEffect, useRef, useState, type MutableRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { dropImage, MAX_IMAGE, TOO_LARGE } from '../../shared/images';
-import type { FromChat } from '../../shared/model';
+import type { CommandOption, FromChat } from '../../shared/model';
 import { insertAt, mentionOf, triggerAt, type Trigger } from '../../shared/typing';
 import { Images } from './Images';
 import type { CatalogState, FilesState, ImageState } from './state';
 
 export interface ComposeProps {
-  box: RefObject<HTMLTextAreaElement>;
+  box: RefObject<HTMLTextAreaElement | null>;
   /** 文に何かを入れた後の、カーソルの場所。 */
-  nextCaret: MutableRef<number | undefined>;
+  nextCaret: RefObject<number | undefined>;
   draft: string;
   /** 計画への指摘を書く欄か。コマンドは動かせない。 */
   isComment: boolean;
@@ -48,9 +48,11 @@ export function Compose(props: ComposeProps) {
   const place = trigger === undefined ? undefined : `${trigger.kind}:${trigger.from}`;
   const { options, status } =
     trigger === undefined || place === closed ? NOTHING : optionsFor(trigger, catalog, files);
-  const chosen = options[Math.min(at, options.length - 1)];
-
   const query = trigger?.kind === 'file' ? trigger.query : undefined;
+  /** 書いた分の候補が、まだ届いていないか。出ているのは、前に書いた分の候補。 */
+  const isStale = query !== undefined && place !== closed && files?.query !== query;
+  const chosen = isStale ? undefined : options[Math.min(at, options.length - 1)];
+
   useEffect(() => {
     if (query !== undefined) post({ type: 'files', query });
   }, [query]);
@@ -90,14 +92,15 @@ export function Compose(props: ComposeProps) {
         return;
       }
     }
-    if (event.key === 'Escape' && (chosen !== undefined || status !== undefined)) {
+    if (event.key === 'Escape' && (options.length > 0 || isStale || status !== undefined)) {
       event.preventDefault();
       setClosed(place);
       return;
     }
     if (event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault();
-    onSend();
+    // 候補を選ぶつもりのEnterで、書きかけの名前を送らない
+    if (!isStale) onSend();
   };
   const onPaste = (event: ClipboardEvent): void => {
     const pasted = [...(event.clipboardData?.files ?? [])].filter((f) =>
@@ -154,9 +157,7 @@ export function Compose(props: ComposeProps) {
       )}
       <textarea
         ref={box}
-        role="combobox"
         aria-autocomplete="list"
-        aria-expanded={options.length > 0}
         aria-controls="options"
         aria-activedescendant={chosen === undefined ? undefined : 'option-chosen'}
         aria-label={isComment ? '計画への指摘' : '頼みたいこと'}
@@ -227,11 +228,13 @@ function optionsFor(
     return { options: [], status: `コマンドの候補を読めない: ${why}` };
   }
   const wanted = query.toLowerCase();
+  const rank = ({ command, where }: { command: CommandOption; where: number }): number =>
+    command.name.toLowerCase() === wanted ? 0 : where === 0 ? 1 : 2;
   const near = commands
     .map((command) => ({ command, where: command.name.toLowerCase().indexOf(wanted) }))
     .filter(({ where }) => where >= 0)
-    // 始めから合う物を先にする
-    .sort((a, b) => Number(a.where > 0) - Number(b.where > 0));
+    // 書いた名前と同じ物、始めから合う物の順に先にする
+    .sort((a, b) => rank(a) - rank(b));
   return {
     options: near.slice(0, MAX_OPTIONS).map(({ command: { name, note, hint } }) => ({
       part: `/${name}`,

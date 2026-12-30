@@ -7,12 +7,15 @@ export interface Trigger {
   query: string;
 }
 
+/** 候補を探す長さの上限。空白の無い長い文を、ファイルの名前とみなさない。 */
+const QUERY = /(?<![\w.@/])@([^\s@"]{0,200})$/;
+
 /** カーソルの前が`@`か、文の始めの`/`なら、その場所。メールアドレスなどの`@`では出さない。 */
 export function triggerAt(text: string, caret: number): Trigger | undefined {
   const before = text.slice(0, caret);
   const command = /^\/(\S*)$/.exec(before);
   if (command !== null) return { kind: 'command', from: 0, query: command[1] ?? '' };
-  const file = /(?<![\w.@/])@([^\s@"]*)$/.exec(before);
+  const file = QUERY.exec(before);
   if (file === null) return undefined;
   return { kind: 'file', from: file.index, query: file[1] ?? '' };
 }

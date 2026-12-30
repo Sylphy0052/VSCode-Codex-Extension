@@ -7,7 +7,8 @@ import { MAX_IMAGE, TOO_LARGE } from '../shared/images';
 import type { ToChat } from '../shared/model';
 import { mentionOf, selectionText } from '../shared/typing';
 
-type Insert = Omit<Extract<ToChat, { type: 'insert' }>, 'type' | 'isPasted'>;
+/** 入力欄に入れる物と、付けられなかった理由。 */
+export type Insert = Omit<Extract<ToChat, { type: 'insert' }>, 'type' | 'isPasted'>;
 
 /** 長い範囲は入力欄を埋めるので、ファイルを指してもらう。 */
 const MAX_SELECTION = 50_000;

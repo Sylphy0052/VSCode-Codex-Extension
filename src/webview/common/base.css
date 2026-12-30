@@ -100,6 +100,8 @@ textarea {
   width: 100%;
   min-height: 64px;
   max-height: 40vh;
+  /* 書いた分だけ伸ばす */
+  field-sizing: content;
   padding: 8px 12px;
   color: var(--vscode-input-foreground);
   background: var(--vscode-input-background);

@@ -33,6 +33,12 @@ export class Range {
     readonly end: Position,
   ) {}
 }
+export class RelativePattern {
+  constructor(
+    readonly base: string,
+    readonly pattern: string,
+  ) {}
+}
 export const ViewColumn = { Active: -1, Beside: -2, One: 1 } as const;
 
 type Listener<T> = (value: T) => unknown;
@@ -211,6 +217,9 @@ export const workspace = {
   workspaceFile: undefined as Uri | undefined,
   onDidChangeWorkspaceFolders: vi.fn((_listener: () => void) => ({ dispose: vi.fn() })),
   getWorkspaceFolder: () => undefined,
+  findFiles: vi.fn((_include: unknown, _exclude?: unknown, _max?: number) =>
+    Promise.resolve([] as Uri[]),
+  ),
   getConfiguration: () => ({ get: (name: string) => settings.get(name) }),
 };
 export const openExternal = vi.fn((_uri: Uri) => Promise.resolve(true));

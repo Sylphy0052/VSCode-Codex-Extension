@@ -631,3 +631,32 @@ describe('Claude Codeの応答中の追加の指示と中断', () => {
     expect(isRecorded(waiting, '［印］', undefined)).toBe(false);
   });
 });
+
+describe('Claude Codeの画像と`/`コマンド', () => {
+  const image = (): { path: string; type: string } => {
+    const path = join(temporaryDir(), 'a.png');
+    writeFileSync(path, 'PNG');
+    return { path, type: 'image/png' };
+  };
+  const data = Buffer.from('PNG').toString('base64');
+  const block = { type: 'image', source: { type: 'base64', media_type: 'image/png', data } };
+  const content = (): unknown => (sent.at(-1)?.['message'] as Raw)['content'];
+
+  it('コマンドがそのまま動くよう、画像を先に、文を最後に置く', () => {
+    session.send('/review 見た目', 'plan', undefined, [image()]);
+    expect(content()).toEqual([block, { type: 'text', text: '/review 見た目' }]);
+  });
+
+  it('応答の途中へも、画像を付けて伝える', () => {
+    session.send('直して', 'plan');
+    session.tell('t1', 'これも', [image()]);
+    expect(content()).toEqual([block, { type: 'text', text: 'これも' }]);
+  });
+
+  it('会話を要約したら、経過に出す', () => {
+    receive({ type: 'system', subtype: 'compact_boundary', session_id: 's1', uuid: 'u1' });
+    expect(events).toEqual([
+      { type: 'tool', id: 'u1', title: '会話を要約して縮めた', status: 'done' },
+    ]);
+  });
+});

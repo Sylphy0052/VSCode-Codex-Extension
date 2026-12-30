@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { toCatalog } from '../../src/core/adapters/claudeCatalog';
 import { ImageBox } from '../../src/core/images';
 import { rankPaths } from '../../src/core/mentions';
 import { isCommand, markerFor, withMarker } from '../../src/core/speech';
@@ -91,6 +92,16 @@ describe('`/`コマンド', () => {
     );
     expect(isCommand('直して /compact')).toBe(false);
   });
+});
+
+it('Claude Codeのコマンドのうち、画面で選ぶ設定と、裏で使う物は候補に出さない', () => {
+  const names = ['review', 'model', 'clear', '__inner', 'review', ''];
+  const commands = names.map((name) => ({ name, description: '説明\n続き', argumentHint: '' }));
+  expect(toCatalog({ models: [], commands }, '').commands).toEqual([
+    { name: 'review', note: '説明' },
+  ]);
+  // 一覧が届かないのは、0件とは違う
+  expect(toCatalog({ models: [] }, '')).not.toHaveProperty('commands');
 });
 
 describe('入力欄の候補', () => {

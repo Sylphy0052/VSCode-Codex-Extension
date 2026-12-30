@@ -11,7 +11,7 @@ import {
   type ToChat,
 } from '../shared/model';
 import { parseFromChat } from '../shared/parse';
-import { pasteImage, pickFiles, readSelection } from './attachments';
+import { pasteImage, pickFiles, readSelection, type Insert } from './attachments';
 import { FileList } from './fileList';
 import type { ConversationHub } from './hub';
 import { openLink } from './links';
@@ -38,7 +38,7 @@ interface Tab {
   id(): string | undefined;
   folder(): string | undefined;
   /** 入力欄に入れる。 */
-  insert(text: string): void;
+  insert(part: Insert): void;
 }
 
 /** 会話のタブ。1つの会話につき1枚。 */
@@ -108,7 +108,7 @@ export class ChatPanels {
       return;
     }
     const panel = last ?? this.create();
-    this.tabs.get(panel)?.insert(selected.text);
+    this.tabs.get(panel)?.insert(selected);
     panel.reveal();
   }
 
@@ -267,9 +267,13 @@ export class ChatPanels {
         (error: unknown) => post({ type: 'catalog', cli, problem: reasonOf(error) }),
       );
     };
-    const insert = (text: string): void => {
-      if (isReady && panel.visible) post({ type: 'insert', text });
-      else inserts.push(text);
+    const insert = (part: Insert, isPasted = false): void => {
+      if (isReady && panel.visible) {
+        post({ type: 'insert', ...part, ...(isPasted ? { isPasted } : {}) });
+        return;
+      }
+      if (part.text !== undefined) inserts.push(part.text);
+      if (part.problem !== undefined) held.push({ text: part.problem });
     };
     const sendFiles = (query: string): void => {
       const folder = cwd();
@@ -308,11 +312,11 @@ export class ChatPanels {
           sendFiles(message.query);
           break;
         case 'paste':
-          post({ type: 'insert', isPasted: true, ...pasteImage(hub.store.images, message.data) });
+          insert(pasteImage(hub.store.images, message.data), true);
           break;
         case 'pickFiles':
           void pickFiles(hub.store.images, cwd()).then((picked) => {
-            if (picked !== undefined && !isClosed) post({ type: 'insert', ...picked });
+            if (picked !== undefined && !isClosed) insert(picked);
           });
           break;
         case 'image':

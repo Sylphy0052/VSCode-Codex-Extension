@@ -45,8 +45,7 @@ async function show(items: Item[], change: Partial<ChatMeta> = {}, state: Saved 
 async function receive(data: ToChat) {
   await act(() => void window.dispatchEvent(new MessageEvent('message', { data })));
 }
-const composer = () =>
-  document.querySelector<HTMLTextAreaElement>('.composer textarea[role=combobox]');
+const composer = () => document.querySelector<HTMLTextAreaElement>('.compose textarea');
 async function type(text: string, box = composer()) {
   if (box === null) throw new Error('入力欄が無い');
   await act(() => {
