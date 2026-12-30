@@ -132,6 +132,19 @@ export type Delivery = 'none' | 'sending' | 'sent' | 'unknown';
 /** unknown: 始めたが、CLIがその後を知らせない。stopped: 途中で止めた。 */
 export type AgentStatus = 'running' | 'done' | 'failed' | 'stopped' | 'unknown';
 
+/** 文をやり取りする、もう1つの会話。 */
+export interface Peer {
+  id: string;
+  title: string;
+  cli: CliId;
+}
+/**
+ * 別の会話へ送った文が、どこまで進んだか。
+ * accepted: 受け付けた。sending: 相手のCLIへ送っている。sent: 届いた。lost: 届かなかった。
+ * unknown: 届いたか確かめられない。
+ */
+export type LetterState = 'accepted' | 'sending' | 'sent' | 'lost' | 'unknown';
+
 export type Item =
   | {
       id: string;
@@ -144,8 +157,22 @@ export type Item =
       delivery?: Exclude<Delivery, 'none'> | 'lost' | 'queued';
       /** 届かなかった理由。 */
       reason?: string;
+      /** 別の会話のAIが書いた文なら、その会話。利用者の発言には無い。 */
+      from?: Peer;
     }
   | { id: string; kind: 'text'; text: string; done: boolean }
+  /** この会話のAIが、別の会話へ送った文。 */
+  | {
+      id: string;
+      kind: 'letter';
+      to: Peer;
+      text: string;
+      /** 送った時刻。 */
+      at: string;
+      delivery: LetterState;
+      /** 届かなかったか、確かめられない理由。待っているときは、待っている理由。 */
+      reason?: string;
+    }
   | {
       id: string;
       kind: 'tool';
@@ -180,6 +207,8 @@ export type Item =
       isPlanning?: boolean;
       /** 変えるファイル。problem: 変更前と後を出せない理由。 */
       files?: { name: string; problem?: string }[];
+      /** 別の会話への送信か。「この会話の間は許可」を選べる。 */
+      isSpeaking?: boolean;
       state: 'waiting' | 'allowed' | 'denied' | 'expired';
     }
   | {
@@ -223,6 +252,8 @@ export interface QueueEntry {
   mode: Mode;
   /** 認証情報に見える部分を伏せた文しか残っていないか。 */
   isMasked?: boolean;
+  /** 別の会話から届いた文なら、その会話。 */
+  from?: Peer;
 }
 /**
  * 待ち行列を止めている理由。止めている間は、応答が終わっても送らない。
@@ -410,7 +441,8 @@ export interface ChatMeta {
 }
 
 export type Answer =
-  | { kind: 'permission'; allow: boolean }
+  /** isForAll: 別の会話への送信を、この会話の間は聞かずに許す。 */
+  | { kind: 'permission'; allow: boolean; isForAll?: boolean }
   | { kind: 'question'; answers: Record<string, string[]> }
   | { kind: 'plan'; approve: boolean; comment: string };
 

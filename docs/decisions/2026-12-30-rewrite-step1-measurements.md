@@ -151,6 +151,14 @@ PR9で測ったこと（Claude Code 2.1.358、Codex 0.179.0、Antigravity 1.6.5�
 - Antigravityは、渡したMCPの定義をCLIの側のフォルダーへ書く。名前がほかと重ならないようにする
 - `127.0.0.1`のHTTPのMCPは、CodexとAntigravityでつながった。Claude Codeでは測っていない
 
+PR13を始めるときに、ツールの渡し方を測った（Claude Code 2.1.358、Codex 0.179.0、Antigravity 1.6.6）。
+
+- Claude Codeは、HTTPを使わずに渡せる。`--mcp-config`に`type: "sdk"`で名前を書き、`initialize`の`sdkMcpServers`に同じ名前を入れると、MCPのやり取りが標準入出力の制御要求`mcp_message`で届く。受け口の番号も秘密の文字列も要らない
+- ツールの返事を65秒待たせても、3つとも待ち続け、返事を受け取った。Codexは`tool_timeout_sec`を長くしておく
+- Codexは`default_tools_approval_mode: "approve"`で、Antigravityは届いた許可の要求（`call_mcp_tool`）に答えることで、CLIの側の確認を省ける
+- Antigravityは、同じフォルダーの3つの会話に、同じ名前で別の受け口を渡しても混ざらなかった。後から開いた会話の定義は、先の会話を変えない
+- 質問は、どのCLIも別のプロセスからできる。Claude Codeは`--no-session-persistence`と`--resume`で開いて`side_question`を送ると約1.3秒で答え、元の記録は1バイトも変わらなかった。Codexの`thread/fork`には`excludeTurns: true`も要る。Antigravityは、全部断るフックを付けた複製で、書き込みが止まることを確かめた
+
 ## 応答が終わった後の動き
 
 - Claude Code: 背景の作業が終わると、発言を送っていなくても新しい応答が始まる。`system`の`init`が届いたら作業中にする。この応答も中断できた。#2949で残した「中断できないことがある」の直し方になる
