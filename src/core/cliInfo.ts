@@ -45,8 +45,8 @@ const COMMANDS: Record<CliId, Commands> = {
     login: ['auth', 'login'],
     logout: ['auth', 'logout'],
     read: ({ output }) => {
-      // 警告が前後に付くことがある
-      const found = parse(/\{[\s\S]*\}/.exec(output)?.[0] ?? '');
+      // 警告が前後に付くことがある。行の頭の括弧から、対になる行までを読む
+      const found = parse(/^\{(?:.*\}|[\s\S]*?^\})\s*$/m.exec(output)?.[0] ?? '');
       if (typeof found?.['loggedIn'] !== 'boolean') return undefined;
       if (!found['loggedIn']) return { login: 'out' };
       const by = found['authMethod'];

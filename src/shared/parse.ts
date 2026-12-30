@@ -218,12 +218,12 @@ export function parseFromNow(raw: unknown): FromNow | undefined {
 
 export function parseFromClis(raw: unknown): FromClis | undefined {
   if (!isRecord(raw)) return undefined;
-  const { type, cli, seen } = raw;
+  const { type, cli, seen, unreadable } = raw;
   if (type === 'ready' || type === 'refresh') return { type };
   if (!isCliId(cli)) return undefined;
   if (type === 'login' || type === 'askLogout' || type === 'openSetting') return { type, cli };
   if (type !== 'logout' || !Array.isArray(seen) || !seen.every(isText)) return undefined;
-  return { type, cli, seen };
+  return typeof unreadable === 'number' ? { type, cli, seen, unreadable } : undefined;
 }
 
 export function parseFromPlans(raw: unknown): FromPlans | undefined {

@@ -91,7 +91,12 @@ it('ログアウトは、止まる会話を見せて確かめる。初めの選�
   expect(posted.at(-1)).toEqual({ type: 'askLogout', cli: 'claude' });
   await send({ type: 'confirm', cli: 'claude', chats, isChanged: false, unreadable: 0 });
   await click('ログアウトする');
-  expect(posted.at(-1)).toEqual({ type: 'logout', cli: 'claude', seen: ['a', 'b'] });
+  expect(posted.at(-1)).toEqual({
+    ...{ type: 'logout', cli: 'claude', seen: ['a', 'b'], unreadable: 0 },
+  });
+  expect(document.querySelector('[role="status"]')?.textContent).toContain('会話を止めている');
+  await send({ type: 'failed', text: '応じない' });
+  expect(document.querySelector('[role="status"]')).toBeNull();
   expect(document.querySelector('[role=alertdialog]')).toBeNull();
 });
 
@@ -101,7 +106,7 @@ it('止まる会話が増えたら知らせ、初めの選択を「やめる」�
   expect(text()).toContain('動いている会話と、返事待ちの会話は無い');
   await act(() => button('ログアウトする')?.focus());
   await send({ type: 'confirm', cli: 'claude', chats, isChanged: true, unreadable: 0 });
-  expect(text()).toContain('止まる会話が増えた');
+  expect(text()).toContain('止まる会話か、読めない会話が増えた');
   expect(document.activeElement?.textContent).toBe('やめる');
   await act(
     () =>

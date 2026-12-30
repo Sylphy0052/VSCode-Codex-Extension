@@ -6,7 +6,7 @@ import { redact } from './redact';
 const MAX_LINE = 64 * 1024 * 1024;
 const MAX_STDERR = 8 * 1024;
 const KEPT_STDERR = 64 * 1024;
-const KILL_AFTER_MS = 2_000;
+export const KILL_AFTER_MS = 2_000;
 /** 終了の後、孫プロセスが出力を開いたままでも、これ以上は待たない。 */
 const CLOSE_AFTER_MS = 500;
 

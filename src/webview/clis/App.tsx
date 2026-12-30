@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   CLI_NAMES,
   type AffectedChat,
+  type CliId,
   type CliInfo,
   type CliView,
   type FromClis,
@@ -27,6 +28,8 @@ const STATES: Record<AffectedChat['state'], string> = {
 export function App({ post }: { post: Post }) {
   const [clis, setClis] = useState<CliView[] | undefined>(undefined);
   const [confirm, setConfirm] = useState<Confirm | undefined>(undefined);
+  /** 会話を止めて、ログアウトのコマンドが終わるのを待っているCLI。 */
+  const [leaving, setLeaving] = useState<CliId | undefined>(undefined);
   const [failure, setFailure] = useState<string | undefined>(undefined);
   useEffect(() => {
     const receive = ({ data }: MessageEvent<ToClis>): void => {
@@ -34,6 +37,7 @@ export function App({ post }: { post: Post }) {
       setConfirm((now) =>
         data.type === 'clis' ? now : data.type === 'confirm' ? data : undefined,
       );
+      setLeaving(undefined);
       setFailure(data.type === 'failed' ? data.text : undefined);
     };
     window.addEventListener('message', receive);
@@ -57,6 +61,7 @@ export function App({ post }: { post: Post }) {
       )}
       {clis.map((view) => (
         <Cli key={view.cli} view={view} post={post}>
+          {leaving === view.cli && <p role="status">会話を止めている。止まったらログアウトする</p>}
           {confirm?.cli === view.cli && (
             <Logout
               key={confirm.chats.map(({ id }) => id).join()}
@@ -64,7 +69,8 @@ export function App({ post }: { post: Post }) {
               onCancel={() => setConfirm(undefined)}
               onLogout={(seen) => {
                 setConfirm(undefined);
-                post({ type: 'logout', cli: view.cli, seen });
+                if (seen.length > 0) setLeaving(view.cli);
+                post({ type: 'logout', cli: view.cli, seen, unreadable: confirm.unreadable });
               }}
             />
           )}
@@ -176,7 +182,7 @@ function Logout({ confirm, onCancel, onLogout }: LogoutProps) {
         if (event.key === 'Escape') onCancel();
       }}
     >
-      {isChanged && <p class="refused">確かめている間に、止まる会話が増えた</p>}
+      {isChanged && <p class="refused">確かめている間に、止まる会話か、読めない会話が増えた</p>}
       {unreadable > 0 && (
         <p class="refused">記録を読めない会話が{unreadable}件ある。止まるかは、確かめられない</p>
       )}

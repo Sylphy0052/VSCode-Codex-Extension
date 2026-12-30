@@ -602,7 +602,7 @@ export interface AffectedChat {
 }
 export type ToClis =
   | { type: 'clis'; clis: CliView[] }
-  /** isChanged: 前に見せた後に、止まる会話が増えた。 */
+  /** isChanged: 前に見せた後に、止まる会話か、読めない会話が増えた。 */
   | {
       type: 'confirm';
       cli: CliId;
@@ -616,8 +616,8 @@ export type ToClis =
 export type FromClis =
   | { type: 'ready' | 'refresh' }
   | { type: 'login' | 'askLogout' | 'openSetting'; cli: CliId }
-  /** seen: 確かめたときに見せた会話の番号。 */
-  | { type: 'logout'; cli: CliId; seen: string[] };
+  /** seen: 確かめたときに見せた会話の番号。unreadable: そのときに読めなかった会話の数。 */
+  | { type: 'logout'; cli: CliId; seen: string[]; unreadable: number };
 
 export type FromPlans =
   { type: 'ready' } | { type: 'open'; conversationId: string; version: number };

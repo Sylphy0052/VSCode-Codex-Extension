@@ -1,10 +1,14 @@
 import * as vscode from 'vscode';
 import { affectedBy, loginArgs, nameOfTerminal, readCli, type RunCommand } from '../core/cliInfo';
+import { KILL_AFTER_MS } from '../core/lineProcess';
+import { readOverview } from '../core/overview';
+import { REQUEST_LIMIT_MS } from '../core/requests';
 import {
   CLI_NAMES,
   type AffectedChat,
   type CliId,
   type CliInfo,
+  type FromClis,
   type ToClis,
 } from '../shared/model';
 import { parseFromClis } from '../shared/parse';
@@ -20,8 +24,14 @@ export interface CliPanelOptions {
   command(cli: CliId): string;
   /** コマンドの動かし方。試験で差し替える。 */
   run?: RunCommand;
+  /** 会話を止めた後、CLIが終わり切るまで待つ時間。試験で縮める。 */
+  settleMs?: number;
 }
 
+/** 別のウィンドウが止め終えるのを待つ上限。受け付けるのを待つ時間より長くする。 */
+export const HALT_LIMIT_MS = REQUEST_LIMIT_MS + 10_000;
+const MARGIN_MS = 500;
+type Logout = Extract<FromClis, { type: 'logout' }>;
 const UNREADABLE = '止まる会話を確かめられない';
 const CLIS = Object.keys(CLI_NAMES) as CliId[];
 const foldersHere = (): string[] =>
@@ -92,7 +102,7 @@ export class CliPanel implements vscode.Disposable {
           this.confirm(message.cli);
           break;
         case 'logout':
-          void this.logout(message.cli, message.seen);
+          void this.logout(message);
           break;
         case 'openSetting':
           void vscode.commands.executeCommand(
@@ -160,7 +170,7 @@ export class CliPanel implements vscode.Disposable {
   }
 
   /** 見せた会話を全部止め、止まったと確かめてからログアウトする。 */
-  private async logout(cli: CliId, seen: string[]): Promise<void> {
+  private async logout({ cli, seen, unreadable }: Logout): Promise<void> {
     if (this.infos.get(cli)?.path === undefined) {
       this.fail(`${CLI_NAMES[cli]}の実行ファイルが見つからない`);
       return;
@@ -168,8 +178,8 @@ export class CliPanel implements vscode.Disposable {
     if (this.leaving.has(cli)) return;
     this.leaving.add(cli);
     try {
-      const chats = this.affected(cli);
-      if (chats.some(({ id }) => !seen.includes(id))) {
+      const { chats, ...before } = this.affected(cli);
+      if (before.unreadable > unreadable || chats.some(({ id }) => !seen.includes(id))) {
         this.confirm(cli, true);
         return;
       }
@@ -180,10 +190,14 @@ export class CliPanel implements vscode.Disposable {
         this.fail(refusal);
         return;
       }
+      // 合図に応じないCLIも、この間に強制で終わる
+      const settleMs = this.options.settleMs ?? KILL_AFTER_MS + MARGIN_MS;
+      if (chats.length > 0) await new Promise((done) => setTimeout(done, settleMs));
       // 止めている間に、始まった作業があるかもしれない。計画の返事待ちは、止めた後も残る
-      const isBusy = this.affected(cli).some(
-        ({ id, state }) => state !== 'waiting' || !seen.includes(id),
-      );
+      const after = this.affected(cli);
+      const isBusy =
+        after.unreadable > unreadable ||
+        after.chats.some(({ id, state }) => state !== 'waiting' || !seen.includes(id));
       if (isBusy) this.confirm(cli, true);
       else this.runInTerminal(cli, 'logout');
     } catch (error) {
@@ -194,15 +208,12 @@ export class CliPanel implements vscode.Disposable {
   }
 
   /** 読めなければ投げる。 */
-  private affected(cli: CliId): AffectedChat[] {
-    let chats: AffectedChat[] = [];
-    this.options.hub.readAll({
-      onChange: (overview) => (chats = affectedBy(overview, cli, foldersHere())),
-      onError: (text) => {
-        throw new Error(text);
-      },
-    });
-    return chats;
+  private affected(cli: CliId): { chats: AffectedChat[]; unreadable: number } {
+    const overview = readOverview(this.options.hub.store);
+    return {
+      chats: affectedBy(overview, cli, foldersHere()),
+      unreadable: overview.unreadable.length,
+    };
   }
 
   /** 会話のCLIを止める。止められなければ理由を返す。 */
@@ -211,10 +222,19 @@ export class CliPanel implements vscode.Disposable {
     // 動かすウィンドウが無い会話は、もう止まっている
     if (hub.store.ownerOf(id) === undefined) return Promise.resolve(undefined);
     return new Promise((resolve) => {
+      const finish = (reason?: string): void => {
+        clearTimeout(timer);
+        resolve(reason);
+      };
+      // 頼まれたウィンドウが受け付けた直後に落ちると、結果が届かない
+      const timer = setTimeout(
+        () => finish(`「${title}」が止まったかを確かめられない`),
+        HALT_LIMIT_MS,
+      );
       const chat = hub.open(id);
-      if (chat === undefined) resolve(`「${title}」の記録が見つからない`);
+      if (chat === undefined) finish(`「${title}」の記録が見つからない`);
       chat?.halt((reason) =>
-        resolve(reason === undefined ? undefined : `「${title}」を止められない: ${reason}`),
+        finish(reason === undefined ? undefined : `「${title}」を止められない: ${reason}`),
       );
     });
   }
