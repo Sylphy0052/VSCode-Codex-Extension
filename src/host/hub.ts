@@ -3,6 +3,7 @@ import type { AgentProvider } from '../core/agent';
 import { Conversation, type ConversationOptions } from '../core/conversation';
 import type { SignalWatch } from '../core/changes';
 import { OverviewWatch, readOverview, type Overview } from '../core/overview';
+import type { Undelivered } from '../core/requests';
 import type { ConversationStore } from '../core/store';
 import type { WindowPlace } from '../core/windows';
 import type { CliId, Item } from '../shared/model';
@@ -14,8 +15,8 @@ export const RECONCILE_MS = 5_000;
 export interface HubListener {
   onChange(changed: Item[]): void;
   onPlan?(version: number): void;
-  /** 別のウィンドウへ頼んだことが、できなかった。draft: 送れなかった文。 */
-  onUndelivered?(reason: string, draft: string | undefined): void;
+  /** 別のウィンドウへ頼んだことが、できなかった。返すのは、利用者に知らせたか。 */
+  onUndelivered?(failure: Undelivered): boolean;
   /** 利用者が会話を閉じた。 */
   onClose(): void;
 }
@@ -29,7 +30,7 @@ export interface OverviewViewer {
 export interface HubHooks {
   /** 別のウィンドウから、会話のタブを前に出すよう頼まれた。 */
   onReveal(id: string): void;
-  /** 頼んだことができなかったが、知らせる画面がもう無い。 */
+  /** 頼んだことができなかったが、知らせる画面が無い。 */
   onUndelivered(title: string, reason: string, draft: string | undefined): void;
 }
 
@@ -235,10 +236,13 @@ export class ConversationHub {
         const opened = id();
         if (opened !== undefined) this.hooks.onReveal(opened);
       },
-      onUndelivered: (reason, draft) => {
-        const viewers = [...(this.listeners.get(id() ?? '') ?? [])].filter((l) => l.onUndelivered);
-        for (const viewer of viewers) viewer.onUndelivered?.(reason, draft);
-        if (viewers.length > 0) return;
+      onUndelivered: (failure) => {
+        let isTold = false;
+        each((listener) => {
+          isTold = listener.onUndelivered?.(failure) === true || isTold;
+        });
+        if (isTold) return;
+        const { reason, draft } = failure;
         this.hooks.onUndelivered(this.live.get(id() ?? '')?.info.title ?? '', reason, draft);
       },
     };

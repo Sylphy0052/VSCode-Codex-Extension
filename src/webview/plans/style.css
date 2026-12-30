@@ -53,7 +53,8 @@ ul {
 
 .tag.waiting,
 .tag.running,
-.tag.unsent {
+.tag.unsent,
+.tag.unsure {
   border-color: var(--warn);
 }
 
@@ -62,7 +63,8 @@ ul {
   border-color: var(--ok);
 }
 
-.tag.stopped {
+.tag.stopped,
+.tag.unreadable {
   border-color: var(--err);
 }
 

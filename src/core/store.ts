@@ -47,6 +47,8 @@ export interface ConversationMeta {
   waiting: WaitingRequest[];
   /** 動いている道具の名前。長い処理と、応答が無いことを見分ける。 */
   runningTool?: string | undefined;
+  /** 最後に始めた作業が、承認した計画の作業なら、その版。終わるか、別の頼みを送ると消える。 */
+  planWork?: number | undefined;
   /** 利用者が閉じたか。その後に、利用者かCLIが動くと戻る。 */
   closed: boolean;
 }
@@ -234,10 +236,13 @@ export class ConversationStore {
     }
   }
 
-  /** 承認した計画の作業が、どう終わったか。まだ終わっていなければundefined。 */
+  /** 承認した計画の作業が、どう終わったか。まだ終わっていなければundefined。壊れていれば投げる。 */
   readPlanOutcome(id: string, version: number): PlanOutcome | undefined {
-    const saved = readJson<{ outcome?: unknown }>(this.planPath(id, version, 'outcome'))?.outcome;
-    return saved === 'done' || saved === 'stopped' ? saved : undefined;
+    const saved = readJson<{ outcome?: unknown } | null>(this.planPath(id, version, 'outcome'));
+    if (saved === undefined) return undefined;
+    const outcome = saved?.outcome;
+    if (outcome === 'done' || outcome === 'stopped') return outcome;
+    throw new Error('計画の結果の記録が壊れている');
   }
   writePlanOutcome(id: string, version: number, outcome: PlanOutcome): void {
     replace(this.planPath(id, version, 'outcome'), JSON.stringify({ outcome }));

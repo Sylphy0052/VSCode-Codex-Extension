@@ -5,6 +5,7 @@ const DONE: Record<ReplyStep, number> = {
   sent: 1,
   unknown: 1,
   missed: 1,
+  silent: 1,
   delivered: 2,
   stopped: 2,
   resumed: 3,
@@ -36,7 +37,7 @@ export function ReplySteps({ reply, kind, onRedeliver }: ReplyStepsProps) {
       {isNo && done === 3 && (
         <p>
           {kind === 'plan'
-            ? 'この版は実行していない。次の版が届いたら、要対応に出る'
+            ? 'この版は実行していない。次の版が届いたら、ここに出る'
             : 'この操作は実行していない'}
         </p>
       )}
@@ -50,9 +51,17 @@ export function ReplySteps({ reply, kind, onRedeliver }: ReplyStepsProps) {
           届かなかった: {reason}
         </p>
       )}
+      {step === 'silent' && (
+        <p class="refused" role="alert">
+          {reason}。会話を開いて確かめるか、もう一度続ける
+        </p>
+      )}
       {step === 'unknown' && (
         <div role="alert">
-          <p class="refused">届いたか分からない。二重に送らないよう、先に会話の状態を確かめる</p>
+          {reason !== undefined && <p class="refused">{reason}</p>}
+          <p class="refused">
+            届いたか確かめられない。二重に送らないよう、先に会話の状態を確かめる
+          </p>
           <div class="row">
             <button class="primary" onClick={() => onRedeliver(true)}>
               確かめて送り直す

@@ -2,6 +2,7 @@
 import { basename, dirname, join } from 'node:path';
 import {
   CLI_NAMES,
+  STALL_MS,
   type AttentionRow,
   type Board,
   type CliId,
@@ -11,8 +12,6 @@ import {
 } from '../shared/model';
 import type { Overview, SeenConversation } from './overview';
 
-/** 作業中のまま何も届かないとき、応答なしとみなすまでの時間。 */
-export const STALL_MS = 10 * 60_000;
 /** 終わった会話を、一覧に残す時間。 */
 export const RECENT_MS = 24 * 60 * 60_000;
 

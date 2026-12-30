@@ -18,7 +18,9 @@ const RESULTS: Record<PlanResult, string> = {
   done: '終わった',
   stopped: '止まった',
   running: '作業中',
-  unsent: '承認が届いたか未確認',
+  unsent: '承認を送っていない',
+  unsure: '承認が届いたか確かめられない',
+  unreadable: '結果を読めない',
   unknown: '結果の記録が無い',
 };
 
@@ -60,8 +62,10 @@ export function App({ post }: { post(message: FromPlans): void }) {
   );
 }
 
+const timeOf = (at: string): string => new Date(at).toLocaleString('ja-JP');
+
 function Row({ row, post }: { row: PlanRow; post(message: FromPlans): void }) {
-  const { conversationId, version, state, result } = row;
+  const { conversationId, version, state, result, decidedAt } = row;
   return (
     <li>
       <button class="item" onClick={() => post({ type: 'open', conversationId, version })}>
@@ -74,8 +78,9 @@ function Row({ row, post }: { row: PlanRow; post(message: FromPlans): void }) {
         </span>
         {row.summary !== '' && <span class="summary">{row.summary}</span>}
         <span class="small muted">
-          {new Date(row.createdAt).toLocaleString('ja-JP')}｜{row.folder}｜{CLI_NAMES[row.cli]}｜
-          {row.conversation}
+          {timeOf(row.createdAt)}に届いた｜
+          {decidedAt !== undefined && `${timeOf(decidedAt)}に決めた｜`}
+          {row.folder}｜{CLI_NAMES[row.cli]}｜{row.conversation}
         </span>
       </button>
     </li>

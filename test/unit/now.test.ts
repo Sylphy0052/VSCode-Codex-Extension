@@ -1,10 +1,11 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { startApp } from '../../src/host/app';
 import { RECONCILE_MS } from '../../src/host/hub';
-import { STALL_MS } from '../../src/core/board';
+import { REQUEST_LIMIT_MS, RequestBox } from '../../src/core/requests';
+import { STALL_MS } from '../../src/shared/model';
 import type { NowView, PlanRow, ToNow, ToPlans, ToSidebar } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
 import { FAKE_KEY, FakeProvider, temporaryDir } from './helpers';
@@ -74,6 +75,14 @@ function view(tab = nowTab()): NowView {
 const card = () => view().card;
 const refusals = (tab = nowTab()) =>
   (tab?.posted as ToNow[]).flatMap((m) => (m.type === 'refused' ? m.text : []));
+/** 残してある会話を、開き直したウィンドウのタブに出す。 */
+function restoreChat(panel: mock.FakePanel, conversationId: string): void {
+  const calls = vi.mocked(vscode.window.registerWebviewPanelSerializer).mock.calls;
+  const serializer = calls.findLast(([type]) => type === 'agentSessions.chat')?.[1];
+  const target = panel as unknown as vscode.WebviewPanel;
+  void serializer?.deserializeWebviewPanel(target, { conversationId });
+  panel.receive({ type: 'ready' });
+}
 /** 出している1件へ、返事を送る。 */
 function reply(answer: object): void {
   const { key, itemId } = card()?.row ?? {};
@@ -395,7 +404,7 @@ describe('止まった会話', () => {
     expect(card()?.reply).toBeUndefined();
   });
 
-  it('何も書かなければ「続けて」と送り、CLIがまた落ちたら止まったと出す', () => {
+  it('何も書かなければ「続けて」と送り、何も返らずまた落ちたら、届いたとは出さない', () => {
     start();
     begin('作業');
     stop();
@@ -403,7 +412,55 @@ describe('止まった会話', () => {
     press('resume', { text: ' ' });
     expect(cli.sent.at(-1)).toMatchObject({ text: '続けて' });
     cli.emit({ type: 'failure', message: 'また落ちた', fatal: true });
+    expect(card()?.reply).toMatchObject({
+      step: 'silent',
+      reason: expect.stringContaining('作業が止まった'),
+    });
+    // 書いた文は届いていないかもしれないので、画面の書きかけを消させない
+    expect(view().arrived).toBeUndefined();
+    settle();
+    expect(view().next).toMatchObject({ key: card()?.row.key });
+  });
+
+  it('続けた後、何も返る前に中断したら、再開したとは出さない', () => {
+    start();
+    const chat = begin('作業');
+    stop();
+    openNow();
+    press('resume', { text: '' });
+    chat.receive({ type: 'interrupt' });
+    cli.emit({ type: 'end', interrupted: true });
+    expect(card()?.reply).toMatchObject({
+      step: 'silent',
+      reason: expect.stringContaining('作業が終わった'),
+    });
+  });
+
+  it('続けた後、何か返ってから落ちたら、届いた後に止まったと出す', () => {
+    start();
+    begin('作業');
+    permission();
+    openNow();
+    reply({ kind: 'permission', allow: true });
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
     expect(card()?.reply?.step).toBe('stopped');
+  });
+
+  it('出している物に合わない中断と、閉じる操作は受け付けない', async () => {
+    start();
+    begin('作業');
+    permission();
+    openNow();
+    press('interrupt');
+    press('close');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refusals()).toEqual([
+      'この会話は、応答なしではない',
+      'この会話は、ここからは閉じられない',
+    ]);
+    expect(cli.interrupts).toBe(0);
+    expect(cli.stops).toBe(0);
+    expect(card()?.gone).toBeUndefined();
   });
 
   it('CLIを使えないときは、会話を開かずに理由を出す', () => {
@@ -436,7 +493,7 @@ describe('止まった会話', () => {
     openNow();
     expect(card()?.row.kind).toBe('stalled');
     press('resume', { text: '' });
-    expect(refusals()).toEqual(['この会話は止まっていない']);
+    expect(refusals()).toEqual(['この会話は、もう止まっていない']);
     press('interrupt');
     expect(cli.interrupts).toBe(1);
   });
@@ -461,6 +518,120 @@ describe('別のウィンドウの会話', () => {
     cli.emit({ type: 'text', id: 't', text: '続ける', part: 'full' });
     settle();
     expect(card()?.reply?.step).toBe('resumed');
+  });
+
+  /** 止まった会話を持つウィンドウと、それを「いま」に出している別のウィンドウ。 */
+  function watchStopped(text = '作業'): mock.FakePanel {
+    start();
+    const chat = begin(text);
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    start(new FakeProvider());
+    openNow();
+    return chat;
+  }
+  const sends = (part: string) =>
+    cli.sent.filter((sent) => sent.type === 'send' && sent.text.includes(part));
+
+  it('続けるを2回押しても、CLIに届くのは1回', () => {
+    watchStopped();
+    press('resume', { text: '残りを頼む' });
+    press('resume', { text: '残りを頼む' });
+    expect(refusals()).toEqual(['もう返事を送っている']);
+    settle();
+    settle();
+    expect(sends('残りを頼む')).toHaveLength(1);
+    cli.emit({ type: 'text', id: 't', text: '続ける', part: 'full' });
+    settle();
+    expect(card()?.reply?.step).toBe('resumed');
+    expect((nowTab()?.posted as ToNow[]).some((m) => m.type === 'now' && m.view.arrived)).toBe(
+      true,
+    );
+  });
+
+  it('届かなかった返事は、理由を出し、まだ止まっていればもう一度出す', () => {
+    const chat = watchStopped();
+    press('resume', { text: '残りを頼む' });
+    // 頼んだ直後に、動かしているウィンドウで別の作業が始まる
+    chat.receive({ type: 'send', text: '割り込み', cli: 'claude', mode: 'default' });
+    settle();
+    expect(card()?.reply).toMatchObject({
+      step: 'missed',
+      reason: expect.stringContaining('作業中'),
+      text: '残りを頼む',
+    });
+    expect(sends('残りを頼む')).toEqual([]);
+    expect((nowTab()?.posted as ToNow[]).some((m) => m.type === 'now' && m.view.arrived)).toBe(
+      false,
+    );
+    expect(mock.window.showWarningMessage).not.toHaveBeenCalled();
+    cli.emit({ type: 'failure', message: 'また落ちた', fatal: true });
+    settle();
+    expect(view().next).toMatchObject({ key: card()?.row.key });
+  });
+
+  it('「いま」が隠れている間に届かなかった返事は、リンクにならない文で通知する', () => {
+    const chat = watchStopped('[開く](command:workbench.action.quit)');
+    press('resume', { text: '残りを頼む' });
+    const tab = nowTab();
+    if (tab !== undefined) tab.visible = false;
+    chat.receive({ type: 'send', text: '割り込み', cli: 'claude', mode: 'default' });
+    settle();
+    expect(mock.window.showWarningMessage).toHaveBeenCalledTimes(1);
+    const [shown, copy] = mock.window.showWarningMessage.mock.calls[0] as unknown as string[];
+    expect(shown).toContain('「［開く］(command:workbench.action.quit)」: 届かなかった: ');
+    expect(shown).not.toMatch(/\[[^\]]*\]\(/);
+    expect(copy).toBe('書いた文をコピー');
+  });
+
+  describe('届いたか確かめられない承認', () => {
+    beforeEach(() => {
+      start();
+      begin('検索を速くする', 'plan');
+      planEvent('p');
+      start(new FakeProvider());
+      openNow();
+      reply({ kind: 'plan', approve: true, comment: '' });
+      settle();
+      cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+      settle();
+      expect(card()?.reply?.step).toBe('unknown');
+    });
+    /** 動かしているウィンドウが、依頼を受け付けないまま時間が過ぎる。 */
+    function ignoreRequests(): void {
+      const pending = vi.spyOn(RequestBox.prototype, 'pending').mockReturnValue([]);
+      vi.advanceTimersByTime(REQUEST_LIMIT_MS + RECONCILE_MS);
+      pending.mockRestore();
+    }
+
+    it('送り直すを2回押しても、CLIに届くのは1回', async () => {
+      cli.delivery = 'missing';
+      press('redeliver', { send: true });
+      press('redeliver', { send: true });
+      await vi.advanceTimersByTimeAsync(RECONCILE_MS);
+      press('redeliver', { send: true });
+      await vi.advanceTimersByTimeAsync(RECONCILE_MS);
+      expect(sends('承認')).toHaveLength(1);
+    });
+
+    it('送り直しを頼めなかったら、届かなかったとはせず、理由を出してまた選べる', async () => {
+      press('redeliver', { send: true });
+      ignoreRequests();
+      expect(card()?.reply).toMatchObject({
+        step: 'unknown',
+        reason: expect.stringContaining('送り直せなかった'),
+      });
+      cli.delivery = 'missing';
+      press('redeliver', { send: true });
+      await vi.advanceTimersByTimeAsync(RECONCILE_MS);
+      expect(sends('承認')).toHaveLength(1);
+    });
+
+    it('同じ会話へ頼んだ別のことができなくても、返事が届かなかったことにしない', () => {
+      press('openChat');
+      ignoreRequests();
+      expect(card()?.reply).toMatchObject({ step: 'unknown' });
+      expect(card()?.reply?.reason).toBeUndefined();
+    });
   });
 });
 
@@ -494,7 +665,7 @@ describe('過去の計画', () => {
     decide(true);
     expect(rows()[0]).toMatchObject({ version: 2, conversation: '検索を速くする', folder: 'here' });
     expect(states()).toEqual([
-      ['approved', 'unsent'],
+      ['approved', 'unsure'],
       ['revised', undefined],
     ]);
     text();
@@ -546,6 +717,130 @@ describe('過去の計画', () => {
     chat.receive({ type: 'send', text: 'なぜ止まった', cli: 'claude', mode: 'plan' });
     cli.emit({ type: 'end', interrupted: false });
     expect(states()).toEqual([['approved', 'stopped']]);
+  });
+
+  const say = (chat: mock.FakePanel, text: string) => {
+    chat.receive({ type: 'send', text, cli: 'claude', mode: 'default' });
+    cli.emit({ type: 'end', interrupted: false });
+  };
+  /** 承認した計画の作業が、途中で落ちた会話。 */
+  function failAfterApproval(isDelivered: boolean): mock.FakePanel {
+    start();
+    const chat = begin('検索を速くする', 'plan');
+    decide(true);
+    if (isDelivered) text();
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    return chat;
+  }
+  const planFile = (name: string) => {
+    const [id = ''] = readdirSync(join(storage, 'v2', 'conversations'));
+    return join(storage, 'v2', 'conversations', id, name);
+  };
+
+  it.each(['別の頼み', '続けて'])(
+    '承認が届いたか確かめられない計画は、次の作業（%s）が終わっても「終わった」にしない',
+    (next) => {
+      const chat = failAfterApproval(false);
+      expect(states()).toEqual([['approved', 'unsure']]);
+      say(chat, next);
+      expect(states()).toEqual([['approved', 'unsure']]);
+    },
+  );
+
+  it('止まった後に別の頼みをしたら、それが動いても終わっても「止まった」のまま', () => {
+    const chat = failAfterApproval(true);
+    chat.receive({ type: 'send', text: '別の頼み', cli: 'claude', mode: 'default' });
+    expect(states()).toEqual([['approved', 'stopped']]);
+    cli.emit({ type: 'end', interrupted: false });
+    expect(states()).toEqual([['approved', 'stopped']]);
+    // 直前の作業は別の頼みなので、その続きは計画の続きではない
+    say(chat, '続けて');
+    expect(states()).toEqual([['approved', 'stopped']]);
+  });
+
+  it.each([false, true])(
+    '「いま」の「続ける」は、書いた文に関わらず計画の続きになる（別のウィンドウ: %s）',
+    (isRemote) => {
+      failAfterApproval(true);
+      if (isRemote) start(new FakeProvider());
+      openNow();
+      press('resume', { text: '残りはテストから' });
+      settle();
+      expect(states()).toEqual([['approved', 'running']]);
+      cli.emit({ type: 'end', interrupted: false });
+      expect(states()).toEqual([['approved', 'done']]);
+    },
+  );
+
+  it('結果を残す前の版で承認した計画は、次の作業が終わっても「終わった」にしない', () => {
+    const close = start();
+    begin('検索を速くする', 'plan');
+    decide(true);
+    text();
+    close();
+    const meta = JSON.parse(readFileSync(planFile('meta.json'), 'utf8')) as object;
+    const old = { ...meta, running: false, status: 'idle', planWork: undefined };
+    writeFileSync(planFile('meta.json'), JSON.stringify(old));
+    start();
+    expect(states()).toEqual([['approved', 'unknown']]);
+    settle();
+    const { id } = old as unknown as { id: string };
+    const chat = new mock.FakePanel('agentSessions.chat', '');
+    restoreChat(chat, id);
+    say(chat, '続けて');
+    expect(states()).toEqual([['approved', 'unknown']]);
+  });
+
+  it('作業の途中でウィンドウが閉じた計画は、開いて別の頼みをしても「止まった」のまま', () => {
+    const close = start();
+    begin('検索を速くする', 'plan');
+    decide(true);
+    text();
+    close();
+    const { id } = JSON.parse(readFileSync(planFile('meta.json'), 'utf8')) as { id: string };
+    start();
+    expect(states()).toEqual([['approved', 'stopped']]);
+    const chat = new mock.FakePanel('agentSessions.chat', '');
+    restoreChat(chat, id);
+    say(chat, '別の頼み');
+    expect(states()).toEqual([['approved', 'stopped']]);
+  });
+
+  it('承認を送る前に新しい版が届いたら、古い版には「送っていない」と出す', () => {
+    start();
+    begin('検索を速くする', 'plan');
+    planEvent('p1');
+    start(new FakeProvider());
+    openNow();
+    vi.advanceTimersByTime(1_000);
+    reply({ kind: 'plan', approve: true, comment: '' });
+    planEvent('p2', '# 索引を2回作る');
+    expect(states()).toEqual([
+      ['waiting', undefined],
+      ['approved', 'unsent'],
+    ]);
+  });
+
+  it('結果を残せなくても会話は終わり、結果を読めない計画だけをそう出す', () => {
+    start();
+    const chat = begin('検索を速くする', 'plan');
+    decide(true);
+    text();
+    mkdirSync(planFile('plans/0001.outcome'));
+    cli.emit({ type: 'end', interrupted: false });
+    settle();
+    const { status } = JSON.parse(readFileSync(planFile('meta.json'), 'utf8')) as {
+      status: string;
+    };
+    expect(status).toBe('idle');
+    expect(JSON.stringify(chat.posted)).toContain('計画の結果を残せなかった');
+    vi.advanceTimersByTime(1_000);
+    chat.receive({ type: 'send', text: '次の計画', cli: 'claude', mode: 'plan' });
+    planEvent('p2');
+    expect(states()).toEqual([
+      ['waiting', undefined],
+      ['approved', 'unreadable'],
+    ]);
   });
 
   it('計画の記録が1件壊れていても、ほかの計画を出し、壊れた数を知らせる', () => {

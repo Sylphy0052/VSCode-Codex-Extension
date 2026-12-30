@@ -15,9 +15,9 @@ import { Courier } from './courier';
 import { Inbox } from './inbox';
 import { OWNER_STALE_MS } from './marks';
 import { Outbox } from './outbox';
-import { PlanDelivery } from './plan/delivery';
+import { isResuming, PlanDelivery } from './plan/delivery';
 import { redact, redactAndCut } from './redact';
-import type { RequestBody } from './requests';
+import type { RequestBody, Undelivered } from './requests';
 import { isCutOff, type ConversationMeta, type ConversationStore } from './store';
 
 const MAX_OUTPUT = 20_000;
@@ -53,8 +53,8 @@ export interface ConversationOptions {
   onPlan(version: number): void;
   /** ほかのウィンドウから、会話のタブを前に出すよう頼まれた。 */
   onReveal?(): void;
-  /** ほかのウィンドウへ頼んだことが、できなかった。draft: 送れなかった文。 */
-  onUndelivered?(reason: string, draft?: string): void;
+  /** ほかのウィンドウへ頼んだことが、できなかった。 */
+  onUndelivered?(failure: Undelivered): void;
 }
 
 /** できなかった理由。できたときはundefinedを返す。 */
@@ -113,7 +113,8 @@ export class Conversation {
       },
       put: (item) => this.putUser(item),
       refusal: () => (this.plans.waiting() === undefined ? this.refusal() : NEWER_REQUEST),
-      transmit: (text, mode) => this.transmit(text, mode),
+      transmit: (text, mode, isResume) =>
+        this.transmit(text, mode, this.plans.resumed(mode, isResume)),
       interrupt: () => void this.interrupt(),
       reveal: () => options.onReveal?.(),
       redeliver: (itemId, shouldSend) => this.redeliver(itemId, shouldSend),
@@ -121,10 +122,12 @@ export class Conversation {
     this.outbox = new Outbox({
       store,
       conversationId: () => this.meta.id,
-      onFail: (id, kind, reason, draft) => {
+      onFail: (failure) => {
+        const { id, body, reason } = failure;
+        // 先に知らせる。項目が変わると見届けが終わり、知らせる画面が無くなることがある
+        options.onUndelivered?.({ ...failure, reason: `${UNDONE[body.kind]}: ${reason}` });
         const item = this.items.get(id);
         if (item?.kind === 'user') this.showOnly({ ...item, delivery: 'lost', reason });
-        options.onUndelivered?.(`${UNDONE[kind]}: ${reason}`, draft);
       },
     });
     this.plans = new PlanDelivery({
@@ -136,6 +139,7 @@ export class Conversation {
       notice: (level, text) => this.notice(level, text),
       reply: (itemId, answer) => this.replyToPlan(itemId, answer),
       forget: (itemId) => void this.requests.delete(itemId),
+      endWork: () => this.updateMeta({ planWork: undefined }),
     });
   }
 
@@ -204,8 +208,9 @@ export class Conversation {
   /**
    * 発言を送る。計画への返事を待っている間は、計画への指摘として届ける。
    * 別のウィンドウが動かしている会話では、そのウィンドウに頼む。
+   * isResume: 止まった作業の続きを頼むか。承認した計画の結果を、続きの作業の終わり方で書き直す。
    */
-  send(text: string, mode: Mode): Refusal {
+  send(text: string, mode: Mode, isResume = isResuming(text)): Refusal {
     const isHere = this.holdOwner();
     const plan = this.courier.isChecking ? undefined : this.plans.waiting();
     if (plan !== undefined) {
@@ -216,12 +221,12 @@ export class Conversation {
     if (!isHere) {
       // 依頼はファイルに残るので、認証情報を伏せてから渡す
       const shown = redact(text);
-      const id = this.outbox.post({ kind: 'send', text: shown, mode }, text);
+      const id = this.outbox.post({ kind: 'send', text: shown, mode, isResume }, text);
       this.showOnly({ id, kind: 'user', text: shown, delivery: 'sending' });
       return undefined;
     }
     this.putUser({ id: randomUUID(), kind: 'user', text: redact(text) });
-    this.transmit(text, mode);
+    this.transmit(text, mode, this.plans.resumed(mode, isResume));
     return undefined;
   }
 
@@ -373,6 +378,7 @@ export class Conversation {
       this.notice('info', '前回は作業の途中で閉じた。続けるときは「続けて」と送る');
     }
     this.settle();
+    if (wasCutOff) this.plans.finish('stopped');
     // 止まったままなのに、開いただけで済んだ物に見せない
     if (wasCutOff && this.state === 'idle') this.setStatus('failed');
     this.plans.recover();
@@ -413,18 +419,21 @@ export class Conversation {
     const requestId = this.requests.get(itemId);
     this.requests.delete(itemId);
     const mode = answer.approve ? 'default' : 'plan';
-    this.updateMeta({ mode });
+    const item = this.items.get(itemId);
+    const planWork = answer.approve && item?.kind === 'plan' ? item.version : undefined;
+    this.updateMeta({ mode, planWork });
     if (requestId !== undefined && this.session?.answer(requestId, answer) === true) {
       this.isActive = true;
       this.settle();
-    } else this.transmit(answer.text, mode);
+    } else this.transmit(answer.text, mode, planWork);
   }
 
-  private transmit(text: string, mode: Mode): void {
+  /** planWork: 承認した計画の作業を始めるか続けるなら、その版。 */
+  private transmit(text: string, mode: Mode, planWork: number | undefined): void {
     this.turn += 1;
     this.isActive = true;
     this.touch();
-    this.updateMeta({ mode });
+    this.updateMeta({ mode, planWork });
     this.settle();
     try {
       this.startSession(mode).send(text, mode);
@@ -545,6 +554,8 @@ export class Conversation {
 
   private onPlan(event: Extract<AgentEvent, { type: 'plan' }>): void {
     const item = this.plans.receive(event);
+    // 作業の途中で計画を作り直した。前の版の作業が終わったかは、もう分からない
+    this.updateMeta({ planWork: undefined });
     this.ask(event.requestId, item);
     this.options.onPlan(item.version);
   }

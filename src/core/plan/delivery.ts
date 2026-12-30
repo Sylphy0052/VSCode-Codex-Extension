@@ -1,6 +1,13 @@
 /** 計画の版を残し、それへの返事をCLIへ渡す形にする。1回だけ届けるのは、courier.tsが受け持つ。 */
 import { randomUUID } from 'node:crypto';
-import { CLI_NAMES, type Answer, type ItemOf, type PlanOutcome } from '../../shared/model';
+import {
+  CLI_NAMES,
+  RESUME_TEXT,
+  type Answer,
+  type ItemOf,
+  type Mode,
+  type PlanOutcome,
+} from '../../shared/model';
 import type { AgentEvent, PlanAnswer } from '../agent';
 import type { Courier, Letter } from '../courier';
 import { redact } from '../redact';
@@ -22,6 +29,8 @@ export interface PlanHost {
   reply(itemId: string, answer: PlanAnswer): void;
   /** 前の版の要求には、もう答えない。 */
   forget(itemId: string): void;
+  /** 承認した計画の作業が終わった。 */
+  endWork(): void;
 }
 
 export class PlanDelivery {
@@ -92,14 +101,31 @@ export class PlanDelivery {
     });
   }
 
-  /** 承認した計画の作業が、どう終わったかを残す。終わった後の、別の頼みの結果では変えない。 */
+  /**
+   * これから送る発言が、承認した計画の作業の続きなら、その版。
+   * 続きになるのは、直前の作業がその計画の物で、承認が届いているときだけ。
+   * 計画モードの発言は、止まった後の作り直しの相談で、続きではない。
+   */
+  resumed(mode: Mode, isResume: boolean): number | undefined {
+    const { id, planWork } = this.host.info();
+    if (!isResume || mode === 'plan' || planWork === undefined) return undefined;
+    const plan = this.host.plans().find(({ version }) => version === planWork);
+    const isDelivered =
+      plan !== undefined && this.host.store.decisions.mark(id, plan.id) === 'sent';
+    return isDelivered ? planWork : undefined;
+  }
+
+  /** 終わった作業が承認した計画の物なら、どう終わったかを残す。残せなくても、会話は続ける。 */
   finish(outcome: PlanOutcome): void {
-    const plan = this.host.plans().at(-1);
-    // 計画モードの応答は、止まった後の作り直しの相談で、承認した作業ではない
-    if (plan?.state !== 'approved' || this.host.info().mode === 'plan') return;
-    const { store } = this.host;
-    if (store.readPlanOutcome(this.conversationId, plan.version) === 'done') return;
-    store.writePlanOutcome(this.conversationId, plan.version, outcome);
+    const { id, planWork } = this.host.info();
+    if (planWork === undefined) return;
+    try {
+      this.host.store.writePlanOutcome(id, planWork, outcome);
+    } catch (error) {
+      const reason = redact(error instanceof Error ? error.message : String(error));
+      this.host.notice('error', `計画の結果を残せなかった: ${reason}`);
+    }
+    if (outcome === 'done') this.host.endWork();
   }
 
   /** 途中で落ちた送信を、記録から続ける。 */
@@ -188,6 +214,11 @@ export class PlanDelivery {
     const answer = this.host.store.readDecision(this.conversationId, item.id)?.answer;
     return answer?.kind === 'plan' ? answer : undefined;
   }
+}
+
+/** 案内のとおりに「続けて」とだけ書いた発言か。 */
+export function isResuming(text: string): boolean {
+  return text.trim().replace(/[。.!！]+$/, '') === RESUME_TEXT;
 }
 
 /** CLIの記録から、この返事を探すための印。 */

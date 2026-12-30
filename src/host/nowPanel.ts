@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 import type { Conversation } from '../core/conversation';
-import { goneReason, materialOf, queueOf, type Material } from '../core/now';
+import { goneReason, materialOf, NOT_STOPPED, queueOf, type Material } from '../core/now';
 import {
   CLI_NAMES,
+  RESUME_TEXT,
   type AttentionRow,
   type FromNow,
   type NowCard,
@@ -53,6 +54,8 @@ export class NowPanel {
    * 止まった会話は同じ印で何度も出るので、時刻が変わっていれば別の物とみなす。
    */
   private readonly replied = new Map<string, string>();
+  /** 返事が届いた物。画面が残している書きかけを、次に中身を送るときに消させる。 */
+  private arrived: string[] = [];
 
   constructor(private readonly options: NowPanelOptions) {
     options.watch.listen(() => this.refresh());
@@ -138,8 +141,11 @@ export class NowPanel {
       ...(next === undefined ? {} : { next: { key: next.key, title: next.title } }),
       hasFolder: here.length > 0,
       hasConversations: work.length + older > 0,
+      ...(this.arrived.length === 0 ? {} : { arrived: this.arrived }),
     };
     this.post({ type: 'now', view });
+    // 隠れている間は画面に届かない。前に出たときに送り直す
+    if (this.isReady && this.panel.visible) this.arrived = [];
   }
 
   /** 出している1件が、まだ要対応にあるかを見る。 */
@@ -225,13 +231,15 @@ export class NowPanel {
           break;
         }
         case 'interrupt':
-          this.interrupt(conversationId);
+          if (isOpen(current) && current.row.kind === 'stalled') this.interrupt(conversationId);
+          else this.refuse(current.gone ?? 'この会話は、応答なしではない');
           break;
         case 'openChat':
           this.options.openChat(conversationId);
           break;
         case 'close':
-          await this.options.closeChat(conversationId);
+          if (isOpen(current) && current.row.canClose) await this.options.closeChat(conversationId);
+          else this.refuse(current.gone ?? 'この会話は、ここからは閉じられない');
           break;
       }
     } catch (error) {
@@ -260,11 +268,11 @@ export class NowPanel {
   private resume(current: Current, written: string): void {
     const { cli } = current.row;
     const { blocked } = this.options.hub.limits(cli);
-    if (current.row.kind !== 'stopped') this.refuse('この会話は止まっていない');
+    if (current.row.kind !== 'stopped') this.refuse(NOT_STOPPED);
     // 開くと会話の持ち主になる。送れないと分かっていれば、開かない
     else if (blocked !== undefined) this.refuse(`${CLI_NAMES[cli]}を使えない: ${blocked}`);
     else {
-      const text = written === '' ? '続けて' : written;
+      const text = written === '' ? RESUME_TEXT : written;
       this.send(current, { text, isNo: false }, (reply) => reply.resume(text));
     }
   }
@@ -300,12 +308,17 @@ export class NowPanel {
   /** 画面を見ていない間に届かなかった返事は、通知で知らせる。 */
   private onReply(current: Current, reply: Reply): void {
     const { step, reason, text } = reply.view;
-    // 届かなかった物は、まだ待っていればもう一度出す
-    if (step === 'missed') this.replied.delete(current.row.key);
+    const { key } = current.row;
+    // 届いたと確かめられなかった物は、まだ待っていればもう一度出す
+    if (step === 'missed' || step === 'silent') this.replied.delete(key);
+    if (step === 'delivered' || step === 'resumed' || step === 'stopped') {
+      this.arrived = [...this.arrived.filter((other) => other !== key), key];
+    }
     const isSeen = this.current === current && this.panel?.visible === true;
-    if (!isSeen && (step === 'missed' || step === 'unknown')) {
+    if (!isSeen && (step === 'missed' || step === 'unknown' || step === 'silent')) {
       const why = reason ?? '届いたか確かめられない。会話を開いて、送り直すかを選ぶ';
-      this.options.warnUndelivered(reply.title, why, text);
+      const told = step === 'missed' ? `届かなかった: ${why}` : why;
+      this.options.warnUndelivered(reply.title, told, text);
     }
     if (this.current === current) this.refresh();
   }
@@ -315,8 +328,11 @@ export class NowPanel {
     const conversation = this.open(id);
     // 見ている画面が無い会話は、頼み終えたら手放す
     const release = hub.listen(id, { onChange: () => undefined, onClose: () => undefined });
-    conversation.interrupt();
-    release();
+    try {
+      conversation.interrupt();
+    } finally {
+      release();
+    }
   }
 
   private open(id: string): Conversation {
@@ -324,6 +340,11 @@ export class NowPanel {
     if (conversation === undefined) throw new Error('会話の記録が見つからない');
     return conversation;
   }
+}
+
+/** まだ答えていない物か。 */
+function isOpen({ gone, reply }: Current): boolean {
+  return gone === undefined && reply === undefined;
 }
 
 /** 返事が済んだか、要対応から外れたか。 */

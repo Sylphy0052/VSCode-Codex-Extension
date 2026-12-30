@@ -111,7 +111,7 @@ describe('「いま」の画面', () => {
     });
   });
 
-  it('書きかけは1件ごとに残り、断られても消えず、送れると消える', async () => {
+  it('書きかけは1件ごとに残り、断られても消えず、届くと消える', async () => {
     await open({ drafts: { 'a:stopped': { text: '別の書きかけ' } } });
     await show(plan);
     expect(area()?.value).toBe('');
@@ -122,7 +122,12 @@ describe('「いま」の画面', () => {
     expect(area()?.value).toBe('測る枚数を書いて');
     expect(button('差し戻す')?.disabled).toBe(false);
     expect(saved).toMatchObject({ key: 'a:2', drafts: { 'a:2': { text: '測る枚数を書いて' } } });
-    await show({ ...plan, reply: { step: 'sent', isNo: true, text: '測る枚数を書いて' } });
+    const reply = { isNo: true, text: '測る枚数を書いて' };
+    await show({ ...plan, reply: { step: 'sent', ...reply } });
+    await show({ ...plan, reply: { step: 'missed', reason: '受け付けなかった', ...reply } });
+    await show(plan);
+    expect(area()?.value).toBe('測る枚数を書いて');
+    await show({ ...plan, reply: { step: 'delivered', ...reply } }, { arrived: ['a:2'] });
     expect(saved.drafts).toEqual({ 'a:stopped': { text: '別の書きかけ' } });
     await show(stopped);
     expect(area()?.value).toBe('別の書きかけ');
@@ -150,6 +155,36 @@ describe('「いま」の画面', () => {
     expect(button('許可する')).toBeUndefined();
     await click('次の1件へ: 画面を直す');
     expect(posted.at(-1)).toEqual({ type: 'show', key: 'b:1' });
+  });
+
+  it('断られた理由は、別の1件に替わっても、次に何かを押すまで残る', async () => {
+    await open();
+    await show(plan);
+    await receive({ type: 'refused', text: '先に決まっていた' });
+    await show(permission);
+    expect(text()).toContain('先に決まっていた');
+    await click('後にする');
+    expect(text()).not.toContain('先に決まっていた');
+  });
+
+  it('許可を求める操作の名前が長ければ、切れた見出しとは別に全部を出す', async () => {
+    await open();
+    const title = `${'深い/'.repeat(80)}鍵.txt`;
+    const item = { id: '1', kind: 'permission', title, detail: '', state: 'waiting' } as const;
+    await show({ ...permission, row: { ...row, request: title.slice(0, 200) }, item });
+    expect(document.querySelector('h1')?.textContent).toContain('…」を許可するか');
+    expect(document.querySelector('section pre')?.textContent).toBe(title);
+  });
+
+  it('送り直しを頼めなかった理由と、何も返らなかったことを出す', async () => {
+    await open();
+    const reply = { isNo: false, text: '' };
+    await show({ ...plan, reply: { step: 'unknown', reason: '送り直せなかった', ...reply } });
+    expect(text()).toContain('送り直せなかった');
+    expect(button('確かめて送り直す')).toBeDefined();
+    await show({ ...stopped, reply: { step: 'silent', reason: '何も返らない', ...reply } });
+    expect(text()).toContain('何も返らない。会話を開いて確かめるか、もう一度続ける');
+    expect([...document.querySelectorAll('.steps .on')]).toHaveLength(1);
   });
 
   it('届いたか分からない返事は、送り直すかを選べる', async () => {

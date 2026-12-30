@@ -13,13 +13,22 @@ import { LetterBox } from './letters';
 export const REQUEST_LIMIT_MS = 30_000;
 
 export type RequestBody =
-  | { kind: 'send'; text: string; mode: Mode }
+  /** isResume: 止まった作業の続きを頼む発言か。 */
+  | { kind: 'send'; text: string; mode: Mode; isResume?: boolean }
   | { kind: 'interrupt' }
   /** 会話のタブを前に出す。 */
   | { kind: 'reveal' }
   /** 届いたか分からない物を、送り直すか、届いたことにする。 */
   | { kind: 'redeliver'; itemId: string; send: boolean };
 export type WindowRequest = RequestBody & { id: string; createdAt: string };
+/** 頼んで、できなかったこと。 */
+export interface Undelivered {
+  id: string;
+  body: RequestBody;
+  reason: string;
+  /** 頼んだときに預かった、送れなかった文。 */
+  draft?: string;
+}
 export type RequestOf<K extends RequestBody['kind']> = Extract<WindowRequest, { kind: K }>;
 
 /** lost: 届かなかった。refused: 持ち主が断った。unknown: 届いたか分からない。 */

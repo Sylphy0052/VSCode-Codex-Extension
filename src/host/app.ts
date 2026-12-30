@@ -111,10 +111,15 @@ async function warnUndelivered(
 ): Promise<void> {
   const copy = '書いた文をコピー';
   const picked = await vscode.window.showWarningMessage(
-    `「${title}」: ${reason}`,
+    `「${withoutLinks(title)}」: ${withoutLinks(reason)}`,
     ...(draft ? [copy] : []),
   );
   if (picked === copy && draft !== undefined) await vscode.env.clipboard.writeText(draft);
+}
+
+/** 通知の文は[名前](行き先)がリンクになる。AIや利用者の文から、コマンドを動かすリンクを作らせない。 */
+function withoutLinks(text: string): string {
+  return text.replaceAll('[', '［').replaceAll(']', '］');
 }
 
 /** 開いているHTMLのファイル。無ければ選ばせる。 */

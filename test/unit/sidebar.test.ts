@@ -2,7 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
-import { STALL_MS } from '../../src/core/board';
+import { STALL_MS } from '../../src/shared/model';
 import { startApp } from '../../src/host/app';
 import { RECHECK_MS } from '../../src/host/boardWatch';
 import { RECONCILE_MS } from '../../src/host/hub';

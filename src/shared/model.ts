@@ -13,6 +13,11 @@ export function isCliId(value: unknown): value is CliId {
 /** plan: 変更をせずに計画だけを出す。default: 操作のたびにCLIの設定に従って許可を求める。 */
 export type Mode = 'plan' | 'default';
 
+/** 作業中のまま何も届かないとき、応答なしとみなすまでの時間。 */
+export const STALL_MS = 10 * 60_000;
+/** 止まった作業の続きを頼む発言。 */
+export const RESUME_TEXT = '続けて';
+
 export interface Question {
   id: string;
   text: string;
@@ -158,15 +163,17 @@ export type FromSidebar =
 
 /**
  * 送った返事が、どこまで進んだか。
- * sent: 送った。delivered: CLIに届いた。resumed: 作業が動き出した。unknown: 届いたか分からない。
- * missed: 届かなかった。stopped: 届いた後に、作業が止まった。
+ * sent: 送った。delivered: CLIに届いた。resumed: 作業が動き出した。missed: 届かなかった。
+ * unknown: 届いたか確かめられない。確かめて送り直せる。stopped: 届いた後に、作業が止まった。
+ * silent: CLIが何も返さないまま作業が終わり、届いたか確かめられない。もう一度続けられる。
  */
-export type ReplyStep = 'sent' | 'delivered' | 'resumed' | 'unknown' | 'missed' | 'stopped';
+export type ReplyStep =
+  'sent' | 'delivered' | 'resumed' | 'unknown' | 'missed' | 'stopped' | 'silent';
 export interface ReplyView {
   step: ReplyStep;
   /** 許可しないか、差し戻す返事か。届いても、求められた操作は実行されない。 */
   isNo: boolean;
-  /** 届かなかった理由。 */
+  /** 届かなかったか、確かめられなかった理由。 */
   reason?: string;
   /** 送ろうとした文。 */
   text: string;
@@ -201,6 +208,8 @@ export interface NowView {
   next?: { key: string; title: string };
   hasFolder: boolean;
   hasConversations: boolean;
+  /** 返事が届いた物。その書きかけは、もう要らない。 */
+  arrived?: string[];
 }
 export type ToNow =
   | { type: 'now'; view: NowView }
@@ -283,10 +292,11 @@ export type FromPlan =
 /** 承認した計画の作業が、どう終わったか。 */
 export type PlanOutcome = 'done' | 'stopped';
 /**
- * 承認した計画の、その後。running: 作業中。unsent: 承認がCLIに届いたか確かめられていない。
+ * 承認した計画の、その後。running: 作業中。unsent: 承認をCLIへ送っていない。
+ * unsure: 送った承認が、届いたか確かめられない。unreadable: 結果の記録が壊れている。
  * unknown: 終わり方の記録が無い（結果を残す前の版で作った計画など）。
  */
-export type PlanResult = PlanOutcome | 'running' | 'unsent' | 'unknown';
+export type PlanResult = PlanOutcome | 'running' | 'unsent' | 'unsure' | 'unreadable' | 'unknown';
 export interface PlanRow {
   conversationId: string;
   version: number;

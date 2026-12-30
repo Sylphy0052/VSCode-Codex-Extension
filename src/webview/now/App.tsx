@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   CLI_NAMES,
+  STALL_MS,
   type FromNow,
   type NowCard,
   type NowView,
@@ -31,37 +32,33 @@ export interface AppProps {
 /** 残しておく書きかけの数。答えないまま消えた物の分が、増え続けないようにする。 */
 const MAX_DRAFTS = 50;
 
-export function App({ saved, post, save }: AppProps) {
+export function App({ saved, post: postToHost, save }: AppProps) {
   const [view, setView] = useState<NowView | undefined>(undefined);
   const [failed, setFailed] = useState<string | undefined>(undefined);
   const [refused, setRefused] = useState<string | undefined>(undefined);
   const [isBusy, setIsBusy] = useState(false);
   const [drafts, setDrafts] = useState<Drafts>(saved.drafts ?? {});
   const key = view?.card?.row.key;
-  const isSent = view?.card?.reply !== undefined;
 
   useEffect(() => {
     const receive = ({ data }: MessageEvent<ToNow>): void => {
       if (data.type === 'failed') setFailed(data.text);
       else if (data.type === 'refused') {
-        // 書きかけは、送れたと分かるまで消していない
+        // 書きかけは、届いたと分かるまで消していない
         setRefused(data.text);
         setIsBusy(false);
       } else {
+        const { arrived } = data.view;
         setFailed(undefined);
         setView(data.view);
         setIsBusy(false);
+        if (arrived !== undefined) setDrafts((all) => without(all, arrived));
       }
     };
     window.addEventListener('message', receive);
-    post({ type: 'ready' });
+    postToHost({ type: 'ready' });
     return () => window.removeEventListener('message', receive);
   }, []);
-  useEffect(() => setRefused(undefined), [key, isSent]);
-  useEffect(() => {
-    if (key === undefined || !isSent) return;
-    setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([k]) => k !== key)));
-  }, [key, isSent]);
   useEffect(() => {
     if (view !== undefined) save({ ...(key === undefined ? {} : { key }), drafts });
   }, [view === undefined, key, drafts]);
@@ -74,15 +71,18 @@ export function App({ saved, post, save }: AppProps) {
     );
   }
   if (view === undefined) return <p class="loading muted">読み込み中</p>;
+  // 断られた理由は、別の1件に替わっても、次に何かを押すまで残す
+  const post = (message: FromNow): void => {
+    setRefused(undefined);
+    postToHost(message);
+  };
   if (view.card === undefined) return <Empty view={view} post={post} />;
   const { card } = view;
   const setDraft = (draft: Draft): void => {
-    const others = Object.entries(drafts).filter(([other]) => other !== card.row.key);
-    const kept = others.slice(1 - MAX_DRAFTS);
+    const kept = Object.entries(without(drafts, [card.row.key])).slice(1 - MAX_DRAFTS);
     setDrafts({ ...Object.fromEntries(kept), [card.row.key]: draft });
   };
   const send = (message: FromNow): void => {
-    setRefused(undefined);
     setIsBusy(true);
     post(message);
   };
@@ -99,6 +99,10 @@ export function App({ saved, post, save }: AppProps) {
       send={send}
     />
   );
+}
+
+function without(drafts: Drafts, keys: readonly string[]): Drafts {
+  return Object.fromEntries(Object.entries(drafts).filter(([key]) => !keys.includes(key)));
 }
 
 function Empty({ view, post }: { view: NowView; post(message: FromNow): void }) {
@@ -205,10 +209,11 @@ function Card(props: CardProps) {
   );
 }
 
-function titleOf({ row, item }: NowCard): string {
+function titleOf(card: NowCard): string {
+  const { row, item } = card;
   switch (row.kind) {
     case 'permission':
-      return `「${row.request ?? ''}」を許可するか`;
+      return `「${row.request ?? ''}${isCut(card) ? '…' : ''}」を許可するか`;
     case 'question':
       return '質問に答える';
     case 'plan':
@@ -216,8 +221,13 @@ function titleOf({ row, item }: NowCard): string {
     case 'stopped':
       return '作業が止まった。続けるか';
     case 'stalled':
-      return '10分以上、何も届いていない';
+      return `${STALL_MS / 60_000}分以上、何も届いていない`;
   }
+}
+
+/** 見出しに出す名前は、途中で切れているか。切れた分は、本文に全部を出す。 */
+function isCut({ row, item }: NowCard): boolean {
+  return item?.kind === 'permission' && item.title.length > (row.request ?? '').length;
 }
 
 function Next({ view, post }: { view: NowView; post(message: FromNow): void }) {
@@ -245,6 +255,7 @@ function Body({ card, draft, isBusy, setDraft, post, send }: CardProps) {
       send({ type: 'answer', key, itemId: item.id, answer });
     return (
       <section>
+        {item.kind === 'permission' && isCut(card) && <pre>{item.title}</pre>}
         {item.kind === 'permission' ? (
           <PermissionBody item={item} isBusy={isBusy} onAnswer={onAnswer} />
         ) : (

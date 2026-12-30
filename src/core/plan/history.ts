@@ -48,9 +48,7 @@ export class PlanHistory {
           createdAt: plan.createdAt,
           state,
           ...(decision === undefined ? {} : { decidedAt: decision.decidedAt }),
-          ...(state === 'approved'
-            ? { result: this.resultOf(conversation, plan, version, isLatest) }
-            : {}),
+          ...(state === 'approved' ? { result: this.resultOf(conversation, plan, version) } : {}),
         },
       ];
     });
@@ -69,20 +67,22 @@ export class PlanHistory {
   }
 
   private resultOf(
-    { id, status }: SeenConversation,
+    { id, status, planWork }: SeenConversation,
     { itemId }: PlanHead,
     version: number,
-    isLatest: boolean,
   ): PlanResult {
-    const outcome = this.store.readPlanOutcome(id, version);
-    if (outcome === 'done') return outcome;
-    // 今の会話の状態は、いちばん新しい計画のものとしてだけ読める
-    if (isLatest) {
-      if (this.store.decisions.mark(id, itemId) !== 'sent') return 'unsent';
+    const mark = this.store.decisions.mark(id, itemId);
+    if (mark !== 'sent') return mark === 'sending' ? 'unsure' : 'unsent';
+    // 会話の今の状態は、この計画の作業をしている間だけ、計画のものとして読める
+    if (planWork === version) {
       if (status === 'running' || status === 'waiting') return 'running';
       if (status === 'failed') return 'stopped';
     }
-    return outcome ?? 'unknown';
+    try {
+      return this.store.readPlanOutcome(id, version) ?? 'unknown';
+    } catch {
+      return 'unreadable';
+    }
   }
 }
 

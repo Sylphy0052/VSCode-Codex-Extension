@@ -62,7 +62,7 @@ function textOf(items: Item[], kind: 'user' | 'text'): string | undefined {
 
 /** 見ている間に要対応から外れた1件について、外れた理由を言う。 */
 export function goneReason(store: ConversationStore, row: AttentionRow): string {
-  if (row.kind === 'stopped') return 'この会話は、もう止まっていない';
+  if (row.kind === 'stopped') return NOT_STOPPED;
   if (row.kind === 'stalled') return 'この会話は、応答なしではなくなった';
   try {
     const item = store.readItems(row.conversationId).find(({ id }) => id === row.itemId);
@@ -76,33 +76,47 @@ export function goneReason(store: ConversationStore, row: AttentionRow): string 
   }
 }
 const UNKNOWN_GONE = '返事を待つ物ではなくなった';
+export const NOT_STOPPED = 'この会話は、もう止まっていない';
 
-/** 送った返事が、どこまで進んだか。hasMoved: 送った後に、CLIから別の物が届いたか。 */
+/**
+ * 送った返事が、どこまで進んだか。
+ * hasMoved: 送った後に、CLIから別の物が届いたか。isNo: 許可しないか、差し戻す返事か。
+ */
 export function replyStep(
   conversation: Pick<Conversation, 'allItems' | 'status'>,
   itemId: string | undefined,
-  hasMoved: boolean,
+  { hasMoved, isNo }: { hasMoved: boolean; isNo: boolean },
 ): Pick<ReplyView, 'step' | 'reason'> {
-  const item = conversation.allItems.find(({ id }) => id === itemId);
+  const { allItems, status } = conversation;
+  const item = allItems.find(({ id }) => id === itemId);
   if (item === undefined) return { step: 'sent' };
   if (item.kind === 'user') {
     if (item.delivery === 'lost') return missed(item.reason ?? '届かなかった');
     if (item.delivery === 'unknown') return { step: 'unknown' };
     if (item.delivery === 'sending') return { step: 'sent' };
     // このウィンドウで動かす会話の発言には、届いた印が付かない。CLIが何か返すまでは、送っただけとみなす
-    if (item.delivery === undefined && !hasMoved && conversation.status === 'running') {
-      return { step: 'sent' };
+    if (item.delivery === undefined && !hasMoved) {
+      if (status === 'running' || status === 'waiting') return { step: 'sent' };
+      const end = status === 'failed' ? '止まった' : '終わった';
+      const reason = `届いたか確かめられない。CLIが何も返さないまま、作業が${end}`;
+      return { step: 'silent', reason };
     }
   } else if (item.kind === 'plan') {
-    if (item.state === 'superseded') return missed('新しい版と入れ違いになった');
+    // 承認した後でも、届く前に新しい版が来ると、古い版への返事は送らない
+    const isReplaced =
+      item.delivery === 'none' &&
+      allItems.some((other) => other.kind === 'plan' && other.version > item.version);
+    if (item.state === 'superseded' || isReplaced) return missed('新しい版と入れ違いになった');
     if (item.delivery === 'unknown') return { step: 'unknown' };
     if (item.delivery !== 'sent') return { step: 'sent' };
   } else if (item.kind === 'permission' || item.kind === 'question') {
     if (item.state === 'waiting') return { step: 'sent' };
     if (item.state === 'expired') return missed('返事の前に作業が終わった');
   }
-  if (conversation.status === 'failed') return { step: 'stopped' };
-  return { step: hasMoved || conversation.status === 'idle' ? 'resumed' : 'delivered' };
+  if (status === 'failed') return { step: 'stopped' };
+  if (hasMoved) return { step: 'resumed' };
+  // 届いた後、何も始まらないまま終わった。中断したときなど
+  return { step: status === 'idle' && !isNo ? 'stopped' : 'delivered' };
 }
 function missed(reason: string): Pick<ReplyView, 'step' | 'reason'> {
   return { step: 'missed', reason };

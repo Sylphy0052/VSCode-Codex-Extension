@@ -254,5 +254,3 @@ function Section({ title, count, detail, children }: SectionProps) {
     </section>
   );
 }
-
-/** 待った時間を書き直すための、今の時刻。 */

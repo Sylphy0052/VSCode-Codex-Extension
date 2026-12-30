@@ -15,6 +15,7 @@ const row: PlanRow = {
   cli: 'codex',
   createdAt: '2026-12-30T01:00:00.000Z',
   state: 'approved',
+  decidedAt: '2026-12-30T02:34:00.000Z',
   result: 'done',
 };
 let posted: FromPlans[];
@@ -35,6 +36,7 @@ it('決定とその後の結果を文字で出し、押すとその版を開く'
   for (const part of [
     '索引を作る（第2版）',
     '承認した',
+    `${new Date('2026-12-30T02:34:00.000Z').toLocaleString('ja-JP')}に決めた`,
     '終わった',
     'repo',
     'Codex',
@@ -49,7 +51,9 @@ it('決定とその後の結果を文字で出し、押すとその版を開く'
 it.each([
   ['stopped', '止まった'],
   ['running', '作業中'],
-  ['unsent', '承認が届いたか未確認'],
+  ['unsent', '承認を送っていない'],
+  ['unsure', '承認が届いたか確かめられない'],
+  ['unreadable', '結果を読めない'],
   ['unknown', '結果の記録が無い'],
 ] as const)('結果を言い分ける（%s）', async (result, name) => {
   await show({ type: 'plans', rows: [{ ...row, result }], unreadable: 0 });

@@ -1,7 +1,11 @@
 import type { Conversation } from '../core/conversation';
-import { replyStep } from '../core/now';
-import type { Item, ReplyView } from '../shared/model';
+import { NOT_STOPPED, replyStep } from '../core/now';
+import type { Undelivered } from '../core/requests';
+import type { Item, ReplyStep, ReplyView } from '../shared/model';
 import type { ConversationHub } from './hub';
+
+/** ここまで進んだら、もう変わらない。 */
+const SETTLED: ReadonlySet<ReplyStep> = new Set(['resumed', 'missed', 'stopped', 'silent']);
 
 export interface ReplyStart {
   /** 送ろうとした文。届かなかったときに見せる。 */
@@ -18,6 +22,8 @@ export class Reply {
   /** 渡している最中か。その間に届いた変化は途中の物なので、渡し終えてから見る。 */
   private isSending = true;
   private stopListening: (() => void) | undefined;
+  /** 送り直しを頼めなかった理由。 */
+  private failure: string | undefined;
 
   constructor(
     hub: ConversationHub,
@@ -30,7 +36,7 @@ export class Reply {
         this.hasMoved ||= changed.some((item) => this.isMove(item));
         this.update();
       },
-      onUndelivered: (reason) => this.set({ step: 'missed', reason }),
+      onUndelivered: (failure) => this.onUndelivered(failure),
       onClose: () => {
         if (!this.isSettled) this.set({ step: 'stopped' });
       },
@@ -56,9 +62,9 @@ export class Reply {
     const { status, info } = this.conversation;
     // 一覧を見てから押すまでに、動き出していることがある
     if (status === 'running' || status === 'waiting') {
-      return this.finish('この会話は、もう止まっていない');
+      return this.finish(NOT_STOPPED);
     }
-    const refusal = this.conversation.send(text, info.mode);
+    const refusal = this.conversation.send(text, info.mode, true);
     this.itemId = this.conversation.allItems.findLast(({ kind }) => kind === 'user')?.id;
     return this.finish(refusal);
   }
@@ -66,6 +72,7 @@ export class Reply {
   /** 届いたか分からない返事を、確かめて送り直すか、届いたことにする。 */
   redeliver(shouldSend: boolean): string | undefined {
     if (this.itemId === undefined) return '送り直す相手が見つからない';
+    this.failure = undefined;
     const refusal = this.conversation.redeliver(this.itemId, shouldSend);
     this.update();
     return refusal;
@@ -83,6 +90,16 @@ export class Reply {
     return refusal;
   }
 
+  /** この返事のことなら受け取る。同じ会話へ頼んだ別のことは、ほかの画面か通知に任せる。 */
+  private onUndelivered({ id, body, reason }: Undelivered): boolean {
+    // 送れなかった発言は、会話の項目に残った理由から出す
+    if (body.kind === 'send') return id === this.itemId;
+    if (body.kind !== 'redeliver' || body.itemId !== this.itemId) return false;
+    this.failure = reason;
+    this.update();
+    return true;
+  }
+
   /** CLIから届いた、返事とは別の物か。 */
   private isMove(item: Item): boolean {
     // CLIが落ちると、動いていた道具が失敗に変わる。動き出したのではない
@@ -92,7 +109,10 @@ export class Reply {
 
   private update(): void {
     if (this.isSending) return;
-    this.set(replyStep(this.conversation, this.itemId, this.hasMoved));
+    const { hasMoved, failure } = this;
+    const next = replyStep(this.conversation, this.itemId, { hasMoved, isNo: this.start.isNo });
+    const isFailed = next.step === 'unknown' && failure !== undefined;
+    this.set(isFailed ? { ...next, reason: failure } : next);
   }
 
   private set(next: Pick<ReplyView, 'step' | 'reason'>): void {
@@ -103,7 +123,7 @@ export class Reply {
     const { step } = next;
     // 断る返事は、届けば終わり。その後の会話は、別の物として要対応に出る
     const isDone = step === 'delivered' && isNo;
-    if (isDone || step === 'resumed' || step === 'missed' || step === 'stopped') this.dispose();
+    if (isDone || SETTLED.has(step)) this.dispose();
     if (before.step !== step || before.reason !== next.reason) this.start.onChange();
   }
 }
