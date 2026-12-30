@@ -548,6 +548,60 @@ describe('複数のウィンドウ', () => {
     expect(infos()).toHaveLength(1);
   });
 
+  it('起動の後に時計が進んでも、その前の終わりを知らせる', () => {
+    start();
+    begin('作業');
+    end();
+    vi.setSystemTime(Date.now() + 3_600_000);
+    vi.advanceTimersByTime(RECONCILE_MS + GROUP_MS);
+    expect(infos()).toHaveLength(1);
+  });
+
+  it('時計が戻っても、昔の終わりは、そのフォルダーを開いたときに知らせない', async () => {
+    const close = start();
+    begin('昔の作業');
+    end();
+    close();
+    vi.advanceTimersByTime(60_000);
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/work/other') }];
+    start();
+    await settle();
+    vi.setSystemTime(Date.now() - 3_600_000);
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/work/here') }];
+    begin('次の作業');
+    await settle(TAKEOVER_MS);
+    expect(infos()).toEqual([]);
+  });
+
+  it('まだ知らせていない応答なしは、後から開いて前に出たウィンドウがすぐ知らせる', async () => {
+    start();
+    ghost();
+    begin('作業');
+    vi.advanceTimersByTime(STALL_MS);
+    start();
+    vi.advanceTimersByTime(2_000);
+    mock.focusListeners.at(-1)?.({ focused: true });
+    expect(warnings()).toEqual([]);
+    await settle();
+    expect(warnings()).toEqual(['「作業」 応答が無い（Claude Code・here）']);
+  });
+
+  it('起動する前に終わっていた会話でも、続けた後の終わりは知らせる', async () => {
+    start();
+    const panel = begin('作業');
+    end();
+    await settle();
+    expect(infos()).toHaveLength(1);
+    start();
+    mock.focusListeners.at(-1)?.({ focused: true });
+    await settle();
+    panel.receive({ type: 'send', text: '続き', cli: 'claude', mode: 'default' });
+    end();
+    // 前からあるウィンドウが代わる前に、後から開いたウィンドウが出す
+    await settle();
+    expect(infos()).toHaveLength(2);
+  });
+
   it('知らせた記録を残せなくても知らせ、理由を1回だけ出す', async () => {
     start();
     for (const name of ['作業', '次の作業']) {

@@ -74,7 +74,7 @@ export function noticesOf(overview: Overview, board: Board, folders: string[]): 
     const conversation = byId.get(row.conversationId);
     const { conversationId, itemId, kind, title, request, cli, folder, key } = row;
     const common = { conversationId, kind, title, cli, folder, row: key };
-    if (kind === 'stalled') return [{ ...common, id: timed(kind, row.since), isLasting: false }];
+    if (kind === 'stalled') return [{ ...common, id: timed(kind, row.since), isLasting: true }];
     if (kind === 'stopped') {
       const at = conversation === undefined ? undefined : stoppedAt(conversation);
       const isLasting = conversation?.isAbandoned === true || conversation?.ended?.how === 'lost';

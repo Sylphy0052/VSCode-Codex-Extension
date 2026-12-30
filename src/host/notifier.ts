@@ -35,8 +35,8 @@ export class Notifier {
   /** 知らせる前の物と、見つけた時。時計が直されても待ちが延びないように、起動からの時間で測る。 */
   private readonly pending = new Map<string, { notice: Notice; at: number }>();
   private timer: NodeJS.Timeout | undefined;
-  private hasStarted = false;
-  private readonly startedAt = performance.now();
+  /** 起動した時に、もう終わっていた会話と、その終わった時刻。最初の記録を読むまでは無い。 */
+  private endedBefore: ReadonlyMap<string, string> | undefined;
   private hasWarned = false;
 
   constructor(private readonly options: NotifierOptions) {
@@ -48,6 +48,9 @@ export class Notifier {
   }
 
   private update(overview: Overview, board: Board): void {
+    this.endedBefore ??= new Map(
+      overview.conversations.flatMap(({ id, ended }) => (ended ? [[id, ended.at]] : [])),
+    );
     const folders = vscode.workspace.workspaceFolders?.map(({ uri }) => uri.fsPath) ?? [];
     const notices = new Map(
       noticesOf(overview, board, folders).map((n) => [`${n.conversationId}:${n.id}`, n]),
@@ -69,16 +72,15 @@ export class Notifier {
         this.settled.add(key);
       } else this.pending.set(key, { notice, at: performance.now() });
     }
-    this.hasStarted = true;
     this.schedule();
   }
 
-  /** 起動する前に終わった物か。起動のたびや、そのフォルダーを開いたときに、昔の終わりを知らせない。 */
-  private isOld({ isLasting, at }: Notice): boolean {
-    if (isLasting) return false;
-    // 起動の後に時計が直されていても、今の時計での起動時刻と比べる
-    const startedAt = Date.now() - (performance.now() - this.startedAt);
-    return !this.hasStarted || (at !== undefined && Date.parse(at) < startedAt);
+  /**
+   * 起動する前に終わった物か。起動のたびや、そのフォルダーを開いたときに、昔の終わりを知らせない。
+   * 時計が直されたりPCが眠ったりしても間違えないように、今の時刻とは比べない。
+   */
+  private isOld({ conversationId, isLasting, at }: Notice): boolean {
+    return !isLasting && at !== undefined && this.endedBefore?.get(conversationId) === at;
   }
 
   private settle(key: string): void {
