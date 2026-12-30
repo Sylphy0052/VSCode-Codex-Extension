@@ -24,6 +24,14 @@ export function isArtifact(path: string, folder: string): boolean {
   return inside !== '' && !inside.startsWith('..');
 }
 
+/** 書き込み先になりうる引数の値を全部。1つだけ見ると、ほかの引数の行き先を見落とす。 */
+export const pathsOf = (args: Raw): string[] =>
+  Object.entries(args)
+    .filter(
+      ([name]) => /path|file|dir|folder|dest|source|target/i.test(name) && !/content/i.test(name),
+    )
+    .map(([, value]) => text(value));
+
 /** undefinedは、CLIの設定に従う。`force_ask`は、自動承認でも利用者に聞かせる。 */
 export function guardCall(
   name: string,
@@ -36,7 +44,9 @@ export function guardCall(
     return isPlain && isReadCommand(text(args['CommandLine'])) ? undefined : 'force_ask';
   }
   if (/(?:write|edit|create|delete|move|rename|replace|patch)/.test(name)) {
-    return isArtifact(text(args['Path'] ?? args['TargetFile']), artifacts) ? undefined : 'deny';
+    const paths = pathsOf(args);
+    const isInside = paths.length > 0 && paths.every((path) => isArtifact(path, artifacts));
+    return isInside ? undefined : 'deny';
   }
   // 下位のエージェントの道具にも見張りは効くが、許可の要求が画面へ届くかは確かめていない
   return name.includes('subagent') ? 'deny' : 'force_ask';
@@ -46,7 +56,7 @@ const fileOf =
   (kind: string) =>
   (folder: string, conversation: string): string =>
     join(folder, `${kind}-${conversation.replace(/[^\w-]/g, '')}`);
-/** 見張りが動いている印。モデルを呼ぶ前に毎回置く。 */
+/** 見張りが動いている印。モデルを呼ぶ前に毎回置き、中に成果物の置き場を書く。 */
 export const seenFile = fileOf('seen');
 /** 計画の制限を外した印。CLIは会話の作業場所を覚えていて、計画の後に開き直しても見張りを呼ぶ。 */
 export const releasedFile = fileOf('released');
@@ -58,7 +68,9 @@ export function respond(input: string, folder: string): Raw {
   const conversation = text(hook['rootConversationId']) || text(hook['conversationId']);
   if (conversation !== '' && existsSync(releasedFile(folder, conversation))) return {};
   if (hook['hookEventName'] !== 'PreToolUse') {
-    writeFileSync(seenFile(folder, conversation), '');
+    if (text(hook['conversationId']) === conversation) {
+      writeFileSync(seenFile(folder, conversation), text(hook['artifactDirectoryPath']));
+    }
     return {};
   }
   const call = record(hook['toolCall']);

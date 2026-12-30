@@ -23,8 +23,6 @@ export interface AntigravityOptions {
   command(): string;
   connect?: Connect;
   guard: PlanGuard;
-  /** CLIが会話ごとの成果物を置く場所。 */
-  brain?: string;
 }
 
 const BRAIN = join(homedir(), '.gemini', 'antigravity-cli', 'brain');
@@ -86,6 +84,8 @@ class AntigravitySession implements AgentSession {
   private isOpening = true;
   private isInterrupting = false;
   private isGuarded = false;
+  /** CLIが計画などの成果物を置く場所。見張りが受け取った物を使う。 */
+  private artifacts = '';
   private guardTimer: NodeJS.Timeout | undefined;
   private planPath: string | undefined;
   /** 断った操作があるか。断ると、計画を出さずに終わることがある。 */
@@ -95,10 +95,11 @@ class AntigravitySession implements AgentSession {
   /** 利用者が許可した道具の番号。 */
   private readonly allowed = new Set<string>();
   private questions: Question[] | undefined;
+  private questionCall = '';
   /** 作業が終わり、質問を画面に出して答えを待っているか。 */
   private isAsking = false;
-  /** 前に届いた道具の番号。次の発言が始まった後にも、終わったという知らせが届くことがある。 */
-  private readonly known = new Set<string>();
+  /** 届いた道具の番号と、始まった発言。次の発言が始まった後にも、終わったという知らせが届くことがある。 */
+  private readonly known = new Map<string, number>();
   /** 計画の前の、利用者が選んだモード。 */
   private ownMode: string | undefined;
   private readonly pending = new Map<string, { id: RequestId; params: Raw }>();
@@ -226,7 +227,7 @@ class AntigravitySession implements AgentSession {
     this.start.onSession(ref);
     // 計画の間だけ切り替え、実行は利用者の設定のモードで進める
     const current = text(record(opened['modes'])['currentModeId']);
-    if (this.ownMode === undefined && current !== 'plan') this.ownMode = current;
+    if (current !== '' && current !== 'plan') this.ownMode ??= current;
     const wanted = this.mode === 'plan' ? 'plan' : (this.ownMode ?? 'default');
     if (wanted !== current) {
       await rpc.call('session/set_mode', { sessionId: ref, modeId: wanted });
@@ -273,7 +274,10 @@ class AntigravitySession implements AgentSession {
     this.guardTimer = setTimeout(() => this.requireGuard(), GUARD_WAIT_MS);
   }
   private requireGuard(): boolean {
-    this.isGuarded ||= existsSync(this.seen());
+    if (!this.isGuarded && existsSync(this.seen())) {
+      this.artifacts = readFileSync(this.seen(), 'utf8');
+      this.isGuarded = this.artifacts !== '';
+    }
     if (this.isGuarded) return true;
     this.fail(new Error('計画中に変更を止める見張りが動かなかったので、止めた'));
     return false;
@@ -363,9 +367,14 @@ class AntigravitySession implements AgentSession {
     const status = text(update['status']);
     const isDone = status === 'completed' || status === 'failed';
     const isNew = !this.known.has(id);
-    this.known.add(id);
+    if (isNew) this.known.set(id, this.turn);
     if (name === 'ask_question') {
-      if (isNew && !isDone) this.questions = toQuestions(list(args['questions']));
+      if (isNew && !isDone) {
+        this.questions = toQuestions(list(args['questions']));
+        this.questionCall = id;
+      } else if (status === 'failed' && id === this.questionCall && !this.isAsking) {
+        this.clearQuestions();
+      }
       return;
     }
     if (this.mode === 'plan' && this.checkPlanning({ id, name, args, status, isNew })) return;
@@ -383,7 +392,7 @@ class AntigravitySession implements AgentSession {
   private checkPlanning(call: Call & { isNew: boolean }): boolean {
     const { id, name, args, status, isNew } = call;
     if (isNew && !this.requireGuard()) return true;
-    const artifacts = join(this.options.brain ?? BRAIN, this.ref ?? '');
+    const { artifacts } = this;
     const isGuarded = guardCall(name, args, artifacts) !== undefined;
     if (isGuarded && status === 'failed') this.hasRefused = true;
     // フックが時間切れや異常で終わると、CLIは道具を通す
@@ -393,7 +402,9 @@ class AntigravitySession implements AgentSession {
     }
     const path = text(args['Path'] ?? args['TargetFile']);
     if (!/[\\/]implementation_plan\.md$/.test(path) || !isArtifact(path, artifacts)) return false;
-    if (status === 'completed' && !/read|view/.test(name)) this.planPath = path;
+    const isWritten = status === 'completed' && !/read|view/.test(name);
+    // 前の発言の書き込みが遅れて届いても、新しい版にしない
+    if (isWritten && this.known.get(id) === this.turn) this.planPath = path;
     return true;
   }
 

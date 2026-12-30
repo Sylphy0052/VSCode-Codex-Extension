@@ -52,7 +52,6 @@ function open(mode: Mode, resume?: string): AgentSession {
   return antigravityProvider({
     command: () => 'agy',
     guard: { folder, script },
-    brain,
     connect: (line) => {
       const it: Run = { line, sent: [], isStopped: false };
       runs.push(it);
@@ -60,7 +59,7 @@ function open(mode: Mode, resume?: string): AgentSession {
         const { id, method } = message as Raw;
         it.sent.push(message as Raw);
         if (method === 'session/prompt' && isGuardAlive && existsSync(folder)) {
-          writeFileSync(seenFile(folder, 's1'), '');
+          writeFileSync(seenFile(folder, 's1'), join(brain, 's1'));
         }
         // 発言への応えは、作業の終わりに届く
         if (id === undefined || method === undefined || method === 'session/prompt') return true;
@@ -142,6 +141,9 @@ describe('Antigravityの見張り', () => {
     ['write_file', { Path: '/work/implementation_plan.md' }, 'deny'],
     ['write_file', { Path: `${artifacts}/../../x` }, 'deny'],
     ['write_file', {}, 'deny'],
+    ['edit_file', { Path: `${artifacts}/a.md`, TargetFile: '/work/a' }, 'deny'],
+    ['edit_file', { Path: `${artifacts}/a.md`, TargetContent: 'x' }, undefined],
+    ['move_file', { SourcePath: `${artifacts}/a`, Destination: '/work/a' }, 'deny'],
     ['edit_file', { TargetFile: '/work/a' }, 'deny'],
     ['invoke_subagent', { Prompt: 'x' }, 'deny'],
     ['call_mcp_tool', { ServerName: 'a', ToolName: 'read' }, 'force_ask'],
@@ -165,8 +167,11 @@ describe('Antigravityの見張り', () => {
 
   it('モデルを呼ぶ前に、動いている印を置く', () => {
     const dir = temporaryDir();
-    expect(respond(input({ hookEventName: 'PreInvocation' }), dir)).toEqual({});
-    expect(existsSync(seenFile(dir, 's1'))).toBe(true);
+    const start = { hookEventName: 'PreInvocation', artifactDirectoryPath: '/brain/s1' };
+    expect(respond(input(start), dir)).toEqual({});
+    expect(existsSync(seenFile(dir, 's1')), '下位のエージェントの置き場を使っている').toBe(false);
+    expect(respond(input({ ...start, conversationId: 's1' }), dir)).toEqual({});
+    expect(readFileSync(seenFile(dir, 's1'), 'utf8')).toBe('/brain/s1');
   });
 
   it('読めない入力を受けた入口は、通さずに断る', async () => {
@@ -300,6 +305,17 @@ describe('Antigravityの計画', () => {
     expect(run().isStopped).toBe(false);
   });
 
+  it('前の版の書き込みの知らせが遅れて届いても、同じ計画を新しい版にしない', async () => {
+    const session = await begin('plan');
+    await writePlan('# 直す');
+    session.send('リスクも書いて', 'plan');
+    await settle();
+    const path = join(brain, 's1', 'implementation_plan.md');
+    receive(tool('p', 'write_file', { Path: path }, 'completed'));
+    await finish();
+    expect(types()).toEqual(['plan', 'end', 'end']);
+  });
+
   it('読み取りの失敗だけなら、計画を促さない', async () => {
     await begin('plan');
     receive(tool('r', 'read_file', { Path: '/work/none' }, 'failed'));
@@ -416,6 +432,18 @@ describe('Antigravityの応答', () => {
     receive(say('はい'));
     await finish();
     expect(types()).toEqual(['failure', 'text', 'end']);
+  });
+
+  it('質問の道具が失敗したら、質問を出さずに続きの文を出す', async () => {
+    await begin('default');
+    const args = { questions: [{ question: '色は?', options: [] }] };
+    receive(
+      tool('q', 'ask_question', args),
+      tool('q', 'ask_question', args, 'failed'),
+      say('はい'),
+    );
+    await finish();
+    expect(types()).toEqual(['text', 'end']);
   });
 
   it('途中で終わった理由と、コマンドの失敗を見せる', async () => {
