@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import type { Conversation } from '../core/conversation';
 import {
   CLI_NAMES,
+  STATUS_NAMES,
   type ChatMeta,
   type CliId,
   type CliOption,
@@ -70,7 +71,10 @@ export class ChatPanels {
   /** 残してある会話を、新しく動いた順に並べて選ばせる。 */
   async pick(): Promise<void> {
     const folders = vscode.workspace.workspaceFolders?.map(({ uri }) => uri.fsPath) ?? [];
-    const here = this.options.hub.store.list().filter(({ cwd }) => folders.includes(cwd));
+    const { hub } = this.options;
+    const here = hub.store
+      .list()
+      .filter(({ id, cwd }) => folders.includes(cwd) || hub.statusOf(id) !== undefined);
     if (here.length === 0) {
       void vscode.window.showInformationMessage('このフォルダーの会話は、まだ無い');
       return;
@@ -78,7 +82,9 @@ export class ChatPanels {
     const picked = await vscode.window.showQuickPick(
       here.map((meta) => ({
         label: meta.title,
-        description: CLI_NAMES[meta.cli],
+        description: [CLI_NAMES[meta.cli], STATUS_NAMES[hub.statusOf(meta.id) ?? 'idle']]
+          .filter((text) => text !== '')
+          .join('｜'),
         detail: new Date(meta.lastActiveAt).toLocaleString('ja-JP'),
         id: meta.id,
       })),
@@ -107,7 +113,10 @@ export class ChatPanels {
       );
       if (picked !== stop) return;
     }
-    hub.close(id);
+    const refusal = hub.close(id);
+    if (refusal !== undefined) {
+      void vscode.window.showWarningMessage(`${refusal}。そのウィンドウで閉じる`);
+    }
   }
 
   /** VS Codeを開き直したとき、残っていたタブへ会話を戻す。 */

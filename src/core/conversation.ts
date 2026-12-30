@@ -26,6 +26,7 @@ export const REST_MS = 30 * 60_000;
 const SAVE_ACTIVE_MS = 30_000;
 const MAX_WAITING_TITLE = 200;
 const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
+const OTHER_OWNER = '別のウィンドウがこの会話を動かしている';
 
 export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd'>;
 
@@ -61,6 +62,8 @@ export class Conversation {
   /** このウィンドウでCLIを動かしたか。 */
   private hasWorked = false;
   private savedAt = 0;
+  /** 何かが動いているか、返事を待っていた最後の時刻。 */
+  private busyAt = 0;
   private interruptTimer: NodeJS.Timeout | undefined;
 
   private constructor(
@@ -123,19 +126,19 @@ export class Conversation {
   }
   /** 見ている画面が無くても、このウィンドウで続けるか。 */
   get isKept(): boolean {
-    return this.hasWorked && this.state !== 'remote';
+    return (this.hasWorked || this.plans.isChecking) && this.state !== 'remote';
   }
   /** 今閉じると失われる作業。無ければundefined。 */
   get unfinished(): string | undefined {
     if (this.isActive) return '作業の途中';
-    const count = this.session === undefined ? 0 : this.session.background();
+    const count = this.session === undefined ? 0 : this.session.backgroundCount();
     if (count === undefined) return '裏の作業が残っているかを確かめられない';
     return count === 0 ? undefined : `裏の作業が${count}件残っている`;
   }
 
   /** 発言を送る。計画への返事を待っている間は、計画への指摘として届ける。 */
   send(text: string, mode: Mode): Refusal {
-    if (!this.holdOwner()) return '別のウィンドウがこの会話を動かしている';
+    if (!this.holdOwner()) return OTHER_OWNER;
     if (this.plans.isChecking) return '前の返事が届いたかを確かめている。少し待ってから送る';
     if (this.options.provider === undefined) {
       return `${CLI_NAMES[this.meta.cli]}は、まだつながっていない`;
@@ -209,15 +212,16 @@ export class Conversation {
   }
 
   /** 利用者が閉じた。途中の作業を止め、閉じたと残す。承認待ちの計画は、開き直せば答えられる。 */
-  close(): void {
-    if (this.holdOwner()) {
-      if (this.isActive) {
-        this.dropSession();
-        this.onEnd(true);
-      }
-      this.updateMeta({ closed: true });
-    }
+  close(): Refusal {
+    if (!this.holdOwner()) return OTHER_OWNER;
+    this.dropSession();
+    this.onEnd(true);
+    // 許可と質問は、応答が終わった後に下位のエージェントから届くこともある
+    this.expireRequests();
+    this.settle();
+    this.updateMeta({ closed: true });
     this.dispose();
+    return undefined;
   }
 
   /** CLIを止めて手放す。残した記録から、また開ける。 */
@@ -246,9 +250,12 @@ export class Conversation {
 
   /** 応答も返事待ちも裏の作業も無いまま時間がたったら、CLIだけを止める。 */
   private restIfIdle(): void {
-    if (this.session === undefined || this.isActive || this.isWaiting()) return;
-    if (this.plans.isChecking || this.session.background() !== 0) return;
-    if (Date.now() - Date.parse(this.meta.lastActiveAt) >= REST_MS) this.dropSession();
+    if (this.session === undefined) return;
+    const now = Date.now();
+    if (this.isActive || this.isWaiting() || this.session.backgroundCount() !== 0)
+      this.busyAt = now;
+    const last = Math.max(this.busyAt, Date.parse(this.meta.lastActiveAt));
+    if (now - last >= REST_MS) this.dropSession();
   }
 
   private restore(): void {
@@ -263,7 +270,6 @@ export class Conversation {
     if (this.meta.running) {
       this.notice('info', '前回は作業の途中で閉じた。続けるときは「続けて」と送る');
     }
-    this.updateMeta({ closed: false });
     this.settle();
     // 止まったままなのに、開いただけで済んだ物に見せない
     if (wasStopped && this.state === 'idle') this.setStatus('failed');
@@ -359,6 +365,7 @@ export class Conversation {
 
   private handle(event: AgentEvent): void {
     this.touch();
+    if (this.state === 'remote') return;
     if (event.type !== 'failure' && event.type !== 'withdrawn') this.plans.onReply();
     switch (event.type) {
       case 'text':
@@ -550,10 +557,10 @@ export class Conversation {
     });
   }
 
-  /** 動いた時刻を進める。記録へは、ほかの変化と一緒か、間をあけて書く。 */
+  /** 利用者かCLIが動いた。記録へは、ほかの変化と一緒か、間をあけて書く。 */
   private touch(): void {
-    this.meta = { ...this.meta, lastActiveAt: new Date().toISOString() };
-    if (Date.now() - this.savedAt >= SAVE_ACTIVE_MS) this.updateMeta({});
+    this.meta = { ...this.meta, lastActiveAt: new Date().toISOString(), closed: false };
+    if (Date.now() - this.savedAt >= SAVE_ACTIVE_MS && this.holdOwner()) this.updateMeta({});
   }
 
   private updateMeta(change: Partial<ConversationMeta>): void {

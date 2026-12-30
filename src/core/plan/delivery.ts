@@ -46,7 +46,7 @@ export class PlanDelivery {
   }
 
   isLatest(item: PlanItem): boolean {
-    return item.version === this.host.store.planVersions(this.id).at(-1);
+    return item.version === this.host.store.planVersions(this.conversationId).at(-1);
   }
 
   /** 届いた計画を新しい版として残す。画面へ足す項目を返す。 */
@@ -54,8 +54,9 @@ export class PlanDelivery {
     const { store } = this.host;
     const { cli, title: conversation } = this.host.info();
     const markdown = redact(event.markdown);
-    const last = store.planVersions(this.id).at(-1);
-    const previous = last === undefined ? undefined : store.readPlan(this.id, last)?.markdown;
+    const last = store.planVersions(this.conversationId).at(-1);
+    const previous =
+      last === undefined ? undefined : store.readPlan(this.conversationId, last)?.markdown;
     const createdAt = new Date();
     const draw = (version: number): ReturnType<typeof renderPlan> =>
       renderPlan({
@@ -70,7 +71,7 @@ export class PlanDelivery {
     const itemId = randomUUID();
     const { requestId } = event;
     const version = store.savePlan(
-      this.id,
+      this.conversationId,
       { itemId, requestId, createdAt: createdAt.toISOString(), title, summary, changed, markdown },
       (n) => draw(n).html,
     );
@@ -85,8 +86,8 @@ export class PlanDelivery {
   /** 計画のファイルを書いた後、会話へ足す前に落ちた分を合わせる。 */
   repair(): void {
     const { store } = this.host;
-    const latest = store.planVersions(this.id).at(-1);
-    const plan = latest === undefined ? undefined : store.readPlan(this.id, latest);
+    const latest = store.planVersions(this.conversationId).at(-1);
+    const plan = latest === undefined ? undefined : store.readPlan(this.conversationId, latest);
     if (plan === undefined) return;
     const plans = this.host.plans();
     for (const item of plans) {
@@ -144,7 +145,7 @@ export class PlanDelivery {
     this.unconfirmed = undefined;
   }
 
-  private get id(): string {
+  private get conversationId(): string {
     return this.host.info().id;
   }
 
@@ -160,7 +161,7 @@ export class PlanDelivery {
       if (item.delivery === 'unknown') this.host.put({ ...item, delivery: 'none' });
       if (item.state !== 'waiting') continue;
       this.host.put({ ...item, state: 'superseded' });
-      if (this.host.store.readDecision(this.id, item.id) !== undefined) {
+      if (this.host.store.readDecision(this.conversationId, item.id) !== undefined) {
         this.host.notice(
           'info',
           `第${item.version}版への返事は、新しい版と入れ違いになったので送っていない`,
@@ -170,7 +171,7 @@ export class PlanDelivery {
   }
 
   private recoverOne(item: PlanItem): void {
-    const mark = this.host.store.deliveryMark(this.id, item.id);
+    const mark = this.host.store.deliveryMark(this.conversationId, item.id);
     // 新しい版が届いた後に古い版への返事を送ると、見ていない版の作業が始まる
     if (mark !== 'sent' && !this.isLatest(item)) {
       if (item.delivery !== 'none') this.host.put({ ...item, delivery: 'none' });
@@ -185,7 +186,7 @@ export class PlanDelivery {
   private verify(item: PlanItem, shouldSendUnknown: boolean): void {
     const { store, provider } = this.host;
     const { cwd, sessionRef: ref } = this.host.info();
-    const requestId = store.readPlan(this.id, item.version)?.requestId;
+    const requestId = store.readPlan(this.conversationId, item.version)?.requestId;
     const check =
       provider === undefined || ref === undefined || requestId === undefined
         ? Promise.resolve('unknown' as const)
@@ -204,7 +205,7 @@ export class PlanDelivery {
           this.confirm(current);
           this.host.notice('info', '計画への返事は届いている。続けるときは「続けて」と送る');
         } else if (result === 'missing' || shouldSendUnknown) {
-          this.deliver(current, store.sendingAttempts(this.id, item.id) + 1);
+          this.deliver(current, store.sendingAttempts(this.conversationId, item.id) + 1);
         } else this.host.put({ ...current, delivery: 'unknown' });
       })
       .catch((error: unknown) => this.host.notice('error', `返事を送り直せない: ${String(error)}`));
@@ -227,19 +228,19 @@ export class PlanDelivery {
   private deliver(item: PlanItem, attempt: number): void {
     const answer = this.decided(item);
     if (answer === undefined || !this.isLatest(item)) return;
-    if (!this.host.store.claimSending(this.id, item.id, attempt)) return;
+    if (!this.host.store.claimSending(this.conversationId, item.id, attempt)) return;
     this.host.put({ ...item, delivery: 'sending' });
     this.unconfirmed = item.id;
     this.host.reply(item.id, { ...answer, text: replyText(item, answer) });
   }
 
   private confirm(item: PlanItem): void {
-    this.host.store.markSent(this.id, item.id);
+    this.host.store.markSent(this.conversationId, item.id);
     this.host.put({ ...item, delivery: 'sent' });
   }
 
   private decided(item: PlanItem): Extract<Answer, { kind: 'plan' }> | undefined {
-    const answer = this.host.store.readDecision(this.id, item.id)?.answer;
+    const answer = this.host.store.readDecision(this.conversationId, item.id)?.answer;
     return answer?.kind === 'plan' ? answer : undefined;
   }
 }

@@ -5,6 +5,7 @@ import * as vscode from 'vscode';
 import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
 import { startApp } from '../../src/host/app';
+import { ConversationHub } from '../../src/host/hub';
 import type { ToChat, ToPlan, ToViewer } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
 import { FakeProvider, itemsOf, temporaryDir } from './helpers';
@@ -256,8 +257,11 @@ describe('会話の寿命', () => {
     }
     cli.emitFrom(0, { type: 'end', interrupted: false });
     mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/other') }];
+    const away = start();
     send(openChat(), 'よその会話');
+    away.subscriptions.forEach((s) => void s.dispose());
     mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
+    start();
     await run('agentSessions.openChat');
     const shown = vi.mocked(mock.window.showQuickPick).mock.calls.at(-1)?.[0] as {
       label: string;
@@ -280,6 +284,38 @@ describe('会話の寿命', () => {
     expect(cli.stops).toBe(stops);
     expect(mock.panels.filter((p) => !p.isDisposed)).toHaveLength(left);
     expect(metas()[0]?.closed).toBe(stops === 1);
+  });
+
+  it('別のウィンドウが動かしている会話は、タブを残して理由を出す', async () => {
+    start();
+    send(openChat(), '作業');
+    cli.emit({ type: 'end', interrupted: false });
+    start(); // 2つ目のウィンドウ
+    const viewed = await reopen();
+    viewed.active = true;
+    await run('agentSessions.closeChat');
+    expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('そのウィンドウで閉じる'),
+    );
+    expect(viewed.isDisposed).toBe(false);
+    expect(cli.stops).toBe(0);
+  });
+
+  it('1つの会話の照合が失敗しても、ほかの会話は続ける', () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const hub = new ConversationHub(
+      new ConversationStore(join(storage, 'v2')),
+      new Map([['claude', cli]]),
+    );
+    const [bad, good] = [hub.create('claude', storage), hub.create('claude', storage)];
+    onTestFinished(() => hub.dispose());
+    vi.spyOn(bad, 'poll').mockImplementation(() => {
+      throw new Error('読めない');
+    });
+    const poll = vi.spyOn(good, 'poll');
+    expect(() => vi.advanceTimersByTime(1_000)).toThrow('会話の照合に失敗した');
+    expect(poll).toHaveBeenCalledTimes(1);
   });
 
   it('終わった会話は、聞かずに閉じる', async () => {

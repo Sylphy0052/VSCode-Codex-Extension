@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentProvider } from '../core/agent';
 import { Conversation, type ConversationOptions } from '../core/conversation';
 import type { ConversationStore } from '../core/store';
-import type { CliId, Item } from '../shared/model';
+import type { CliId, Item, Status } from '../shared/model';
 
 const POLL_MS = 1_000;
 
@@ -77,13 +77,19 @@ export class ConversationHub {
     };
   }
 
-  /** 利用者が会話を閉じる。CLIを止め、見ている画面も閉じさせる。 */
-  close(id: string): void {
-    const conversation = this.live.get(id);
-    // 先に外す。画面が閉じるときの後始末で、もう一度手放さないため
+  /** このウィンドウで開いている会話の状態。開いていなければundefined。 */
+  statusOf(id: string): Status | undefined {
+    return this.live.get(id)?.status;
+  }
+
+  /** 利用者が会話を閉じる。CLIを止め、見ている画面も閉じさせる。できなければ理由を返す。 */
+  close(id: string): string | undefined {
+    const refusal = this.live.get(id)?.close();
+    if (refusal !== undefined) return refusal;
+    // 画面より先に外す。画面が閉じるときの後始末で、もう一度手放さないため
     this.live.delete(id);
-    conversation?.close();
     for (const listener of [...(this.listeners.get(id) ?? [])]) listener.onClose();
+    return undefined;
   }
 
   dispose(): void {
@@ -101,10 +107,17 @@ export class ConversationHub {
   }
 
   private poll(): void {
+    const errors: unknown[] = [];
     for (const [id, conversation] of this.live) {
-      conversation.poll();
-      this.releaseUnused(id);
+      try {
+        conversation.poll();
+        this.releaseUnused(id);
+      } catch (error) {
+        // 1つの失敗で、ほかの会話の持ち主の印まで古くしない
+        errors.push(error);
+      }
     }
+    if (errors.length > 0) throw new AggregateError(errors, '会話の照合に失敗した');
   }
 
   private options(cli: CliId, id: () => string | undefined): ConversationOptions {

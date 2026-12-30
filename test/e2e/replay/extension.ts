@@ -96,7 +96,7 @@ class ReplaySession implements AgentSession {
   stop(): void {
     this.record({ stopped: true });
   }
-  background(): number {
+  backgroundCount(): number {
     return 0;
   }
 

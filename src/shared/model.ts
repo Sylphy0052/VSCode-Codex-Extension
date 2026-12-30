@@ -68,6 +68,14 @@ export type ItemOf<K extends Item['kind']> = Extract<Item, { kind: K }>;
 
 /** idle: 送れる。running: 作業中。waiting: 返事待ち。failed: 止まった。remote: 別のウィンドウが動かしている。 */
 export type Status = SavedStatus | 'remote';
+/** 画面に出す名前。idleは、出すことが無い。 */
+export const STATUS_NAMES: Record<Status, string> = {
+  idle: '',
+  running: '作業中',
+  waiting: '返事待ち',
+  failed: '止まった',
+  remote: '別のウィンドウが動かしている',
+};
 /** 記録に残す状態。どのウィンドウから見ても同じ。 */
 export type SavedStatus = 'idle' | 'running' | 'waiting' | 'failed';
 

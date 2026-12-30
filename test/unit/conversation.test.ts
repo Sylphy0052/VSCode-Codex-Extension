@@ -459,7 +459,62 @@ describe('会話の寿命', () => {
 
     const opened = Conversation.load(chat.info.id, options('window-b'));
     expect(opened?.status).toBe('idle');
+    // 見ただけでは戻らず、動かすと戻る
+    expect(saved(chat)?.closed).toBe(true);
+    opened?.send('続き', 'default');
     expect(saved(chat)?.closed).toBe(false);
+  });
+
+  it('応答の後に届いた許可の要求も、閉じると残らない', () => {
+    const chat = finished();
+    cli.emit({ type: 'permission', requestId: 'r', title: 'Bash', detail: '' });
+    chat.close();
+    expect(saved(chat)).toMatchObject({ closed: true, status: 'idle', waiting: [] });
+  });
+
+  it('別のウィンドウが動かしている会話は、理由を返して閉じない', () => {
+    const chat = finished();
+    const other = Conversation.load(chat.info.id, options('window-b'));
+    expect(other?.close()).toMatch(/別のウィンドウ/);
+    expect(saved(chat)?.closed).toBe(false);
+    expect(cli.stops).toBe(0);
+  });
+
+  it.each<[string, () => void, () => void]>([
+    ['途中で何か届いた', () => undefined, () => cli.emit({ type: 'withdrawn', requestId: 'x' })],
+    ['長い裏の作業が終わった', () => (cli.background = 1), () => (cli.background = 0)],
+  ])('%s時から数え直して30分待つ', (_name, before, after) => {
+    const chat = finished();
+    before();
+    pass(REST_MS - 60_000, chat);
+    after();
+    pass(120_000, chat);
+    expect(cli.stops).toBe(0);
+    pass(REST_MS, chat);
+    expect(cli.stops).toBe(1);
+  });
+
+  it('引き取られた後に届いた本文で、新しい持ち主の記録を上書きしない', () => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    const other = reopenAfterCrash(chat);
+    vi.setSystemTime(Date.now() + 60_000);
+    cli.emit({ type: 'text', id: 'm', text: '古い', part: 'delta' });
+    expect(chat.status).toBe('remote');
+    expect(saved(chat)?.status).toBe(other.status);
+    expect(saved(chat)?.running).toBe(false);
+  });
+
+  it('返事が届いたかを確かめている間は、見ている画面が無くても続ける', async () => {
+    const chat = begin();
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    cli.open.clear();
+    chat.answer(plan(chat).id, approve);
+    const opened = reopenAfterCrash(chat);
+    expect(opened.isKept).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opened.isKept).toBe(false);
   });
 
   it('閉じると失われる物を言う。無ければ言わない', () => {

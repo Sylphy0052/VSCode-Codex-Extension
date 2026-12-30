@@ -114,11 +114,19 @@ describe('Codexの裏の作業', () => {
     receive(item('started', command('c1')), item('completed', command('c1')));
     receive(item('started', command('c2')), child('active'), end('completed'));
     expect(events.at(-1)).toEqual({ type: 'end', interrupted: false });
-    expect(session.background()).toBe(2);
+    expect(session.backgroundCount()).toBe(2);
     receive(item('completed', command('c2')));
-    expect(session.background()).toBe(1);
+    expect(session.backgroundCount()).toBe(1);
     receive(child('idle'));
-    expect(session.background()).toBe(0);
+    expect(session.backgroundCount()).toBe(0);
+  });
+
+  it('会話を開き直すと、前のCLIの作業を数えない', async () => {
+    const session = await begin('default');
+    receive(item('started', command('c1')), end('completed'));
+    expect(session.backgroundCount()).toBe(1);
+    session.send('計画して', 'plan');
+    expect(session.backgroundCount()).toBe(0);
   });
 });
 

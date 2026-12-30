@@ -57,7 +57,7 @@ export class FakeProvider implements AgentProvider {
         this.stops += 1;
         this.open.clear();
       },
-      background: () => this.background,
+      backgroundCount: () => this.background,
     };
   }
 

@@ -261,7 +261,7 @@ class CodexSession implements AgentSession {
     this.rpc.stop();
   }
 
-  background(): number {
+  backgroundCount(): number {
     return this.working.size;
   }
 

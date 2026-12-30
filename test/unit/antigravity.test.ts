@@ -135,14 +135,14 @@ describe('Antigravityの裏の作業', () => {
     receive(tool('t1', 'run_command', {}), tool('t1', 'run_command', {}, 'completed'));
     receive(tool('t2', 'run_command', {}));
     await finish();
-    expect(session.background()).toBe(1);
+    expect(session.backgroundCount()).toBe(1);
     receive(tool('t2', 'run_command', {}, 'completed'));
-    expect(session.background()).toBe(0);
+    expect(session.backgroundCount()).toBe(0);
     session.send('次', 'default');
     await settle();
     receive(tool('t3', 'run_command', {}));
     await finish('cancelled');
-    expect(session.background()).toBe(0);
+    expect(session.backgroundCount()).toBe(0);
   });
 
   it.each(['invoke_subagent', 'schedule_task'])(
@@ -150,8 +150,12 @@ describe('Antigravityの裏の作業', () => {
     async (name) => {
       const session = await begin('default');
       receive(tool('t1', name, {}), tool('t1', name, {}, 'completed'));
+      receive(tool('t2', 'run_command', {}));
       await finish();
-      expect(session.background()).toBeUndefined();
+      expect(session.backgroundCount()).toBeUndefined();
+      // 開き直すと、前のCLIの作業は残っていない
+      session.send('計画して', 'plan');
+      expect(session.backgroundCount()).toBe(0);
     },
   );
 });

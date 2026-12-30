@@ -54,7 +54,7 @@ export interface ConversationMeta {
   /** 利用者かCLIが最後に動いた時刻。開いただけでは変わらない。 */
   lastActiveAt: string;
   waiting: WaitingRequest[];
-  /** 利用者が閉じたか。ウィンドウごと閉じたときや、落ちたときは変わらない。 */
+  /** 利用者が閉じたか。その後に、利用者かCLIが動くと戻る。 */
   closed: boolean;
 }
 export interface StoredPlan {

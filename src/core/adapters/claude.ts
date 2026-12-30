@@ -64,8 +64,10 @@ class ClaudeSession implements AgentSession {
   private readonly controls = new Map<string, string>();
   /** 裏で動いている作業と、下位のエージェントの数。 */
   private tasks = 0;
-  /** 時刻が来たら動く予約をしたか。予約は、裏の作業の知らせに出てこない。 */
-  private hasSchedule = false;
+  /** 時刻が来たら動く予約を作った道具。予約は、裏の作業の知らせに出てこない。 */
+  private readonly schedules = new Set<string>();
+  /** 応答の途中か。裏の作業が終わると、発言を送らなくても始まる。 */
+  private isResponding = false;
 
   constructor(
     private readonly start: AgentStart,
@@ -144,8 +146,8 @@ class ClaudeSession implements AgentSession {
     this.process.stop();
   }
 
-  background(): number | undefined {
-    return this.hasSchedule ? undefined : this.tasks;
+  backgroundCount(): number | undefined {
+    return this.schedules.size > 0 ? undefined : this.tasks + (this.isResponding ? 1 : 0);
   }
 
   private control(request: Raw): void {
@@ -208,6 +210,7 @@ class ClaudeSession implements AgentSession {
 
   private onSystem(message: Raw): void {
     if (message['subtype'] === 'init') {
+      this.isResponding = true;
       const ref = text(message['session_id']);
       if (ref !== '') this.start.onSession(ref);
     }
@@ -245,7 +248,7 @@ class ClaudeSession implements AgentSession {
 
   private onTool(block: Raw): void {
     const [id, name, input] = [text(block['id']), text(block['name']), record(block['input'])];
-    if (SCHEDULERS.has(name)) this.hasSchedule = true;
+    if (SCHEDULERS.has(name)) this.schedules.add(id);
     if (HIDDEN.has(name) || isPlanFile(text(input['file_path']))) return;
     const tool = describeTool(name, input, this.start.cwd);
     this.tools.set(id, tool);
@@ -256,6 +259,7 @@ class ClaudeSession implements AgentSession {
     for (const block of list(message['content'])) {
       if (block['type'] !== 'tool_result') continue;
       const id = text(block['tool_use_id']);
+      if (block['is_error'] === true) this.schedules.delete(id);
       const tool = this.tools.get(id);
       if (tool === undefined) continue;
       this.tools.delete(id);
@@ -323,6 +327,7 @@ class ClaudeSession implements AgentSession {
   }
 
   private onResult(message: Raw): void {
+    this.isResponding = false;
     this.pending.clear();
     const isError = message['is_error'] === true || message['subtype'] !== 'success';
     if (!isError || this.isInterrupting) {

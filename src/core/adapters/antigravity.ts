@@ -103,7 +103,7 @@ class AntigravitySession implements AgentSession {
   /** 終わっていない道具。裏のコマンドは、本文の後も残る。 */
   private readonly working = new Set<string>();
   /** 下位のエージェントか予約を使ったか。どちらも、終わったという知らせが届かない。 */
-  private hasUnseen = false;
+  private hasUntrackable = false;
   /** 計画の前の、利用者が選んだモード。 */
   private ownMode: string | undefined;
   private readonly pending = new Map<string, { id: RequestId; params: Raw }>();
@@ -174,8 +174,8 @@ class AntigravitySession implements AgentSession {
     if (this.ref !== undefined) rmSync(this.seen(), { force: true });
   }
 
-  background(): number | undefined {
-    return this.hasUnseen ? undefined : this.working.size;
+  backgroundCount(): number | undefined {
+    return this.hasUntrackable ? undefined : this.working.size;
   }
 
   private open(): Promise<void> {
@@ -185,7 +185,7 @@ class AntigravitySession implements AgentSession {
     this.isOpening = true;
     this.pending.clear();
     this.working.clear();
-    this.hasUnseen = false;
+    this.hasUntrackable = false;
     this.clearQuestions();
     this.setGuard();
     this.rpc = new Rpc({
@@ -384,7 +384,7 @@ class AntigravitySession implements AgentSession {
     if (isNew) this.known.set(id, this.turn);
     if (isDone) this.working.delete(id);
     else this.working.add(id);
-    if (/subagent|schedule/.test(name)) this.hasUnseen = true;
+    if (/subagent|schedule/.test(name)) this.hasUntrackable = true;
     if (name === 'ask_question') {
       if (isNew && !isDone) {
         this.questions = toQuestions(list(args['questions']));
