@@ -120,6 +120,20 @@ describe('会話', () => {
     expect(cli.starts[1]?.resume).toBe('session-1');
   });
 
+  it('中断した場で終わりが届いても、次の作業を後から止めない', () => {
+    vi.useFakeTimers();
+    cli.endsAtOnce = true;
+    const chat = begin();
+    chat.send('長い作業', 'default');
+    chat.interrupt();
+    expect(chat.status).toBe('idle');
+    chat.send('次の作業', 'default');
+    vi.advanceTimersByTime(INTERRUPT_MS);
+    vi.useRealTimers();
+    expect(cli.stops).toBe(0);
+    expect(chat.status).toBe('running');
+  });
+
   it('応答中にCLIが落ちると、待ちを残さず失敗と出し、次の発言で続きから始める', () => {
     const chat = begin();
     chat.send('作業', 'default');

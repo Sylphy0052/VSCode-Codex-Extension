@@ -166,13 +166,14 @@ export class Conversation {
 
   interrupt(): void {
     if (this.session === undefined || !this.isActive) return;
-    this.session.interrupt();
     clearTimeout(this.interruptTimer);
     this.interruptTimer = setTimeout(() => {
       this.dropSession();
       this.onEnd(true);
     }, INTERRUPT_MS);
     this.interruptTimer.unref();
+    // 終わりがこの場で届くことがある。後からタイマーを張ると、次の作業を止めてしまう
+    this.session.interrupt();
   }
 
   /** CLIを止めて手放す。残した記録から、また開ける。 */

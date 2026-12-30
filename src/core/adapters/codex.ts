@@ -43,7 +43,7 @@ const codexHome = (): string => hostEnv['CODEX_HOME'] ?? join(homedir(), '.codex
  * - 利用者のPermissionRequestフックは、こちらへ聞く前に許可できる。計画中はそのフックだけを止める
  * - プラグインと外部のアプリは、道具ごとの許可をまとめて上書きできないので、計画中は使わない
  */
-function planSettings(config: Raw, hooks: Raw[]): Raw {
+function planSettings(config: Raw, approvers: string[]): Raw {
   const strict = (settings: unknown): Raw => ({
     default_tools_approval_mode: 'writes',
     tools: Object.fromEntries(
@@ -54,7 +54,6 @@ function planSettings(config: Raw, hooks: Raw[]): Raw {
     ),
   });
   const servers = Object.entries(record(config['mcp_servers']));
-  const approvers = hooks.filter((hook) => hook['eventName'] === 'permissionRequest');
   return {
     approvalPolicy: 'on-request',
     permissions: PLAN_PROFILE,
@@ -66,11 +65,24 @@ function planSettings(config: Raw, hooks: Raw[]): Raw {
       },
       mcp_servers: Object.fromEntries(servers.map(([name, own]) => [name, strict(own)])),
       hooks: {
-        state: Object.fromEntries(approvers.map((h) => [text(h['key']), { enabled: false }])),
+        state: Object.fromEntries(approvers.map((key) => [key, { enabled: false }])),
       },
       features: { plugins: false, apps: false },
     },
   };
+}
+
+/** 許可を代わりに返せるフックの番号。止められない物があれば、計画を始めない。 */
+function approversOf(found: Raw | undefined): string[] {
+  const errors = found?.['errors'];
+  if (!Array.isArray(found?.['hooks']) || (Array.isArray(errors) && errors.length > 0)) {
+    throw new Error('Codexのフックの一覧を読めないので、計画中に変更を止められない');
+  }
+  const approvers = list(found['hooks']).filter((h) => h['eventName'] === 'permissionRequest');
+  if (approvers.some((hook) => hook['isManaged'] === true)) {
+    throw new Error('組織が決めた、許可を代わりに返すフックがあるので、計画モードを使えない');
+  }
+  return approvers.map((hook) => text(hook['key']));
 }
 
 const SANDBOXES: Record<string, string> = {
@@ -88,7 +100,7 @@ async function ownSettings(rpc: Rpc, cwd: string, config: Raw): Promise<Raw> {
   const own = await rpc.call('thread/start', {
     cwd,
     ephemeral: true,
-    config: { mcp_servers: off },
+    config: { mcp_servers: off, features: { plugins: false, apps: false } },
   });
   const profile = text(record(own['activePermissionProfile'])['id']);
   const sandbox = SANDBOXES[text(record(own['sandbox'])['type'])];
@@ -120,8 +132,10 @@ class CodexSession implements AgentSession {
   private readonly pending = new Map<string, Waiting>();
   /** 作業を続けたまま聞いてきた質問。答えは、作業の途中への発言か、次の発言として送る。 */
   private readonly asides = new Map<string, Question[]>();
-  /** 作業の途中へ送っていて、届いたかがまだ分からない答え。 */
-  private steering: { text: string; isLost: boolean } | undefined;
+  /** 作業の途中へ送っていて、届いたかがまだ分からない答えの数。 */
+  private steering = 0;
+  /** 途中へ送れなかった答え。 */
+  private lost: string[] = [];
   /** 質問か、送っている答えが残っているので、まだ知らせていない終わり。 */
   private isHeld = false;
   private hasSession = false;
@@ -172,42 +186,49 @@ class CodexSession implements AgentSession {
 
   /** 質問への答えを送る。作業が先に終わっていれば、次の発言にする。 */
   private steer(message: string): boolean {
-    if (this.turnId === undefined) {
+    const turnId = this.turnId;
+    if (turnId === undefined) {
       this.isHeld = false;
       void this.startTurn(message);
       return true;
     }
-    const steering = { text: message, isLost: false };
-    const settle = (isSent: boolean): void => {
-      if (this.steering !== steering) return;
-      this.steering = isSent ? undefined : { ...steering, isLost: true };
+    this.steering += 1;
+    const settle = (isLost: boolean): void => {
+      this.steering -= 1;
       // 届かなかった答えは、今の作業の終わりを待って送る
+      if (isLost && (this.isHeld || this.turnId === turnId)) this.lost.push(message);
       if (this.isHeld) this.release();
     };
-    this.steering = steering;
     const input = [{ type: 'text', text: message, text_elements: [] }];
-    this.rpc.call('turn/steer', { threadId: this.ref, expectedTurnId: this.turnId, input }).then(
-      () => settle(true),
+    this.rpc.call('turn/steer', { threadId: this.ref, expectedTurnId: turnId, input }).then(
       () => settle(false),
+      () => settle(true),
     );
     return true;
   }
 
-  /** 止めてあった終わりを知らせるか、残った答えで続ける。 */
+  /** 止めてあった終わりを知らせるか、届かなかった答えで続ける。 */
   private release(): void {
-    const { steering } = this;
-    this.steering = undefined;
+    if (this.steering > 0) return;
+    if (this.lost.length > 0) {
+      this.isHeld = false;
+      void this.startTurn(this.lost.splice(0).join('\n\n'));
+    } else if (this.asides.size === 0) {
+      this.isHeld = false;
+      this.start.emit({ type: 'end', interrupted: false });
+    }
+  }
+
+  private dropAsides(): void {
+    this.asides.clear();
+    this.lost = [];
     this.isHeld = false;
-    if (steering === undefined) this.start.emit({ type: 'end', interrupted: false });
-    else void this.startTurn(steering.text);
   }
 
   interrupt(): void {
     this.isInterrupting = true;
     if (this.isHeld) {
-      this.isHeld = false;
-      this.steering = undefined;
-      this.asides.clear();
+      this.dropAsides();
       this.start.emit({ type: 'end', interrupted: true });
       return;
     }
@@ -228,9 +249,8 @@ class CodexSession implements AgentSession {
     const isCurrent = (): boolean => run === this.run;
     this.turnId = undefined;
     this.pending.clear();
-    this.asides.clear();
-    this.steering = undefined;
-    this.isHeld = false;
+    this.dropAsides();
+    this.steering = 0;
     this.rpc = new Rpc({
       command: findCommand(this.options.command()) ?? this.options.command(),
       args: ['app-server'],
@@ -284,7 +304,7 @@ class CodexSession implements AgentSession {
     const { cwd } = this.start;
     if (this.mode === 'plan') {
       const [found] = list((await rpc.call('hooks/list', { cwds: [cwd] }))['data']);
-      return planSettings(config, list(found?.['hooks']));
+      return planSettings(config, approversOf(found));
     }
     return this.ref === undefined ? {} : ownSettings(rpc, cwd, config);
   }
@@ -307,6 +327,8 @@ class CodexSession implements AgentSession {
 
   private onTurn(id: string): void {
     this.turnId = id;
+    // 下位のエージェントの結果で、Codexが自分から続けることがある
+    this.isHeld = false;
     // 発言が1つも無い会話は記録が残らず、続きから開けない
     if (!this.hasSession && this.ref !== undefined) this.start.onSession(this.ref);
     this.hasSession = true;
@@ -398,18 +420,20 @@ class CodexSession implements AgentSession {
     const [plan, isInterrupted] = [this.plan, turn['status'] === 'interrupted'];
     this.plan = undefined;
     if (turn['status'] === 'failed') {
-      this.asides.clear();
-      this.steering = undefined;
+      this.dropAsides();
       const reason = text(record(turn['error'])['message']) || '理由は不明';
       this.start.emit({ type: 'failure', message: `Codex: ${reason}`, fatal: false });
       return;
     }
     if (isInterrupted || plan !== undefined) {
-      this.asides.clear();
-      this.steering = undefined;
-    } else if (this.asides.size > 0 || this.steering !== undefined) {
+      if (!isInterrupted && this.lost.length > 0) {
+        const note = `質問への答えが届かなかった。要るなら計画への返事に書く。\n${this.lost.join('\n')}`;
+        this.start.emit({ type: 'text', id: `lost:${id}`, text: note, part: 'full' });
+      }
+      this.dropAsides();
+    } else {
       this.isHeld = true;
-      if (this.steering?.isLost === true) this.release();
+      this.release();
       return;
     }
     if (plan !== undefined && !isInterrupted) {
