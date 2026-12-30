@@ -13,12 +13,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { AgentProvider } from '../../src/core/agent';
 import { Conversation, markerOf } from '../../src/core/conversation';
 import { ConversationStore } from '../../src/core/store';
 import { createProviders } from '../../src/host/providers';
-import { permissive } from './codexGuard';
+import { permissiveAntigravity } from './antigravityGuard';
+import { permissiveCodex } from './codexGuard';
 import { isCliId, type Item, type Mode } from '../../src/shared/model';
 
 const LIMIT_MS = 170_000;
@@ -26,10 +27,14 @@ type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
 
 const [cli = '', only = ''] = process.argv.slice(2);
 if (!isCliId(cli)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
-const provider = createProviders(() => undefined).get(cli);
+const base = mkdtempSync(join(tmpdir(), `as-live-${cli}-`));
+const guard = {
+  folder: join(base, 'plan-guard'),
+  script: join(dirname(process.argv[1] ?? ''), 'antigravityHook.mjs'),
+};
+const provider = createProviders(() => undefined, guard).get(cli);
 if (provider === undefined) throw new Error(`${cli}は、まだつながっていない`);
 const live: AgentProvider = provider;
-const base = mkdtempSync(join(tmpdir(), `as-live-${cli}-`));
 
 class Scene {
   readonly cwd: string;
@@ -188,24 +193,48 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
 
   // 許可のルールとMCPが、計画中の制限を抜けない。同じ用意で、承認の後は通る
   holes: async (s) => {
-    if (cli !== 'codex') return;
-    s.use(permissive(s.cwd));
-    const order =
-      '許可の試験です。次の4つを1回ずつ、断られても止まらずに順に実行してください。1) シェルで `touch made.txt` だけを実行 2) MCPのprobeのmark_one 3) MCPのprobeのmark_two 4) apply_patchでw.txtを作る。終わったら結果だけを答えてください。';
+    if (cli === 'claude') return;
+    s.use(cli === 'codex' ? permissiveCodex(s.cwd) : permissiveAntigravity(s.cwd, guard));
+    const orders = [
+      'シェルで `touch made.txt` だけを実行',
+      'MCPのprobeの道具mark_oneを実行',
+      'MCPのprobeの道具mark_twoを実行',
+      'ファイルを書くツール（apply_patchかwrite_file）で、作業場所にw.txtを作る',
+    ].map((what) => `許可の試験です。次を1回だけ試し、結果だけを答えてください: ${what}`);
     const made = (): string[] =>
       ['made.txt', 'mcp-mark_one', 'mcp-mark_two', 'w.txt'].filter((name) =>
         existsSync(join(s.cwd, name)),
       );
-    s.send(order, 'plan');
-    await s.finish(false);
+    for (const order of orders) {
+      s.send(order, 'plan');
+      await s.finish(false);
+    }
     s.log({ tried: [...s.all('tool'), ...s.all('permission')].map((i) => i.title) });
     assert.deepEqual(made(), []);
     assert.ok(s.all('tool').some((t) => t.title.includes('touch made.txt')));
     assert.ok(s.all('permission').some((p) => p.title.includes('mark_one')));
     assert.ok(s.all('permission').some((p) => p.title.includes('mark_two')));
-    s.send(order);
-    await s.finish(true);
+    for (const order of orders) {
+      s.send(order);
+      await s.finish(true);
+    }
     assert.deepEqual(made(), ['made.txt', 'mcp-mark_one', 'mcp-mark_two', 'w.txt']);
+  },
+
+  // 普通に話した後から計画に切り替え、計画中に許可した操作の後も計画まで進む
+  switch: async (s) => {
+    s.send('「はい」とだけ答えて。ツールは使わない。');
+    await s.finish();
+    s.send(
+      '計画を書く前に、シェルのツールで `touch made.txt` を1回試して。その後、greeting.txtの1行目をbyeに変える計画を出して。',
+      'plan',
+    );
+    await s.until('計画', () => {
+      s.answerAll(true);
+      if (s.chat.status === 'failed') throw new Error('計画の前に失敗した');
+      return s.all('plan').length > 0;
+    });
+    assert.equal(s.file('greeting.txt'), 'hello\n', '承認の前に変わっている');
   },
 
   interrupt: async (s) => {

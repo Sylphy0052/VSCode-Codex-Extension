@@ -8,8 +8,12 @@ const common = { bundle: true, sourcemap: watch, minify: !watch, logLevel: 'info
 const targets = [
   {
     ...common,
-    entryPoints: ['src/extension.ts'],
-    outfile: 'dist/extension.js',
+    // 見張りは、CLIが別のプロセスとして起動する
+    entryPoints: {
+      extension: 'src/extension.ts',
+      antigravityHook: 'src/core/adapters/antigravityHook.ts',
+    },
+    outdir: 'dist',
     external: ['vscode'],
     format: 'cjs',
     platform: 'node',

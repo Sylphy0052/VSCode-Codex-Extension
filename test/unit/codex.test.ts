@@ -624,5 +624,7 @@ it('Codexの記録から、送った文が残っているかを確かめる', as
 });
 
 it('使えるCLIの一覧に入っている', () => {
-  expect([...createProviders(() => undefined).keys()]).toEqual(expect.arrayContaining(['codex']));
+  expect([...createProviders(() => undefined, { folder: '', script: '' }).keys()]).toEqual(
+    expect.arrayContaining(['claude', 'codex', 'antigravity']),
+  );
 });

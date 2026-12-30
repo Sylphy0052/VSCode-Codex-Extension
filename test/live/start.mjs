@@ -6,10 +6,13 @@ import { join } from 'node:path';
 import { build } from 'esbuild';
 
 const dir = mkdtempSync(join(tmpdir(), 'as-live-build-'));
-const outfile = join(dir, 'run.mjs');
 await build({
-  entryPoints: [join(import.meta.dirname, 'run.ts')],
-  outfile,
+  entryPoints: {
+    run: join(import.meta.dirname, 'run.ts'),
+    antigravityHook: join(import.meta.dirname, '../../src/core/adapters/antigravityHook.ts'),
+  },
+  outdir: dir,
+  outExtension: { '.js': '.mjs' },
   bundle: true,
   format: 'esm',
   platform: 'node',
@@ -18,7 +21,7 @@ await build({
     js: "import { createRequire } from 'node:module';const require = createRequire(import.meta.url);",
   },
 });
-const { status } = spawnSync(process.execPath, [outfile, ...process.argv.slice(2)], {
+const { status } = spawnSync(process.execPath, [join(dir, 'run.mjs'), ...process.argv.slice(2)], {
   stdio: 'inherit',
 });
 rmSync(dir, { recursive: true, force: true });

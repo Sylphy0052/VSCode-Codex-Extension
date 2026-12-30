@@ -47,7 +47,7 @@ src/
     agent.ts      CLIごとの差を吸収する約束。CLIを足すときはこれを実装する
     conversation.ts 会話1つ分の状態。発言、許可、計画、中断
     store.ts      会話・計画・返事の保存
-    adapters/     CLIごとの実装。今はClaude CodeとCodex
+    adapters/     CLIごとの実装。Claude Code・Codex・Antigravity
     plan/         計画の書き方の指示、版の比較、HTML
     viewer/       資料への返事を、会話へ送る文にする
   host/           VS Codeとの接続。タブの開閉と、画面へ送る値の組み立て

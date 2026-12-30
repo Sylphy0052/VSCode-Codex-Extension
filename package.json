@@ -74,6 +74,12 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Codexの実行ファイルの場所。空なら `codex` をPATHと `~/.local/bin` などから探す。"
+        },
+        "agentSessions.antigravity.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Antigravity CLIの実行ファイルの場所。空なら `agy` をPATHと `~/.local/bin` などから探す。"
         }
       }
     }
