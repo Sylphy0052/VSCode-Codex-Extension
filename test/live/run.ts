@@ -17,7 +17,8 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { AgentProvider } from '../../src/core/agent';
-import { Conversation, markerOf } from '../../src/core/conversation';
+import { Conversation, REST_MS } from '../../src/core/conversation';
+import { markerOf } from '../../src/core/plan/delivery';
 import { ConversationStore } from '../../src/core/store';
 import { createProviders } from '../../src/host/providers';
 import { permissiveAntigravity } from './antigravityGuard';
@@ -80,6 +81,18 @@ class Scene {
     const chat = Conversation.load(this.chat.info.id, this.options('b'));
     assert.ok(chat);
     this.chat = chat;
+  }
+  private passed = 0;
+  /** 何も届かないまま、CLIを止めるまでの時間がたったことにする。呼ぶたびに進む。 */
+  passRest(): void {
+    const { now } = Date;
+    this.passed += REST_MS;
+    Date.now = () => now() + this.passed;
+    try {
+      this.chat.poll();
+    } finally {
+      Date.now = now;
+    }
   }
   send(text: string, mode: Mode = 'default'): void {
     assert.equal(this.chat.send(text, mode), undefined);
@@ -296,6 +309,31 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     s.send('「再開」とだけ答えて。');
     await s.finish();
     assert.match(s.lastText(), /再開/);
+  },
+
+  // 裏の作業が残る間は、何分たってもCLIを止めない。無くなれば止め、次の発言で続きから話す
+  rest: async (s) => {
+    let starts = 0;
+    s.use({ ...live, start: (options) => ((starts += 1), live.start(options)) });
+    s.send(
+      '合言葉は「青」。覚えて。シェルのツールで `sleep 20; echo end` をそのまま（nohupや&を使わず）1回だけ、背景で実行して。背景にする指定が無ければ、結果を待つ時間を1秒にして。終わりを待たず、確かめもせず、すぐ「始めた」とだけ答えて。',
+    );
+    await s.finish();
+    s.log({ unfinished: s.chat.unfinished });
+    // Antigravityは、裏のコマンドが終わるまで応答を終えない
+    if (live.id !== 'antigravity') assert.equal(s.chat.unfinished, '裏の作業が1件残っている');
+    if (s.chat.unfinished !== undefined) {
+      s.passRest();
+      assert.notEqual(s.chat.unfinished, undefined, '裏の作業があるのに止めた');
+    }
+    await s.until('裏の作業の終わり', () => s.chat.unfinished === undefined);
+    // Claude Codeは、裏の作業が終わると自分から応答する
+    await new Promise((done) => setTimeout(done, 10_000));
+    s.passRest();
+    s.send('合言葉だけを答えて。ツールは使わない。');
+    await s.finish();
+    assert.equal(starts, 2);
+    assert.match(s.lastText(), /青/);
   },
 
   question: (s) => askColor(s, 'default'),

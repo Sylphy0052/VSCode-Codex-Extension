@@ -100,6 +100,10 @@ class AntigravitySession implements AgentSession {
   private isAsking = false;
   /** 届いた道具の番号と、始まった発言。次の発言が始まった後にも、終わったという知らせが届くことがある。 */
   private readonly known = new Map<string, number>();
+  /** 終わっていない道具。裏のコマンドは、本文の後も残る。 */
+  private readonly working = new Set<string>();
+  /** 下位のエージェントか予約を使ったか。どちらも、終わったという知らせが届かない。 */
+  private hasUntrackable = false;
   /** 計画の前の、利用者が選んだモード。 */
   private ownMode: string | undefined;
   private readonly pending = new Map<string, { id: RequestId; params: Raw }>();
@@ -170,12 +174,18 @@ class AntigravitySession implements AgentSession {
     if (this.ref !== undefined) rmSync(this.seen(), { force: true });
   }
 
+  backgroundCount(): number | undefined {
+    return this.hasUntrackable ? undefined : this.working.size;
+  }
+
   private open(): Promise<void> {
     this.run += 1;
     const run = this.run;
     const isCurrent = (): boolean => run === this.run;
     this.isOpening = true;
     this.pending.clear();
+    this.working.clear();
+    this.hasUntrackable = false;
     this.clearQuestions();
     this.setGuard();
     this.rpc = new Rpc({
@@ -292,6 +302,8 @@ class AntigravitySession implements AgentSession {
     clearTimeout(this.guardTimer);
     this.pending.clear();
     const isInterrupted = stopReason === 'cancelled' || this.isInterrupting;
+    // 中断すると裏のコマンドも止まるが、終わったという知らせは届かないことがある
+    if (isInterrupted) this.working.clear();
     if (this.questions !== undefined && !isInterrupted) {
       // 質問をすると、CLIは作業を終える。答えを送るまで、続いていることにする
       const { questions } = this;
@@ -370,6 +382,9 @@ class AntigravitySession implements AgentSession {
     const isDone = status === 'completed' || status === 'failed';
     const isNew = !this.known.has(id);
     if (isNew) this.known.set(id, this.turn);
+    if (isDone) this.working.delete(id);
+    else this.working.add(id);
+    if (/subagent|schedule/.test(name)) this.hasUntrackable = true;
     if (name === 'ask_question') {
       if (isNew && !isDone) {
         this.questions = toQuestions(list(args['questions']));

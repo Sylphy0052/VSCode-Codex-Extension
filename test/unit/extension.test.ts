@@ -1,9 +1,11 @@
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
+import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
 import { startApp } from '../../src/host/app';
+import { ConversationHub } from '../../src/host/hub';
 import type { ToChat, ToPlan, ToViewer } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
 import { FakeProvider, itemsOf, temporaryDir } from './helpers';
@@ -184,13 +186,163 @@ describe('会話の画面', () => {
     );
     expect(mock.window.showWarningMessage).toHaveBeenCalledTimes(1);
   });
+});
 
-  it('タブを閉じるとCLIを止める', () => {
+describe('会話の寿命', () => {
+  const chats = () =>
+    mock.panels.filter((p) => p.viewType === 'agentSessions.chat' && !p.isDisposed);
+  const metas = () => new ConversationStore(join(storage, 'v2')).list();
+  /** 会話を選んで開き、その画面を返す。 */
+  async function reopen(): Promise<mock.FakePanel> {
+    await run('agentSessions.openChat');
+    const panel = chats().at(-1);
+    if (panel === undefined) throw new Error('タブが無い');
+    panel.receive({ type: 'ready' });
+    return panel;
+  }
+
+  it('タブを全部閉じても続き、開き直すと閉じていた間の応答が出る', async () => {
     start();
     const panel = openChat();
     send(panel, '作業');
     panel.dispose();
+    expect(cli.stops).toBe(0);
+    cli.emit(
+      { type: 'text', id: 'm', text: '終わりました', part: 'full' },
+      { type: 'permission', requestId: 'r', title: 'Bash', detail: 'npm test' },
+    );
+    const again = await reopen();
+    const items = await itemsIn(again);
+    expect(itemsOf(items, 'text')[0]?.text).toBe('終わりました');
+    const [asked] = itemsOf(items, 'permission');
+    again.receive({
+      type: 'answer',
+      itemId: asked?.id,
+      answer: { kind: 'permission', allow: true },
+    });
+    expect(cli.sent.at(-1)).toMatchObject({ requestId: 'r', answer: { allow: true } });
+    expect(cli.starts).toHaveLength(1);
+  });
+
+  it('ウィンドウを閉じると、タブの無い会話もCLIを止める', () => {
+    const app = start();
+    const panel = openChat();
+    send(panel, '作業');
+    panel.dispose();
+    app.subscriptions.forEach((s) => void s.dispose());
     expect(cli.stops).toBe(1);
+    expect(metas()[0]).toMatchObject({ closed: false, running: true });
+  });
+
+  it('見ただけの会話は、タブを閉じると手放す', async () => {
+    const first = start();
+    const panel = openChat();
+    send(panel, '作業');
+    cli.emit({ type: 'end', interrupted: false });
+    first.subscriptions.forEach((s) => void s.dispose());
+
+    start();
+    const owner = join(storage, 'v2', 'conversations', metas()[0]?.id ?? '', 'owner.json');
+    const viewed = await reopen();
+    expect(existsSync(owner)).toBe(true);
+    viewed.dispose();
+    expect(existsSync(owner)).toBe(false);
+  });
+
+  it('「前の会話を開く」は、このフォルダーの会話だけを、動いた順に出す', async () => {
+    start();
+    for (const text of ['1つ目', '2つ目']) {
+      send(openChat(), text);
+      await new Promise((done) => setTimeout(done, 2));
+    }
+    cli.emitFrom(0, { type: 'end', interrupted: false });
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/other') }];
+    const away = start();
+    send(openChat(), 'よその会話');
+    away.subscriptions.forEach((s) => void s.dispose());
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
+    start();
+    await run('agentSessions.openChat');
+    const shown = vi.mocked(mock.window.showQuickPick).mock.calls.at(-1)?.[0] as {
+      label: string;
+      description: string;
+    }[];
+    expect(shown.map((item) => item.label)).toEqual(['1つ目', '2つ目']);
+    // 開いていない会話の状態は、記録が作業中のままでも出さない
+    expect(shown.map((item) => item.description)).toEqual(['Claude Code', 'Claude Code']);
+  });
+
+  it('「前の会話を開く」は、ここで動いている会話を、フォルダーが違っても状態と一緒に出す', async () => {
+    start();
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/other') }];
+    send(openChat(), 'よその会話');
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
+    await run('agentSessions.openChat');
+    expect(vi.mocked(mock.window.showQuickPick).mock.calls.at(-1)?.[0]).toMatchObject([
+      { label: 'よその会話', description: 'Claude Code｜作業中' },
+    ]);
+  });
+
+  it.each([
+    ['選ぶと、CLIを止めて会話と計画のタブを閉じる', '止めて閉じる', 1, 0],
+    ['やめると、何も止めない', undefined, 0, 2],
+  ])('途中の会話を閉じるときは先に聞く。%s', async (_name, picked, stops, left) => {
+    start();
+    const panel = openChat();
+    send(panel, '計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    panel.active = true;
+    vi.mocked(mock.window.showWarningMessage).mockResolvedValueOnce(picked);
+    await run('agentSessions.closeChat');
+    expect(mock.window.showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(cli.stops).toBe(stops);
+    expect(mock.panels.filter((p) => !p.isDisposed)).toHaveLength(left);
+    expect(metas()[0]?.closed).toBe(stops === 1);
+  });
+
+  it('別のウィンドウが動かしている会話は、タブを残して理由を出す', async () => {
+    start();
+    send(openChat(), '作業');
+    cli.emit({ type: 'end', interrupted: false });
+    start(); // 2つ目のウィンドウ
+    const viewed = await reopen();
+    viewed.active = true;
+    await run('agentSessions.closeChat');
+    expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('そのウィンドウで閉じる'),
+    );
+    expect(viewed.isDisposed).toBe(false);
+    expect(cli.stops).toBe(0);
+  });
+
+  it('1つの会話の照合が失敗しても、ほかの会話は続ける', () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const hub = new ConversationHub(
+      new ConversationStore(join(storage, 'v2')),
+      new Map([['claude', cli]]),
+    );
+    const [bad, good] = [hub.create('claude', storage), hub.create('claude', storage)];
+    onTestFinished(() => hub.dispose());
+    vi.spyOn(bad, 'poll').mockImplementation(() => {
+      throw new Error('読めない');
+    });
+    const poll = vi.spyOn(good, 'poll');
+    expect(() => vi.advanceTimersByTime(1_000)).toThrow('会話の照合に失敗した');
+    expect(poll).toHaveBeenCalledTimes(1);
+  });
+
+  it('終わった会話は、聞かずに閉じる', async () => {
+    start();
+    const panel = openChat();
+    send(panel, '作業');
+    cli.emit({ type: 'end', interrupted: false });
+    panel.active = true;
+    await run('agentSessions.closeChat');
+    expect(mock.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(cli.stops).toBe(1);
+    expect(panel.isDisposed).toBe(true);
+    expect(metas()[0]?.closed).toBe(true);
   });
 });
 
@@ -241,6 +393,22 @@ describe('計画の画面', () => {
     expect(cli.sent).toHaveLength(1);
     planPanel()?.receive({ type: 'show', version: 2 });
     expect(shownPlan()).toMatchObject({ version: 2, state: 'waiting' });
+  });
+
+  it('会話のタブを閉じた後に届いた計画は、勝手に開かない。開いてある計画は新しくなる', () => {
+    const chat = plan();
+    chat.dispose();
+    const itemId = shownPlan()?.itemId;
+    const answer = { kind: 'plan', approve: false, comment: '乙も' };
+    planPanel()?.receive({ type: 'answer', itemId, answer });
+    mock.panels.findLast((p) => p.viewType === 'agentSessions.chat')?.dispose();
+    cli.emit({ type: 'plan', requestId: 'p2', markdown: `${PLAN}\n- 乙` });
+    expect(shownPlan()).toMatchObject({ version: 2, state: 'waiting' });
+
+    planPanel()?.dispose();
+    const count = mock.panels.length;
+    cli.emit({ type: 'plan', requestId: 'p3', markdown: `${PLAN}\n- 丙` });
+    expect(mock.panels).toHaveLength(count);
   });
 
   it('開き直しても、承認待ちの計画と会話が戻る', async () => {

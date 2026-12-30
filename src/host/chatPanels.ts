@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import type { Conversation } from '../core/conversation';
 import {
   CLI_NAMES,
+  STATUS_NAMES,
   type ChatMeta,
   type CliId,
   type CliOption,
@@ -31,6 +32,8 @@ export interface ChatPanelsOptions {
 /** 会話のタブ。1つの会話につき1枚。 */
 export class ChatPanels {
   private readonly open = new Map<string, vscode.WebviewPanel>();
+  /** タブと、その会話の番号。始める前の会話には番号が無い。 */
+  private readonly tabs = new Map<vscode.WebviewPanel, () => string | undefined>();
 
   constructor(private readonly options: ChatPanelsOptions) {}
 
@@ -63,6 +66,57 @@ export class ChatPanels {
       ),
       conversation,
     );
+  }
+
+  /** 残してある会話を、新しく動いた順に並べて選ばせる。 */
+  async pick(): Promise<void> {
+    const folders = vscode.workspace.workspaceFolders?.map(({ uri }) => uri.fsPath) ?? [];
+    const { hub } = this.options;
+    const here = hub.store
+      .list()
+      .filter(({ id, cwd }) => folders.includes(cwd) || hub.statusOf(id) !== undefined);
+    if (here.length === 0) {
+      void vscode.window.showInformationMessage('このフォルダーの会話は、まだ無い');
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(
+      here.map((meta) => ({
+        label: meta.title,
+        description: [CLI_NAMES[meta.cli], STATUS_NAMES[hub.statusOf(meta.id) ?? 'idle']]
+          .filter((text) => text !== '')
+          .join('｜'),
+        detail: new Date(meta.lastActiveAt).toLocaleString('ja-JP'),
+        id: meta.id,
+      })),
+      { placeHolder: '開く会話を選ぶ', matchOnDescription: true },
+    );
+    if (picked !== undefined) this.reveal(picked.id);
+  }
+
+  /** 前に出ている会話を閉じる。途中の作業があれば、止めてよいかを先に聞く。 */
+  async closeActive(): Promise<void> {
+    const [panel, idOf] = [...this.tabs].find(([tab]) => tab.active) ?? [];
+    const id = idOf?.();
+    if (id === undefined) {
+      panel?.dispose();
+      return;
+    }
+    const { hub } = this.options;
+    const conversation = hub.open(id);
+    const reason = conversation?.unfinished;
+    if (conversation !== undefined && reason !== undefined) {
+      const stop = '止めて閉じる';
+      const picked = await vscode.window.showWarningMessage(
+        `「${conversation.info.title}」を閉じると、動いている作業が止まる`,
+        { modal: true, detail: `${reason}。タブだけを閉じれば、作業は続く。` },
+        stop,
+      );
+      if (picked !== stop) return;
+    }
+    const refusal = hub.close(id);
+    if (refusal !== undefined) {
+      void vscode.window.showWarningMessage(`${refusal}。そのウィンドウで閉じる`);
+    }
   }
 
   /** VS Codeを開き直したとき、残っていたタブへ会話を戻す。 */
@@ -120,6 +174,7 @@ export class ChatPanels {
       stopListening = hub.listen(id, {
         onChange,
         onPlan: (version) => this.options.onPlan(id, version),
+        onClose: () => panel.dispose(),
       });
       panel.title = next.info.title;
     };
@@ -189,10 +244,12 @@ export class ChatPanels {
     });
     panel.onDidDispose(() => {
       isClosed = true;
+      this.tabs.delete(panel);
       clearTimeout(timer);
       if (conversation !== undefined) this.open.delete(conversation.info.id);
       stopListening?.();
     });
+    this.tabs.set(panel, () => conversation?.info.id);
     if (first !== undefined) bind(first);
     updateBranch();
     panel.webview.html = webviewHtml(panel.webview, extensionUri, 'chat');

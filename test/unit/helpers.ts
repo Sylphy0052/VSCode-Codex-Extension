@@ -32,6 +32,8 @@ export class FakeProvider implements AgentProvider {
   /** 中断を頼まれた、その場で終わりを知らせるか。 */
   endsAtOnce = false;
   stops = 0;
+  /** 応答の外で動いている作業の数。 */
+  background: number | undefined = 0;
   failToStart: Error | undefined;
 
   constructor(readonly id: CliId = 'claude') {}
@@ -55,6 +57,7 @@ export class FakeProvider implements AgentProvider {
         this.stops += 1;
         this.open.clear();
       },
+      backgroundCount: () => this.background,
     };
   }
 

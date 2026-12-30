@@ -84,6 +84,36 @@ describe('Claude Codeの応答', () => {
     ]);
   });
 
+  it('裏で動いている作業を数える。後で動く予約をしたら、分からないと答える', () => {
+    const changed = (...ids: string[]): Raw => ({
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: ids.map((task_id) => ({ task_id, task_type: 'local_bash' })),
+    });
+    expect(session.backgroundCount()).toBe(0);
+    receive(changed('a', 'b'));
+    expect(session.backgroundCount()).toBe(2);
+    receive(changed());
+    expect(session.backgroundCount()).toBe(0);
+    // 裏の作業が終わると、発言を送らなくても応答が始まる
+    receive({ type: 'system', subtype: 'init', session_id: 's1' });
+    expect(session.backgroundCount()).toBe(1);
+    receive({ type: 'result', subtype: 'success', is_error: false });
+    expect(session.backgroundCount()).toBe(0);
+
+    const reserve = (id: string, is_error: boolean): Raw[] => [
+      assistant('m1', { type: 'tool_use', id, name: 'CronCreate', input: {} }),
+      {
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content: '', is_error }] },
+      },
+    ];
+    receive(...reserve('t1', true));
+    expect(session.backgroundCount()).toBe(0);
+    receive(...reserve('t2', false));
+    expect(session.backgroundCount()).toBeUndefined();
+  });
+
   it('道具の始まりと結果がつながり、下位のエージェントの経過は出さない', () => {
     const use = { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } };
     const result = { type: 'tool_result', tool_use_id: 't1', content: '1件失敗', is_error: true };

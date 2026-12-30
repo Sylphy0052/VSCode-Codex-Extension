@@ -1,5 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { CliId, FromChat, Mode, ToChat } from '../../shared/model';
+import {
+  STATUS_NAMES,
+  type CliId,
+  type FromChat,
+  type Mode,
+  type ToChat,
+} from '../../shared/model';
 import { ItemView, type AnswerDraft } from './Items';
 import { reduce, type ChatView } from './state';
 
@@ -17,13 +23,6 @@ export interface AppProps {
   save(state: Saved): void;
 }
 
-const STATUS = {
-  idle: '',
-  running: '作業中',
-  waiting: '返事待ち',
-  failed: '止まった',
-  remote: '別のウィンドウが動かしている',
-} as const;
 /** 下の端からこれより近ければ、新しい内容に合わせて送る。 */
 const NEAR_BOTTOM = 80;
 
@@ -134,7 +133,7 @@ export function App({ saved, post, save }: AppProps) {
       )}
       <footer class="composer">
         <p class="small status" role="status">
-          {STATUS[meta.status]}
+          {STATUS_NAMES[meta.status]}
         </p>
         {view.refused !== undefined && (
           <p class="refused" role="alert">

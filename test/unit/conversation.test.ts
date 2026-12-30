@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Conversation, INTERRUPT_MS, markerOf } from '../../src/core/conversation';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Conversation, INTERRUPT_MS, REST_MS } from '../../src/core/conversation';
+import { markerOf } from '../../src/core/plan/delivery';
 import { ConversationStore } from '../../src/core/store';
 import type { Item } from '../../src/shared/model';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
@@ -314,6 +315,242 @@ describe('計画の承認', () => {
   });
 });
 
+describe('会話の状態の記録', () => {
+  const saved = (chat: Conversation) => new ConversationStore(root).readMeta(chat.info.id);
+  const permission = { type: 'permission', title: 'Bash: npm test', detail: '' } as const;
+  /** 会話を閉じずに、記録だけから開き直す。 */
+  const reopen = (chat: Conversation) => Conversation.load(chat.info.id, options());
+
+  it('作業中・返事待ち・終わり・失敗が、変わるたびに残る', () => {
+    const chat = begin();
+    expect(saved(chat)?.status).toBe('idle');
+    chat.send('作業', 'default');
+    expect(saved(chat)?.status).toBe('running');
+    cli.emit({ ...permission, requestId: 'r1' });
+    expect(saved(chat)?.status).toBe('waiting');
+    cli.emit({ type: 'withdrawn', requestId: 'r1' });
+    expect(saved(chat)?.status).toBe('running');
+    cli.emit({ type: 'end', interrupted: false });
+    expect(saved(chat)?.status).toBe('idle');
+    chat.send('作業', 'default');
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    expect(saved(chat)?.status).toBe('failed');
+  });
+
+  it('待っている要求の種類と題と待ち始めた時刻が残り、答えると消える', () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-30T01:00:00Z') });
+    const chat = begin();
+    chat.send('作業', 'default');
+    cli.emit({ ...permission, requestId: 'r1' });
+    vi.setSystemTime(Date.parse('2026-12-30T01:05:00Z'));
+    const options = [{ label: '甲' }];
+    const questions = [{ id: '0', text: `どちらか ${FAKE_KEY}`, options, multiple: false }];
+    cli.emit({ type: 'question', requestId: 'r2', questions });
+    expect(saved(chat)?.waiting).toMatchObject([
+      { kind: 'permission', title: 'Bash: npm test', since: '2026-12-30T01:00:00.000Z' },
+      { kind: 'question', since: '2026-12-30T01:05:00.000Z' },
+    ]);
+    expect(saved(chat)?.waiting[1]?.title).toMatch(/^どちらか /);
+    expect(JSON.stringify(saved(chat))).not.toContain(FAKE_KEY);
+
+    const [first] = itemsOf(chat.allItems, 'permission');
+    chat.answer(first?.id ?? '', { kind: 'permission', allow: true });
+    expect(saved(chat)?.waiting.map((w) => w.kind)).toEqual(['question']);
+    vi.useRealTimers();
+  });
+
+  it('最後に動いた時刻は、発言と応答で進み、開き直しただけでは変わらない', () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-30T01:00:00Z') });
+    const chat = begin();
+    vi.setSystemTime(Date.parse('2026-12-30T01:01:00Z'));
+    chat.send('作業', 'default');
+    expect(saved(chat)?.lastActiveAt).toBe('2026-12-30T01:01:00.000Z');
+    // 本文が届き続けるだけでは項目を書かないが、動いていることは残す
+    vi.setSystemTime(Date.parse('2026-12-30T01:03:00Z'));
+    cli.emit({ type: 'text', id: 'm', text: '調べ', part: 'delta' });
+    expect(saved(chat)?.lastActiveAt).toBe('2026-12-30T01:03:00.000Z');
+    cli.emit({ type: 'end', interrupted: false });
+    chat.dispose();
+    vi.setSystemTime(Date.parse('2026-12-30T05:00:00Z'));
+    reopen(chat);
+    expect(saved(chat)?.lastActiveAt).toBe('2026-12-30T01:03:00.000Z');
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['失敗したまま', () => cli.emit({ type: 'failure', message: '落ちた', fatal: true })],
+    ['作業の途中で', () => undefined],
+  ])('%s閉じた会話は、開き直しても止まったと分かり、次の発言で動く', (_name, stop) => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    stop();
+    chat.dispose();
+    const opened = reopen(chat);
+    expect(opened?.status).toBe('failed');
+    expect(opened?.send('続けて', 'default')).toBeUndefined();
+    expect(saved(chat)?.status).toBe('running');
+  });
+});
+
+describe('会話の寿命', () => {
+  const saved = (chat: Conversation) => new ConversationStore(root).readMeta(chat.info.id);
+  function finished(): Conversation {
+    const chat = begin();
+    chat.send('作業', 'default');
+    cli.emit({ type: 'end', interrupted: false });
+    return chat;
+  }
+  function pass(ms: number, ...chats: Conversation[]): void {
+    vi.setSystemTime(Date.now() + ms);
+    for (const chat of chats) chat.poll();
+  }
+  beforeEach(() => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+  });
+
+  it('何も動いていないまま30分たつとCLIだけを止め、次の発言で続きから始める', () => {
+    const chat = finished();
+    pass(REST_MS - 1_000, chat);
+    expect(cli.stops).toBe(0);
+    pass(1_000, chat);
+    expect(cli.stops).toBe(1);
+    expect(chat.status).toBe('idle');
+    expect(chat.send('続き', 'default')).toBeUndefined();
+    expect(cli.starts.at(-1)?.resume).toBe('session-1');
+    expect(cli.sent.at(-1)).toMatchObject({ text: '続き' });
+  });
+
+  it.each<[string, (chat: Conversation) => void]>([
+    ['作業が続いている', (chat) => void chat.send('長い作業', 'default')],
+    ['裏の作業がある', () => (cli.background = 1)],
+    ['裏の作業があるか分からない', () => (cli.background = undefined)],
+    [
+      '計画への返事を待っている',
+      (chat) => {
+        chat.send('計画', 'plan');
+        cli.emit(
+          { type: 'plan', requestId: 'p', markdown: PLAN },
+          { type: 'end', interrupted: false },
+        );
+      },
+    ],
+  ])('%sときは、30分たってもCLIを止めない', (_name, prepare) => {
+    const chat = finished();
+    prepare(chat);
+    pass(REST_MS * 2, chat);
+    expect(cli.stops).toBe(0);
+  });
+
+  it('途中の作業を閉じると、CLIを止め、待っている要求を残さず、閉じたと記録する', () => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    cli.emit({ type: 'permission', requestId: 'r', title: 'Bash', detail: '' });
+    expect(chat.unfinished).toBe('作業の途中');
+    chat.close();
+    expect(cli.stops).toBe(1);
+    expect(saved(chat)).toMatchObject({
+      closed: true,
+      running: false,
+      status: 'idle',
+      waiting: [],
+    });
+    expect(itemsOf(chat.allItems, 'permission')[0]?.state).toBe('expired');
+
+    const opened = Conversation.load(chat.info.id, options('window-b'));
+    expect(opened?.status).toBe('idle');
+    // 見ただけでは戻らず、動かすと戻る
+    expect(saved(chat)?.closed).toBe(true);
+    opened?.send('続き', 'default');
+    expect(saved(chat)?.closed).toBe(false);
+  });
+
+  it('応答の後に届いた許可の要求も、閉じると残らない', () => {
+    const chat = finished();
+    cli.emit({ type: 'permission', requestId: 'r', title: 'Bash', detail: '' });
+    chat.close();
+    expect(saved(chat)).toMatchObject({ closed: true, status: 'idle', waiting: [] });
+  });
+
+  it.each<[string, () => void]>([
+    ['会話の番号', () => cli.starts[0]?.onSession('古い番号')],
+    ['中断の時間切れ', () => vi.advanceTimersByTime(INTERRUPT_MS)],
+  ])('引き取られた後の%sで、新しい持ち主の記録を変えない', (_name, late) => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    chat.interrupt();
+    reopenAfterCrash(chat);
+    const before = [saved(chat), new ConversationStore(root).readItems(chat.info.id)];
+    late();
+    expect([saved(chat), new ConversationStore(root).readItems(chat.info.id)]).toEqual(before);
+    expect(chat.status).toBe('remote');
+  });
+
+  it('失敗した会話を閉じて開き直しても、終わった会話に見せない', () => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    cli.emit({ type: 'failure', message: '落ちた', fatal: false });
+    chat.close();
+    expect(saved(chat)).toMatchObject({ closed: true, status: 'failed' });
+    expect(Conversation.load(chat.info.id, options('window-b'))?.status).toBe('failed');
+  });
+
+  it('別のウィンドウが動かしている会話は、理由を返して閉じない', () => {
+    const chat = finished();
+    const other = Conversation.load(chat.info.id, options('window-b'));
+    expect(other?.close()).toMatch(/別のウィンドウ/);
+    expect(saved(chat)?.closed).toBe(false);
+    expect(cli.stops).toBe(0);
+  });
+
+  it.each<[string, () => void, () => void]>([
+    ['途中で何か届いた', () => undefined, () => cli.emit({ type: 'withdrawn', requestId: 'x' })],
+    ['長い裏の作業が終わった', () => (cli.background = 1), () => (cli.background = 0)],
+  ])('%s時から数え直して30分待つ', (_name, before, after) => {
+    const chat = finished();
+    before();
+    pass(REST_MS - 60_000, chat);
+    after();
+    pass(120_000, chat);
+    expect(cli.stops).toBe(0);
+    pass(REST_MS, chat);
+    expect(cli.stops).toBe(1);
+  });
+
+  it('引き取られた後に届いた本文で、新しい持ち主の記録を上書きしない', () => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    const other = reopenAfterCrash(chat);
+    vi.setSystemTime(Date.now() + 26_000);
+    cli.emit({ type: 'tool', id: 't', title: '古い', status: 'running' });
+    expect(chat.status).toBe('remote');
+    expect(itemsOf(new ConversationStore(root).readItems(chat.info.id), 'tool')).toEqual([]);
+    expect(saved(chat)?.status).toBe(other.status);
+    expect(saved(chat)?.running).toBe(false);
+  });
+
+  it('返事が届いたかを確かめている間は、見ている画面が無くても続ける', async () => {
+    const chat = begin();
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: PLAN });
+    cli.open.clear();
+    chat.answer(plan(chat).id, approve);
+    const opened = reopenAfterCrash(chat);
+    expect(opened.isKept).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opened.isKept).toBe(false);
+  });
+
+  it('閉じると失われる物を言う。無ければ言わない', () => {
+    const chat = finished();
+    expect(chat.unfinished).toBeUndefined();
+    cli.background = 2;
+    expect(chat.unfinished).toBe('裏の作業が2件残っている');
+    cli.background = undefined;
+    expect(chat.unfinished).toMatch(/確かめられない/);
+  });
+});
+
 describe('2つのウィンドウ', () => {
   it('同時に答えても、CLIへ届くのは先に決めた1回だけ', () => {
     const a = begin();
@@ -387,7 +624,7 @@ describe('2つのウィンドウ', () => {
     const a = begin();
     a.send('作業', 'default');
     const b = reopenAfterCrash(a);
-    expect(b.status).toBe('idle');
+    expect(b.status).toBe('failed');
     a.poll();
     expect(a.status).toBe('remote');
     expect(cli.stops).toBe(1);

@@ -177,7 +177,7 @@ export class ViewerPanels {
     panel: vscode.WebviewPanel,
   ): ToViewer {
     const { hub, openChat } = this.options;
-    // 会話のタブを先に開く。開いている間だけ、会話が動き続ける
+    // 返事の結果を見られるように、会話のタブを開いておく
     openChat(message.conversationId, besideOf(panel));
     const conversation = hub.open(message.conversationId);
     if (conversation === undefined) return { type: 'refused', text: '送り先の会話が見つからない' };

@@ -47,6 +47,8 @@ export interface AgentSession {
   answer(requestId: string, answer: AgentAnswer): boolean;
   interrupt(): void;
   stop(): void;
+  /** 応答が終わっても動いている、裏の作業と下位のエージェントの数。分からなければundefined。 */
+  backgroundCount(): number | undefined;
 }
 
 export interface AgentStart {

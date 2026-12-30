@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { listenOutside } from './outside.mjs';
 
 const approve = '承認して進める';
@@ -102,6 +104,34 @@ export default {
     await plan.getByText('承認済み｜送信済み').waitFor();
     const sent = after.received().filter((r) => r.send?.includes('承認する'));
     assert.equal(sent.length, 1);
+  },
+
+  'タブを閉じても作業が続き、開き直して会話を閉じるとCLIが止まる': async (open, shot) => {
+    const code = await open({ replay: true });
+    const chat = await startChat(code);
+    await say(chat, '後で終わる作業');
+    await chat.getByText('作業中').waitFor();
+    await code.command('View: Close All Editors');
+    await code.page.locator('.tab').first().waitFor({ state: 'detached' });
+    writeFileSync(join(code.work, 'finish'), '');
+
+    await code.command('Agent Sessions: 前の会話を開く');
+    await code.page.locator('.quick-input-list .monaco-list-row').first().click();
+    const again = await code.frame('.composer textarea');
+    await again.getByText('後から終わりました。').waitFor();
+    assert.deepEqual(
+      code.received().filter((r) => r.stopped),
+      [],
+    );
+
+    await say(again, '長い作業');
+    await again.getByText('作業中').waitFor();
+    await code.page.locator('.editor-actions [aria-label^="会話を閉じる"]').click();
+    await code.page.getByText('作業の途中。タブだけを閉じれば').waitFor();
+    await shot('chat-close');
+    await code.page.getByRole('button', { name: '止めて閉じる' }).click();
+    await code.page.locator('.tab').first().waitFor({ state: 'detached' });
+    assert.equal(code.received().filter((r) => r.stopped).length, 1);
   },
 
   作業を中断できる: async (open) => {

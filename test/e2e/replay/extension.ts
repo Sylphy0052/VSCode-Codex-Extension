@@ -1,5 +1,5 @@
 /** 実機確認だけで使う入口。CLIの代わりに、決まった応答を返す。製品のビルドには入らない。 */
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import type * as vscode from 'vscode';
@@ -53,6 +53,14 @@ class ReplaySession implements AgentSession {
       });
     } else if (text.includes('長い作業')) {
       emit({ type: 'tool', id: 't', title: 'npm test', status: 'running' });
+    } else if (text.includes('後で終わる作業')) {
+      // 試験がファイルを置くと終わる
+      const timer = setInterval(() => {
+        if (!existsSync(join(this.options.cwd, 'finish'))) return;
+        clearInterval(timer);
+        emit({ type: 'text', id: 'm', text: '後から終わりました。', part: 'full' });
+        emit({ type: 'end', interrupted: false });
+      }, 100);
     } else if (text.includes('への指摘')) {
       // 資料を直して、同じファイルへ書き直す
       const file = join(this.options.cwd, 'report.html');
@@ -85,7 +93,12 @@ class ReplaySession implements AgentSession {
   interrupt(): void {
     this.options.emit({ type: 'end', interrupted: true });
   }
-  stop(): void {}
+  stop(): void {
+    this.record({ stopped: true });
+  }
+  backgroundCount(): number {
+    return 0;
+  }
 
   private record(value: unknown): void {
     appendFileSync(join(this.options.cwd, 'received.jsonl'), `${JSON.stringify(value)}\n`);
