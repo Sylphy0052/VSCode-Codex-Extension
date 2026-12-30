@@ -96,3 +96,13 @@ li > .small {
   border: 2px solid var(--warn);
   border-radius: 6px;
 }
+
+/* マウスで開いても、Enterで何が選ばれるかを見せる。 */
+.confirm button:focus {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.confirm .danger {
+  border-color: var(--err);
+}

@@ -166,6 +166,15 @@ describe('サイドバーの画面', () => {
     expect(posted.at(-1)).toEqual({ type: 'focusFolder', path: '/x/web' });
   });
 
+  it('「CLIの管理」を押すと開く。使えないCLIがあっても押せる', async () => {
+    for (const blocked of [[], [{ name: 'Codex', reason: 'codex が見つからない' }]]) {
+      posted = [];
+      await show({ blocked });
+      await click('CLIの管理');
+      expect(posted.at(-1)).toEqual({ type: 'openClis' });
+    }
+  });
+
   it('使えないCLIの理由と、読めない会話の数は、要対応だけにしても残る', async () => {
     const blocked = [{ name: 'Codex', reason: 'codex が見つからない' }];
     await show({ blocked, unreadable: 2 }, { onlyWaiting: true });

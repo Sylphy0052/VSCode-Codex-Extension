@@ -10,11 +10,12 @@ import {
   type CommandResult,
 } from '../../src/core/cliInfo';
 import { ConversationStore } from '../../src/core/store';
+import { activate } from '../../src/extension';
 import { CliPanel } from '../../src/host/cliPanel';
 import { ConversationHub } from '../../src/host/hub';
 import type { CliId, ToClis } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
-import { FakeProvider, temporaryDir } from './helpers';
+import { FAKE_KEY, FakeProvider, temporaryDir } from './helpers';
 
 function script(body: string): string {
   const path = join(temporaryDir(), 'cli');
@@ -92,7 +93,19 @@ describe('CLIの版とログインを読む', () => {
     expect(await runCommand('/none/cli', [])).toMatchObject({
       output: expect.stringContaining('ENOENT'),
     });
+  });
+
+  it('返事の無いCLIは、上限で止める', async () => {
+    const path = script('exec sleep 30');
+    expect(await runCommand(path, [], 100)).toEqual({ output: '時間内に返事が無い' });
     expect(PROBE_MS).toBeLessThanOrEqual(15_000);
+  });
+
+  it('理由に混じった認証情報は、長さで切る前に伏せる', async () => {
+    const output = `${'x'.repeat(290)} ${FAKE_KEY}`;
+    const { problems } = await read('claude', { code: 2, output });
+    expect(problems.join()).toContain('終了コード 2: xxx');
+    expect(problems.join()).not.toContain(FAKE_KEY.slice(0, 8));
   });
 });
 
@@ -102,7 +115,7 @@ describe('「CLIの管理」のタブ', () => {
   let cli: FakeProvider;
   let codex: FakeProvider;
   let path: string;
-  let status: CommandResult;
+  let status: CommandResult | Promise<CommandResult>;
   let clis: CliPanel;
 
   beforeEach(() => {
@@ -194,6 +207,19 @@ describe('「CLIの管理」のタブ', () => {
     expect(mock.terminals).toHaveLength(1);
   });
 
+  it('読み直した後に、前に始めた読み込みが終わっても、新しい方を残す', async () => {
+    let finish = (_result: CommandResult): void => undefined;
+    status = new Promise((resolve) => (finish = resolve));
+    clis.show();
+    panel().receive({ type: 'ready' });
+    status = { code: 0, output: '{"loggedIn":true}' };
+    panel().receive({ type: 'refresh' });
+    await isRead();
+    finish({ code: 1, output: '{"loggedIn":false}' });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(last('clis')?.clis[0]?.info?.login).toBe('in');
+  });
+
   it('ログアウトの前に、そのCLIの動いている会話と返事待ちの会話だけを、全部見せる', async () => {
     const running = begin('claude', '動いている');
     cli.emit({ type: 'permission', requestId: 'r', title: 'Bash', detail: 'npm test' });
@@ -257,18 +283,100 @@ describe('「CLIの管理」のタブ', () => {
     );
   });
 
-  it('閉じた会話は、止まる会話に数えない', () => {
+  it('閉じた会話は、作業中の印が残っていても、止まる会話に数えない', () => {
     const id = begin('claude', '作業');
-    const read = () => {
+    const read = (closed: boolean) => {
       let found: string[] = [];
       hub.readAll({
-        onChange: (all) => (found = affectedBy(all, 'claude', []).map((each) => each.id)),
+        onChange: (all) => {
+          const conversations = all.conversations.map((each) => ({ ...each, closed }));
+          found = affectedBy({ ...all, conversations }, 'claude', []).map((each) => each.id);
+        },
         onError: (text) => expect.fail(text),
       });
       return found;
     };
-    expect(read()).toEqual([id]);
-    hub.close(id);
-    expect(read()).toEqual([]);
+    expect(read(false)).toEqual([id]);
+    expect(read(true)).toEqual([]);
+  });
+});
+
+describe('「CLIの管理」の入口', () => {
+  const clisTabs = () => mock.panels.filter((each) => each.viewType === 'agentSessions.clis');
+  /** 拡張機能を起動する。3つとも、設定に書いた場所の偽のCLIを使う。 */
+  function start(): Record<CliId, string> {
+    vi.clearAllMocks();
+    mock.panels.length = 0;
+    mock.viewProviders.clear();
+    const paths = {
+      claude: script(
+        `case "$1" in --version) echo '7.0.1 (fake)';; *) echo '{"loggedIn":true}';; esac`,
+      ),
+      codex: script(
+        `case "$1" in --version) echo 'fake 7.0.2';; *) echo 'Not logged in' >&2; exit 1;; esac`,
+      ),
+      antigravity: script(
+        `case "$1" in --version) echo '7.0.3';; *) echo 'Signed in as a@example.com (fake).';; esac`,
+      ),
+    };
+    const get = (key: string) => paths[key.replace('.path', '') as CliId];
+    const settings = vi.spyOn(mock.workspace, 'getConfiguration').mockReturnValue({ get } as never);
+    const subscriptions: { dispose(): unknown }[] = [];
+    onTestFinished(() => {
+      subscriptions.forEach((each) => void each.dispose());
+      settings.mockRestore();
+    });
+    activate({
+      extensionUri: vscode.Uri.file('/ext'),
+      globalStorageUri: vscode.Uri.file(temporaryDir()),
+      subscriptions,
+    } as unknown as vscode.ExtensionContext);
+    return paths;
+  }
+  /** 開いたタブに、設定に書いた場所のCLIの版とログインが出る。 */
+  async function expectRead(paths: Record<CliId, string>): Promise<void> {
+    const [tab] = clisTabs();
+    if (tab === undefined) throw new Error('タブが無い');
+    tab.receive({ type: 'ready' });
+    await vi.waitFor(() =>
+      expect((tab.posted as ToClis[]).at(-1)).toMatchObject({
+        type: 'clis',
+        clis: [
+          { isReading: false, info: { path: paths.claude, version: '7.0.1', login: 'in' } },
+          { isReading: false, info: { path: paths.codex, version: '7.0.2', login: 'out' } },
+          { isReading: false, info: { path: paths.antigravity, version: '7.0.3', login: 'in' } },
+        ],
+      }),
+    );
+  }
+
+  it('コマンドから開く', async () => {
+    const paths = start();
+    const calls = vi.mocked(vscode.commands.registerCommand).mock.calls;
+    calls.findLast(([name]) => name === 'agentSessions.openClis')?.[1]();
+    await expectRead(paths);
+  });
+
+  it('サイドバーのボタンから開く', async () => {
+    const paths = start();
+    const view = new mock.FakeView();
+    mock.viewProviders.get('agentSessions.sidebar')?.resolveWebviewView(view);
+    view.panel.receive({ type: 'ready' });
+    expect(clisTabs()).toHaveLength(0);
+    view.panel.receive({ type: 'openClis' });
+    await expectRead(paths);
+  });
+
+  it('VS Codeを開き直すと、残っていたタブに出す。2枚目は閉じる', async () => {
+    const paths = start();
+    const reopen = (): mock.FakePanel => {
+      const tab = vscode.window.createWebviewPanel('agentSessions.clis', '', 1);
+      void mock.serializers.get('agentSessions.clis')?.deserializeWebviewPanel(tab as never, {});
+      return tab as unknown as mock.FakePanel;
+    };
+    const first = reopen();
+    const second = reopen();
+    expect([first.isDisposed, second.isDisposed]).toEqual([false, true]);
+    await expectRead(paths);
   });
 });

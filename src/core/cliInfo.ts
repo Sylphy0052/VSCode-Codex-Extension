@@ -124,12 +124,16 @@ function parse(text: string): Record<string, unknown> | undefined {
 }
 
 /** コマンドを動かし、終わりを待つ。失敗も返事として返す。 */
-export const runCommand: RunCommand = (path, args) =>
+export const runCommand = (
+  path: string,
+  args: readonly string[],
+  limitMs = PROBE_MS,
+): Promise<CommandResult> =>
   new Promise((resolve) => {
     execFile(
       path,
       [...args],
-      { env: claudeEnv(), timeout: PROBE_MS, encoding: 'utf8' },
+      { env: claudeEnv(), timeout: limitMs, encoding: 'utf8' },
       (error, stdout, stderr) => {
         const output = [stdout, stderr].filter((each) => each.trim() !== '').join('\n');
         if (error === null) resolve({ code: 0, output });
