@@ -9,6 +9,8 @@ import { takeBase } from '../../../src/core/snapshot';
 import type { Choice } from '../../../src/shared/model';
 import { startApp } from '../../../src/host/app';
 
+/** 「CLIの管理」に見せる、偽のCLIを置いたフォルダー。 */
+const CLIS = env['AS_CLIS'] ?? '/no/such/clis';
 const OUTSIDE = env['AS_OUTSIDE'] ?? 'http://127.0.0.1:9';
 /** 外へつながろうとする本文。 */
 const LEAK = `<img src="${OUTSIDE}/img"><script>fetch("${OUTSIDE}/script");parent.postMessage({type:"answer"},"*")</script><meta http-equiv="refresh" content="0;url=${OUTSIDE}/move">`;
@@ -289,5 +291,6 @@ export function activate(context: vscode.ExtensionContext): void {
       return Promise.resolve(log.includes(marker) ? 'delivered' : 'missing');
     },
   };
-  startApp(context, new Map([['claude', provider]]), takeBase);
+  // 本物のCLIを探させない。ログアウトを試すと、利用者の認証が消えるため
+  startApp(context, new Map([['claude', provider]]), takeBase, (cli) => join(CLIS, cli));
 }

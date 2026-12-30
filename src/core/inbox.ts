@@ -55,6 +55,7 @@ export interface InboxHost {
   /** isResume: 止まった作業の続きか。 */
   transmit(text: string, mode: Mode, isResume: boolean): void;
   interrupt(): void;
+  halt(): void;
   reveal(): void;
   redeliver(itemId: string, shouldSend: boolean): string | undefined;
 }
@@ -208,6 +209,9 @@ export class Inbox {
         return undefined;
       case 'interrupt':
         this.host.interrupt();
+        return undefined;
+      case 'halt':
+        this.host.halt();
         return undefined;
       case 'reveal':
         this.host.reveal();

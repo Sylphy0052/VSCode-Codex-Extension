@@ -265,5 +265,5 @@ describe('画面から開く', () => {
 
 it('製品の入口は、控えを取る形で組み立てる', () => {
   const entry = readFileSync(join(process.cwd(), 'src/extension.ts'), 'utf8');
-  expect(entry).toMatch(/startApp\(.*, takeBase\)/);
+  expect(entry).toMatch(/startApp\([^;]*, takeBase\b/);
 });

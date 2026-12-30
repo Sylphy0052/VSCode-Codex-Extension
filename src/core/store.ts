@@ -86,6 +86,8 @@ export interface ConversationMeta {
   runningTool?: string | undefined;
   /** 待ち行列に残っている指示の数。 */
   queued?: number | undefined;
+  /** 応答の外で残っている裏の作業。unsure: 残っているかを確かめられない。 */
+  background?: 'some' | 'unsure' | undefined;
   /** 最後に始めた作業が、承認した計画の作業なら、その版。終わるか、別の頼みを送ると消える。 */
   planWork?: number | undefined;
   /** 最後の作業の終わり方と時刻。次の作業を始めると消える。 */
@@ -224,6 +226,7 @@ export class ConversationStore {
       Object.hasOwn(STATUS_NAMES, full.status) &&
       ['string', 'undefined'].includes(typeof full.runningTool) &&
       ['number', 'undefined'].includes(typeof full.queued) &&
+      [undefined, 'some', 'unsure'].includes(full.background) &&
       (full.ended === undefined || isTime(full.ended?.at)) &&
       (full.copiedAt === undefined || isTime(full.copiedAt)) &&
       Array.isArray(full.waiting) &&

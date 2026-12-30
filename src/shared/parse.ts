@@ -5,6 +5,7 @@ import {
   type Answer,
   type Choice,
   type FromChat,
+  type FromClis,
   type FromNow,
   type FromPlan,
   type FromPlans,
@@ -169,6 +170,7 @@ export function parseFromSidebar(raw: unknown): FromSidebar | undefined {
     case 'newChat':
     case 'openFolder':
     case 'pick':
+    case 'openClis':
       return { type: raw['type'] };
     case 'open':
     case 'close': {
@@ -212,6 +214,16 @@ export function parseFromNow(raw: unknown): FromNow | undefined {
     default:
       return undefined;
   }
+}
+
+export function parseFromClis(raw: unknown): FromClis | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { type, cli, seen, unreadable } = raw;
+  if (type === 'ready' || type === 'refresh') return { type };
+  if (!isCliId(cli)) return undefined;
+  if (type === 'login' || type === 'askLogout' || type === 'openSetting') return { type, cli };
+  if (type !== 'logout' || !Array.isArray(seen) || !seen.every(isText)) return undefined;
+  return typeof unreadable === 'number' ? { type, cli, seen, unreadable } : undefined;
 }
 
 export function parseFromPlans(raw: unknown): FromPlans | undefined {

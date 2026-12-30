@@ -13,6 +13,7 @@ const UNDONE: Record<RequestBody['kind'], string> = {
   queue: '待ち行列を変えられなかった',
   choose: 'モデルと深さを変えられなかった',
   interrupt: '中断できなかった',
+  halt: 'CLIを止められなかった',
   reveal: '動かしているウィンドウを前に出せなかった',
   redeliver: '送り直せなかった',
   message: '別の会話へ送れなかった',
@@ -30,7 +31,10 @@ interface Waiting {
   postedAt: number;
   /** 伏せる前の文。届かなかったときに、書いた人へ戻す。 */
   draft: string | undefined;
+  onSettled: Settled | undefined;
 }
+/** 結果が分かったら1回呼ぶ。reason: できなかったか、できたか分からない理由。 */
+export type Settled = (reason: string | undefined) => void;
 
 export class Outbox {
   private readonly waiting = new Map<string, Waiting>();
@@ -45,7 +49,7 @@ export class Outbox {
   }
 
   /** 頼んで、その番号を返す。 */
-  post(body: RequestBody, draft?: string): string {
+  post(body: RequestBody, draft?: string, onSettled?: Settled): string {
     const { store } = this.host;
     // 続けて押された中断などは、先の1つにまとめる
     const same = [...this.waiting].find(
@@ -58,21 +62,25 @@ export class Outbox {
     this.lastAt = Math.max(Date.now(), this.lastAt + 1);
     const createdAt = new Date(this.lastAt).toISOString();
     store.requests.post(this.host.conversationId(), { ...body, id, createdAt });
-    this.waiting.set(id, { body, postedAt: Date.now(), draft });
+    this.waiting.set(id, { body, postedAt: Date.now(), draft, onSettled });
     store.changes.send();
     return id;
   }
 
   /** 結果を見る。受け付けられないまま時間が過ぎた物は取り消す。定期的に呼ぶ。 */
   poll(): void {
-    for (const [id, { body, postedAt, draft }] of this.waiting) {
+    for (const [id, { body, postedAt, draft, onSettled }] of this.waiting) {
       const state = this.host.store.requests.stateOrLate(this.host.conversationId(), id, postedAt);
-      if (state.state === 'delivered' || state.state === 'unknown') this.waiting.delete(id);
+      if (state.state === 'delivered' || state.state === 'unknown') {
+        this.waiting.delete(id);
+        onSettled?.(state.state === 'unknown' ? state.reason : undefined);
+      }
       if (state.state !== 'lost' && state.state !== 'refused') continue;
       this.waiting.delete(id);
       const { reason } = state;
       const failure = { id, body, reason, ...(draft === undefined ? {} : { draft }) };
       this.host.onFail(failure, `${UNDONE[body.kind]}: ${reason}`);
+      onSettled?.(reason);
     }
   }
 }

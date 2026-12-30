@@ -335,7 +335,7 @@ export interface Board {
 }
 export type ToSidebar = { type: 'board'; board: Board } | { type: 'failed'; text: string };
 export type FromSidebar =
-  | { type: 'ready' | 'newChat' | 'openFolder' | 'pick' }
+  | { type: 'ready' | 'newChat' | 'openFolder' | 'pick' | 'openClis' }
   | { type: 'open' | 'close'; conversationId: string }
   /** 要対応の1件を「いま」に出す。 */
   | { type: 'answer'; key: string }
@@ -568,6 +568,57 @@ export interface PlanRow {
 export type ToPlans =
   | { type: 'plans'; rows: PlanRow[]; /** 記録を読めない会話の数。 */ unreadable: number }
   | { type: 'failed'; text: string };
+/** CLIのログイン。unknown: 確かめられなかった。 */
+export type LoginState = 'in' | 'out' | 'unknown';
+export interface CliLimit {
+  what: string;
+  instead: string;
+}
+export interface CliInfo {
+  cli: CliId;
+  /** 実行ファイルの場所。見つからなければ無い。 */
+  path?: string;
+  version?: string;
+  login?: LoginState;
+  /** ログインの方法。 */
+  loginBy?: string;
+  /** 使えないか、確かめられなかった理由。 */
+  problems: string[];
+  limits: CliLimit[];
+}
+/** infoは、前に読んだ物。読み直す間も出しておく。 */
+export interface CliView {
+  cli: CliId;
+  isReading: boolean;
+  info?: CliInfo;
+}
+/** ログアウトで止まる会話。 */
+export interface AffectedChat {
+  id: string;
+  title: string;
+  folder: string;
+  /** background: 裏の作業だけが残っている。unsure: 残っているかを確かめられない。 */
+  state: 'running' | 'waiting' | 'background' | 'unsure';
+}
+export type ToClis =
+  | { type: 'clis'; clis: CliView[] }
+  /** isChanged: 前に見せた後に、止まる会話か、読めない会話が増えた。 */
+  | {
+      type: 'confirm';
+      cli: CliId;
+      chats: AffectedChat[];
+      isChanged: boolean;
+      /** 記録を読めず、止まるかが分からない会話の数。 */
+      unreadable: number;
+    }
+  /** ログアウトしなかった理由。 */
+  | { type: 'failed'; text: string };
+export type FromClis =
+  | { type: 'ready' | 'refresh' }
+  | { type: 'login' | 'askLogout' | 'openSetting'; cli: CliId }
+  /** seen: 確かめたときに見せた会話の番号。unreadable: そのときに読めなかった会話の数。 */
+  | { type: 'logout'; cli: CliId; seen: string[]; unreadable: number };
+
 export type FromPlans =
   { type: 'ready' } | { type: 'open'; conversationId: string; version: number };
 

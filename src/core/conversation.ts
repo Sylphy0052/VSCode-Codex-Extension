@@ -20,7 +20,7 @@ import { previewEdits, type Edit } from './edits';
 import { near } from './adapters/raw';
 import { Inbox } from './inbox';
 import { OWNER_STALE_MS } from './marks';
-import { Outbox } from './outbox';
+import { Outbox, type Settled } from './outbox';
 import { Dispatch, type LetterItem } from './peers/dispatch';
 import type { Speaker } from './peers/tools';
 import { wrapQuestion } from './peers/words';
@@ -184,6 +184,7 @@ export class Conversation {
         transmit(text, mode, isResume);
       },
       interrupt: () => void this.interrupt(),
+      halt: () => void this.halt(),
       reveal: () => options.onReveal?.(),
       redeliver: (itemId, shouldSend) => this.redeliver(itemId, shouldSend),
     });
@@ -448,6 +449,7 @@ export class Conversation {
     this.sendQueue.report();
     this.dispatch.poll();
     this.restIfIdle();
+    this.noteBackground();
   }
 
   /** 届いたか確かめられなかった物を、利用者の判断で送り直すか、届いた物として扱う。 */
@@ -489,6 +491,33 @@ export class Conversation {
     this.limitStop();
     this.session.interrupt();
   }
+  /**
+   * 会話を閉じずに、CLIと裏の作業を止める。承認待ちの計画は残り、後から答えられる。
+   * 別のウィンドウが動かしていれば頼む。onHalted: 止まったら呼ぶ。reason: 止められなかった理由。
+   */
+  halt(onHalted?: Settled): void {
+    if (!this.holdOwner()) {
+      this.outbox.post({ kind: 'halt' }, undefined, onHalted);
+      return;
+    }
+    this.stopAll();
+    this.noteBackground();
+    onHalted?.(undefined);
+  }
+  private stopAll(): void {
+    this.freeze.end();
+    this.dropSession();
+    this.onEnd(true);
+    // 許可と質問は、応答が終わった後に下位のエージェントから届くこともある
+    this.asks.expire();
+    if (this.state === 'waiting') this.settle();
+  }
+  /** 裏の作業が残っているかを、ほかのウィンドウにも見えるように残す。 */
+  private noteBackground(): void {
+    const count = this.session === undefined ? 0 : this.session.backgroundCount();
+    const background = count === undefined ? 'unsure' : count > 0 ? 'some' : undefined;
+    if (background !== this.meta.background) this.updateMeta({ background });
+  }
   /** 応答が時間内に終わらなければ、CLIごと止める。 */
   private limitStop(): void {
     clearTimeout(this.interruptTimer);
@@ -503,13 +532,8 @@ export class Conversation {
   /** 利用者が閉じた。途中の作業を止め、閉じたと残す。承認待ちの計画は、開き直せば答えられる。 */
   close(): Refusal {
     if (!this.holdOwner()) return OTHER_OWNER;
-    this.freeze.end();
-    this.dropSession();
-    this.onEnd(true);
-    // 許可と質問は、応答が終わった後に下位のエージェントから届くこともある
-    this.asks.expire();
-    if (this.state === 'waiting') this.settle();
-    this.updateMeta({ closed: true, isSpeakAllowed: undefined });
+    this.stopAll();
+    this.updateMeta({ background: undefined, closed: true, isSpeakAllowed: undefined });
     this.dispose();
     return undefined;
   }

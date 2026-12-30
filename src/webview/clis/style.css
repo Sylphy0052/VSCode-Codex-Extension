@@ -1,0 +1,108 @@
+.loading {
+  padding: 24px;
+}
+
+.clis {
+  max-width: 60em;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+h1 {
+  font-size: 20px;
+  line-height: 1.4;
+}
+
+h2 {
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.cli {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.states,
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.tag {
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.tag.ok {
+  border-color: var(--ok);
+}
+
+.tag.warn {
+  border-color: var(--warn);
+}
+
+.tag.bad {
+  border-color: var(--err);
+}
+
+dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 16px;
+  margin: 0;
+}
+
+dt {
+  color: var(--muted);
+}
+
+dd {
+  margin: 0;
+}
+
+ul {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+
+li > .small {
+  display: block;
+}
+
+.confirm {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 2px solid var(--warn);
+  border-radius: 6px;
+}
+
+/* マウスで開いても、Enterで何が選ばれるかを見せる。 */
+.confirm button:focus {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.confirm .danger {
+  border-color: var(--err);
+}
