@@ -472,7 +472,6 @@ class AntigravitySession implements AgentSession {
         status: 'done',
       });
     }
-    this.isCompacting = false;
     if (this.questions !== undefined && !isInterrupted) {
       // 質問をすると、CLIは作業を終える。答えを送るまで、続いていることにする
       const { questions } = this;

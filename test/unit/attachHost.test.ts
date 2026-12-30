@@ -1,6 +1,6 @@
 /** 会話のタブと、VS Codeのファイル・エディターの間で、文に付ける物を受け渡す。 */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
@@ -23,18 +23,19 @@ beforeEach(() => {
   mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(work) }];
   storage = temporaryDir();
   cli = new FakeProvider();
+  onTestFinished(() => select(undefined));
+  boot();
+});
+function boot(): void {
   const subscriptions: { dispose(): unknown }[] = [];
-  onTestFinished(() => {
-    subscriptions.forEach((s) => s.dispose());
-    select(undefined);
-  });
+  onTestFinished(() => subscriptions.forEach((s) => s.dispose()));
   const context = {
     extensionUri: vscode.Uri.file('/ext'),
     globalStorageUri: vscode.Uri.file(storage),
     subscriptions,
   };
   startApp(context as unknown as vscode.ExtensionContext, new Map([['claude', cli]]));
-});
+}
 
 function run(command: string): void {
   const calls = vi.mocked(vscode.commands.registerCommand).mock.calls;
@@ -112,6 +113,16 @@ describe('画像の貼り付け', () => {
       { type: 'image', id: '0123456789ab.png', problem: '残っていない' },
     ]);
   });
+});
+
+it('起動したとき、送らないまま古くなった画像を片付ける', () => {
+  const old = join(storage, 'v2', 'images', '0123456789ab.png');
+  mkdirSync(join(storage, 'v2', 'images'), { recursive: true });
+  writeFileSync(old, PNG);
+  const then = Date.now() / 1000 - 8 * 24 * 60 * 60;
+  utimesSync(old, then, then);
+  boot();
+  expect(existsSync(old)).toBe(false);
 });
 
 it('送れない画像の数なら、会話を作らずに断り、書いた文を戻す', () => {

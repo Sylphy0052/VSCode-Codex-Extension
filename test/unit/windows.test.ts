@@ -136,6 +136,23 @@ describe('別のウィンドウの会話へ送る', () => {
     expect(failures).toEqual([]);
   });
 
+  it('コマンドは、引数に混ざる印を付けずに渡し、落ちたら届いたかを利用者に確かめる', async () => {
+    const { owner, other } = pair();
+    expect(other.send('/review 名前', 'default')).toBeUndefined();
+    owner.poll();
+    expect(cli.sent.at(-1)).toMatchObject({ type: 'send', text: '/review 名前' });
+    // 印が無いので、記録に見つからなくても、届いていないとは言えない
+    cli.delivery = 'missing';
+    kill();
+    const next = open(owner, 'window-c');
+    next.poll();
+    await verified();
+    expect(said(next)).toMatchObject({ text: '/review 名前', delivery: 'unknown' });
+    expect(cli.sent.filter((s) => s.type === 'send' && s.text.startsWith('/review'))).toHaveLength(
+      1,
+    );
+  });
+
   it('項目が増えなくても、状態が変われば画面へ知らせる', () => {
     const { owner, other } = pair();
     owner.send('作業', 'default');

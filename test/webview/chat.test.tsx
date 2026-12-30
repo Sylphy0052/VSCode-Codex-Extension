@@ -372,6 +372,12 @@ describe('待ち行列', () => {
       state,
     );
 
+  it('付けた画像は、ファイルの名前ではなく番号で出す', async () => {
+    const text = '見て ［画像 0123456789ab.png］';
+    await open({ queue: { entries: [{ id: 'a', text, mode: 'default' }] } });
+    expect(rows()[0]?.querySelector('.queued')?.textContent).toBe('見て ［画像 1］');
+  });
+
   it('待っている指示を順に出し、並べ替え・消す・今すぐ伝えるを頼める', async () => {
     await open();
     expect(document.querySelector('.queue')?.textContent).toContain('待ち行列 2件');

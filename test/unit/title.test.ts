@@ -184,3 +184,10 @@ describe('題に使える文', () => {
     expect(toLabel('😀'.repeat(5), 3)).toBe('😀😀😀…');
   });
 });
+
+it('題にも、題を作らせる文にも、画像のファイルの名前を出さない', () => {
+  const request = '見て ［画像 0123456789ab.png］\n続き';
+  expect(firstTitle(request)).toBe('見て ［画像 1］');
+  expect(titleSource(request)).toContain('見て ［画像 1］');
+  expect(titleSource(request)).not.toContain('0123456789ab');
+});
