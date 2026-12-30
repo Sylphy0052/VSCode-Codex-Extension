@@ -14,7 +14,8 @@ export function webviewHtml(
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
   entry: string,
-  options: { runsDocument?: boolean } = {},
+  /** showsImages: 本体から渡した画像を出すか。 */
+  options: { runsDocument?: boolean; showsImages?: boolean } = {},
 ): string {
   const nonce = randomBytes(16).toString('hex');
   const asset = (name: string): string =>
@@ -29,7 +30,7 @@ export function webviewHtml(
           'font-src data:',
           'media-src data: blob:',
         ]
-      : [`script-src 'nonce-${nonce}'`];
+      : [`script-src 'nonce-${nonce}'`, ...(options.showsImages === true ? ['img-src data:'] : [])];
   const csp = [
     "default-src 'none'",
     `style-src ${webview.cspSource} 'unsafe-inline'`,

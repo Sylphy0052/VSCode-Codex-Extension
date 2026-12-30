@@ -6,10 +6,13 @@ import { join } from 'node:path';
 import { env as hostEnv } from 'node:process';
 import type { Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
+import type { ImageFile } from '../images';
 import { PLAN_ALTERNATIVE, PLAN_GUIDE, PLAN_ONLY_ELSEWHERE } from '../plan/guide';
+import { commandOf } from '../speech';
 import { missingReason, findCommand } from './command';
 import { answerText } from './answerText';
 import { greetCodex, listCodex, readCodex } from './codexHistory';
+import { COMPACT, inputOf, toInput, whyNotSay } from './codexInput';
 import { catalogCodex, pickModel, readModels, type CodexModels } from './codexModels';
 import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
 import { list, record, text, toReason, type Raw } from './raw';
@@ -43,6 +46,7 @@ export function codexProvider(options: CodexOptions): AgentProvider {
   return {
     id: 'codex',
     blocked: () => missingReason(options.command()),
+    whyNotSay,
     start: (start) => new CodexSession(start, options),
     catalog: (cwd) => catalogCodex(options, cwd),
     wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),
@@ -198,7 +202,7 @@ class CodexSession implements AgentSession {
     return this.isUnsent;
   }
 
-  send(message: string, mode: Mode, choice?: Choice): void {
+  send(message: string, mode: Mode, choice?: Choice, images: ImageFile[] = []): void {
     this.isInterrupting = false;
     this.isUnsent = true;
     this.choice = choice;
@@ -209,7 +213,7 @@ class CodexSession implements AgentSession {
       this.opened = this.open();
     }
     const run = this.run;
-    void this.opened.then(() => (run === this.run ? this.startTurn(message) : undefined));
+    void this.opened.then(() => (run === this.run ? this.startTurn(message, images) : undefined));
   }
 
   answer(requestId: string, answer: AgentAnswer): boolean {
@@ -234,7 +238,7 @@ class CodexSession implements AgentSession {
   }
 
   /** 応答が始まる前と終わった後は渡せない。 */
-  tell(id: string, message: string): boolean {
+  tell(id: string, message: string, images: ImageFile[] = []): boolean {
     const { turnId, run } = this;
     if (turnId === undefined) return false;
     this.told.add(id);
@@ -243,7 +247,7 @@ class CodexSession implements AgentSession {
         threadId: this.ref,
         expectedTurnId: turnId,
         clientUserMessageId: id,
-        input: [{ type: 'text', text: message, text_elements: [] }],
+        input: toInput(message, images),
       })
       .catch(() => {
         // 渡す直前に応答が終わると断られる
@@ -260,7 +264,7 @@ class CodexSession implements AgentSession {
     const turnId = this.turnId;
     if (turnId === undefined) {
       this.isHeld = false;
-      void this.startTurn(message);
+      void this.startTurn(message, []);
       return true;
     }
     this.steering += 1;
@@ -286,7 +290,7 @@ class CodexSession implements AgentSession {
     if (this.steering > 0) return;
     if (this.lost.length > 0) {
       this.isHeld = false;
-      void this.startTurn(this.lost.splice(0).join('\n\n'));
+      void this.startTurn(this.lost.splice(0).join('\n\n'), []);
     } else if (this.asides.size === 0) {
       this.isHeld = false;
       this.start.emit({ type: 'end', interrupted: false });
@@ -437,9 +441,15 @@ class CodexSession implements AgentSession {
     return planSettings(config, approversOf(found));
   }
 
-  private async startTurn(message: string): Promise<void> {
+  private async startTurn(message: string, images: ImageFile[]): Promise<void> {
     this.plan = undefined;
     try {
+      if (commandOf(message)?.name === COMPACT) {
+        await this.rpc.call('thread/compact/start', { threadId: this.ref });
+        this.isUnsent = false;
+        return;
+      }
+      const input = await inputOf(this.rpc, this.start.cwd, message, images);
       // 1度も選んでいない会話は、Codexが使っている物のまま続ける
       if (this.choice !== undefined && this.models !== undefined) {
         this.model = pickModel(this.models, this.choice);
@@ -450,7 +460,7 @@ class CodexSession implements AgentSession {
       };
       await this.rpc.call('turn/start', {
         threadId: this.ref,
-        input: [{ type: 'text', text: message, text_elements: [] }],
+        input,
         collaborationMode: {
           // 編集を任せるかは、会話を開くときの範囲で決めてある。Codexのモードには無い
           mode: this.mode === 'plan' ? 'plan' : 'default',

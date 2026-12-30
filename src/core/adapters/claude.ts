@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises';
 import type { Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { LineProcess, type LineProcessOptions } from '../lineProcess';
+import { base64Of, type ImageFile } from '../images';
 import { PLAN_GUIDE } from '../plan/guide';
+import { COMPACTED } from '../speech';
 import { catalogClaude } from './claudeCatalog';
 import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { describeTool, guardPlan, isPlanFile, type Input } from './claudeTools';
@@ -60,6 +62,10 @@ export function claudeArgs(start: Pick<AgentStart, 'mode' | 'resume'>): string[]
   ];
 }
 
+function toImageBlock({ path, type }: ImageFile): Raw {
+  return { type: 'image', source: { type: 'base64', media_type: type, data: base64Of(path) } };
+}
+
 class ClaudeSession implements AgentSession {
   private readonly process: Transport;
   private mode: Mode;
@@ -96,7 +102,8 @@ class ClaudeSession implements AgentSession {
   /** 権限・モデル・深さを変える指示のうち、結果がまだの物。 */
   private readonly changes = new Set<string>();
   /** 切替が通るのを待っている発言。 */
-  private postponed: { id: string; message: string; choice: Choice | undefined } | undefined;
+  private postponed:
+    { id: string; message: string; choice: Choice | undefined; images: ImageFile[] } | undefined;
   /** 最後に知らせた、答えたモデル。 */
   private model = '';
 
@@ -124,7 +131,7 @@ class ClaudeSession implements AgentSession {
     this.firstSettings = this.control({ subtype: 'get_settings' });
   }
 
-  send(message: string, mode: Mode, choice?: Choice): void {
+  send(message: string, mode: Mode, choice?: Choice, images: ImageFile[] = []): void {
     this.isInterrupting = false;
     this.mode = mode;
     if (CLI_MODES[mode] !== this.cliMode) {
@@ -133,7 +140,7 @@ class ClaudeSession implements AgentSession {
     }
     const id = randomUUID();
     this.unread.set(id, 'send');
-    this.postponed = { id, message, choice };
+    this.postponed = { id, message, choice, images };
     this.advance();
   }
 
@@ -150,7 +157,7 @@ class ClaudeSession implements AgentSession {
     this.choose(postponed.choice);
     if (this.changes.size > 0) return;
     this.postponed = undefined;
-    this.write(postponed.id, postponed.message, 'send');
+    this.write(postponed.id, postponed.message, 'send', postponed.images);
   }
 
   /** 再開した後の初めの1回か。CLIは前に選んだモデルへ戻しているので、選んでいなくても指定する。 */
@@ -193,18 +200,20 @@ class ClaudeSession implements AgentSession {
   }
 
   /** 道具を使っている間なら次の区切りで、本文を書いている間なら次の応答で読まれる。 */
-  tell(id: string, message: string): boolean {
+  tell(id: string, message: string, images: ImageFile[] = []): boolean {
     // 前の発言を、まだ渡していない
     if (this.postponed !== undefined) return false;
-    return this.write(id, message, 'tell');
+    return this.write(id, message, 'tell', images);
   }
 
-  private write(id: string, message: string, how: 'send' | 'tell'): boolean {
+  private write(id: string, message: string, how: 'send' | 'tell', images: ImageFile[]): boolean {
     this.unread.set(id, how);
+    // 文が最後に無いと、CLIは`/`コマンドをそのまま動かさず、モデルに読ませる
+    const content = [...images.map(toImageBlock), { type: 'text', text: message }];
     return this.process.send({
       type: 'user',
       uuid: id,
-      message: { role: 'user', content: [{ type: 'text', text: message }] },
+      message: { role: 'user', content },
     });
   }
 
@@ -417,6 +426,10 @@ class ClaudeSession implements AgentSession {
       else this.start.emit({ type: 'begin' });
       const ref = text(message['session_id']);
       if (ref !== '') this.start.onSession(ref);
+    }
+    if (message['subtype'] === 'compact_boundary') {
+      const id = text(message['uuid']) || randomUUID();
+      this.start.emit({ type: 'tool', id, title: COMPACTED, status: 'done' });
     }
     // 変わるたびに、今ある分が全部届く
     if (message['subtype'] === 'background_tasks_changed') {

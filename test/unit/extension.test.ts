@@ -134,7 +134,9 @@ describe('拡張機能の起動', () => {
     const csp = /Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1] ?? '';
     const nonce = /script-src 'nonce-([^']+)'(;|$)/.exec(csp)?.[1];
     expect(csp).toContain("default-src 'none'");
-    expect(csp).not.toMatch(/connect-src|img-src|frame-src/);
+    expect(csp).not.toMatch(/connect-src|frame-src/);
+    // 付けた画像は本体から文字で受け取るので、読み込み先は要らない
+    expect(csp.match(/img-src[^;]*/g)).toEqual(['img-src data:']);
     expect(nonce).toBeTruthy();
     expect(html.match(/<script[^>]*>/g)).toEqual([
       `<script nonce="${nonce}" src="https://webview.test/ext/dist/webview/chat.js">`,

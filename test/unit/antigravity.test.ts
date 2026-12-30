@@ -646,3 +646,51 @@ describe('Antigravityの応答中の追加の指示', () => {
     expect(events).toEqual([{ type: 'end', interrupted: true }]);
   });
 });
+
+describe('Antigravityの画像と`/`コマンド', () => {
+  const image = (): { path: string; type: string } => {
+    const path = join(temporaryDir(), 'a.png');
+    writeFileSync(path, 'PNG');
+    return { path, type: 'image/png' };
+  };
+  const part = {
+    type: 'image',
+    mimeType: 'image/png',
+    data: Buffer.from('PNG').toString('base64'),
+  };
+  const prompt = (): unknown => paramsOf(calls('session/prompt').at(-1))['prompt'];
+  const say = async (text: string, images: { path: string; type: string }[] = []) => {
+    const session = open('default');
+    session.send(text, 'default', undefined, images);
+    await settle();
+    return session;
+  };
+
+  it('始めの発言にも、応答の途中へ伝える物にも、画像を付ける', async () => {
+    const session = await say('見て', [image()]);
+    expect(prompt()).toEqual([part, { type: 'text', text: '見て' }]);
+    session.tell('t1', 'これも', [image()]);
+    expect(prompt()).toEqual([part, { type: 'text', text: 'これも' }]);
+  });
+
+  it('CLIが何も言わないので、`/compact`が終わったら、要約したと経過に出す', async () => {
+    const session = await say('/compact');
+    await finish();
+    expect(events).toMatchObject([
+      { type: 'tool', title: '会話を要約して縮めた', status: 'done' },
+      { type: 'end', interrupted: false },
+    ]);
+    // 次の応答では出さない
+    session.send('続けて', 'default');
+    await settle();
+    await finish();
+    expect(types()).toEqual(['tool', 'end', 'end']);
+  });
+
+  it('要約を途中で止めたら、要約したとは出さない', async () => {
+    const session = await say('/compact');
+    session.interrupt();
+    await finish('cancelled');
+    expect(types()).toEqual(['end']);
+  });
+});

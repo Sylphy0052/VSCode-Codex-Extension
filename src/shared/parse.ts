@@ -12,9 +12,13 @@ import {
   type FromViewer,
   type QueueOp,
 } from './model';
+import { isImageId } from './images';
 
 type Raw = Record<string, unknown>;
 const MAX_TEXT = 1_000_000;
+/** 貼り付けた画像の、base64での長さ。これより大きな物は、画面の側で先に断る。 */
+const MAX_PASTE = 8_000_000;
+const MAX_QUERY = 300;
 
 function isRecord(value: unknown): value is Raw {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -81,7 +85,20 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
     case 'ready':
     case 'interrupt':
     case 'reveal':
+    case 'pickFiles':
       return { type: raw['type'] };
+    case 'files': {
+      const { query } = raw;
+      return isText(query) && query.length <= MAX_QUERY ? { type: 'files', query } : undefined;
+    }
+    case 'paste': {
+      const { data } = raw;
+      return typeof data === 'string' && data.length <= MAX_PASTE
+        ? { type: 'paste', data }
+        : undefined;
+    }
+    case 'image':
+      return isImageId(raw['id']) ? { type: 'image', id: raw['id'] } : undefined;
     case 'send': {
       const { text, cli, mode } = raw;
       const choice = parseChoice(raw['choice']);

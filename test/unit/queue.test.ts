@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Conversation, INTERRUPT_MS } from '../../src/core/conversation';
-import { requestMarker } from '../../src/core/inbox';
+import { requestMarker } from '../../src/core/speech';
 import { ConversationStore } from '../../src/core/store';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
 
@@ -504,5 +504,108 @@ describe('CLIが自分から始めた応答', () => {
     cli.background = 2;
     end(true);
     expect(itemsOf(chat.allItems, 'notice').at(-1)?.text).toMatch(/裏の作業が2件残っている/);
+  });
+});
+
+describe('画像と`/`コマンド', () => {
+  const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
+  /** 貼り付けて、まだ送っていない画像。 */
+  const pasted = (): string => new ConversationStore(root).images.add(PNG);
+  const last = () => cli.sent.at(-1);
+  const image = { path: expect.stringMatching(/\.png$/), type: 'image/png' };
+
+  it('始めの発言、待ち行列、応答の途中のどれでも、番号を付けた文と画像を渡す', () => {
+    const chat = Conversation.create({ cli: 'claude', cwd: '/work' }, options('a'));
+    chat.send(`見て ${pasted()}`, 'default');
+    expect(last()).toEqual({
+      type: 'send',
+      text: '見て ［画像 1］',
+      mode: 'default',
+      images: [image],
+    });
+    chat.tell(`急ぎ ${pasted()}`, 'default');
+    expect(last()).toMatchObject({ type: 'tell', images: [image] });
+    expect(texts().at(-1)).toBe('急ぎ ［画像 1］');
+    const told = last();
+    if (told?.type === 'tell') cli.emit({ type: 'told', id: told.id, isRead: true });
+    chat.send(`次 ${pasted()}`, 'default');
+    end();
+    expect(last()).toMatchObject({ type: 'send', images: [image] });
+    expect(texts().at(-1)).toBe('次 ［画像 1］');
+  });
+
+  it.each(['send', 'tell'] as const)('画像が残っていなければ、%sで送らずに理由を返す', (how) => {
+    const chat = working();
+    const gone = '［画像 0123456789ab.png］';
+    expect(chat[how](`見て ${gone}`, 'default')).toContain('残っていない');
+    expect(chat.queue).toBeUndefined();
+    expect(texts()).toEqual(['1つ目']);
+  });
+
+  it('待ち行列の文を直して画像を足しても、残っていない物は断る', () => {
+    const chat = working();
+    chat.send('2つ目', 'default');
+    const id = idOf(chat, '2つ目');
+    const text = '2つ目 ［画像 0123456789ab.png］';
+    expect(chat.editQueue({ op: 'save', id, text })).toContain('残っていない');
+    expect(waiting(chat)).toEqual(['2つ目']);
+  });
+
+  it('計画への指摘に画像を付けたら、差し戻さずに断る。外せば届く', () => {
+    const chat = Conversation.create({ cli: 'claude', cwd: '/work' }, options('a'));
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: '## 結論\n索引を作る。' });
+    expect(chat.send(`ここ ${pasted()}`, 'default')).toContain('画像は付けられない');
+    expect(cli.sent.filter((s) => s.type === 'answer')).toEqual([]);
+    chat.send('ここ', 'default');
+    expect(last()).toMatchObject({ type: 'answer', answer: { approve: false, comment: 'ここ' } });
+  });
+
+  it('計画への返事を待つ間のコマンドは、指摘として渡さずに断る', () => {
+    const chat = Conversation.create({ cli: 'claude', cwd: '/work' }, options('a'));
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: '## 結論\n索引を作る。' });
+    expect(chat.send('/compact', 'default')).toContain('先に計画へ答える');
+    expect(cli.sent.filter((s) => s.type === 'answer')).toEqual([]);
+  });
+
+  it('CLIへ渡すと一部が消える文は、送る・伝える・待ち行列で直すのどれでも断る', () => {
+    const chat = working();
+    cli.refused = { text: '/compact 要点', reason: '文は付けられない' };
+    chat.send('2つ目', 'default');
+    const save = { op: 'save', id: idOf(chat, '2つ目'), text: '/compact 要点' } as const;
+    expect([
+      chat.send('/compact 要点', 'default'),
+      chat.tell('/compact 要点', 'default'),
+      chat.editQueue(save),
+    ]).toEqual(Array(3).fill('文は付けられない'));
+    expect(waiting(chat)).toEqual(['2つ目']);
+  });
+
+  it('待ち行列から送ったコマンドは、届いたかを記録から決めつけず、利用者に確かめる', async () => {
+    const chat = working();
+    chat.send('/compact', 'default');
+    end();
+    // 印が無いので記録には見つからないが、届いていないとは言えない
+    cli.delivery = 'missing';
+    cli.emit({ type: 'failure', message: '切れた', fatal: true });
+    await settled();
+    chat.poll();
+    expect(itemsOf(chat.allItems, 'user').at(-1)).toMatchObject({
+      text: '/compact',
+      delivery: 'unknown',
+    });
+    expect(texts()).toEqual(['1つ目', '/compact']);
+  });
+
+  it('コマンドは応答の途中へ伝えられないと断り、待ち行列からは印を付けずに送る', () => {
+    const chat = working();
+    expect(chat.tell('/compact 要点', 'default')).toContain('待ち行列に入れる');
+    chat.send('/compact 要点', 'default');
+    const id = idOf(chat, '/compact 要点');
+    expect(chat.editQueue({ op: 'tell', id })).toContain('待ち行列に入れる');
+    expect(waiting(chat)).toEqual(['/compact 要点']);
+    end();
+    expect(last()).toMatchObject({ type: 'send', text: '/compact 要点' });
   });
 });

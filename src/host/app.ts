@@ -30,6 +30,7 @@ export function startApp(
     onUndelivered: (...notice) => void warnUndelivered(...notice),
     canRename: () => vscode.workspace.getConfiguration('agentSessions').get('autoTitle') !== false,
   });
+  sweepImages(store);
   let focusedAt = vscode.window.state.focused ? Date.now() : undefined;
   const announce = (): void =>
     hub.announce({ ...windowPlace(), ...(focusedAt === undefined ? {} : { focusedAt }) });
@@ -117,6 +118,7 @@ export function startApp(
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
     vscode.commands.registerCommand('agentSessions.openChat', pickChat),
     vscode.commands.registerCommand('agentSessions.closeChat', () => chats.closeActive()),
+    vscode.commands.registerCommand('agentSessions.attachSelection', () => chats.attachSelection()),
     vscode.commands.registerCommand('agentSessions.openPlan', () => history.show()),
     vscode.commands.registerCommand('agentSessions.openNow', () => now.show()),
     vscode.commands.registerCommand('agentSessions.openHtml', openHtml),
@@ -126,6 +128,15 @@ export function startApp(
     vscode.window.registerWebviewPanelSerializer(NOW_VIEW_TYPE, restorer(now)),
     vscode.window.registerWebviewPanelSerializer(VIEWER_VIEW_TYPE, restorer(viewers)),
   );
+}
+
+/** 片付けに失敗しても、会話には関わらない。次に開いたときにやり直す。 */
+function sweepImages(store: ConversationStore): void {
+  try {
+    store.images.sweep();
+  } catch {
+    // 上のとおり
+  }
 }
 
 /** 画面が見えていないので、書いた文はコピーで受け取ってもらう。 */

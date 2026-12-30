@@ -1,6 +1,7 @@
 /** Codexで選べるモデル（0.179.0で確かめた形）。 */
 import type { Catalog, Choice, ModelOption } from '../../shared/model';
 import type { CodexOptions } from './codex';
+import { readCommands } from './codexInput';
 import { greetCodex } from './codexHistory';
 import { list, pageOf, record, text, type Raw } from './raw';
 import { withRpc, type Rpc } from './rpc';
@@ -22,9 +23,17 @@ export function catalogCodex(options: CodexOptions, cwd: string): Promise<Catalo
     await greetCodex(rpc);
     const { config } = await rpc.call('config/read', { cwd, includeLayers: false });
     const { models, own } = await readModels(rpc, record(config));
+    // skillの一覧を読めなくても、モデルは選べるようにする
+    const commands = await readCommands(rpc, cwd).then(
+      (commands) => ({ commands }),
+      (error: unknown) => ({
+        commandsProblem: error instanceof Error ? error.message : String(error),
+      }),
+    );
     const unset = models.find(({ id }) => id === own);
     return {
       models: models.map(({ effort: _, ...option }) => option),
+      ...commands,
       ...(own === '' ? {} : { unset: { name: unset?.name ?? own, efforts: unset?.efforts ?? [] } }),
     };
   });

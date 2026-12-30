@@ -251,3 +251,88 @@ summary,
   border: 1px solid var(--border);
   border-radius: 4px;
 }
+
+.compose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+/* 候補は入力欄のすぐ上に出す。長くても、会話を画面の外へ押し出さない */
+.options {
+  display: grid;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.options ul {
+  max-height: 30vh;
+  padding: 0;
+  margin: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.options li {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 4px 8px;
+  border-left: 3px solid transparent;
+  cursor: pointer;
+}
+
+.options li b {
+  flex: none;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.options li span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 選んでいる物は、色だけでなく左の線でも示す */
+.options li:hover,
+.options li[aria-selected='true'] {
+  background: var(--raise);
+}
+
+.options li[aria-selected='true'] {
+  border-left-color: var(--accent);
+}
+
+.images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  margin: 8px 0 0;
+  list-style: none;
+}
+
+.compose .images {
+  margin: 0;
+}
+
+.images li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.images img {
+  max-width: 160px;
+  max-height: 96px;
+  object-fit: contain;
+}

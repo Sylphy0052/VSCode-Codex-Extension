@@ -7,7 +7,8 @@ import { OverviewWatch, readOverview, type Overview } from '../core/overview';
 import type { Undelivered } from '../core/requests';
 import type { ConversationStore } from '../core/store';
 import type { WindowPlace } from '../core/windows';
-import type { Catalog, Choice, CliId, Item } from '../shared/model';
+import { imageIds } from '../shared/images';
+import { CLI_NAMES, type Catalog, type Choice, type CliId, type Item } from '../shared/model';
 
 const POLL_MS = 1_000;
 /** 知らせが届かなくても、全部の会話の記録を読み直す間隔。 */
@@ -129,6 +130,19 @@ export class ConversationHub {
       ...(blocked === undefined ? {} : { blocked }),
       ...(planBlocked === undefined ? {} : { planBlocked }),
     };
+  }
+
+  /** この文で会話を始められない理由。断る文のために、空の会話を残さない。 */
+  whyNotStart(cli: CliId, text: string): string | undefined {
+    const { blocked } = this.limits(cli);
+    if (blocked !== undefined) return `${CLI_NAMES[cli]}を使えない: ${blocked}`;
+    const reason = this.providers.get(cli)?.whyNotSay?.(text, imageIds(text).length);
+    if (reason !== undefined) return reason;
+    try {
+      return this.store.images.whyNot(undefined, text);
+    } catch (error) {
+      return `付けた画像を確かめられない: ${error instanceof Error ? error.message : String(error)}`;
+    }
   }
 
   create(cli: CliId, cwd: string, choice?: Choice): Conversation {

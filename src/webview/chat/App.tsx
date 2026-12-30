@@ -7,6 +7,8 @@ import {
   type Mode,
   type ToChat,
 } from '../../shared/model';
+import { insertAt } from '../../shared/typing';
+import { Compose } from './Compose';
 import { ItemView } from './Items';
 import type { AnswerDraft } from '../common/requests';
 import { Queue, type Editing } from './Queue';
@@ -47,12 +49,28 @@ export function App({ saved, post, save }: AppProps) {
   const [choice, setChoice] = useState(saved.choice);
   const [answers, setAnswers] = useState(saved.answers ?? {});
   const [editing, setEditing] = useState(saved.editing);
+  /** 読んでいる途中の、貼り付けた画像の数。読み終わる前に送ると、画像が次の発言に付く。 */
+  const [reading, setReading] = useState(0);
   const isAtBottom = useRef(true);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const nextCaret = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     const receive = (event: MessageEvent<ToChat>): void => {
       const message = event.data;
       setView((current) => reduce(current, message));
+      if (message.type === 'insert') {
+        if (message.isPasted === true) setReading((count) => Math.max(0, count - 1));
+        const { text } = message;
+        if (text === undefined) return;
+        const { selectionStart: from, selectionEnd: to } = box.current ?? {};
+        setDraft((now) => {
+          const next = insertAt(now, from ?? now.length, to ?? now.length, text);
+          nextCaret.current = next.caret;
+          return next.text;
+        });
+        box.current?.focus();
+      }
       // 送れなかった文を、書いた人の手元へ戻す
       if (message.type === 'refused' && message.draft !== undefined) {
         const { draft: back } = message;
@@ -130,12 +148,12 @@ export function App({ saved, post, save }: AppProps) {
   /** 前の会話の続きなど、1度も選んでいなければundefined。CLIが使っている物のままにする。 */
   const picked = (conversationId === undefined ? choice : undefined) ?? first?.choice;
   const sendChoice = picked ?? {};
-  const canSend = draft.trim() !== '' && option?.blocked === undefined;
+  const canSend = draft.trim() !== '' && option?.blocked === undefined && reading === 0;
 
   const give = (message: FromChat): void => {
     if (!canSend) return;
     isAtBottom.current = true;
-    setView({ meta, items, clis, catalogs: view.catalogs });
+    setView({ ...view, refused: undefined });
     setDraft('');
     post(message);
   };
@@ -162,13 +180,6 @@ export function App({ saved, post, save }: AppProps) {
     setMode(undefined);
     setChoice(undefined);
   };
-  const onKeyDown = (event: KeyboardEvent): void => {
-    // 変換の確定に使うEnterでは送らない
-    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229)
-      return;
-    event.preventDefault();
-    send();
-  };
 
   return (
     <div class="chat">
@@ -184,6 +195,7 @@ export function App({ saved, post, save }: AppProps) {
               <ItemView
                 key={item.id}
                 item={item}
+                images={view.images}
                 post={post}
                 draft={answers[item.id]}
                 onDraft={(id, next) => setAnswers((all) => ({ ...all, [id]: next }))}
@@ -212,13 +224,26 @@ export function App({ saved, post, save }: AppProps) {
         {meta.queue !== undefined && (
           <Queue queue={meta.queue} canTell={isRunning} {...{ editing, setEditing, post }} />
         )}
-        <textarea
-          aria-label={waitingPlan ? '計画への指摘' : '頼みたいこと'}
-          placeholder={waitingPlan ? '計画の直してほしい所を書く' : '頼みたいことを書く'}
-          value={draft}
-          onInput={(e) => setDraft(e.currentTarget.value)}
-          onKeyDown={onKeyDown}
+        <Compose
+          {...{ box, nextCaret, draft, post }}
+          isComment={waitingPlan}
+          catalog={view.catalogs[chosen]}
+          files={view.files}
+          images={view.images}
+          onDraft={setDraft}
+          onSend={send}
+          onReading={() => setReading((count) => count + 1)}
+          onUnread={(problem) => {
+            setReading((count) => Math.max(0, count - 1));
+            setView((now) => (now === undefined ? now : { ...now, refused: problem }));
+          }}
+          onProblem={(refused) => setView({ ...view, refused })}
         />
+        {reading > 0 && (
+          <p class="small muted" role="status">
+            画像を読み込み中
+          </p>
+        )}
         <div class="row">
           <select
             aria-label="使うCLI"
@@ -237,6 +262,12 @@ export function App({ saved, post, save }: AppProps) {
             送り先: <b>{meta.folder}</b>
             {meta.branch !== undefined && <> › {meta.branch}</>} › {option?.name}
           </span>
+          <button
+            title="画像は中身を、ほかのファイルは場所を付ける"
+            onClick={() => post({ type: 'pickFiles' })}
+          >
+            ファイルを付ける
+          </button>
           <span class="row push">
             {isBusy && (
               <>

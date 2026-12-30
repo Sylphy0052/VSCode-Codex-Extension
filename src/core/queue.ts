@@ -14,10 +14,10 @@ import {
   type QueueView,
 } from '../shared/model';
 import type { Courier, Letter } from './courier';
-import { requestMarker } from './inbox';
 import { isId } from './letters';
 import { isResuming } from './plan/delivery';
 import { redact } from './redact';
+import { COMMAND_LATER, isCommand, markerFor, withMarker } from './speech';
 import type { ConversationMeta, ConversationStore } from './store';
 
 type UserItem = ItemOf<'user'>;
@@ -112,7 +112,7 @@ export class SendQueue {
   /** 応答の途中へ、作業を止めずに伝える。できなければ理由を返す。 */
   tell(text: string, mode: Mode, id: string = randomUUID()): string | undefined {
     if (this.has(id)) return undefined;
-    const reason = this.host.whyNotTell();
+    const reason = this.whyNotTell(text);
     if (reason === undefined) this.give(this.entryOf(id, text, mode));
     return reason;
   }
@@ -190,7 +190,7 @@ export class SendQueue {
         return undefined;
       }
       case 'tell': {
-        const reason = this.host.whyNotTell();
+        const reason = this.whyNotTell(entry.text);
         if (reason === undefined) this.give(entry);
         return reason;
       }
@@ -251,6 +251,10 @@ export class SendQueue {
       [...entries, ...sending].some((entry) => entry.id === id) ||
       this.host.store.queued.mark(this.conversationId, id) !== 'none'
     );
+  }
+
+  private whyNotTell(text: string): string | undefined {
+    return this.host.whyNotTell() ?? (isCommand(text) ? COMMAND_LATER : undefined);
   }
 
   private entryOf(id: string, text: string, mode: Mode): Entry {
@@ -329,7 +333,7 @@ export class SendQueue {
   }
 
   private textOf({ id, text }: Entry): string {
-    return `${this.raw.get(id) ?? text}\n\n${requestMarker(id)}`;
+    return withMarker(this.raw.get(id) ?? text, id);
   }
 
   private letterOf(entry: Entry): Letter {
@@ -340,7 +344,7 @@ export class SendQueue {
       box: this.host.store.queued,
       name: '待ち行列から送った指示',
       delivery: delivery === 'lost' || delivery === 'queued' ? undefined : delivery,
-      marker: requestMarker(id),
+      marker: markerFor(text, id),
       giveUp: () => this.putBack(id),
       takeBack: () => this.putBack(id),
       show: (next) => {

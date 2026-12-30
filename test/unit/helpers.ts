@@ -41,6 +41,11 @@ export class FakeProvider implements AgentProvider {
   /** 応答の外で動いている作業の数。 */
   background: number | undefined = 0;
   failToStart: Error | undefined;
+  /** 渡せない文と、その理由。 */
+  refused: { text: string; reason: string } | undefined;
+  whyNotSay(text: string): string | undefined {
+    return this.refused?.text === text ? this.refused.reason : undefined;
+  }
   /** 題を頼まれた依頼と、その返事。 */
   readonly titled: string[] = [];
   title: () => Promise<string | undefined> = () => Promise.resolve(undefined);
@@ -52,13 +57,15 @@ export class FakeProvider implements AgentProvider {
     this.starts.push(options);
     options.onSession(`session-${this.starts.length}`);
     return {
-      send: (text, mode, choice) =>
+      send: (text, mode, choice, images = []) =>
         void this.sent.push({
           ...{ type: 'send', text, mode },
           ...(choice === undefined ? {} : { choice }),
+          ...(images.length === 0 ? {} : { images }),
         }),
-      tell: (id, text) => {
-        if (this.canTell) this.sent.push({ type: 'tell', id, text });
+      tell: (id, text, images = []) => {
+        const extra = images.length === 0 ? {} : { images };
+        if (this.canTell) this.sent.push({ type: 'tell', id, text, ...extra });
         return this.canTell;
       },
       answer: (requestId, answer) => {

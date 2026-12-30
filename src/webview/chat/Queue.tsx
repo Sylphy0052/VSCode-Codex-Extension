@@ -1,3 +1,4 @@
+import { numberImages } from '../../shared/images';
 import {
   MODE_NAMES,
   type FromChat,
@@ -115,7 +116,7 @@ function Waiting({ entry, canTell, isFirst, isLast, canEdit, onEdit, post }: Wai
     <>
       <p class="queued" title={text}>
         {mode !== 'default' && <span class="tag">{MODE_NAMES[mode]}</span>}
-        {text}
+        {numberImages(text)}
       </p>
       {isMasked === true && (
         <p class="small muted">認証情報に見える部分は残していない。伏せた文のまま送る</p>

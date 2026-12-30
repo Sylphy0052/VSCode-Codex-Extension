@@ -1,5 +1,6 @@
 /** CLIごとの違いを閉じ込める境目。会話の側は、CLIの種類を知らずにこの形だけを使う。 */
 import type { Answer, Catalog, Choice, CliId, Mode, Profile, Question } from '../shared/model';
+import type { ImageFile } from './images';
 import type { PastList, PastRecord, PastSession } from './past';
 
 /** CLIから届く出来事は、この12種だけ。 */
@@ -59,12 +60,12 @@ export interface PlanAnswer {
 
 export interface AgentSession {
   /** 権限とモデルが前と違えば、変えてから送る。choiceが無ければ、CLIが使っている物のままにする。 */
-  send(text: string, mode: Mode, choice?: Choice): void;
+  send(text: string, mode: Mode, choice?: Choice, images?: ImageFile[]): void;
   /**
    * 応答の途中へ、作業を止めずに伝える。CLIが読んだら、同じ番号のtoldを返す。
    * 応答が終わるまでに読んだと分からない物は、toldを返さないことがある。今は渡せなければfalse。
    */
-  tell(id: string, text: string): boolean;
+  tell(id: string, text: string, images?: ImageFile[]): boolean;
   /** sendで渡した発言を、CLIがまだ読んでいないか。その間に届く物は、前の作業の物。分からないCLIには無い。 */
   hasUnread?(): boolean;
   /** 要求がもう残っていなければfalse。 */
@@ -92,8 +93,10 @@ export interface AgentProvider {
   blocked?(): string | undefined;
   /** 計画モードを使えないときの理由。 */
   planBlocked?(): string | undefined;
+  /** この文を渡せない理由。渡すと一部が消える物を、送る前に断る。 */
+  whyNotSay?(text: string, imageCount: number): string | undefined;
   start(options: AgentStart): AgentSession;
-  /** 選べるモデル。読めなければ投げる。CLIの側に会話は残さない。 */
+  /** 選べるモデルと`/`コマンド。読めなければ投げる。CLIの側に会話は残さない。 */
   catalog(cwd: string): Promise<Catalog>;
   /**
    * CLIの記録に、決めた内容が残っているか。markerは送った文に入れた印、requestIdは答えた要求の番号（次の発言として送った物には無い）。

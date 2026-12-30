@@ -1,9 +1,10 @@
 /** Claude Codeで選べるモデル。会話は始めず、起動の返事だけを読む（2.1.358で確かめた形）。 */
 import { randomUUID } from 'node:crypto';
-import type { Catalog, ModelOption } from '../../shared/model';
+import type { Catalog, CommandOption, ModelOption } from '../../shared/model';
 import { LineProcess } from '../lineProcess';
 import type { ClaudeOptions } from './claude';
 import { claudeEnv, findCommand } from './command';
+import { toCommands } from './commandList';
 import { isRecord, pageOf, record, text, type Raw } from './raw';
 
 const LIMIT_MS = 30_000;
@@ -25,14 +26,37 @@ export async function catalogClaude(options: ClaudeOptions, cwd: string): Promis
   return toCatalog(record(greeting), text(record(record(settings)['applied'])['model']));
 }
 
+/** 候補に出さない物。画面で選ぶ設定や会話と食い違うか、端末の表示を変えるだけか、CLIが裏で使う。 */
+const HIDDEN = new Set([
+  ...['clear', 'model', 'effort', 'fast', 'rename'],
+  ...['color', 'focus'],
+  ...['heapdump', 'workflow-launch-exec'],
+]);
+/** 一覧の形が変わって読めなくても、モデルは選べるようにする。 */
+function commandsIn(greeting: Raw): { commands?: CommandOption[] } {
+  if (!Array.isArray(greeting['commands'])) return {};
+  const commands = toCommands(
+    pageOf(greeting, 'commands').map((command) => ({
+      name: text(command['name']),
+      note: text(command['description']),
+      hint: text(command['argumentHint']),
+    })),
+    (name) => HIDDEN.has(name) || name.startsWith('__'),
+  );
+  return { commands };
+}
+
 /** own: 選ばないときに使われるモデル。利用者の設定で決まり、CLIの「default」とは違うことがある。 */
 export function toCatalog(greeting: Raw, own: string): Catalog {
   const all = pageOf(greeting, 'models');
   const models = all.filter((model) => model['value'] !== UNSET).map(toOption);
+  const rest = commandsIn(greeting);
   const unset = all.find((m) => m['value'] !== UNSET && isNamed(m, own));
-  if (unset === undefined) return { models, ...(own === '' ? {} : { unset: bare(own) }) };
+  if (unset === undefined) {
+    return { models, ...rest, ...(own === '' ? {} : { unset: bare(own) }) };
+  }
   const { name, efforts } = toOption(unset);
-  return { models, unset: { name, efforts } };
+  return { models, ...rest, unset: { name, efforts } };
 }
 
 const bare = (name: string): { name: string; efforts: string[] } => ({ name, efforts: [] });

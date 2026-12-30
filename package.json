@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Claude Code・Codex・Antigravityを同じ操作で使う会話の画面",
-  "version": "2.0.20",
+  "version": "2.0.21",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -49,6 +49,11 @@
         "category": "Agent Sessions",
         "icon": "$(circle-slash)",
         "enablement": "activeWebviewPanelId == 'agentSessions.chat'"
+      },
+      {
+        "command": "agentSessions.attachSelection",
+        "title": "選択範囲を会話に付ける",
+        "category": "Agent Sessions"
       },
       {
         "command": "agentSessions.openNow",
@@ -122,6 +127,13 @@
           "command": "agentSessions.openChat",
           "when": "view == 'agentSessions.sidebar'",
           "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "agentSessions.attachSelection",
+          "when": "editorHasSelection",
+          "group": "1_modification@90"
         }
       ]
     },

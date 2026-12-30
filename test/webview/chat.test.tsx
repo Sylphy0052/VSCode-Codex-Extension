@@ -45,7 +45,7 @@ async function show(items: Item[], change: Partial<ChatMeta> = {}, state: Saved 
 async function receive(data: ToChat) {
   await act(() => void window.dispatchEvent(new MessageEvent('message', { data })));
 }
-const composer = () => document.querySelector<HTMLTextAreaElement>('.composer > textarea');
+const composer = () => document.querySelector<HTMLTextAreaElement>('.compose textarea');
 async function type(text: string, box = composer()) {
   if (box === null) throw new Error('入力欄が無い');
   await act(() => {
@@ -371,6 +371,12 @@ describe('待ち行列', () => {
       { conversationId: 'c', status: 'running', queue: { entries: [...entries] }, ...change },
       state,
     );
+
+  it('付けた画像は、ファイルの名前ではなく番号で出す', async () => {
+    const text = '見て ［画像 0123456789ab.png］';
+    await open({ queue: { entries: [{ id: 'a', text, mode: 'default' }] } });
+    expect(rows()[0]?.querySelector('.queued')?.textContent).toBe('見て ［画像 1］');
+  });
 
   it('待っている指示を順に出し、並べ替え・消す・今すぐ伝えるを頼める', async () => {
     await open();
