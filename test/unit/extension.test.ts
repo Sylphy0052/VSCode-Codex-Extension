@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
+import { ChangeSignal } from '../../src/core/changes';
 import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
 import { startApp } from '../../src/host/app';
@@ -510,7 +511,28 @@ describe('複数のウィンドウ', () => {
 });
 
 describe('変化の知らせ', () => {
-  it('ほかのウィンドウの会話が変わると、定期の照合を待たずに知らせる', async () => {
+  it('知らせが届くと、定期の照合を待たずに、依頼を処理して全部の状態を見直す', () => {
+    const watched = vi.spyOn(ChangeSignal.prototype, 'watch');
+    onTestFinished(() => watched.mockRestore());
+    const none = { onReveal: () => undefined, onUndelivered: () => undefined };
+    const store = new ConversationStore(join(storage, 'v2'));
+    const hub = new ConversationHub(store, new Map([['claude', cli]]), none);
+    onTestFinished(() => hub.dispose());
+    const poll = vi.spyOn(hub.create('claude', storage), 'poll');
+    const seen = vi.fn();
+    hub.watchAll(seen);
+    watched.mock.calls[0]?.[0]();
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveBeenCalledTimes(1);
+  });
+
+  it('ほかのウィンドウの会話が変わると、OSの見張りを通して気づく', async (test) => {
+    // ほかのプログラムが見張りの数を使い切っていると、始められない。そのときの動作は上の試験で見る
+    try {
+      watch(storage).close();
+    } catch {
+      test.skip();
+    }
     const root = join(storage, 'v2');
     const none = { onReveal: () => undefined, onUndelivered: () => undefined };
     const hubOf = () => {
