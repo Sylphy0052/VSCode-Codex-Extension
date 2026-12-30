@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { AgentProvider } from '../core/agent';
 import { Conversation, type ConversationOptions } from '../core/conversation';
 import type { SignalWatch } from '../core/changes';
-import { OverviewWatch, type Overview } from '../core/overview';
+import { OverviewWatch, readOverview, type Overview } from '../core/overview';
+import type { Undelivered } from '../core/requests';
 import type { ConversationStore } from '../core/store';
 import type { WindowPlace } from '../core/windows';
 import type { CliId, Item } from '../shared/model';
@@ -14,8 +15,10 @@ export const RECONCILE_MS = 5_000;
 export interface HubListener {
   onChange(changed: Item[]): void;
   onPlan?(version: number): void;
-  /** 別のウィンドウへ頼んだことが、できなかった。draft: 送れなかった文。 */
-  onUndelivered?(reason: string, draft: string | undefined): void;
+  /** 別のウィンドウへ頼んだことが、できなかった。 */
+  onUndelivered?(failure: Undelivered): void;
+  /** 同じことを、頼んだ本人かもしれない画面へ先に聞く。trueを返すと、ほかの画面には知らせない。 */
+  takeUndelivered?(failure: Undelivered): boolean;
   /** 利用者が会話を閉じた。 */
   onClose(): void;
 }
@@ -29,7 +32,7 @@ export interface OverviewViewer {
 export interface HubHooks {
   /** 別のウィンドウから、会話のタブを前に出すよう頼まれた。 */
   onReveal(id: string): void;
-  /** 頼んだことができなかったが、知らせる画面がもう無い。 */
+  /** 頼んだことができなかったが、知らせる画面が無い。 */
   onUndelivered(title: string, reason: string, draft: string | undefined): void;
 }
 
@@ -89,6 +92,18 @@ export class ConversationHub {
   watchAll(viewer: OverviewViewer): () => void {
     this.viewers.add(viewer);
     return () => void this.viewers.delete(viewer);
+  }
+
+  /** 今の全部の状態を、1回だけ読んで渡す。 */
+  readAll(viewer: OverviewViewer): void {
+    let overview: Overview;
+    try {
+      overview = readOverview(this.store);
+    } catch (error) {
+      viewer.onError(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    viewer.onChange(overview);
   }
 
   /** 次の照合を待たずに、全部の会話の状態を読む。 */
@@ -223,10 +238,13 @@ export class ConversationHub {
         const opened = id();
         if (opened !== undefined) this.hooks.onReveal(opened);
       },
-      onUndelivered: (reason, draft) => {
-        const viewers = [...(this.listeners.get(id() ?? '') ?? [])].filter((l) => l.onUndelivered);
-        for (const viewer of viewers) viewer.onUndelivered?.(reason, draft);
+      onUndelivered: (failure) => {
+        const all = [...(this.listeners.get(id() ?? '') ?? [])];
+        if (all.some((listener) => listener.takeUndelivered?.(failure) === true)) return;
+        const viewers = all.filter((listener) => listener.onUndelivered !== undefined);
+        for (const viewer of viewers) viewer.onUndelivered?.(failure);
         if (viewers.length > 0) return;
+        const { reason, draft } = failure;
         this.hooks.onUndelivered(this.live.get(id() ?? '')?.info.title ?? '', reason, draft);
       },
     };

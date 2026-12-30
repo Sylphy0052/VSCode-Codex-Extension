@@ -12,7 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Conversation } from '../../src/core/conversation';
 import { RESUME_LIMIT_MS } from '../../src/core/inbox';
 import { readOverview } from '../../src/core/overview';
-import { REQUEST_LIMIT_MS, RequestBox, type WindowRequest } from '../../src/core/requests';
+import {
+  REQUEST_LIMIT_MS,
+  RequestBox,
+  type WindowRequest,
+  type Undelivered,
+} from '../../src/core/requests';
 import { ConversationStore } from '../../src/core/store';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
 
@@ -46,7 +51,7 @@ function options(owner: string) {
     onChange: () => void (changes[owner] = (changes[owner] ?? 0) + 1),
     onPlan: () => undefined,
     onReveal: () => void revealed.push(owner),
-    onUndelivered: (reason: string, draft?: string) => void failures.push({ reason, draft }),
+    onUndelivered: ({ reason, draft }: Undelivered) => void failures.push({ reason, draft }),
   };
 }
 /** 動かしているウィンドウと、同じ会話を見ている別のウィンドウ。 */

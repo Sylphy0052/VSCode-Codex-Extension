@@ -2,7 +2,6 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import {
   CLI_NAMES,
-  type AttentionKind,
   type AttentionRow,
   type Board,
   type FolderRow,
@@ -11,7 +10,8 @@ import {
   type WorkRow,
   type WorkState,
 } from '../../shared/model';
-import { lengthSince } from './ago';
+import { lengthSince, useNow } from '../common/ago';
+import { KINDS } from '../common/names';
 import { Thread } from './Thread';
 
 export interface Saved {
@@ -24,14 +24,6 @@ export interface AppProps {
   save(state: Saved): void;
 }
 
-const TICK_MS = 30_000;
-const KINDS: Record<AttentionKind, string> = {
-  permission: '操作の許可',
-  question: '質問',
-  plan: '計画の承認',
-  stopped: '止まった',
-  stalled: '応答なし',
-};
 const STATES: Record<WorkState, string> = {
   idle: '終わった',
   running: '作業中',
@@ -140,7 +132,7 @@ function Empty({ hasFolder, post }: { hasFolder: boolean; post(message: FromSide
 }
 
 function Attention({ row, now, post }: PartProps & { row: AttentionRow }) {
-  const { conversationId, kind, title, request, canClose } = row;
+  const { key, conversationId, kind, title, request, canClose } = row;
   const waited = lengthSince(row.since, now);
   const isStopped = kind === 'stopped' || kind === 'stalled';
   return (
@@ -149,7 +141,7 @@ function Attention({ row, now, post }: PartProps & { row: AttentionRow }) {
         class="item"
         type="button"
         title={[title, request].filter(Boolean).join('\n')}
-        onClick={() => post({ type: 'open', conversationId })}
+        onClick={() => post({ type: 'answer', key })}
       >
         <Thread state={kind} />
         <b>{title}</b>
@@ -261,14 +253,4 @@ function Section({ title, count, detail, children }: SectionProps) {
       {children}
     </section>
   );
-}
-
-/** 待った時間を書き直すための、今の時刻。 */
-function useNow(): number {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), TICK_MS);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
 }

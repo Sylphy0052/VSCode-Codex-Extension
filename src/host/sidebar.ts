@@ -13,6 +13,8 @@ export interface SidebarOptions {
   newChat(): void;
   pickChat(): void;
   openChat(id: string): void;
+  /** 要対応の1件を「いま」に出す。 */
+  openNow(key: string): void;
   closeChat(id: string): Promise<void>;
 }
 
@@ -65,6 +67,9 @@ export class Sidebar implements vscode.WebviewViewProvider {
       case 'close':
         if (!this.isShown(message.conversationId)) break;
         void this.act(message.type, message.conversationId);
+        break;
+      case 'answer':
+        this.options.openNow(message.key);
         break;
       case 'focusFolder': {
         if (!focusWindow(watch.targetOf(message.path))) {

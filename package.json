@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Claude Code・Codex・Antigravityを同じ操作で使う会話の画面",
-  "version": "2.0.14",
+  "version": "2.0.15",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -24,6 +24,8 @@
     "onStartupFinished",
     "onWebviewPanel:agentSessions.chat",
     "onWebviewPanel:agentSessions.plan",
+    "onWebviewPanel:agentSessions.plans",
+    "onWebviewPanel:agentSessions.now",
     "onWebviewPanel:agentSessions.viewer"
   ],
   "main": "./dist/extension.js",
@@ -47,6 +49,12 @@
         "category": "Agent Sessions",
         "icon": "$(circle-slash)",
         "enablement": "activeWebviewPanelId == 'agentSessions.chat'"
+      },
+      {
+        "command": "agentSessions.openNow",
+        "title": "いまを開く",
+        "category": "Agent Sessions",
+        "icon": "$(inbox)"
       },
       {
         "command": "agentSessions.openPlan",
@@ -104,6 +112,11 @@
           "command": "agentSessions.newChat",
           "when": "view == 'agentSessions.sidebar'",
           "group": "navigation@1"
+        },
+        {
+          "command": "agentSessions.openNow",
+          "when": "view == 'agentSessions.sidebar'",
+          "group": "navigation@3"
         },
         {
           "command": "agentSessions.openChat",

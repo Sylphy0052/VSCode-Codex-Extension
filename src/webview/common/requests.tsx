@@ -1,0 +1,150 @@
+import type { Answer, ItemOf } from '../../shared/model';
+import './requests.css';
+
+/** 質問への書きかけの答え。タブを隠すと画面ごと消えるので、Appが残す。 */
+export interface AnswerDraft {
+  picked: Record<string, string[]>;
+  written: Record<string, string>;
+}
+export const EMPTY_DRAFT: AnswerDraft = { picked: {}, written: {} };
+
+const PERMISSION_RESULT = {
+  allowed: '許可した',
+  denied: '許可しなかった。この操作は実行していない',
+  expired: '返事の前に作業が終わった。この操作は実行していない',
+} as const;
+
+/** 理由の種類の言い方。ここに無い種類は、届いた名前のまま出す。 */
+const REASON_TYPES = new Map([
+  ['safetyCheck', '安全確認'],
+  ['workingDir', '作業場所の外'],
+  ['rule', '許可のルール'],
+  ['hook', 'フック'],
+  ['mode', '権限のモード'],
+  ['classifier', '自動の判定'],
+  ['subcommandResults', '組み合わせたコマンド'],
+  ['other', ''],
+]);
+
+function Reason({ item }: { item: ItemOf<'permission'> }) {
+  const type = item.reasonType ?? '';
+  const parts = [REASON_TYPES.get(type) ?? type, item.reason ?? ''].filter((part) => part !== '');
+  return parts.length === 0 ? null : <p class="reason">確認の理由: {parts.join('。')}</p>;
+}
+
+interface BodyProps<K extends 'permission' | 'question'> {
+  item: ItemOf<K>;
+  /** 送っている間は、押せなくする。 */
+  isBusy?: boolean;
+  onAnswer(answer: Answer): void;
+}
+
+/** 求められた操作と、許可するかのボタン。 */
+export function PermissionBody({ item, isBusy = false, onAnswer }: BodyProps<'permission'>) {
+  const answer = (allow: boolean): void => onAnswer({ kind: 'permission', allow });
+  return (
+    <>
+      <Reason item={item} />
+      <pre>{item.detail}</pre>
+      {item.state === 'waiting' ? (
+        <div class="row">
+          <button class="primary" disabled={isBusy} onClick={() => answer(true)}>
+            許可する
+          </button>
+          <button disabled={isBusy} onClick={() => answer(false)}>
+            許可しない
+          </button>
+        </div>
+      ) : (
+        <p class="result">{PERMISSION_RESULT[item.state]}</p>
+      )}
+    </>
+  );
+}
+
+interface QuestionProps extends BodyProps<'question'> {
+  draft: AnswerDraft;
+  onDraft(draft: AnswerDraft): void;
+}
+
+/** 質問と選択肢。 */
+export function QuestionBody({ item, isBusy = false, draft, onDraft, onAnswer }: QuestionProps) {
+  const { picked, written } = draft;
+  const isWaiting = item.state === 'waiting';
+  const answerTo = (id: string): string[] => {
+    const text = written[id]?.trim() ?? '';
+    return [...(picked[id] ?? []), ...(text === '' ? [] : [text])];
+  };
+  const toggle = (id: string, label: string, isMultiple: boolean): void => {
+    const now = picked[id] ?? [];
+    const next = now.includes(label)
+      ? now.filter((l) => l !== label)
+      : isMultiple
+        ? [...now, label]
+        : [label];
+    onDraft({
+      picked: { ...picked, [id]: next },
+      written: isMultiple ? written : { ...written, [id]: '' },
+    });
+  };
+  const write = (id: string, text: string, isMultiple: boolean): void =>
+    onDraft({
+      // 1つだけ選ぶ質問では、自分で書いた答えと選んだ答えのどちらか1つにする
+      picked: isMultiple || text === '' ? picked : { ...picked, [id]: [] },
+      written: { ...written, [id]: text },
+    });
+  const submit = (): void => {
+    const answers = Object.fromEntries(item.questions.map((q) => [q.id, answerTo(q.id)]));
+    onAnswer({ kind: 'question', answers });
+  };
+  return (
+    <>
+      {item.questions.map((q) => (
+        <fieldset key={q.id} disabled={!isWaiting || isBusy}>
+          <legend>{q.text}</legend>
+          {q.options.map((option) => {
+            const isOn = (isWaiting ? picked[q.id] : item.answers?.[q.id])?.includes(option.label);
+            return (
+              <button
+                key={option.label}
+                class="option"
+                aria-pressed={isOn === true}
+                onClick={() => toggle(q.id, option.label, q.multiple)}
+              >
+                <b>{option.label}</b>
+                {option.description !== undefined && (
+                  <span class="muted">{option.description}</span>
+                )}
+              </button>
+            );
+          })}
+          {isWaiting && (
+            <textarea
+              aria-label="ほかの答え"
+              placeholder="ほかの答えを書く"
+              value={written[q.id] ?? ''}
+              onInput={(e) => write(q.id, e.currentTarget.value, q.multiple)}
+            />
+          )}
+        </fieldset>
+      ))}
+      {isWaiting ? (
+        <button
+          class="primary"
+          disabled={isBusy || item.questions.some((q) => answerTo(q.id).length === 0)}
+          onClick={submit}
+        >
+          答える
+        </button>
+      ) : (
+        <p class="result">
+          {item.state === 'expired'
+            ? '返事の前に作業が終わった'
+            : `答えた: ${Object.values(item.answers ?? {})
+                .flat()
+                .join('、')}`}
+        </p>
+      )}
+    </>
+  );
+}

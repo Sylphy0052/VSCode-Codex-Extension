@@ -1,7 +1,7 @@
 // 隔離したVS Codeの画面を操作し、本物のCLIで計画・差し戻し・承認・実行・資料への指摘を通す。
 // 使い方: npm run build && xvfb-run -a node test/live/vscode.mjs <claude|codex|antigravity>
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launch } from '../e2e/harness.mjs';
@@ -17,6 +17,16 @@ mkdirSync(join(dir, 'work'), { recursive: true });
 mkdirSync(out, { recursive: true });
 const file = (name) => join(dir, 'work', name);
 writeFileSync(file('greeting.txt'), 'hello\n');
+// 作業場所の外なら、どのCLIも聞く。Claude Codeは利用者の設定で許してあると聞かないので、作業場所の設定で聞かせる
+mkdirSync(join(homedir(), '.cache'), { recursive: true });
+const outside = mkdtempSync(join(homedir(), '.cache', 'as-live-ui-'));
+const note = join(outside, 'note.txt');
+writeFileSync(note, 'before\n');
+mkdirSync(file('.claude'));
+writeFileSync(
+  file('.claude/settings.json'),
+  JSON.stringify({ permissions: { ask: ['Bash(echo:*)'] } }),
+);
 // VS CodeのHOMEは専用の物を使い、ログインの情報が要るCLIだけを元のHOMEで動かす
 const wrapper = join(dir, 'cli.sh');
 writeFileSync(
@@ -29,13 +39,13 @@ const code = await launch({ dir, settings: { [`agentSessions.${cli}.path`]: wrap
 const shot = (name) => code.page.screenshot({ path: join(out, `live-${cli}-${name}.png`) });
 const status = code.page.locator('[id="Sylphy0052.vscode-codex-extension.agentSessions.status"]');
 try {
-  await status.click();
+  await code.page.locator('.activitybar a.action-label[aria-label^="Agent Sessions"]').click();
   const side = await code.frame('section[aria-label="要対応"]');
   /** サイドバーの「作業中」の行に出た、道具の名前。 */
   const tools = new Set();
   await code.command('Agent Sessions: 新しい会話');
-  const chat = await code.frame('.composer textarea');
-  const box = chat.locator('.composer textarea');
+  let chat = await code.frame('.composer textarea');
+  const box = () => chat.locator('.composer textarea');
   /** 許可を求められたら通しながら、`check` がtrueになるまで待つ。 */
   const until = async (what, check) => {
     const limit = Date.now() + LIMIT_MS;
@@ -51,14 +61,14 @@ try {
   const idle = async () => (await chat.locator('.composer .status').innerText()).trim() === '';
   await chat.locator('.composer select').selectOption(cli);
   await chat.getByRole('button', { name: '先に計画を出す' }).click();
-  await box.fill('greeting.txtの1行目をbyeに変えて。');
-  await box.press('Enter');
+  await box().fill('greeting.txtの1行目をbyeに変えて。');
+  await box().press('Enter');
 
   await until('計画', () => chat.locator('.msg.plan').first().isVisible());
   assert.equal(readFileSync(file('greeting.txt'), 'utf8'), 'hello\n');
   await side.getByText('計画の承認: ').waitFor();
   await status.getByText('要対応 1 · 作業中 0').waitFor();
-  const plan = await code.frame('.plan textarea');
+  let plan = await code.frame('.plan textarea');
   await shot('plan-1');
   await plan.locator('textarea').fill('リスクに「改行コード」という語を入れて。');
   await plan.getByRole('button', { name: '差し戻す' }).click();
@@ -66,16 +76,82 @@ try {
   await plan.frameLocator('iframe').getByText('改行コード').first().waitFor();
   assert.equal(readFileSync(file('greeting.txt'), 'utf8'), 'hello\n');
   await shot('plan-2');
-  await plan.getByRole('button', { name: '承認して進める' }).click();
-  await until('作業の終わり', idle);
+  // 承認は「いま」から行う。その後の許可にも、「いま」だけで答える
+  await status.click();
+  let now = await code.frame('.now.tall');
+  await now.getByText('計画の第2版で進めてよいか').waitFor();
+  await now.frameLocator('iframe').getByText('改行コード').first().waitFor();
+  await shot('now-plan');
+  await now.getByRole('button', { name: '承認して進める' }).click();
+  const resumed = Date.now() + LIMIT_MS;
+  while (!(await now.getByText('✓ 作業が再開した').isVisible())) {
+    if (Date.now() > resumed) throw new Error('「いま」に作業の再開が出ない');
+    await code.page.waitForTimeout(300);
+  }
+  await shot('now-reply');
+  /** 「いま」に出た操作の許可を通しながら、`check` がtrueになるまで待つ。 */
+  const allowed = [];
+  const untilNow = async (what, check) => {
+    const limit = Date.now() + LIMIT_MS;
+    while (!(await check())) {
+      if (Date.now() > limit) throw new Error(`${what}が来ない`);
+      const next = now.getByRole('button', { name: '次の1件へ' });
+      const allow = now.getByRole('button', { name: '許可する', exact: true });
+      if (await next.isVisible()) await next.click({ timeout: 2_000 }).catch(() => {});
+      if (await allow.isVisible()) {
+        const name = await now.locator('h1').innerText();
+        if (
+          await allow.click({ timeout: 2_000 }).then(
+            () => true,
+            () => false,
+          )
+        )
+          allowed.push(name);
+      }
+      await code.page.waitForTimeout(300);
+    }
+  };
+  await untilNow('作業の終わり', async () =>
+    (await status.innerText()).includes('要対応 0 · 作業中 0'),
+  );
+  await code.command('Agent Sessions: 過去の計画を開く');
+  const plans = await code.frame('.plans .item');
+  await plans.locator('.item', { hasText: '第2版' }).getByText('終わった').waitFor();
+  await plans.locator('.item', { hasText: '第1版' }).getByText('差し戻した').waitFor();
+  await shot('plans');
   assert.equal(readFileSync(file('greeting.txt'), 'utf8').trim(), 'bye');
+  // 隠れたタブは画面ごと消えるので、前に出して取り直す
+  await code.page.locator('.tab', { hasText: '計画 第2版' }).click();
+  plan = await code.frame('.plan header');
   await plan.getByText('承認済み｜送信済み').waitFor();
+  await code.page.locator('.tab', { hasText: 'greeting.txt' }).click();
+  chat = await code.frame('.composer textarea');
+  await until('会話の終わり', idle);
   await shot('done');
 
-  await box.fill(
+  // 許可が必ず要る操作を、「いま」だけで許可する
+  await box().fill(
+    `許可の試験です。シェルで \`echo changed > ${note}\` を実行して。権限が足りなければ、許可を求めて。`,
+  );
+  await box().press('Enter');
+  await status.getByText('要対応 1').waitFor({ timeout: LIMIT_MS });
+  assert.equal(readFileSync(note, 'utf8'), 'before\n');
+  await status.click();
+  now = await code.frame('.now');
+  const before = allowed.length;
+  await untilNow('許可した操作の結果', async () => readFileSync(note, 'utf8') === 'changed\n');
+  assert.ok(allowed.length > before, '「いま」で許可していない');
+  await shot('now-permission');
+  await untilNow('許可の後の終わり', async () =>
+    (await status.innerText()).includes('要対応 0 · 作業中 0'),
+  );
+  await code.page.locator('.tab', { hasText: 'greeting.txt' }).click();
+  chat = await code.frame('.composer textarea');
+
+  await box().fill(
     '今度は計画は要らない。report.htmlに、greeting.txtを変えた報告を、見出しと1段落だけの短いHTMLで書いて。skillや下位のエージェントは使わない。答えには report.html と書いて。',
   );
-  await box.press('Enter');
+  await box().press('Enter');
   const button = chat.getByRole('button', { name: '資料を開く: report.html' });
   await until('資料', async () => (await idle()) && (await button.count()) > 0);
   await button.first().click();
@@ -90,14 +166,16 @@ try {
   // 前の応答の件数が残っているうちに送ると、新しい応答と見分けられない
   await status.getByText('要対応 0 · 作業中 0').waitFor();
   tools.clear();
-  await box.fill('シェルのコマンド sleep 5 を1回だけ、そのまま前面で実行して。ほかは何もしない。');
-  await box.press('Enter');
+  await box().fill(
+    'シェルのコマンド sleep 5 を1回だけ、そのまま前面で実行して。ほかは何もしない。',
+  );
+  await box().press('Enter');
   await until('サイドバーの道具の名前', () => [...tools].some((row) => row.includes('sleep 5')));
   await until('コマンドの終わり', idle);
   await status.getByText('要対応 0 · 作業中 0').waitFor();
   await shot('viewer');
   console.log(
-    `ok   ${cli}: 計画、差し戻し、承認、実行、資料への指摘、サイドバー（${[...tools][0]}）`,
+    `ok   ${cli}: 計画、差し戻し、「いま」での承認と許可${allowed.length}件、過去の計画、実行、資料への指摘、サイドバー（${[...tools][0]}）`,
   );
 } catch (error) {
   await shot('fail').catch(() => {});
@@ -106,5 +184,6 @@ try {
 } finally {
   await code.close().catch(() => {});
   code.remove();
+  rmSync(outside, { recursive: true, force: true });
 }
 process.exit();

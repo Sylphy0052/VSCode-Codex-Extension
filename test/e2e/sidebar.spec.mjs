@@ -20,9 +20,9 @@ const badge = (window) =>
       has: window.page.locator('[aria-label^="Agent Sessions"]'),
     })
     .locator('.badge-content');
-/** ステータスバーを押して、サイドバーを開く。 */
+/** 左端のアイコンを押して、サイドバーを開く。 */
 async function openSidebar(window) {
-  await statusBar(window).click();
+  await window.page.locator('.activitybar a.action-label[aria-label^="Agent Sessions"]').click();
   return window.frame('section[aria-label="要対応"]');
 }
 async function say(window, text) {
@@ -109,8 +109,8 @@ export default {
     const row = side.locator('section[aria-label="要対応"] .item');
     await row.focus();
     await code.page.keyboard.press('Enter');
-    const again = await code.frame('.composer textarea');
-    await again.getByRole('button', { name: '許可する' }).click();
+    const now = await code.frame('.now');
+    await now.getByRole('button', { name: '許可する' }).click();
     await side.getByText('返事を待つ物は無い').waitFor();
     await until('ステータスバーが0件', async () =>
       (await statusBar(code).innerText()).includes('要対応 0'),

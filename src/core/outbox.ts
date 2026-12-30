@@ -1,13 +1,18 @@
 /** ほかのウィンドウが動かしている会話へ頼み、届いたかを見届ける。 */
 import { randomUUID } from 'node:crypto';
-import { LATE, REQUEST_LIMIT_MS, type RequestBody, type RequestState } from './requests';
+import {
+  LATE,
+  REQUEST_LIMIT_MS,
+  type RequestBody,
+  type RequestState,
+  type Undelivered,
+} from './requests';
 import type { ConversationStore } from './store';
 
 export interface OutboxHost {
   readonly store: ConversationStore;
   conversationId(): string;
-  /** 頼んだことができなかった。draftは、頼んだときに預かった文。 */
-  onFail(id: string, kind: RequestBody['kind'], reason: string, draft: string | undefined): void;
+  onFail(failure: Undelivered): void;
 }
 interface Waiting {
   body: RequestBody;
@@ -50,7 +55,8 @@ export class Outbox {
       if (state.state === 'delivered' || state.state === 'unknown') this.waiting.delete(id);
       if (state.state !== 'lost' && state.state !== 'refused') continue;
       this.waiting.delete(id);
-      this.host.onFail(id, body.kind, state.reason, draft);
+      const { reason } = state;
+      this.host.onFail({ id, body, reason, ...(draft === undefined ? {} : { draft }) });
     }
   }
 

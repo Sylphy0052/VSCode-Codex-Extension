@@ -98,7 +98,8 @@ export default {
 
     const after = await open({ replay: true, dir: before.dir });
     await after.command('Agent Sessions: 過去の計画を開く');
-    await after.page.locator('.quick-input-list .monaco-list-row').first().click();
+    const plans = await after.frame('.plans .item');
+    await plans.locator('.item').first().click();
     const plan = await after.frame('.plan textarea');
     await plan.getByRole('button', { name: approve }).click();
     await plan.getByText('承認済み｜送信済み').waitFor();

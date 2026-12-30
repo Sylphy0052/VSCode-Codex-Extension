@@ -1,0 +1,79 @@
+.loading {
+  padding: 24px;
+}
+
+.plans {
+  max-width: 60em;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+h1 {
+  margin-bottom: 16px;
+  font-size: 20px;
+  line-height: 1.4;
+}
+
+ul {
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 12px 16px;
+  text-align: left;
+  border-color: var(--border);
+  overflow-wrap: anywhere;
+}
+
+.item > .summary,
+.item > .small {
+  grid-column: 1 / -1;
+}
+
+.states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: start;
+  justify-content: end;
+}
+
+.tag {
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.tag.waiting,
+.tag.running,
+.tag.unsent,
+.tag.unsure {
+  border-color: var(--warn);
+}
+
+.tag.approved,
+.tag.done {
+  border-color: var(--ok);
+}
+
+.tag.stopped,
+.tag.unreadable {
+  border-color: var(--err);
+}
+
+@media (width < 480px) {
+  .item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .states {
+    justify-content: start;
+  }
+}

@@ -24,6 +24,8 @@ const targets = [
     entryPoints: {
       chat: 'src/webview/chat/main.tsx',
       plan: 'src/webview/plan/main.tsx',
+      plans: 'src/webview/plans/main.tsx',
+      now: 'src/webview/now/main.tsx',
       viewer: 'src/webview/viewer/main.tsx',
       sidebar: 'src/webview/sidebar/main.tsx',
     },

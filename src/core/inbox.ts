@@ -1,6 +1,7 @@
 /** ほかのウィンドウから届いた依頼を、会話を動かしているウィンドウが処理する。 */
 import type { ItemOf, Mode } from '../shared/model';
 import type { Courier, Letter } from './courier';
+import { isResuming } from './plan/delivery';
 import {
   ageOf,
   LATE,
@@ -25,7 +26,8 @@ export interface InboxHost {
   put(item: UserItem): void;
   /** 今は発言を送れない理由。送れるときはundefined。 */
   refusal(): string | undefined;
-  transmit(text: string, mode: Mode): void;
+  /** isResume: 止まった作業の続きか。 */
+  transmit(text: string, mode: Mode, isResume: boolean): void;
   interrupt(): void;
   reveal(): void;
   redeliver(itemId: string, shouldSend: boolean): string | undefined;
@@ -135,7 +137,7 @@ export class Inbox {
 
   private letterOf(item: UserItem, request: RequestOf<'send'>): Letter {
     const { requests } = this.host.store;
-    const { id, text, mode } = request;
+    const { id, text, mode, isResume = isResuming(request.text) } = request;
     const marker = requestMarker(id);
     return {
       id,
@@ -149,7 +151,7 @@ export class Inbox {
         if (delivery === 'unknown') requests.setResult(this.conversationId, id, UNKNOWN);
         else requests.clearResult(this.conversationId, id);
       },
-      send: () => this.host.transmit(`${text}\n\n${marker}`, mode),
+      send: () => this.host.transmit(`${text}\n\n${marker}`, mode, isResume),
     };
   }
 }

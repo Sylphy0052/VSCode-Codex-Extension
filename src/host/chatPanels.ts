@@ -198,7 +198,7 @@ export class ChatPanels {
       stopListening = hub.listen(id, {
         onChange,
         onPlan: (version) => this.options.onPlan(id, version),
-        onUndelivered: (text, draft) => {
+        onUndelivered: ({ reason: text, draft }) => {
           const message = { text, ...(draft === undefined ? {} : { draft }) };
           if (panel.visible) {
             post({ type: 'refused', ...message });
