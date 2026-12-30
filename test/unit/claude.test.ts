@@ -554,6 +554,24 @@ describe('Claude Codeの応答中の追加の指示と中断', () => {
     expect(session.hasUnread?.()).toBe(false);
   });
 
+  it('起動の途中の中断で、取り消したことが別の知らせで届いても、読まれなかったことと終わりを1回だけ知らせる', () => {
+    const lifecycle = (state: string): Raw => ({
+      type: 'command_lifecycle',
+      command_uuid: lastSaid(),
+      state,
+    });
+    session.send('直して', 'plan');
+    receive(lifecycle('queued'));
+    session.interrupt();
+    receive(cancelled(false));
+    expect(events).toEqual([]);
+    receive(lifecycle('cancelled'));
+    expect(events).toEqual([{ type: 'unread' }, { type: 'end', interrupted: true }]);
+    begin();
+    receive(lifecycle('started'), aborted, lifecycle('cancelled'));
+    expect(events).toHaveLength(3);
+  });
+
   it('利用者のフックが断った発言は、読まれなかったことと理由を知らせ、作業中のままにしない', () => {
     const blocked = (id: string): Raw => ({
       ...done,

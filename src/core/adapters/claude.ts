@@ -220,6 +220,10 @@ class ClaudeSession implements AgentSession {
         if (message['isReplay'] === true) this.onRead(text(message['uuid']));
         if (!isSub) this.onToolResults(record(message['message']));
         break;
+      case 'command_lifecycle':
+        // 起動の途中に中断すると、取り消す指示には「できない」と返り、取り消したことはここにだけ届く
+        if (message['state'] === 'cancelled') this.onCancelled(text(message['command_uuid']));
+        break;
       case 'control_response':
         this.onControlled(record(message['response']));
         break;
@@ -278,6 +282,7 @@ class ClaudeSession implements AgentSession {
   }
 
   private onCancelled(id: string): void {
+    if (!this.unread.has(id)) return;
     this.onUnread(id);
     // 応答が始まる前に取り消すと、終わりの知らせは届かない
     if (this.isResponding || this.unread.size > 0) return;

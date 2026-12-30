@@ -230,6 +230,26 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     s.send('「はい」とだけ答えて。');
     await s.finish();
     assert.equal(s.all('tool').length, 0, '止めた作業が動いている');
+    // Codexは、応答を始めてから止めるので、発言は会話に残る
+    const kept = s.chat.queue?.entries.map(({ text }) => text);
+    assert.deepEqual(kept, cli === 'codex' ? undefined : [SLOW]);
+  },
+  // 利用者のフックが断った発言は、理由を出して待ち行列に戻す。直して続けると送る
+  blocked: async (s) => {
+    if (cli !== 'claude') return;
+    mkdirSync(join(s.cwd, '.claude'));
+    const command = 'if grep -q NGWORD; then echo だめな語 >&2; exit 2; fi';
+    const hooks = { UserPromptSubmit: [{ hooks: [{ type: 'command', command }] }] };
+    writeFileSync(join(s.cwd, '.claude/settings.json'), JSON.stringify({ hooks }));
+    s.send('NGWORDとだけ答えて。');
+    await s.until('断られた', () => s.chat.status === 'failed');
+    assert.match(s.all('notice').at(-1)?.text ?? '', /だめな語/);
+    const [entry] = s.chat.queue?.entries ?? [];
+    assert.equal(entry?.text, 'NGWORDとだけ答えて。');
+    s.chat.editQueue({ op: 'save', id: entry.id, text: '「はい」とだけ答えて。' });
+    s.chat.editQueue({ op: 'resume' });
+    await s.finish();
+    assert.match(s.lastText(), /はい/);
   },
   // 裏の作業が終わってCLIが自分から始めた応答も、作業中と出て、中断できる
   unasked: async (s) => {

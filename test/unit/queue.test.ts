@@ -326,6 +326,8 @@ describe('応答の途中へ伝える', () => {
     chat.tell('急ぎ', 'default');
     cli.delivery = 'missing';
     end();
+    // 確かめている間も、続きがあるので「終わった」とは残さない
+    expect([chat.status, chat.info.ended]).toEqual(['idle', undefined]);
     await settled();
     chat.poll();
     expect(texts().at(-1)).toBe('急ぎ');

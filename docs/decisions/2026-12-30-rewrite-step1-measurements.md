@@ -77,6 +77,9 @@ CLIごとの違い:
 - Claude Codeは、応答の始まりごとに`init`を送る。裏の作業が終わって自分から始めた応答も同じで、`interrupt`で止まった
 - Claude Codeは、発言を渡した直後の`interrupt`を、応答が始まる前なら効かせない。始まった後にもう一度送ると止まる
 - `cancel_async_message`は、読んだ後の発言には`cancelled: false`を返す
+- Claude Codeは、発言ごとに`command_lifecycle`（`queued`・`started`・`completed`・`cancelled`）を返す。起動の途中に`cancel_async_message`と`interrupt`を続けて送ると、前者は`cancelled: false`を返すが、発言は取り消され、`init`も`result`も来ない。取り消したことは`command_lifecycle`の`cancelled`でだけ分かる
+- Claude Codeは、`/context`・`/cost`・`/compact`・`/clear`・知らない名前の`/`コマンドでも、`result`の前に`isReplay`を返す
+- 利用者の`UserPromptSubmit`フックが断った発言には`isReplay`が返らず、`is_error: false`の`result`だけが届く。`prompt_ending.kind`が`blocked_by_hook`になり、`user_message_uuids`にその発言の番号が入る
 
 ## モデルとeffortの切替
 
