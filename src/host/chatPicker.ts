@@ -2,7 +2,8 @@ import { realpathSync } from 'node:fs';
 import * as vscode from 'vscode';
 import { withoutLinks } from '../core/notices';
 import { readOverview, type SeenConversation } from '../core/overview';
-import { isOutdated, pastId, pastTitle, type PastSession } from '../core/past';
+import { isAhead, isOutdated, pastId, pastTitle, type PastSession } from '../core/past';
+import { redact } from '../core/redact';
 import { CLI_NAMES, STATUS_NAMES, type CliId } from '../shared/model';
 import type { ConversationHub } from './hub';
 import { warnUnreadable } from './place';
@@ -37,17 +38,20 @@ export function pickConversation(hub: ConversationHub, open: (id: string) => voi
 
   const show = (): void => {
     if (isClosed) return;
-    const { rows, replaced } = pastRows(found, conversations, hub);
+    const { rows, replaced, elsewhere } = pastRows(found, conversations, hub);
     const [active] = picker.activeItems;
     const all = [
-      ...stored.filter(({ id }) => !replaced.has(id)).map((meta) => storedRow(meta, hub, open)),
+      ...stored
+        .filter(({ id }) => !replaced.has(id))
+        .map((meta) => storedRow(meta, hub, elsewhere.get(meta.id), open)),
       ...rows.map((row) => toRow(row, () => openPast(hub, row, open))),
     ].sort((a, b) => b.at.localeCompare(a.at));
     picker.items = [...all, ...notes];
     const kept = picker.items.find(({ key }) => key === active?.key);
     if (kept !== undefined) picker.activeItems = [kept];
-    picker.placeholder =
-      all.length > 0 || picker.busy ? '開く会話を選ぶ' : 'このフォルダーの会話は、まだ無い';
+    if (all.length > 0 || picker.busy) picker.placeholder = '開く会話を選ぶ';
+    else if (notes.length > 0) picker.placeholder = '読めた範囲に、このフォルダーの会話は無い';
+    else picker.placeholder = 'このフォルダーの会話は、まだ無い';
   };
   const load = async (cli: CliId): Promise<void> => {
     const name = CLI_NAMES[cli];
@@ -56,8 +60,7 @@ export function pickConversation(hub: ConversationHub, open: (id: string) => voi
       found.push(...sessions.map((past) => ({ cli, past: inFolder(past, folders) })));
       if (hasMore) notes.push(noteRow(cli, `$(info) ${name}の、これより古い会話は省いた`));
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      notes.push(noteRow(cli, `$(warning) ${name}の前の会話を読めない`, reason));
+      notes.push(noteRow(cli, `$(warning) ${name}の前の会話を読めない`, reasonOf(error)));
     }
   };
 
@@ -90,24 +93,30 @@ export function pickConversation(hub: ConversationHub, open: (id: string) => voi
 /**
  * CLIの履歴として出す物。作り直し版の会話になっている物は除く。
  * 写しただけの会話で、その後にCLIの側だけが進んだ物は、写し直すために履歴として出す（replaced）。
+ * ここでは動かしておらず、CLIの側で開いたままか、そちらで進んだ物も返す（elsewhere）。
  */
 function pastRows(
   found: PastRow[],
   conversations: SeenConversation[],
   hub: ConversationHub,
-): { rows: PastRow[]; replaced: Set<string> } {
+): { rows: PastRow[]; replaced: Set<string>; elsewhere: Map<string, PastSession> } {
   // 続けたときにCLIが番号を変えても、写した番号で見分ける
   const byRef = new Map(conversations.map((c) => [`${c.cli}:${c.sessionRef}`, c]));
   const byId = new Map(conversations.map((c) => [c.id, c]));
   const replaced = new Set<string>();
+  const elsewhere = new Map<string, PastSession>();
   const rows = found.filter(({ cli, past }) => {
     const copy = byRef.get(`${cli}:${past.ref}`) ?? byId.get(pastId(cli, past.ref));
     if (copy === undefined) return true;
-    if (!isOutdated(copy, past) || copy.owner !== undefined || hub.isOpen(copy.id)) return false;
-    replaced.add(copy.id);
-    return true;
+    if (copy.owner !== undefined || hub.isOpen(copy.id)) return false;
+    if (isOutdated(copy, past)) {
+      replaced.add(copy.id);
+      return true;
+    }
+    if (past.isLive === true || isAhead(copy, past)) elsewhere.set(copy.id, past);
+    return false;
   });
-  return { rows, replaced };
+  return { rows, replaced, elsewhere };
 }
 
 /** CLIは、リンクをたどった先の名前で記録することがある。 */
@@ -123,21 +132,31 @@ function inFolder(past: PastSession, folders: string[]): PastSession {
   return cwd === undefined ? past : { ...past, cwd };
 }
 
-function storedRow(meta: SeenConversation, hub: ConversationHub, open: (id: string) => void): Row {
+function storedRow(
+  meta: SeenConversation,
+  hub: ConversationHub,
+  elsewhere: PastSession | undefined,
+  open: (id: string) => void,
+): Row {
   const isElsewhere = meta.owner !== undefined && !hub.isHere(meta.owner);
+  const past = elsewhere !== undefined && isAhead(meta, elsewhere) ? elsewhere : undefined;
+  const at = past?.updatedAt ?? meta.lastActiveAt;
   return {
     key: meta.id,
-    at: meta.lastActiveAt,
+    at,
     label: meta.title,
     description: [
       CLI_NAMES[meta.cli],
       STATUS_NAMES[meta.status],
       isElsewhere ? '別のウィンドウ' : '',
+      elsewhere?.isLive === true ? 'ほかで開いている' : '',
     ]
       .filter((text) => text !== '')
       .join('｜'),
-    detail: toTime(meta.lastActiveAt),
-    run: () => open(meta.id),
+    detail: `${toTime(at)}${past === undefined ? '' : '　この後の続きは、CLIの側にだけある'}`,
+    run: async () => {
+      if (elsewhere === undefined || (await mayOpen(elsewhere, meta.title))) open(meta.id);
+    },
   };
 }
 
@@ -161,7 +180,22 @@ function noteRow(cli: CliId, label: string, detail?: string): Row {
   };
 }
 
+/** CLIの失敗の文には、認証情報や、押せる形のリンクが入りうる。 */
+const reasonOf = (error: unknown): string =>
+  withoutLinks(redact(error instanceof Error ? error.message : String(error)));
+
 const toTime = (at: string): string => new Date(at).toLocaleString('ja-JP');
+
+/** ほかの画面で開いていそうな会話なら、ここでも開くかを確かめる。 */
+async function mayOpen(past: PastSession, title: string): Promise<boolean> {
+  const isRecent = Date.now() - Date.parse(past.updatedAt) < JUST_USED_MS;
+  if (past.isLive !== true && !isRecent) return true;
+  const go = '開く';
+  const detail =
+    'ターミナルや旧版で開いたまま、ここでも続けると、片方のやり取りが記録から抜けることがある。続けるのは、ほかの画面を閉じてからにする。';
+  const text = `「${withoutLinks(title)}」は、ほかの画面でも開いているかもしれない`;
+  return (await vscode.window.showWarningMessage(text, { modal: true, detail }, go)) === go;
+}
 
 /** CLIの前の会話を開く。読めないときは理由を出し、空の会話を開かない。 */
 async function openPast(
@@ -169,15 +203,7 @@ async function openPast(
   { cli, past }: PastRow,
   open: (id: string) => void,
 ): Promise<void> {
-  const title = pastTitle(past);
-  if (past.isLive === true || Date.now() - Date.parse(past.updatedAt) < JUST_USED_MS) {
-    const go = '開く';
-    const detail =
-      'ターミナルや旧版で開いたまま、ここでも続けると、片方のやり取りが記録から抜けることがある。続けるのは、ほかの画面を閉じてからにする。';
-    const text = `「${withoutLinks(title)}」は、ほかの画面でも開いているかもしれない`;
-    const picked = await vscode.window.showWarningMessage(text, { modal: true, detail }, go);
-    if (picked !== go) return;
-  }
+  if (!(await mayOpen(past, pastTitle(past)))) return;
   try {
     const id = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: '前のやり取りを読んでいる' },
@@ -185,7 +211,6 @@ async function openPast(
     );
     open(id);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    void vscode.window.showErrorMessage(`前の会話を開けない: ${withoutLinks(reason)}`);
+    void vscode.window.showErrorMessage(`前の会話を開けない: ${reasonOf(error)}`);
   }
 }

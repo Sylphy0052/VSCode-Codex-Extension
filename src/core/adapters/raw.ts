@@ -9,6 +9,12 @@ export const isRecord = (value: unknown): value is Raw =>
 export const record = (value: unknown): Raw => (isRecord(value) ? value : {});
 export const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 export const list = (value: unknown): Raw[] => (Array.isArray(value) ? value.filter(isRecord) : []);
+/** 頁の中の並び。並びでなければ、0件にせず投げる。 */
+export function pageOf(page: Raw, key: string): Raw[] {
+  const rows = page[key];
+  if (!Array.isArray(rows)) throw new Error(`CLIの返事に${key}が無い`);
+  return rows.map(record);
+}
 export const oneLine = (value: string): string => value.trim().split('\n')[0] ?? '';
 
 /** 作業場所の中なら、そこからの短い道筋にする。 */

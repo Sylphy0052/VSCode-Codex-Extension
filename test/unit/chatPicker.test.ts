@@ -1,6 +1,9 @@
+import { realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
+import { withoutLinks } from '../../src/core/notices';
+import { REDACTED } from '../../src/core/redact';
 import { ConversationStore } from '../../src/core/store';
 import { startApp } from '../../src/host/app';
 import type { ToChat } from '../../src/shared/model';
@@ -120,5 +123,88 @@ describe('CLIの履歴から開く', () => {
     cli.talk = [...cli.talk, { kind: 'user', text: 'ターミナルでの続き' }];
     await choose('ターミナルの会話');
     expect(shown().texts).toEqual(['前の依頼', 'ターミナルでの続き']);
+  });
+
+  it('別のウィンドウが動かしている写しは、CLIの側で進んでも写し直さない', async () => {
+    await choose('ターミナルの会話');
+    chats().at(-1)?.dispose();
+    const store = new ConversationStore(join(storage, 'v2'));
+    const [copied] = store.list().conversations;
+    if (copied === undefined) throw new Error('写しが無い');
+    store.claimOwner(copied.id, 'other-window');
+    cli.past = [{ ...PAST, cwd: storage, updatedAt: '2021-01-01T00:00:00.000Z' }];
+    const picker = pick();
+    await settle();
+    const rows = picker.items.filter(({ label }) => label === 'ターミナルの会話');
+    expect(rows.map(({ description }) => description)).toEqual([
+      expect.stringContaining('別のウィンドウ'),
+    ]);
+  });
+
+  /** CLIの履歴から開いて続けた後、閉じる。 */
+  async function continued(): Promise<void> {
+    await choose('ターミナルの会話');
+    const { panel } = shown();
+    send(panel, '続き');
+    cli.emit({ type: 'end', interrupted: false });
+    panel.active = true;
+    await run('agentSessions.closeChat');
+  }
+
+  it('ここで続けた会話も、ほかの画面で開いていれば、先に確かめる', async () => {
+    await continued();
+    cli.past = [{ ...PAST, cwd: storage, isLive: true }];
+    const count = chats().length;
+    const picker = await choose('ターミナルの会話');
+    expect(picker.items.find(({ label }) => label === 'ターミナルの会話')?.description).toContain(
+      'ほかで開いている',
+    );
+    expect(mock.window.showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(chats()).toHaveLength(count);
+  });
+
+  it('ここで続けた会話がCLIの側で進んだら、続きがそちらにあると出す', async () => {
+    await continued();
+    const detail = async (updatedAt: string) => {
+      cli.past = [{ ...PAST, cwd: storage, updatedAt }];
+      const picker = pick();
+      await settle();
+      return picker.items.find(({ label }) => label === 'ターミナルの会話')?.detail;
+    };
+    expect(await detail(new Date().toISOString())).not.toContain('CLIの側');
+    expect(await detail('2100-01-01T00:00:00.000Z')).toContain('CLIの側にだけある');
+  });
+
+  it('CLIが返したモデルと権限を、画面へ渡す', async () => {
+    await choose('ターミナルの会話');
+    const { panel } = shown();
+    send(panel, '続き');
+    cli.emit({ type: 'profile', model: 'm1', permission: 'plan' });
+    panel.receive({ type: 'ready' });
+    expect((panel.posted as ToChat[]).findLast((m) => m.type === 'reset')?.meta.profile).toEqual({
+      ...{ model: 'm1', permission: 'plan' },
+    });
+  });
+
+  it('1つも出せないとき、読めなかったのか、無いのかを分けて言う', async () => {
+    cli.past = [];
+    cli.pastError = new Error('token=abcdefghijklmnop1234 で断られた');
+    const picker = pick();
+    await settle();
+    expect(picker.placeholder).toBe('読めた範囲に、このフォルダーの会話は無い');
+    expect(picker.items.find(({ label }) => label === FAILED)?.detail).toBe(
+      `token=${withoutLinks(REDACTED)} で断られた`,
+    );
+  });
+
+  it('リンクで開いたフォルダーでは、たどった先の名前でも探し、同じ会話として扱う', async () => {
+    const link = join(temporaryDir(), 'link');
+    symlinkSync(storage, link);
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(link) }];
+    cli.past = [{ ...PAST, cwd: realpathSync(storage) }];
+    await choose('ターミナルの会話');
+    expect(cli.listed.at(-1)).toEqual([link, realpathSync(storage)]);
+    const { conversations } = new ConversationStore(join(storage, 'v2')).list();
+    expect(conversations.map(({ cwd }) => cwd)).toEqual([link]);
   });
 });

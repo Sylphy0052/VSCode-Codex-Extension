@@ -104,19 +104,20 @@ export async function withRpc<T>(
     fail = reject;
   });
   const timer = setTimeout(() => fail(new Error('CLIの返事が来ない')), ERRAND_MS);
-  const rpc: Rpc = new Rpc({
-    command: findCommand(command) ?? command,
-    args,
-    cwd,
-    ...(connect === undefined ? {} : { connect }),
-    onNotification: onNotification ?? (() => undefined),
-    onRequest: (id) => rpc.refuse(id, 'not supported'),
-    onExit: ({ reason }) => fail(new Error(reason)),
-  });
+  let rpc: Rpc | undefined;
   try {
+    rpc = new Rpc({
+      command: findCommand(command) ?? command,
+      args,
+      cwd,
+      ...(connect === undefined ? {} : { connect }),
+      onNotification: onNotification ?? (() => undefined),
+      onRequest: (id) => rpc?.refuse(id, 'not supported'),
+      onExit: ({ reason }) => fail(new Error(reason)),
+    });
     return await Promise.race([run(rpc), failed]);
   } finally {
     clearTimeout(timer);
-    rpc.stop();
+    rpc?.stop();
   }
 }

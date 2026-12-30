@@ -1,15 +1,18 @@
 /** Antigravityの前の会話。一覧も中身も、CLIに聞く（1.6.5で確かめた形）。 */
 import {
+  BROKEN,
   newestItems,
   newestSessions,
+  readable,
   type PastItem,
   type PastList,
   type PastRecord,
   type PastSession,
+  type ReadSession,
 } from '../past';
 import type { AntigravityOptions } from './antigravity';
 import { describeCall, hasBadExit, outputOf } from './antigravityItems';
-import { list, record, text, type Raw } from './raw';
+import { list, pageOf, record, text, type Raw } from './raw';
 import { withRpc, type Rpc } from './rpc';
 
 type Command = Pick<AntigravityOptions, 'command' | 'connect'>;
@@ -28,7 +31,7 @@ export function listAntigravity(options: Command, folders: string[]): Promise<Pa
   const { command, connect } = options;
   return withRpc({ command, connect, args: ['acp'], cwd }, async (rpc) => {
     await greetAntigravity(rpc);
-    const sessions: PastSession[] = [];
+    const sessions: ReadSession[] = [];
     for (const folder of folders) {
       let cursor: unknown;
       do {
@@ -37,19 +40,19 @@ export function listAntigravity(options: Command, folders: string[]): Promise<Pa
           ...(cursor === undefined ? {} : { cursor }),
         });
         // 新しい順ではなく、版によってはほかのフォルダーの分も届く
-        sessions.push(...list(page['sessions']).flatMap(toSession));
+        sessions.push(...pageOf(page, 'sessions').map(toSession));
         cursor = page['nextCursor'];
       } while (typeof cursor === 'string');
     }
-    return newestSessions(sessions.filter((session) => folders.includes(session.cwd)));
+    return newestSessions(readable(sessions).filter(({ cwd: at }) => folders.includes(at)));
   });
 }
 
-function toSession(raw: Raw): PastSession[] {
+function toSession(raw: Raw): ReadSession {
   const [ref, at] = [text(raw['sessionId']), Date.parse(text(raw['updatedAt']))];
-  if (ref === '' || Number.isNaN(at)) return [];
+  if (ref === '' || Number.isNaN(at)) return BROKEN;
   const updatedAt = new Date(at).toISOString();
-  return [{ ref, cwd: text(raw['cwd']), title: text(raw['title']), updatedAt }];
+  return { ref, cwd: text(raw['cwd']), title: text(raw['title']), updatedAt };
 }
 
 /** 会話を開くと、返事の前に過去のやり取りが全部流れてくる。 */

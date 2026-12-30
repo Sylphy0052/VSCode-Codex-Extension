@@ -47,9 +47,26 @@ export interface PastRecord {
   hasMore: boolean;
 }
 
-/** 新しい順に並べ、多すぎる分を省く。 */
+/** 会話の形をしていなかった物の印。 */
+export const BROKEN = 'broken';
+/** 一覧の1件を読んだ結果。undefinedは、形は正しいが一覧に出さない物。 */
+export type ReadSession = PastSession | typeof BROKEN | undefined;
+
+/** 読めた会話を出す。1つも読めず、形の違う物があれば、0件にせず投げる。 */
+export function readable(results: ReadSession[]): PastSession[] {
+  const sessions = results.filter((result) => typeof result === 'object');
+  if (sessions.length === 0 && results.includes(BROKEN)) {
+    throw new Error('CLIの履歴の形が変わっていて読めない');
+  }
+  return sessions;
+}
+
+/** 新しい順に並べ、多すぎる分を省く。同じ会話が2回届いたら、新しいほうだけを残す。 */
 export function newestSessions(sessions: PastSession[], hasMore = false): PastList {
-  const sorted = [...sessions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const refs = new Set<string>();
+  const sorted = [...sessions]
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .filter(({ ref }) => !refs.has(ref) && refs.add(ref));
   return { sessions: sorted.slice(0, MAX_PAST), hasMore: hasMore || sorted.length > MAX_PAST };
 }
 export function newestItems(items: PastItem[], hasMore = false): PastRecord {
@@ -67,6 +84,14 @@ export function pastTitle({ title }: Pick<PastSession, 'title'>): string {
 /** 写した後に、作り直し版では続けておらず、CLIの側だけで進んだか。 */
 export function isOutdated(meta: Readonly<ConversationMeta>, past: PastSession): boolean {
   return meta.copiedAt !== undefined && Date.parse(past.updatedAt) > Date.parse(meta.copiedAt);
+}
+
+/** CLIの記録の時刻が、作り直し版の記録より少し後になることがある。それを、よそで続けた分と取り違えない幅。 */
+const CLOCK_GAP_MS = 60_000;
+
+/** 作り直し版で最後に動いた後に、CLIの側だけで進んだか。 */
+export function isAhead(meta: Pick<ConversationMeta, 'lastActiveAt'>, past: PastSession): boolean {
+  return Date.parse(past.updatedAt) - Date.parse(meta.lastActiveAt) > CLOCK_GAP_MS;
 }
 
 /** 写した会話の番号。CLIの会話から決めるので、2つのウィンドウで同時に開いても、同じ会話が2つできない。 */

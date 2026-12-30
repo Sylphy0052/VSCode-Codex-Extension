@@ -1,17 +1,20 @@
 /** Codexの前の会話。一覧も中身も、CLIに聞く（0.179.0で確かめた形）。 */
 import {
+  BROKEN,
   MAX_PAST,
   MAX_PAST_ITEMS,
   newestItems,
   newestSessions,
+  readable,
   type PastItem,
   type PastList,
   type PastRecord,
   type PastSession,
+  type ReadSession,
 } from '../past';
 import type { CodexOptions } from './codex';
 import { describeItem } from './codexItems';
-import { list, record, text, type Raw } from './raw';
+import { list, pageOf, text, type Raw } from './raw';
 import { withRpc, type Rpc } from './rpc';
 
 const PAGE = 100;
@@ -30,7 +33,7 @@ export function listCodex(options: CodexOptions, folders: string[]): Promise<Pas
   if (cwd === undefined) return Promise.resolve({ sessions: [], hasMore: false });
   return withRpc({ ...options, args: ['app-server'], cwd }, async (rpc) => {
     await greetCodex(rpc);
-    const sessions: PastSession[] = [];
+    const sessions: ReadSession[] = [];
     let cursor: unknown = null;
     do {
       // 種類を選ばなければ、`codex exec`と下位のエージェントは入らない。記録の全部を調べ直すと数秒かかるので、索引だけを使う
@@ -41,20 +44,21 @@ export function listCodex(options: CodexOptions, folders: string[]): Promise<Pas
         sortKey: 'updated_at',
         useStateDbOnly: true,
       });
-      sessions.push(...list(page['data']).flatMap(toSession));
+      sessions.push(...pageOf(page, 'data').map(toSession));
       cursor = page['nextCursor'];
     } while (typeof cursor === 'string' && sessions.length < MAX_PAST);
-    return newestSessions(sessions, typeof cursor === 'string');
+    return newestSessions(readable(sessions), typeof cursor === 'string');
   });
 }
 
-function toSession(thread: Raw): PastSession[] {
+function toSession(thread: Raw): ReadSession {
   const [ref, updatedAt] = [text(thread['id']), thread['updatedAt']];
   const title = text(thread['name']) || text(thread['preview']);
+  if (ref === '' || typeof updatedAt !== 'number') return BROKEN;
   // 発言が1つも無い会話は、続きから開けない
-  if (ref === '' || title === '' || typeof updatedAt !== 'number') return [];
+  if (title === '') return undefined;
   const at = new Date(updatedAt * 1_000).toISOString();
-  return [{ ref, cwd: text(thread['cwd']), title, updatedAt: at }];
+  return { ref, cwd: text(thread['cwd']), title, updatedAt: at };
 }
 
 export function readCodex(
@@ -74,7 +78,7 @@ export function readCodex(
         sortDirection: 'desc',
         itemsView: 'full',
       });
-      const turns = list(page['data']).reverse();
+      const turns = pageOf(page, 'data').reverse();
       const older = turns.flatMap((turn) => list(turn['items']).flatMap((i) => toItem(i, cwd)));
       items = [...older, ...items];
       cursor = page['nextCursor'];

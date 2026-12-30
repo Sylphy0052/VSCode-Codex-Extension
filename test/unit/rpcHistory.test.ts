@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { listAntigravity, readAntigravity } from '../../src/core/adapters/antigravityHistory';
 import { listCodex, readCodex } from '../../src/core/adapters/codexHistory';
-import type { Connect } from '../../src/core/adapters/rpc';
+import { withRpc, type Connect } from '../../src/core/adapters/rpc';
 
 // やり取りの形は、Codex 0.179.0とAntigravity CLI 1.6.5の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -91,6 +91,32 @@ describe('Codexの前の会話', () => {
   });
 });
 
+it('一覧の形が変わって1つも読めなければ、0件にせず失敗にする', async () => {
+  const codex = (page: Raw) => listCodex(cli(() => page).options, [CWD]);
+  await expect(codex({ threads: [] })).rejects.toThrow('dataが無い');
+  await expect(codex({ data: [{ id: 'a', preview: '依頼', updatedAt: '今' }] })).rejects.toThrow(
+    '形が変わっていて読めない',
+  );
+  expect((await codex({ data: [] })).sessions).toEqual([]);
+  const antigravity = (page: Raw) => listAntigravity(cli(() => page).options, [CWD]);
+  await expect(antigravity({})).rejects.toThrow('sessionsが無い');
+  await expect(antigravity({ sessions: [{ id: 'a', cwd: CWD }] })).rejects.toThrow(
+    '形が変わっていて読めない',
+  );
+  expect((await antigravity({ sessions: [] })).sessions).toEqual([]);
+});
+
+it('CLIを動かせないときは、すぐ失敗にし、後から打ち切りの失敗を出さない', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const connect: Connect = () => {
+    throw new Error('動かせない');
+  };
+  const options = { command: () => 'cli', args: [], cwd: CWD, connect };
+  await expect(withRpc(options, () => Promise.resolve(1))).rejects.toThrow('動かせない');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 describe('Antigravityの前の会話', () => {
   it('ほかのフォルダーの会話を除き、新しい順に並べる', async () => {
     const session = (sessionId: string, updatedAt: string, cwd = CWD): Raw => ({
@@ -105,6 +131,9 @@ describe('Antigravityの前の会話', () => {
     }));
     const { sessions } = await listAntigravity(options, [CWD]);
     expect(sessions.map(({ title }) => title)).toEqual(['cの題', 'aの題']);
+    // フォルダーごとに聞くので、全部の分が2回届く
+    const both = await listAntigravity(options, [CWD, '/other']);
+    expect(both.sessions.map(({ title }) => title)).toEqual(['bの題', 'cの題', 'aの題']);
   });
 
   it('会話を開くと流れてくるやり取りを、分かれた文をつないで出す', async () => {

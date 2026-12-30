@@ -2,6 +2,7 @@ import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listClaude, readClaude } from '../../src/core/adapters/claudeHistory';
+import { MAX_PAST } from '../../src/core/past';
 import { temporaryDir } from './helpers';
 
 // 行の形は、Claude Code 2.1.358の実際の記録から取った
@@ -67,6 +68,55 @@ describe('Claude Codeの会話の一覧', () => {
     save(6, [first(skill), reply()]);
     save(7, [first('まだ応答の無い依頼')]);
     expect(await titles()).toEqual(['まだ応答の無い依頼', '/dev #12']);
+  });
+
+  it('応答の無い`/`の指示は、後に長い出力が続いても出さない', async () => {
+    const usage = '<command-name>/usage</command-name><command-args></command-args>';
+    const output = `<local-command-stdout>${'x'.repeat(100_000)}</local-command-stdout>`;
+    save(1, [first(usage), row('user', output)]);
+    expect(await titles()).toEqual([]);
+  });
+
+  it('worktreeで始めた会話がどれだけ新しく多くても、このフォルダーの会話を押し出さない', async () => {
+    save(1, [first('中の依頼'), reply()]);
+    const away = { cwd: `${CWD}/.claude/worktrees/fix` };
+    for (let n = 2; n < MAX_PAST + 10; n += 1) {
+      save(n, [first('worktreeの依頼', away)], `${FOLDER}--claude-worktrees-fix`);
+    }
+    const { sessions, hasMore } = await listClaude([CWD]);
+    expect([sessions.map(({ title }) => title), hasMore]).toEqual([['中の依頼'], false]);
+  });
+
+  it('会話が多すぎれば、新しい分だけを出して省いたと知らせる', async () => {
+    const extra = 150;
+    for (let n = 1; n <= MAX_PAST + extra; n += 1) save(n, [first(`依頼${n}`), reply()]);
+    const { sessions, hasMore } = await listClaude([CWD]);
+    expect([sessions.length, hasMore]).toEqual([MAX_PAST, true]);
+    expect(sessions.at(-1)?.title).toBe(`依頼${extra + 1}`);
+  });
+
+  it('時刻は、題を付けた時でなく、最後のやり取りの時にする', async () => {
+    const at = (timestamp: string): Raw => ({ timestamp });
+    save(9, [
+      first('依頼', at('1970-01-01T00:00:01.000Z')),
+      reply('はい', at('1970-01-01T00:00:02.000Z')),
+      { type: 'custom-title', customTitle: '題', ...at('1970-01-01T00:00:03.000Z') },
+    ]);
+    const { sessions } = await listClaude([CWD]);
+    expect(sessions[0]?.updatedAt).toBe('1970-01-01T00:00:02.000Z');
+    // 最後の行が長くて読み切れないときは、初めの依頼の時刻にしない
+    save(9, [first('依頼', at('1970-01-01T00:00:01.000Z')), reply('x'.repeat(200_000))]);
+    expect((await listClaude([CWD])).sessions[0]?.updatedAt).toBe('1970-01-01T00:16:49.000Z');
+  });
+
+  it.each<[string, Raw[]]>([
+    ['種類の名前', [{ ...first('依頼'), type: 'human' }]],
+    ['発言の置き場所', [{ type: 'user', cwd: CWD, body: '依頼' }]],
+  ])('%sが変わって1つも読めなければ、0件にせず失敗にする', async (_name, rows) => {
+    save(1, rows);
+    await expect(listClaude([CWD])).rejects.toThrow('形が変わっていて読めない');
+    save(2, [first('読める依頼'), reply()]);
+    expect(await titles()).toEqual(['読める依頼']);
   });
 
   it('題は、利用者が付けた物、CLIが付けた物、初めの依頼の順に選ぶ', async () => {

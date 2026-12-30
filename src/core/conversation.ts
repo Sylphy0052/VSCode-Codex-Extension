@@ -519,8 +519,13 @@ export class Conversation {
         this.onPlan(event);
         break;
       case 'profile': {
-        const { type: _, ...profile } = event;
-        this.updateMeta({ profile: { ...this.meta.profile, ...profile } });
+        const { model, permission } = { ...this.meta.profile, ...event };
+        this.updateMeta({
+          profile: {
+            ...(model === undefined ? {} : { model }),
+            ...(permission === undefined ? {} : { permission }),
+          },
+        });
         break;
       }
       case 'withdrawn':

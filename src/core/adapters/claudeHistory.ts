@@ -8,17 +8,21 @@ import { basename, join } from 'node:path';
 import { env, kill } from 'node:process';
 import { isMissing } from '../files';
 import {
+  BROKEN,
   MAX_PAST,
   newestItems,
   newestSessions,
+  readable,
   type PastItem,
   type PastList,
   type PastRecord,
-  type PastSession,
+  type ReadSession,
 } from '../past';
 import { describeTool } from './claudeTools';
-import { list, record, text, type Raw } from './raw';
+import { isRecord, list, record, text, type Raw } from './raw';
 
+/** 一覧のために、同時に開くファイルの数。 */
+const BATCH = 100;
 /** 一覧のために、ファイルの頭と尾から読む量。 */
 const CHUNK = 64 * 1024;
 /** 初めの依頼が見つかるまで、頭から読む量の上限。 */
@@ -58,24 +62,30 @@ export async function listClaude(folders: string[]): Promise<PastList> {
   const live = await liveSessions();
   const found = await Promise.all(folders.map(recordsOf));
   const files = found.flat().sort((a, b) => b.updatedAt - a.updatedAt);
-  const sessions = await Promise.all(
-    files.slice(0, MAX_PAST).map(async ({ path, cwd, isExact, updatedAt }) => {
-      const head = await summarize(path);
-      // 名前の似た別のフォルダーと、worktreeで始めた会話を除く
-      if (head === undefined || (head.cwd ?? (isExact ? cwd : '')) !== cwd) return [];
-      const ref = basename(path, '.jsonl');
-      const session: PastSession = {
-        ref,
-        cwd,
-        title: head.title,
-        updatedAt: new Date(updatedAt).toISOString(),
-        ...(live.has(ref) ? { isLive: true } : {}),
-      };
-      return [session];
-    }),
-  );
-  return newestSessions(sessions.flat(), files.length > MAX_PAST);
+  const read = async ({ path, cwd, isExact, updatedAt }: Found): Promise<ReadSession> => {
+    const head = await summarize(path);
+    if (head === undefined || head === BROKEN) return head;
+    // 名前の似た別のフォルダーと、worktreeで始めた会話を除く
+    if ((head.cwd ?? (isExact ? cwd : '')) !== cwd) return undefined;
+    const ref = basename(path, '.jsonl');
+    return {
+      ref,
+      cwd,
+      title: head.title,
+      updatedAt: new Date(head.at ?? updatedAt).toISOString(),
+      ...(live.has(ref) ? { isLive: true } : {}),
+    };
+  };
+  // 出さない物が多くても、出す会話の数で切る
+  const results: ReadSession[] = [];
+  let next = 0;
+  while (next < files.length && results.filter(isShown).length < MAX_PAST) {
+    results.push(...(await Promise.all(files.slice(next, next + BATCH).map(read))));
+    next += BATCH;
+  }
+  return newestSessions(readable(results), next < files.length);
 }
+const isShown = (result: ReadSession): boolean => typeof result === 'object';
 
 interface Found {
   path: string;
@@ -150,10 +160,12 @@ function isRunning(pid: number): boolean {
 interface Summary {
   cwd: string | undefined;
   title: string;
+  /** 最後のやり取りの時刻。題を付けただけでも、ファイルの時刻は進む。 */
+  at: number | undefined;
 }
 
 /** 頭と尾だけを読んで、題と始めたフォルダーを出す。裏の呼び出しか、もう無ければundefined。 */
-async function summarize(path: string): Promise<Summary | undefined> {
+async function summarize(path: string): Promise<Summary | typeof BROKEN | undefined> {
   const file = await open(path).catch((error: unknown) => {
     if (isMissing(error)) return undefined; // 一覧を読む間に、CLIが動かしたか消した
     throw error;
@@ -169,11 +181,12 @@ async function summarize(path: string): Promise<Summary | undefined> {
     let end = Math.min(size, CHUNK);
     let head = parseLines(await read(0, end));
     // 初めの依頼に長い文や画像があると、頭の分だけでは行が終わらない
-    while (end < Math.min(size, MAX_HEAD) && !head.some((row) => promptOf(row) !== undefined)) {
+    while (end < Math.min(size, MAX_HEAD) && !isAsked(head)) {
       end = Math.min(size, MAX_HEAD, end * 4);
       head = parseLines(await read(0, end));
     }
     const tail = end < size ? parseLines(await read(Math.max(end, size - CHUNK), size)) : [];
+    if (size > 0 && isBroken([...head, ...tail])) return BROKEN;
     return summaryOf(head, tail, end === size);
   } finally {
     await file.close();
@@ -182,11 +195,7 @@ async function summarize(path: string): Promise<Summary | undefined> {
 
 export function summaryOf(head: Raw[], tail: Raw[], isWhole: boolean): Summary | undefined {
   const rows = [...head, ...tail];
-  const prompts = head.map(promptOf).filter((prompt) => prompt !== undefined);
-  const hasReply = rows.some((row) => row['type'] === 'assistant');
-  // `/usage`のような指示だけの物は、ほかの道具が裏で動かした物。人の依頼なら、応答か文がある
-  const isAsked = prompts.some(({ isCommand }) => !isCommand || hasReply);
-  if (isWhole && !isAsked) return undefined;
+  if (isWhole && !isAsked(rows)) return undefined;
   const named = (type: string, key: string): string =>
     text(rows.findLast((row) => row['type'] === type && text(row[key]) !== '')?.[key]);
   return {
@@ -194,8 +203,31 @@ export function summaryOf(head: Raw[], tail: Raw[], isWhole: boolean): Summary |
     title:
       named('custom-title', 'customTitle') ||
       named('ai-title', 'aiTitle') ||
-      (prompts[0]?.text ?? ''),
+      (head.map(promptOf).find((prompt) => prompt !== undefined)?.text ?? ''),
+    // 尾で行が終わっていなければ、頭の古い時刻を使わず、ファイルの時刻に任せる
+    at: (isWhole ? head : tail)
+      .filter(isTalk)
+      .map((row) => Date.parse(text(row['timestamp'])))
+      .findLast((at) => !Number.isNaN(at)),
   };
+}
+
+const isTalk = (row: Raw): boolean => row['type'] === 'user' || row['type'] === 'assistant';
+
+/** `/usage`のような指示だけの物は、ほかの道具が裏で動かした物。人の依頼なら、応答か文がある。 */
+function isAsked(rows: Raw[]): boolean {
+  const hasReply = rows.some((row) => row['type'] === 'assistant');
+  return rows.some((row) => {
+    const prompt = promptOf(row);
+    return prompt !== undefined && (!prompt.isCommand || hasReply);
+  });
+}
+
+/** 発言らしい行はあるのに、知っている形の発言が1つも無いか。題だけの記録は、壊れた物に数えない。 */
+function isBroken(rows: Raw[]): boolean {
+  const hasMessage = (row: Raw): boolean => isRecord(row['message']);
+  if (rows.some((row) => isTalk(row) && hasMessage(row))) return false;
+  return rows.length === 0 || rows.some((row) => isTalk(row) || hasMessage(row));
 }
 
 /** 途中で切れた行と、書いている途中の行は捨てる。 */
