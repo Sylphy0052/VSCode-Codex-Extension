@@ -101,6 +101,9 @@ class ReplaySession implements AgentSession {
   backgroundCount(): number {
     return 0;
   }
+  title(request: string): Promise<string | undefined> {
+    return Promise.resolve(request.includes('題を付ける') ? '索引の作成' : undefined);
+  }
 
   private record(value: unknown): void {
     appendFileSync(join(this.options.cwd, 'received.jsonl'), `${JSON.stringify(value)}\n`);

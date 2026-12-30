@@ -546,3 +546,33 @@ it('記録から、送った文が残っているかを確かめる', () => {
   expect(hasUserInput(`${line('USER_INPUT', '承認 (印1)')}\n{"壊れ`, '(印1)')).toBe(true);
   expect(hasUserInput(line('PLANNER_RESPONSE', '(印1)'), '(印1)')).toBe(false);
 });
+
+describe('Antigravityが付けた題', () => {
+  const named = (title: string): Raw => update('session_info_update', { title });
+
+  it('応答の途中に届いた題を使い、別の会話を作らない', async () => {
+    const session = await begin('default');
+    receive(named('Create an index'));
+    await finish();
+    expect(await session.title?.('依頼')).toBe('Create an index');
+    expect(calls('session/new')).toHaveLength(1);
+    expect(calls('session/prompt')).toHaveLength(1);
+  });
+
+  it('応答の後に届く題を待つ', async () => {
+    const session = await begin('default');
+    await finish();
+    const title = session.title?.('依頼');
+    receive(named('Late title'));
+    expect(await title).toBe('Late title');
+  });
+
+  it('届かなければ、待つのをやめる', async () => {
+    const session = await begin('default');
+    await finish();
+    vi.useFakeTimers();
+    const title = session.title?.('依頼');
+    vi.advanceTimersByTime(15_000);
+    expect(await title).toBeUndefined();
+  });
+});

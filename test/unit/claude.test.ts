@@ -421,3 +421,34 @@ describe('起動と記録', () => {
     expect(detail).not.toContain('abc12345678');
   });
 });
+
+describe('Claude Codeが作る題', () => {
+  const asked = (): Raw | undefined =>
+    sent.findLast(
+      (m) => (m['request'] as Raw | undefined)?.['subtype'] === 'generate_session_title',
+    );
+  const answer = (response: Raw): void =>
+    receive({
+      type: 'control_response',
+      response: { request_id: asked()?.['request_id'], ...response },
+    });
+
+  it('依頼を渡し、CLIの記録に残さない形で頼む', async () => {
+    const title = session.title?.('greeting.txtを作って');
+    expect(asked()?.['request']).toEqual({
+      subtype: 'generate_session_title',
+      description: 'greeting.txtを作って',
+      persist: false,
+    });
+    answer({ subtype: 'success', response: { title: 'あいさつの作成' } });
+    expect(await title).toBe('あいさつの作成');
+  });
+
+  it('題を断られても、会話は止めない', async () => {
+    const title = session.title?.('依頼');
+    answer({ subtype: 'error', error: 'unknown subtype' });
+    expect(await title).toBeUndefined();
+    expect(stops).toBe(0);
+    expect(events).toEqual([]);
+  });
+});

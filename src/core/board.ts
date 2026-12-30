@@ -37,18 +37,30 @@ export interface BoardPlace {
   wokeAt?: number | undefined;
 }
 
+/** 一覧と通知で扱う会話。VS Codeで開いているリポジトリの分と、開いていたウィンドウが落ちた分だけ。 */
+export function shownIn(
+  overview: Overview,
+  folders: string[],
+): { shown: SeenConversation[]; openFolders: Set<string>; nameOf(path: string): string } {
+  const openFolders = new Set([...folders, ...overview.windows.flatMap((w) => w.folders)]);
+  const shown = overview.conversations.filter(
+    (c) => c.owner !== undefined || c.isAbandoned || openFolders.has(c.cwd),
+  );
+  return { shown, openFolders, nameOf: folderNames([...openFolders, ...shown.map((c) => c.cwd)]) };
+}
+
 export function makeBoard(overview: Overview, place: BoardPlace): Board {
   const { folders, now } = place;
   const clis = Object.keys(CLI_NAMES) as CliId[];
   const reasons = new Map(clis.map((cli) => [cli, place.blocked(cli)]));
-  const openFolders = new Set([...folders, ...overview.windows.flatMap((w) => w.folders)]);
+  const { shown, openFolders, nameOf } = shownIn(overview, folders);
   const isHere = ({ owner, cwd }: SeenConversation): boolean =>
     folders.includes(cwd) || place.isHere(owner);
-  // VS Codeで開いているリポジトリの分と、開いていたウィンドウが落ちた分だけを扱う
-  const seen = overview.conversations
-    .filter((c) => c.owner !== undefined || c.isAbandoned || openFolders.has(c.cwd))
-    .map((c) => ({ conversation: c, state: stateOf(c, now, place.wokeAt), isHere: isHere(c) }));
-  const nameOf = folderNames([...openFolders, ...seen.map((s) => s.conversation.cwd)]);
+  const seen = shown.map((c) => ({
+    conversation: c,
+    state: stateOf(c, now, place.wokeAt),
+    isHere: isHere(c),
+  }));
 
   const attention = seen
     .flatMap(({ conversation, state }) => {

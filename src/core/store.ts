@@ -6,6 +6,7 @@
  *                      plans/0001.json, 0001.html   計画の版。書いたら変えない
  *                      decisions/    許可・質問・計画への返事（letters.ts）
  *                      requests/     ほかのウィンドウからの依頼（requests.ts）
+ *                      notices/      利用者へ知らせた印（notices.ts）
  *                      owner.json    会話を動かしているウィンドウ（marks.ts）
  * windows/<ウィンドウ>.json           開いているウィンドウ（windows.ts）
  * signal/changed                      記録が変わった知らせ（changes.ts）
@@ -27,14 +28,19 @@ import { ChangeSignal } from './changes';
 import { createOnce, isMissing, readJson, replace } from './files';
 import { assertId, isId, LetterBox } from './letters';
 import { Marks } from './marks';
+import { NoticeBox } from './notices';
 import { RequestBox } from './requests';
 import { WindowList } from './windows';
 
+/** interrupted: 利用者が止めた。failed: CLIの側の失敗で止まった。lost: 動かしていたウィンドウが落ちた。 */
+export type EndKind = 'done' | 'interrupted' | 'failed' | 'lost';
 export interface ConversationMeta {
   id: string;
   cli: CliId;
   cwd: string;
   title: string;
+  /** 題が、まだ依頼の1行目のままか。替えるのは1回だけなので、替えようとした時に消す。 */
+  isFirstTitle?: boolean | undefined;
   mode: Mode;
   createdAt: string;
   /** CLIの側の会話の番号。 */
@@ -49,6 +55,8 @@ export interface ConversationMeta {
   runningTool?: string | undefined;
   /** 最後に始めた作業が、承認した計画の作業なら、その版。終わるか、別の頼みを送ると消える。 */
   planWork?: number | undefined;
+  /** 最後の作業の終わり方と時刻。次の作業を始めると消える。 */
+  ended?: { at: string; how: EndKind } | undefined;
   /** 利用者が閉じたか。その後に、利用者かCLIが動くと戻る。 */
   closed: boolean;
 }
@@ -98,6 +106,7 @@ export class ConversationStore {
   /** 許可・質問・計画への返事を、1回だけ届けた印。 */
   readonly decisions = new LetterBox((id) => this.path(id, 'decisions'));
   readonly requests = new RequestBox((id) => this.path(id, 'requests'));
+  readonly notices = new NoticeBox((id) => this.path(id, 'notices'));
   readonly windows: WindowList;
   readonly changes: ChangeSignal;
   private readonly marks = new Marks();
@@ -157,6 +166,7 @@ export class ConversationStore {
       isTime(full.lastActiveAt) &&
       Object.hasOwn(STATUS_NAMES, full.status) &&
       ['string', 'undefined'].includes(typeof full.runningTool) &&
+      (full.ended === undefined || isTime(full.ended?.at)) &&
       Array.isArray(full.waiting) &&
       full.waiting.every(isWaitingRequest);
     if (!isUsable) throw new Error(`会話の記録が壊れている: ${id}`);

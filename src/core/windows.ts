@@ -9,6 +9,8 @@ export interface WindowPlace {
   folders: string[];
   /** そのウィンドウを前に出すときに開くURI。フォルダーを開いていなければ無い。 */
   target?: string;
+  /** 利用者が最後に前へ出した時刻。 */
+  focusedAt?: number;
 }
 export interface WindowInfo extends WindowPlace {
   owner: string;
@@ -18,7 +20,8 @@ function isPlace(place: WindowPlace | null | undefined): place is WindowPlace {
   return (
     Array.isArray(place?.folders) &&
     place.folders.every((folder) => typeof folder === 'string') &&
-    ['string', 'undefined'].includes(typeof place.target)
+    ['string', 'undefined'].includes(typeof place.target) &&
+    ['number', 'undefined'].includes(typeof place.focusedAt)
   );
 }
 

@@ -71,6 +71,10 @@ export class ChatPanels {
     );
   }
 
+  isShowing(id: string): boolean {
+    return this.open.get(id)?.visible === true;
+  }
+
   /** 残してある会話を、新しく動いた順に並べて選ばせる。 */
   async pick(): Promise<void> {
     const folders = vscode.workspace.workspaceFolders?.map(({ uri }) => uri.fsPath) ?? [];
