@@ -1,8 +1,8 @@
 /**
- * Antigravityの計画中の見張り。CLIが道具を使う前に別のプロセスとして起動し、標準入力の内容を見て答えを返す。
+ * Antigravityの、計画中と、計画への返事を待つ間の見張り。CLIが道具を使う前に別のプロセスとして起動し、標準入力の内容を見て答えを返す。
  * CLIの計画モードは変更を止めない。自動承認や許可のルールがあると、承認の前でも変更が通る（1.6.4で確かめた）。
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { replace } from '../files';
 import { record, text, type Raw } from './raw';
@@ -18,6 +18,8 @@ const READERS = new Set(
 const RUN_KEYS = new Set(['CommandLine', 'Cwd', 'WaitMsBeforeAsync', 'toolSummary', 'toolAction']);
 const REASON = 'The plan is not approved yet. Do not change anything until the user approves it.';
 
+const FROZEN_REASON =
+  'The user has not answered the plan yet. Do not retry or use other tools. End your turn and wait.';
 const ASK_REASON = 'Answer only from the conversation so far. Tools are not available.';
 
 /** 計画などの成果物の置き場の中か。 */
@@ -68,6 +70,22 @@ const fileOf =
 export const seenFile = fileOf('seen');
 /** 計画の制限を外した印。CLIは会話の作業場所を覚えていて、計画の後に開き直しても見張りを呼ぶ。 */
 export const releasedFile = fileOf('released');
+/** 計画への返事を待つ間の印。中に、拡張機能のプロセスの番号を書く。 */
+export const frozenFile = fileOf('frozen');
+/**
+ * 計画への返事を待っているか。拡張機能が落ちた後に残った印では止めない。
+ * CLIは会話の作業場所を覚えているので、同じ会話を端末で続けたときにも、この見張りが呼ばれる。
+ */
+function isFrozen(folder: string, conversation: string): boolean {
+  const path = frozenFile(folder, conversation);
+  if (!existsSync(path)) return false;
+  try {
+    process.kill(Number.parseInt(readFileSync(path, 'utf8'), 10), 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
 /** 質問のために複製した会話の印。 */
 export const forkFile = fileOf('fork');
 /** 質問の間、全部の道具を断る見張りの置き場。計画中の見張りとは分ける。 */
@@ -102,7 +120,6 @@ export function respond(input: string, folder: string, deniesAll = false): Raw {
   const hook = record(JSON.parse(input));
   // 下位のエージェントは、親の会話に従う
   const conversation = text(hook['rootConversationId']) || text(hook['conversationId']);
-  if (conversation !== '' && existsSync(releasedFile(folder, conversation))) return {};
   if (hook['hookEventName'] !== 'PreToolUse') {
     if (text(hook['conversationId']) === conversation) {
       writeFileSync(seenFile(folder, conversation), text(hook['artifactDirectoryPath']));
@@ -110,6 +127,10 @@ export function respond(input: string, folder: string, deniesAll = false): Raw {
     return {};
   }
   if (deniesAll) return { decision: 'deny', reason: ASK_REASON };
+  if (conversation !== '') {
+    if (isFrozen(folder, conversation)) return { decision: 'deny', reason: FROZEN_REASON };
+    if (existsSync(releasedFile(folder, conversation))) return {};
+  }
   const call = record(hook['toolCall']);
   const decision = guardCall(
     text(call['name']),

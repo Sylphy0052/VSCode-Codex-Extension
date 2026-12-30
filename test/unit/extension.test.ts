@@ -453,7 +453,7 @@ describe('会話の寿命', () => {
     const hub = new ConversationHub(
       new ConversationStore(join(storage, 'v2')),
       new Map([['claude', cli]]),
-      { onReveal: () => undefined, onUndelivered: () => undefined },
+      { onReveal: () => undefined, onUndelivered: () => undefined, openDocument: () => undefined },
     );
     const [bad, good] = [hub.create('claude', storage), hub.create('claude', storage)];
     onTestFinished(() => hub.dispose());
@@ -644,7 +644,11 @@ describe('複数のウィンドウ', () => {
   it('見張りを始められなくても、定期の照合で変化を知らせる', () => {
     mkdirSync(join(storage, 'v2'), { recursive: true });
     writeFileSync(join(storage, 'v2', 'signal'), 'フォルダーを作れなくする');
-    const none = { onReveal: () => undefined, onUndelivered: () => undefined };
+    const none = {
+      onReveal: () => undefined,
+      onUndelivered: () => undefined,
+      openDocument: () => undefined,
+    };
     const store = new ConversationStore(join(storage, 'v2'));
     const hub = new ConversationHub(store, new Map([['claude', cli]]), none);
     onTestFinished(() => hub.dispose());
@@ -668,7 +672,11 @@ describe('変化の知らせ', () => {
   it('知らせが届くと、定期の照合を待たずに、依頼を処理して全部の状態を見直す', () => {
     const watched = vi.spyOn(ChangeSignal.prototype, 'watch');
     onTestFinished(() => watched.mockRestore());
-    const none = { onReveal: () => undefined, onUndelivered: () => undefined };
+    const none = {
+      onReveal: () => undefined,
+      onUndelivered: () => undefined,
+      openDocument: () => undefined,
+    };
     const store = new ConversationStore(join(storage, 'v2'));
     const hub = new ConversationHub(store, new Map([['claude', cli]]), none);
     onTestFinished(() => hub.dispose());
@@ -688,7 +696,11 @@ describe('変化の知らせ', () => {
       test.skip();
     }
     const root = join(storage, 'v2');
-    const none = { onReveal: () => undefined, onUndelivered: () => undefined };
+    const none = {
+      onReveal: () => undefined,
+      onUndelivered: () => undefined,
+      openDocument: () => undefined,
+    };
     const hubOf = () => {
       const hub = new ConversationHub(
         new ConversationStore(root),

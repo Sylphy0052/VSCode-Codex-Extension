@@ -63,6 +63,11 @@ class ReplaySession implements AgentSession {
     options.onSession(options.resume ?? 'replay-session');
   }
 
+  freeze(): void {
+    this.record({ freeze: true });
+    setTimeout(() => this.options.emit({ type: 'end', interrupted: true }), 0);
+  }
+
   send(text: string, mode: string, choice?: Choice, images: ImageFile[] = []): void {
     this.record({ send: text, mode, choice, images });
     const { emit } = this.options;

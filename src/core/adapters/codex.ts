@@ -18,13 +18,16 @@ import { COMPACT, inputOf, toInput, whyNotSay } from './codexInput';
 import { catalogCodex, pickModel, readModels, type CodexModels } from './codexModels';
 import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
 import { list, record, text, toReason, type Raw } from './raw';
-import { SEND, toSpeaking } from './speaking';
+import { Freezer } from './codexFreeze';
+import { APPROVE, SEND, toSpeaking } from './speaking';
 import { Rpc, type Connect, type RequestId } from './rpc';
 import { usageCodex } from './usage';
 
 export interface CodexOptions {
   command(): string;
   connect?: Connect;
+  /** 計画への返事を待つ間の印を置く場所。 */
+  folder: string;
 }
 
 /** 題を付けるのに使う、軽いモデルの名前。一覧は新しい順なので、初めに合った物を使う。 */
@@ -71,7 +74,7 @@ const codexHome = (): string => hostEnv['CODEX_HOME'] ?? join(homedir(), '.codex
  * - 利用者のPermissionRequestフックは、こちらへ聞く前に許可できる。計画中はそのフックだけを止める
  * - プラグインと外部のアプリは、道具ごとの許可をまとめて上書きできないので、計画中は使わない
  */
-function planSettings(config: Raw, approvers: string[]): Raw {
+function planSettings(config: Raw, approvers: string[], hooks: Raw): Raw {
   const strict = (settings: unknown): Raw => ({
     default_tools_approval_mode: 'writes',
     tools: Object.fromEntries(
@@ -93,7 +96,11 @@ function planSettings(config: Raw, approvers: string[]): Raw {
       },
       mcp_servers: Object.fromEntries(servers.map(([name, own]) => [name, strict(own)])),
       hooks: {
-        state: Object.fromEntries(approvers.map((key) => [key, { enabled: false }])),
+        ...hooks,
+        state: {
+          ...record(hooks['state']),
+          ...Object.fromEntries(approvers.map((key) => [key, { enabled: false }])),
+        },
       },
       features: { plugins: false, apps: false },
     },
@@ -205,6 +212,8 @@ class CodexSession implements AgentSession {
   private compactAt: number | undefined;
   /** 変更の中身。許可の要求には番号しか無い。 */
   private readonly changes = new Map<string, Raw>();
+  /** 計画への返事を待つ間、道具を断り、作業を止める物。 */
+  private readonly freezer: Freezer;
 
   constructor(
     private readonly start: AgentStart,
@@ -212,6 +221,15 @@ class CodexSession implements AgentSession {
   ) {
     this.mode = start.mode;
     this.ref = start.resume;
+    this.freezer = new Freezer(options.folder, {
+      call: (method, params) => this.rpc.call(method, params),
+      threads: () => [...(this.ref === undefined ? [] : [this.ref]), ...this.agents.keys()],
+      isWorking: () => this.turnId !== undefined || this.working.size > 0,
+      interrupt: () => {
+        if (this.turnId !== undefined || this.isHeld) this.interrupt();
+      },
+      fail: (reason) => this.fail(new Error(reason)),
+    });
     this.opened = this.open();
   }
 
@@ -222,6 +240,7 @@ class CodexSession implements AgentSession {
   send(message: string, mode: Mode, choice?: Choice, images: ImageFile[] = []): void {
     this.isInterrupting = false;
     this.isUnsent = true;
+    this.freezer.end();
     this.choice = choice;
     if (mode !== this.mode) {
       // 計画中だけの制限は会話を開くときに決まるので、同じ会話を開き直す
@@ -343,8 +362,17 @@ class CodexSession implements AgentSession {
     this.rpc.call('turn/interrupt', params).catch(() => undefined);
   }
 
+  freeze(): void {
+    for (const { id, method, params } of this.pending.values()) {
+      this.rpc.respond(id, refusal(method, params));
+    }
+    this.pending.clear();
+    this.freezer.begin();
+  }
+
   stop(): void {
     this.run += 1;
+    this.freezer.stop();
     this.rpc.stop();
   }
 
@@ -406,9 +434,10 @@ class CodexSession implements AgentSession {
     this.dropAsides();
     this.told.clear();
     this.steering = 0;
+    this.freezer.reset();
     this.rpc = new Rpc({
       command: findCommand(this.options.command()) ?? this.options.command(),
-      args: ['app-server'],
+      args: ['app-server', ...this.freezer.args],
       cwd: this.start.cwd,
       ...(this.options.connect === undefined ? {} : { connect: this.options.connect }),
       onNotification: (method, params) => {
@@ -484,9 +513,10 @@ class CodexSession implements AgentSession {
   }
 
   private async permissions(rpc: Rpc, config: Raw): Promise<Raw> {
-    if (this.mode !== 'plan') return { approvalPolicy: ASK, sandbox: RANGES[this.mode] };
     const [found] = list((await rpc.call('hooks/list', { cwds: [this.start.cwd] }))['data']);
-    return planSettings(config, approversOf(found));
+    const hooks = this.freezer.hooks(list(found?.['hooks']));
+    if (this.mode === 'plan') return planSettings(config, approversOf(found), hooks);
+    return { approvalPolicy: ASK, sandbox: RANGES[this.mode], config: { hooks } };
   }
 
   private async startTurn(message: string, images: ImageFile[]): Promise<void> {
@@ -529,7 +559,7 @@ class CodexSession implements AgentSession {
     // 発言が1つも無い会話は記録が残らず、続きから開けない
     if (!this.hasSession && this.ref !== undefined) this.start.onSession(this.ref);
     this.hasSession = true;
-    if (this.isInterrupting) this.interrupt();
+    if (this.isInterrupting || this.freezer.isOn) this.interrupt();
     else this.start.emit({ type: 'begin' });
   }
 
@@ -553,6 +583,7 @@ class CodexSession implements AgentSession {
     }
     // 許可の要求には中身が無い。下位のエージェントの変更も、見せられるように覚える
     if (item['type'] === 'fileChange') this.changes.set(text(item['id']), item);
+    this.freezer.watch(method, params);
     this.watchWork(method, params, item);
     this.watchAgents(method, params, item);
     // 下位のエージェントは別の会話として届く。細かい経過は出さない
@@ -668,6 +699,8 @@ class CodexSession implements AgentSession {
       if (isDone) this.plan = text(item['text']);
       return;
     }
+    const isApproval = item['server'] === this.start.tools?.name && item['tool'] === APPROVE;
+    if (item['type'] === 'mcpToolCall' && isApproval && isDone) this.freezer.halt();
     const tool = describeItem(item, this.start.cwd);
     if (tool === undefined) return;
     const { output, isFailed, edits, ...shown } = tool;
@@ -721,6 +754,10 @@ class CodexSession implements AgentSession {
   private onRequest(id: RequestId, method: string, params: Raw): void {
     if (this.naming !== undefined && params['threadId'] === this.naming.id) {
       this.rpc.refuse(id, 'not supported');
+      return;
+    }
+    if (this.freezer.isOn) {
+      this.rpc.respond(id, refusal(method, params));
       return;
     }
     if (this.mode === 'plan' && REFUSED_IN_PLAN.has(method)) {
@@ -785,6 +822,10 @@ function decision(method: string, params: Raw, allow: boolean): Raw {
       return { decision: allow ? 'accept' : 'decline' };
   }
 }
+
+/** 計画への返事を待つ間の断り方。質問には、答えが無いと返す。 */
+const refusal = (method: string, params: Raw): Raw =>
+  method === 'item/tool/requestUserInput' ? { answers: {} } : decision(method, params, false);
 
 /** Codexの会話の記録に、送った文の印が残っているか。計画への返事は、いつも発言として送っている。 */
 async function wasDelivered(

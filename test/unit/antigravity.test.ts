@@ -285,7 +285,7 @@ describe('Antigravityの計画', () => {
     session.send('進めて', 'default');
     await settle();
     expect(planning?.isStopped).toBe(true);
-    expect(run().line.args).toEqual(['acp']);
+    expect(run().line.args).toEqual(['acp', '--add-dir', folder]);
     expect(paramsOf(calls('session/load')[0])).toMatchObject({ sessionId: 's1' });
     // CLIは会話の作業場所を覚えているので、見張りはまだ呼ばれる
     expect(existsSync(releasedFile(folder, 's1'))).toBe(true);
@@ -445,7 +445,7 @@ describe('Antigravityの応答', () => {
       { type: 'tool', id: 'r', status: 'failed' },
       { type: 'end', interrupted: false },
     ]);
-    expect(run().line.args).toEqual(['acp']);
+    expect(run().line.args).toEqual(['acp', '--add-dir', folder]);
     expect(calls('session/set_mode')).toHaveLength(0);
   });
 

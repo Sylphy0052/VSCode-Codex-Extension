@@ -101,6 +101,11 @@ export interface AgentSession {
   /** 要求がもう残っていなければfalse。 */
   answer(requestId: string, answer: AgentAnswer): boolean;
   interrupt(): void;
+  /**
+   * 計画への返事を待つ間、道具を全部断る。待っている許可の要求も断り、承認のツールの返事が渡った後に、応答と裏の作業を止める。
+   * 次のsendで解く。断る仕組みが動いたと確かめられないか、作業が止まらなければ、CLIを止めて失敗を知らせる。
+   */
+  freeze(): void;
   stop(): void;
   /** 応答が終わっても動いている、裏の作業と下位のエージェントの数。分からなければundefined。 */
   backgroundCount(): number | undefined;

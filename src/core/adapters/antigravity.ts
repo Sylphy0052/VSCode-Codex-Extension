@@ -1,4 +1,5 @@
 /** Antigravity。`agy acp`とJSON-RPC（Agent Client Protocol）で話す（1.6.4で確かめた形）。 */
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -11,17 +12,32 @@ import { commandOf, COMPACTED } from '../speech';
 import { answerText } from './answerText';
 import { answeredModel, catalogAntigravity, optionOf } from './antigravityModels';
 import { askAntigravity } from './antigravityAsk';
-import { guardCall, isArtifact, releasedFile, seenFile, writeHooks } from './antigravityGuard';
+import {
+  frozenFile,
+  guardCall,
+  isArtifact,
+  releasedFile,
+  seenFile,
+  writeHooks,
+} from './antigravityGuard';
 import { greetAntigravity, listAntigravity, readAntigravity } from './antigravityHistory';
 import { pathsOf } from '../edits';
 import { describeCall, hasBadExit, outputOf } from './antigravityItems';
 import { findCommand, missingReason } from './command';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
-import { toSpeaking } from './speaking';
+import {
+  APPROVE,
+  REPLY_WAIT_MS,
+  STILL_WORKING,
+  STOP_WAIT_MS,
+  SWEEP_MS,
+  toSpeaking,
+  UNGUARDED,
+} from './speaking';
 import { usageAntigravity } from './usage';
 
-/** 計画中の見張り。 */
+/** 計画中と、計画への返事を待つ間の見張り。 */
 export interface PlanGuard {
   /** 見張りの設定を置く場所。 */
   folder: string;
@@ -115,6 +131,10 @@ class AntigravitySession implements AgentSession {
   /** 会話を開き終わるのを待っている発言があるか。 */
   private isUnsent = false;
   private isGuarded = false;
+  /** 計画への返事を待つ間、道具を全部断っているか。 */
+  private isFrozen = false;
+  private readonly freezeMark = `${process.pid} ${randomUUID()}`;
+  private freezeTimer: NodeJS.Timeout | undefined;
   /** 会話を要約して縮めるよう頼んだか。 */
   private isCompacting = false;
   /** CLIが計画などの成果物を置く場所。見張りが受け取った物を使う。 */
@@ -167,6 +187,7 @@ class AntigravitySession implements AgentSession {
   send(message: string, mode: Mode, choice?: Choice, images: ImageFile[] = []): void {
     this.isInterrupting = false;
     this.isUnsent = true;
+    this.unfreeze();
     const isSame = JSON.stringify([mode, choice]) === JSON.stringify([this.mode, this.choice]);
     const isPlanning = mode === 'plan';
     const wasPlanning = this.mode === 'plan';
@@ -243,9 +264,55 @@ class AntigravitySession implements AgentSession {
     if (this.ref !== undefined) this.rpc.notify('session/cancel', { sessionId: this.ref });
   }
 
+  freeze(): void {
+    writeFileSync(this.frozen(), this.freezeMark);
+    this.isFrozen = true;
+    // 見張りを通った後に許可を待っていた操作は、後から許可すると動く
+    for (const waiting of this.pending.values()) this.choose(waiting, false);
+    this.pending.clear();
+    // ツールの返事の前に中断すると、承認のツールも取り消される
+    if (this.asked !== undefined) this.waitFrozen(REPLY_WAIT_MS, () => this.halt());
+    else this.halt();
+  }
+  private waitFrozen(ms: number, run: () => void): void {
+    clearTimeout(this.freezeTimer);
+    this.freezeTimer = setTimeout(run, ms);
+    this.freezeTimer.unref();
+  }
+  /** 応答を止める。下位のエージェントと裏のコマンドも、一緒に止まる。 */
+  private halt(): void {
+    if (!this.hasGuard()) {
+      this.fail(new Error(UNGUARDED));
+      return;
+    }
+    this.interrupt();
+    this.waitFrozen(STOP_WAIT_MS, () => {
+      if (this.asked !== undefined || this.working.size > 0) this.fail(new Error(STILL_WORKING));
+    });
+  }
+  private unfreeze(): void {
+    clearTimeout(this.freezeTimer);
+    if (!this.isFrozen) return;
+    this.isFrozen = false;
+    rmSync(this.frozen(), { force: true });
+  }
+  /** 止まりかけのCLIに道具を使わせないよう、少したってから印を消す。その間に開き直した会話の印は残す。 */
+  private sweepFrozen(): void {
+    const [path, own] = [this.frozen(), this.freezeMark];
+    this.isFrozen = false;
+    setTimeout(() => {
+      if (existsSync(path) && readFileSync(path, 'utf8') === own) rmSync(path, { force: true });
+    }, SWEEP_MS).unref();
+  }
+  private frozen(): string {
+    return frozenFile(this.options.guard.folder, this.ref ?? '');
+  }
+
   stop(): void {
     this.run += 1;
     clearTimeout(this.guardTimer);
+    clearTimeout(this.freezeTimer);
+    if (this.isFrozen) this.sweepFrozen();
     this.rpc.stop();
     if (this.ref !== undefined) rmSync(this.seen(), { force: true });
   }
@@ -279,10 +346,10 @@ class AntigravitySession implements AgentSession {
     this.asked = undefined;
     this.told.clear();
     this.clearQuestions();
-    this.setGuard();
+    writeHooks(this.options.guard, 'agent-sessions-plan');
     this.rpc = new Rpc({
       command: findCommand(this.options.command()) ?? this.options.command(),
-      args: ['acp', ...(this.mode === 'plan' ? ['--add-dir', this.options.guard.folder] : [])],
+      args: ['acp', '--add-dir', this.options.guard.folder],
       cwd: this.start.cwd,
       ...(this.options.connect === undefined ? {} : { connect: this.options.connect }),
       onNotification: (method, params) => {
@@ -303,14 +370,14 @@ class AntigravitySession implements AgentSession {
     });
   }
 
-  /** 計画の間だけ見張りを効かせる。印が無ければ止める側に倒れる。 */
-  private setGuard(): void {
-    const { guard } = this.options;
-    if (this.mode === 'plan') writeHooks(guard, 'agent-sessions-plan');
-    if (this.ref === undefined) return;
-    const released = releasedFile(guard.folder, this.ref);
+  /** 計画の制限は、計画の間だけ効かせる。印が無ければ止める側に倒れる。 */
+  private setGuard(ref: string): void {
+    const { folder } = this.options.guard;
+    const released = releasedFile(folder, ref);
     if (this.mode === 'plan') rmSync(released, { force: true });
-    else if (existsSync(guard.folder)) writeFileSync(released, '');
+    else writeFileSync(released, '');
+    // 返事を待つ間にウィンドウが落ちると、印が残る
+    if (!this.isFrozen) rmSync(frozenFile(folder, ref), { force: true });
   }
 
   private async openSession(rpc: Rpc): Promise<void> {
@@ -322,6 +389,7 @@ class AntigravitySession implements AgentSession {
         : await rpc.call('session/load', { ...place, sessionId: this.ref });
     const ref = this.ref ?? text(opened['sessionId']);
     this.ref = ref;
+    this.setGuard(ref);
     this.start.onSession(ref);
     this.settings = list(opened['configOptions']);
     this.ownSettings = this.settings;
@@ -391,7 +459,7 @@ class AntigravitySession implements AgentSession {
       this.hasRefused = false;
       this.hasReminded = false;
     }
-    if (this.mode === 'plan') this.watchGuard();
+    this.watchGuard();
     const guide = planRequest(this.start.cwd, this.options.guard.folder);
     this.isCompacting = commandOf(message)?.name === 'compact';
     await this.pass([
@@ -440,14 +508,20 @@ class AntigravitySession implements AgentSession {
     this.isGuarded = false;
     clearTimeout(this.guardTimer);
     rmSync(this.seen(), { force: true });
+    // 計画のほかでは、計画への返事を待ち始めるときに確かめる
+    if (this.mode !== 'plan') return;
     this.guardTimer = setTimeout(() => this.requireGuard(), GUARD_WAIT_MS);
   }
-  private requireGuard(): boolean {
+  /** 今の発言で、見張りが動いたか。 */
+  private hasGuard(): boolean {
     if (!this.isGuarded && existsSync(this.seen())) {
       this.artifacts = readFileSync(this.seen(), 'utf8');
       this.isGuarded = this.artifacts !== '';
     }
-    if (this.isGuarded) return true;
+    return this.isGuarded;
+  }
+  private requireGuard(): boolean {
+    if (this.hasGuard()) return true;
     this.fail(
       new Error(`計画中に変更を止める見張りが動かなかったので、止めた。${PLAN_ALTERNATIVE}`),
     );
@@ -598,6 +672,9 @@ class AntigravitySession implements AgentSession {
       return;
     }
     if (this.mode === 'plan' && this.checkPlanning({ id, name, args, status, isNew })) return;
+    const isApproval =
+      args['ServerName'] === this.start.tools?.name && args['ToolName'] === APPROVE;
+    if (this.isFrozen && isApproval && isDone) this.halt();
     const output = isDone ? outputOf(update) : '';
     if (name === 'invoke_subagent') {
       const [role, task] = [text(args['Role']) || text(args['TypeName']), text(args['Prompt'])];
@@ -646,7 +723,7 @@ class AntigravitySession implements AgentSession {
       this.rpc.refuse(id, 'not supported');
       return;
     }
-    if (this.isInterrupting) {
+    if (this.isInterrupting || this.isFrozen) {
       this.rpc.respond(id, { outcome: { outcome: 'cancelled' } });
       return;
     }

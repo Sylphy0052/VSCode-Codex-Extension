@@ -13,7 +13,15 @@ import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { describeTool, guardPlan, isPlanFile, type Input } from './claudeTools';
 import { claudeEnv, findCommand, missingReason } from './command';
 import { isRecord, list, record, showInput, text, toReason, type Raw } from './raw';
-import { SEND, toSpeaking } from './speaking';
+import {
+  APPROVE,
+  FROZEN_REASON,
+  REPLY_WAIT_MS,
+  SEND,
+  STILL_WORKING,
+  STOP_WAIT_MS,
+  toSpeaking,
+} from './speaking';
 import { usageClaude } from './usage';
 
 type Transport = Pick<LineProcess, 'send' | 'stop'>;
@@ -30,6 +38,8 @@ const OWN_SEND = 'SendMessage';
 /** 会話の流れに残さない質問。 */
 const ASIDE = 'side_question';
 const ASIDE_MS = 2 * 60_000;
+/** 裏の作業を止める指示。 */
+const STOP_TASK = 'stop_task';
 /** 会話が使っている量を聞く指示。 */
 const CONTEXT = 'get_context_usage';
 /** 裏の作業の状態の、CLIの言い方。 */
@@ -123,8 +133,13 @@ class ClaudeSession implements AgentSession {
   private readonly named = new Map<string, string>();
   /** 始まった下位のエージェントの名前。 */
   private readonly helpers = new Set<string>();
-  /** 裏で動いている作業と、下位のエージェントの数。 */
-  private tasks = 0;
+  /** 裏で動いている作業と、下位のエージェントの番号。 */
+  private tasks: string[] = [];
+  /** 計画への返事を待つ間、道具を全部断っているか。 */
+  private isFrozen = false;
+  private freezeTimer: NodeJS.Timeout | undefined;
+  /** 計画の承認を求めた、道具の呼び出しの番号。 */
+  private approval = '';
   /** 下位のエージェント。鍵はCLIの作業の番号で、idは始めた道具の番号。 */
   private readonly agents = new Map<string, { id: string; name: string }>();
   /** 時刻が来たら動く予約を作った道具。予約は、裏の作業の知らせに出てこない。 */
@@ -179,6 +194,8 @@ class ClaudeSession implements AgentSession {
 
   send(message: string, mode: Mode, choice?: Choice, images: ImageFile[] = []): void {
     this.isInterrupting = false;
+    this.isFrozen = false;
+    clearTimeout(this.freezeTimer);
     this.mode = mode;
     if (CLI_MODES[mode] !== this.cliMode) {
       this.cliMode = CLI_MODES[mode];
@@ -329,7 +346,32 @@ class ClaudeSession implements AgentSession {
     this.control({ subtype: 'interrupt' });
   }
 
+  freeze(): void {
+    this.isFrozen = true;
+    for (const { requestId } of this.pending.values()) {
+      this.respond(requestId, { behavior: 'deny', message: FROZEN_REASON });
+    }
+    this.pending.clear();
+    // ツールの返事の前に中断すると、承認のツールも取り消される
+    if (this.isResponding) this.waitFrozen(REPLY_WAIT_MS, () => this.halt());
+    else this.halt();
+  }
+  private waitFrozen(ms: number, run: () => void): void {
+    clearTimeout(this.freezeTimer);
+    this.freezeTimer = setTimeout(run, ms);
+    this.freezeTimer.unref();
+  }
+  /** 応答と、裏の作業を止める。下位のエージェントは、応答の中断でも止まる。 */
+  private halt(): void {
+    for (const id of this.tasks) this.control({ subtype: STOP_TASK, task_id: id });
+    if (this.isResponding) this.interrupt();
+    this.waitFrozen(STOP_WAIT_MS, () => {
+      if (this.tasks.length > 0) this.fail(STILL_WORKING);
+    });
+  }
+
   stop(): void {
+    clearTimeout(this.freezeTimer);
     this.dropAsides('Claude Codeを止めた');
     this.process.stop();
   }
@@ -342,7 +384,7 @@ class ClaudeSession implements AgentSession {
   }
 
   backgroundCount(): number | undefined {
-    return this.schedules.size > 0 ? undefined : this.tasks + (this.isResponding ? 1 : 0);
+    return this.schedules.size > 0 ? undefined : this.tasks.length + (this.isResponding ? 1 : 0);
   }
 
   /** CLIが自分の軽いモデルで作る。`persist`を付けないと、CLIの記録には残らない。 */
@@ -448,6 +490,8 @@ class ClaudeSession implements AgentSession {
       } else this.onSettings(record(response['response']), id === this.firstSettings);
       return;
     }
+    // もう終わっていた作業は止められない。止まらなかった物は、後で見つける
+    if (subtype === STOP_TASK) return;
     if (subtype === CONTEXT) {
       // 読めなくても作業には関わらない。前に読んだ値のままにする
       const found = record(response['response']);
@@ -504,6 +548,8 @@ class ClaudeSession implements AgentSession {
   private onSystem(message: Raw): void {
     if (message['subtype'] === 'init') {
       this.isResponding = true;
+      // 計画への返事を待つ間に、裏の作業の終わりなどで自分から始めた応答も止める
+      if (this.isFrozen) this.isInterrupting = true;
       if (this.isInterrupting) this.control({ subtype: 'interrupt' });
       else this.start.emit({ type: 'begin' });
       const ref = text(message['session_id']);
@@ -515,7 +561,7 @@ class ClaudeSession implements AgentSession {
     }
     // 変わるたびに、今ある分が全部届く
     if (message['subtype'] === 'background_tasks_changed') {
-      this.tasks = list(message['tasks']).length;
+      this.tasks = list(message['tasks']).map((task) => text(task['task_id']));
     }
     this.onTask(message);
     const mode = message['permissionMode'];
@@ -594,6 +640,7 @@ class ClaudeSession implements AgentSession {
     const [id, name, input] = [text(block['id']), text(block['name']), record(block['input'])];
     if (SCHEDULERS.has(name)) this.schedules.add(id);
     if (name === 'Agent') this.named.set(id, text(input['name']));
+    if (this.peerTool(name) === APPROVE) this.approval = id;
     if (HIDDEN.has(name) || isPlanFile(text(input['file_path']))) return;
     const { edits, ...shown } = describeTool(name, input, this.start.cwd);
     const tool = { ...shown, ...pathsOf(edits) };
@@ -606,6 +653,7 @@ class ClaudeSession implements AgentSession {
       if (block['type'] !== 'tool_result') continue;
       const id = text(block['tool_use_id']);
       if (block['is_error'] === true) this.schedules.delete(id);
+      if (this.isFrozen && id === this.approval) this.halt();
       const tool = this.tools.get(id);
       if (tool === undefined) continue;
       this.tools.delete(id);
@@ -635,6 +683,10 @@ class ClaudeSession implements AgentSession {
         type: 'control_response',
         response: { subtype: 'error', request_id: requestId, error: 'not supported' },
       });
+      return;
+    }
+    if (this.isFrozen) {
+      this.respond(requestId, { behavior: 'deny', message: FROZEN_REASON });
       return;
     }
     const name = text(request['tool_name']);
@@ -688,6 +740,7 @@ class ClaudeSession implements AgentSession {
         ...{ hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason },
       },
     });
+    if (this.isFrozen) return answer('deny', FROZEN_REASON);
     // 利用者の設定で許してあっても、別の会話への初めの送信は聞かせる
     const { tools } = this.start;
     if (tools !== undefined && this.peerTool(name) === SEND) {

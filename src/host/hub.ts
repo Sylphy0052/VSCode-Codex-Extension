@@ -50,6 +50,8 @@ export interface HubHooks {
   canRename?(): boolean;
   /** 会話の始めの、作業場所の控えを取る。 */
   takeBase?: NonNullable<ConversationOptions['takeBase']>;
+  /** AIが、HTMLの資料を会話の隣に開くよう頼んだ。 */
+  openDocument(id: string, path: string): void;
 }
 
 /** このウィンドウで開いている会話。同じ会話を2つ作らない。画面を閉じても、動かした会話は続ける。 */
@@ -325,6 +327,7 @@ export class ConversationHub {
           server: this.toolServer,
           catalog: (each, cwd) => this.catalog(each, cwd),
           blocked: (each) => this.limits(each).blocked,
+          openDocument: (from, path) => this.hooks.openDocument(from, path),
         }),
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),

@@ -20,6 +20,7 @@ interface Side {
 let root: string;
 let server: ToolServer;
 let blocked: Partial<Record<CliId, string>>;
+let documents: { id: string; path: string }[];
 let catalog: Catalog;
 let me: Side;
 let you: Side;
@@ -33,6 +34,7 @@ const options = (cli: FakeProvider, owner: string) => {
         ...{ store, server },
         catalog: () => Promise.resolve(catalog),
         blocked: (each) => blocked[each],
+        openDocument: (id, path) => void documents.push({ id, path }),
       }),
   };
 };
@@ -51,6 +53,7 @@ beforeEach(() => {
   server = new ToolServer();
   onTestFinished(() => server.dispose());
   blocked = {};
+  documents = [];
   catalog = { models: [{ id: 'big', name: 'Big', efforts: ['low', 'high'] }] };
   me = open('claude', 'a', '設計する');
   you = open('codex', 'b', '実装する');

@@ -32,6 +32,7 @@ export function startApp(
     onReveal: (id) => chats.reveal(id),
     onUndelivered: (...notice) => void warnUndelivered(...notice),
     ...(takeBase === undefined ? {} : { takeBase }),
+    openDocument: (id, path) => viewers.show(path, id, true),
     canRename: () => vscode.workspace.getConfiguration('agentSessions').get('autoTitle') !== false,
   });
   sweepImages(store);

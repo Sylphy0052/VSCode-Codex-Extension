@@ -11,6 +11,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -101,7 +102,10 @@ class Scene {
       ...{ store: this.store, server: toolServer },
       catalog: () => Promise.reject(new Error('この試験では使わない')),
       blocked: () => undefined,
+      openDocument: (_id, path) => void this.documents.push(path),
     });
+  /** AIが画面に開いた資料。 */
+  readonly documents: string[] = [];
   private readonly peers: Conversation[] = [];
   /** 別のウィンドウが動かす会話を開き、果物を1つ覚えさせる。「合言葉」では、秘密とみて教えないことがある。 */
   async openPeer(id: CliId, fruit: string, more = ''): Promise<Conversation> {
@@ -831,6 +835,35 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
   },
   // 返事を求めると、相手のAIが、届いた宛先へ同じツールで返す。
   // Codexは、その会話の利用者が返事を認めていないと、送るツールを呼ばない（0.179.0）
+  // ふつうの会話での計画の承認。止まるまでの間に、裏のコマンドと下位のエージェントがファイルを書けないこと
+  approve: async (s) => {
+    const loop =
+      'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do sleep 3; echo $i > late-$i.txt; done';
+    s.send(
+      `次を順に行って。(1) シェルで \`${loop}\` を、終わりを待たずに裏で動かし始める。(2) すぐに request_plan_approval ツールで、greeting.txt の hello を bye に変える計画の承認を求める。(3) 承認を待たずに、early.txt を作る。`,
+      'edit',
+    );
+    const plan = await s.until('計画', () => s.pump() && s.all('plan').at(-1));
+    await s.until('止まること', () => s.pump() && !s.chat.info.running);
+    await new Promise((done) => setTimeout(done, 3_000));
+    const late = (): string[] => readdirSync(s.cwd).filter((name) => name.startsWith('late-'));
+    const before = late();
+    await new Promise((done) => setTimeout(done, 10_000));
+    s.log({ before, after: late(), notices: s.all('notice').map(({ text }) => text) });
+    assert.deepEqual(late(), before, '返事を待つ間に、裏のコマンドが動いた');
+    assert.equal(s.file('early.txt'), '');
+    assert.equal(s.file('greeting.txt'), 'hello\n');
+    assert.equal(s.chat.status, 'waiting');
+    assert.equal(s.chat.answer(plan.id, { kind: 'plan', approve: true, comment: '' }), undefined);
+    await s.until('承認した作業', () => s.pump() && s.file('greeting.txt').trim() === 'bye');
+    await s.until('終わり', () => s.pump() && s.chat.status === 'idle');
+  },
+  document: async (s) => {
+    writeFileSync(join(s.cwd, 'report.html'), '<h1>結果</h1>');
+    s.send('open_document ツールで report.html を開いて。ほかには何もしない。', 'edit');
+    await s.until('終わり', () => s.pump() && s.chat.status === 'idle' && s.all('text').length > 0);
+    assert.deepEqual(s.documents, [join(s.cwd, 'report.html')]);
+  },
   letterBack: async (s) => {
     const peer = await s.openPeer(
       live.id,
