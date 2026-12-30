@@ -489,6 +489,19 @@ describe('別のウィンドウの会話への、発言の外の依頼', () => {
     expect(failures).toEqual([]);
   });
 
+  it('モデルを選ぶと、動かしているウィンドウの次の発言から効く', () => {
+    const { owner, other } = pair();
+    const choice = { model: 'haiku', effort: 'low' };
+    other.choose(choice);
+    other.send('続き', 'edit');
+    expect(owner.info.choice).toBeUndefined();
+    owner.poll();
+    expect(cli.sent.at(-1)).toMatchObject({ type: 'send', mode: 'edit', choice });
+    other.poll();
+    expect(other.info.choice).toEqual(choice);
+    expect(failures).toEqual([]);
+  });
+
   it('前に出すよう頼むと、動かしているウィンドウだけが受ける', () => {
     const { owner, other } = pair();
     other.reveal();

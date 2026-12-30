@@ -273,6 +273,19 @@ describe('「いま」からの返事', () => {
     expect(card()?.reply?.text).toBe('試験');
   });
 
+  it('計画の前に選んでいた権限を、承認の後の権限として出す', () => {
+    start();
+    const chat = begin('検索を速くする', 'edit');
+    cli.emit({ type: 'end', interrupted: false });
+    const more = { text: '計画して', cli: 'claude', mode: 'plan', choice: {} };
+    chat.receive({ type: 'send', ...more });
+    planEvent('p');
+    openNow();
+    expect(card()?.nextMode).toBe('edit');
+    reply({ kind: 'plan', approve: true, comment: '' });
+    expect(cli.sent.at(-1)).toMatchObject({ answer: { approve: true, mode: 'edit' } });
+  });
+
   it('計画を承認すると、CLIが反応してから「届いた」になる', () => {
     start();
     begin('検索を速くする', 'plan');

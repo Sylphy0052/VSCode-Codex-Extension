@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type {
   ChatMeta,
   CliId,
@@ -448,4 +448,147 @@ describe('待ち行列', () => {
     await show([{ id: 'u', kind: 'user', text: '後の指示', delivery: 'queued' }]);
     expect(document.querySelector('.talk')?.textContent).toBe('');
   });
+});
+
+describe('権限・モデル・深さ', () => {
+  const catalog = {
+    models: [
+      { id: 'opus', name: 'Opus', efforts: ['low', 'high'] },
+      { id: 'haiku', name: 'Haiku', efforts: ['low'] },
+      { id: 'plain', name: 'Plain', efforts: [] },
+    ],
+    unset: { name: 'Opus', efforts: ['low', 'high'] },
+  };
+  const box = (label: string) => {
+    const found = document.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
+    if (found === null) throw new Error(`欄が無い: ${label}`);
+    return found;
+  };
+  const values = (label: string) => [...box(label).options].map((o) => o.value);
+  const text = () => document.body.textContent ?? '';
+  async function pick(label: string, value: string) {
+    await act(() => {
+      box(label).value = value;
+      box(label).dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+  const load = () => receive({ type: 'catalog', cli: 'claude', catalog });
+
+  it('候補を頼み、届くまではモデルと深さを選ばせない', async () => {
+    await show([]);
+    expect(listed).toEqual(['claude']);
+    expect([box('モデル').disabled, box('考える深さ').disabled]).toEqual([true, true]);
+    expect(text()).toContain('モデルの候補を読んでいる');
+    await load();
+    expect(values('モデル')).toEqual(['', 'opus', 'haiku', 'plain']);
+    expect(values('考える深さ')).toEqual(['', 'low', 'high']);
+    expect(text()).toContain('CLIの設定のまま（Opus）');
+    expect(text()).not.toContain('モデルの候補を読んでいる');
+  });
+
+  it('読めなければ理由を出し、読み直しを頼める', async () => {
+    await show([]);
+    await receive({ type: 'catalog', cli: 'claude', problem: 'ログインしていない' });
+    expect(text()).toContain('モデルの候補を読めない: ログインしていない');
+    await click('読み直す');
+    expect(listed).toEqual(['claude', 'claude']);
+  });
+
+  it('会話の前に選んだ物で始める。モデルに無い深さは、CLIの設定に戻す', async () => {
+    await show([]);
+    await load();
+    await pick('権限', 'edit');
+    await pick('モデル', 'opus');
+    await pick('考える深さ', 'high');
+    const chosen = { mode: 'edit', choice: { model: 'opus', effort: 'high' } };
+    expect(posted.at(-1)).toEqual({ type: 'choose', cli: 'claude', ...chosen });
+    expect(saved.at(-1)).toMatchObject(chosen);
+    await pick('モデル', 'haiku');
+    expect(box('考える深さ').value).toBe('');
+    await type('頼む');
+    await click('送る');
+    const choice = { model: 'haiku' };
+    expect(posted.at(-1)).toEqual({
+      ...{ type: 'send', text: '頼む', cli: 'claude' },
+      ...{ mode: 'edit', choice },
+    });
+    await pick('モデル', 'plain');
+    expect(box('考える深さ').disabled).toBe(true);
+  });
+
+  it('選んだ権限で実際に許す範囲を出す', async () => {
+    await show([]);
+    expect(text()).toContain('毎回聞く: 編集とコマンドの前に聞く');
+    await pick('権限', 'edit');
+    expect(text()).toContain('編集は任せる: 作業場所の編集と');
+  });
+
+  it('CLIを替えると、そのCLIで前に選んだ物から始める。戻しても、選んだ物が残る', async () => {
+    const codex = { mode: 'edit', choice: { model: 'gpt' } } as const;
+    clis[1] = { id: 'codex', name: 'Codex', start: codex };
+    onTestFinished(() => void (clis[1] = { id: 'codex', name: 'Codex', blocked: 'まだ', start }));
+    await show([]);
+    await load();
+    await pick('モデル', 'opus');
+    await pick('使うCLI', 'codex');
+    expect([box('権限').value, box('モデル').value]).toEqual(['edit', 'gpt']);
+    expect(listed).toEqual(['claude', 'codex']);
+    await pick('使うCLI', 'claude');
+    expect([box('権限').value, box('モデル').value]).toEqual(['default', 'opus']);
+  });
+
+  it('始めた会話では、記録にある物を出す。続けて選んでも、先に選んだ物を消さない', async () => {
+    const choice = { model: 'gone' };
+    await show([], { conversationId: 'c', mode: 'edit', choice }, { choice: { model: 'opus' } });
+    await load();
+    expect([box('権限').value, box('モデル').value]).toEqual(['edit', 'gone']);
+    expect(text()).toContain('gone（候補に無い）');
+    await pick('モデル', 'opus');
+    await pick('考える深さ', 'low');
+    expect(posted.at(-1)).toMatchObject({ choice: { model: 'opus', effort: 'low' } });
+  });
+
+  it('承認で権限が変わると、欄も変わる。返事を待つ間は、権限を変えさせない', async () => {
+    const plan: Item = {
+      ...{ id: 'p', kind: 'plan', version: 1, title: '索引', summary: '', changed: 0 },
+      ...{ state: 'waiting', delivery: 'none' },
+    };
+    await show([plan], { conversationId: 'c', mode: 'plan', status: 'waiting' });
+    expect([box('権限').value, box('権限').disabled]).toEqual(['plan', true]);
+    const next: ChatMeta = { ...meta, conversationId: 'c', mode: 'edit', status: 'running' };
+    await receive({ type: 'patch', meta: next, items: [{ ...plan, state: 'approved' }] });
+    expect([box('権限').value, box('権限').disabled]).toEqual(['edit', false]);
+  });
+
+  it('計画モードを使えないCLIでは、理由を出して選ばせず、毎回聞く権限で送る', async () => {
+    const [first] = clis;
+    if (first === undefined) throw new Error('CLIが無い');
+    const planBlocked = 'フックが無い';
+    clis[0] = { ...first, planBlocked, start: { mode: 'plan', choice: {} } };
+    onTestFinished(() => void (clis[0] = first));
+    await show([]);
+    const option = [...box('権限').options].find((o) => o.value === 'plan');
+    expect(option?.disabled).toBe(true);
+    expect(text()).toContain('計画モードは使えない: フックが無い');
+    await type('頼む');
+    await click('送る');
+    expect(posted.at(-1)).toMatchObject({ mode: 'default' });
+  });
+});
+
+it.each([
+  [true, ['許可しない', '許可する'], '許可しない'],
+  [undefined, ['許可する', '許可しない'], '許可する'],
+])('計画中(%s)の許可は、承認の前に動くと断り、許可しないを先に出す', async (flag, order, main) => {
+  const item: Item = {
+    ...{ id: 'q', kind: 'permission', title: 'Bash', detail: 'npm test', state: 'waiting' },
+    ...(flag === undefined ? {} : { isPlanning: flag }),
+  };
+  await show([item], { status: 'waiting' });
+  expect(labels().filter((label) => label?.startsWith('許可'))).toEqual(order);
+  const primary = document.querySelector('main button.primary');
+  expect(primary?.textContent).toBe(main);
+  expect(document.body.textContent?.includes('承認の前に動きます')).toBe(flag === true);
+  await click('許可しない');
+  expect(posted.at(-1)).toMatchObject({ answer: { kind: 'permission', allow: false } });
 });

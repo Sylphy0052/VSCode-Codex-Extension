@@ -257,3 +257,11 @@ describe('「いま」の画面', () => {
     expect(text()).toContain('npm test');
   });
 });
+
+it('計画には、承認の後の権限を出す', async () => {
+  await open();
+  await show({ ...plan, nextMode: 'edit' });
+  expect(text()).toContain('承認の後の権限: 編集は任せる');
+  await show(permission);
+  expect(text()).not.toContain('承認の後の権限');
+});

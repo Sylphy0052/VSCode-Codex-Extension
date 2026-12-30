@@ -143,8 +143,13 @@ export function App({ saved, post, save }: AppProps) {
   const choose = (next: Start): void => {
     setMode(next.mode);
     if (conversationId === undefined) setChoice(next.choice);
-    // CLIを替えて戻ったときも、今選んだ物から始める
-    setView({ ...view, clis: clis.map((c) => (c.id === chosen ? { ...c, start: next } : c)) });
+    setView({
+      ...view,
+      // 別のウィンドウへ頼むと、届くまで間がある。続けて選んだときに、先に選んだ物を消さない
+      meta: { ...meta, choice: next.choice },
+      // CLIを替えて戻ったときも、今選んだ物から始める
+      clis: clis.map((c) => (c.id === chosen ? { ...c, start: next } : c)),
+    });
     post({ type: 'choose', cli: chosen, ...next });
   };
   const changeCli = (next: CliId): void => {
