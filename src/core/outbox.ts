@@ -9,6 +9,9 @@ import {
 } from './requests';
 import type { ConversationStore } from './store';
 
+/** 続けて頼まれたら1つにまとめる物。ほかは、同じ中身でも1つずつ頼む。 */
+const MERGED = new Set<RequestBody['kind']>(['interrupt', 'reveal', 'redeliver']);
+
 export interface OutboxHost {
   readonly store: ConversationStore;
   conversationId(): string;
@@ -37,7 +40,7 @@ export class Outbox {
     // 続けて押された中断などは、先の1つにまとめる
     const same = [...this.waiting].find(
       ([, { body: other }]) =>
-        body.kind !== 'send' && JSON.stringify(other) === JSON.stringify(body),
+        MERGED.has(body.kind) && JSON.stringify(other) === JSON.stringify(body),
     );
     if (same !== undefined) return same[0];
     const id = randomUUID();

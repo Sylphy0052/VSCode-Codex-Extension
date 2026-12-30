@@ -78,6 +78,12 @@ class ReplaySession implements AgentSession {
     }
   }
 
+  tell(id: string, text: string): boolean {
+    this.record({ tell: text });
+    this.options.emit({ type: 'told', id, isRead: true });
+    return true;
+  }
+
   answer(requestId: string, answer: unknown): boolean {
     this.record({ requestId, answer });
     const { emit } = this.options;

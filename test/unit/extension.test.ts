@@ -402,9 +402,14 @@ describe('複数のウィンドウ', () => {
     const { owner, viewer } = await openTwice();
     send(viewer, '後の文');
     send(owner, '先の文');
+    cli.emit({ type: 'plan', requestId: 'p', markdown: '# 案' });
     await tick(2_000);
     expect(refusals(viewer)).toEqual([
-      { type: 'refused', text: expect.stringContaining('作業中') as string, draft: '後の文' },
+      {
+        type: 'refused',
+        text: expect.stringContaining('計画が届いている') as string,
+        draft: '後の文',
+      },
     ]);
     expect(mock.window.showWarningMessage).not.toHaveBeenCalled();
   });
@@ -413,11 +418,12 @@ describe('複数のウィンドウ', () => {
     const { owner, viewer } = await openTwice();
     send(viewer, '後の文');
     send(owner, '先の文');
+    cli.emit({ type: 'plan', requestId: 'p', markdown: '# 案' });
     viewer.dispose();
     mock.window.showWarningMessage.mockResolvedValueOnce('書いた文をコピー');
     await tick(2_000);
     expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
-      expect.stringMatching(/「始め」.*送れなかった.*作業中/),
+      expect.stringMatching(/「始め」.*送れなかった.*計画が届いている/),
       '書いた文をコピー',
     );
     expect(mock.env.clipboard.writeText).toHaveBeenCalledWith('後の文');
@@ -427,6 +433,7 @@ describe('複数のウィンドウ', () => {
     const { owner, viewer } = await openTwice();
     send(viewer, '後の文');
     send(owner, '先の文');
+    cli.emit({ type: 'plan', requestId: 'p', markdown: '# 案' });
     viewer.visible = false;
     mock.window.showWarningMessage.mockResolvedValueOnce('書いた文をコピー');
     await tick(2_000);

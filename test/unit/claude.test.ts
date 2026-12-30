@@ -14,6 +14,8 @@ let sent: Raw[];
 let events: AgentEvent[];
 /** CLIが返した設定。やり取りの順とは別に見る。 */
 let profiles: AgentEvent[];
+/** 応答が始まった知らせと、それまでに届いた出来事の数。 */
+let begins: number[];
 let refs: string[];
 let line: LineProcessOptions;
 let session: AgentSession;
@@ -23,6 +25,7 @@ afterEach(() => void vi.unstubAllEnvs());
 
 beforeEach(() => {
   vi.stubEnv('CLAUDECODE', '1');
+  begins = [];
   [sent, events, profiles, refs, isAlive, stops] = [[], [], [], [], true, 0];
   const provider = claudeProvider({
     command: () => 'claude',
@@ -39,7 +42,10 @@ beforeEach(() => {
     cwd: '/work',
     mode: 'plan',
     onSession: (ref) => void refs.push(ref),
-    emit: (event) => void (event.type === 'profile' ? profiles : events).push(event),
+    emit: (event) => {
+      if (event.type === 'begin') begins.push(events.length);
+      else (event.type === 'profile' ? profiles : events).push(event);
+    },
   });
 });
 

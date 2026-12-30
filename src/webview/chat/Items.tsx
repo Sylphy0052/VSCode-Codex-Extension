@@ -17,6 +17,8 @@ export interface ItemProps {
 export function ItemView({ item, post, draft, onDraft }: ItemProps) {
   switch (item.kind) {
     case 'user':
+      // 待ち行列に移した。そちらに出す
+      if (item.delivery === 'queued') return null;
       return (
         <li class="msg me">
           <p class="said">{item.text}</p>

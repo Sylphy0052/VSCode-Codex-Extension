@@ -1,0 +1,332 @@
+/**
+ * 待ち行列。応答中に送った指示を預かり、応答が終わるたびに先頭から1件ずつ送る。
+ * 応答の途中へ伝えた指示も、読まれないまま応答が終わったら、ここへ戻す。
+ * 書くのは会話を動かしているウィンドウだけで、ほかのウィンドウは読むだけにする。
+ */
+import { randomUUID } from 'node:crypto';
+import type { HoldReason, ItemOf, Mode, QueueEntry, QueueOp, QueueView } from '../shared/model';
+import type { Courier, Letter } from './courier';
+import { requestMarker } from './inbox';
+import { isId } from './letters';
+import { isResuming } from './plan/delivery';
+import { redact } from './redact';
+import type { ConversationMeta, ConversationStore } from './store';
+
+type UserItem = ItemOf<'user'>;
+
+interface Entry extends Omit<QueueEntry, 'isMasked'> {
+  /** 伏せた部分があるか。 */
+  hasSecret?: boolean;
+  createdAt: string;
+  /** 届かずに戻ってきた物か。 */
+  isBack?: boolean;
+}
+interface Saved {
+  held?: HoldReason | undefined;
+  entries: Entry[];
+  /** CLIへ渡したが、届いたとまだ分からない物。 */
+  sending: Entry[];
+}
+
+export interface QueueHost {
+  readonly store: ConversationStore;
+  readonly courier: Courier;
+  info(): Readonly<ConversationMeta>;
+  find(id: string): UserItem | undefined;
+  /** 指示を会話に足すか、届き具合を変える。 */
+  put(item: UserItem): void;
+  /** 次の指示を送ってよいか。応答も、返事待ちも、届いたかの確認も残っていないときだけ。 */
+  canSend(): boolean;
+  /** 応答の途中へ伝えられない理由。 */
+  whyNotTell(): string | undefined;
+  /** isResume: 止まった作業の続きか。 */
+  transmit(text: string, mode: Mode, isResume: boolean): void;
+  /** 応答の途中へ伝える。今は渡せなければfalse。 */
+  tell(id: string, text: string): boolean;
+  /** 中身が変わった。 */
+  onChange(): void;
+}
+
+const GONE = 'その指示は、もう待ち行列に無い。先に送ったか、消している';
+const REASONS = new Set<unknown>([
+  'interrupted',
+  'failed',
+  'reopened',
+  'editing',
+] satisfies HoldReason[]);
+
+export class SendQueue {
+  private saved: Saved = { entries: [], sending: [] };
+  /** 伏せる前の文。このウィンドウで預かった物にだけある。 */
+  private readonly raw = new Map<string, string>();
+  /** この応答で渡して、届いたとまだ分からない物。 */
+  private readonly open = new Set<string>();
+
+  constructor(private readonly host: QueueHost) {}
+
+  get view(): QueueView | undefined {
+    const { entries, held } = this.saved;
+    if (entries.length === 0) return undefined;
+    return {
+      entries: entries.map(({ id, text, mode, hasSecret }) => ({
+        ...{ id, text, mode },
+        ...(hasSecret === true && !this.raw.has(id) ? { isMasked: true } : {}),
+      })),
+      ...(held === undefined ? {} : { held }),
+    };
+  }
+  get count(): number {
+    return this.saved.entries.length;
+  }
+  /** 止めていない指示が残っているか。応答が終わると、続けて送る。 */
+  get isMoving(): boolean {
+    return this.count > 0 && this.saved.held === undefined;
+  }
+
+  /** 末尾に積む。idを渡すと、同じ物を2度は積まない。 */
+  add(text: string, mode: Mode, id: string = randomUUID()): void {
+    if (this.has(id)) return;
+    const { entries } = this.saved;
+    this.save({ entries: [...entries, this.entryOf(id, text, mode)], ...this.freshHold() });
+  }
+
+  /** 応答の途中へ、作業を止めずに伝える。できなければ理由を返す。 */
+  tell(text: string, mode: Mode, id: string = randomUUID()): string | undefined {
+    if (this.has(id)) return undefined;
+    const reason = this.host.whyNotTell();
+    if (reason === undefined) this.give(this.entryOf(id, text, mode));
+    return reason;
+  }
+
+  /** 送ってよければ、先頭の1件を送る。応答の終わりと、定期的に呼ぶ。 */
+  next(): void {
+    const [entry] = this.saved.entries;
+    if (entry === undefined || !this.isMoving || !this.host.canSend()) return;
+    this.take(entry);
+    this.host.courier.deliver(this.letterOf(entry));
+  }
+
+  /** 応答が終わっても、次を送らないようにする。 */
+  hold(reason: HoldReason): void {
+    if (this.count > 0 || this.open.size > 0) this.save({ held: reason });
+  }
+
+  /** 応答が終わった。届いたと分からないままの物を、CLIの記録で確かめる。 */
+  settle(): void {
+    const ids = [...this.open];
+    this.open.clear();
+    for (const id of ids) {
+      const letter = this.letter(id);
+      if (letter !== undefined) this.host.courier.recover(letter);
+    }
+  }
+
+  /** CLIが、途中へ伝えた物を読んだか、読まないまま取り消した。 */
+  onTold(id: string, isRead: boolean): void {
+    if (!this.open.has(id)) return;
+    if (!isRead) {
+      this.putBack(id);
+      return;
+    }
+    this.host.store.queued.markSent(this.conversationId, id);
+    this.letter(id)?.show('sent');
+  }
+
+  /** 利用者の操作。できなければ理由を返す。 */
+  apply(op: QueueOp): string | undefined {
+    if (op.op === 'resume') {
+      this.release();
+      return undefined;
+    }
+    if (!('id' in op)) {
+      this.endEdit();
+      return undefined;
+    }
+    const { entries, held } = this.saved;
+    const at = entries.findIndex(({ id }) => id === op.id);
+    const entry = entries[at];
+    if (entry === undefined) {
+      if (op.op === 'save') this.endEdit();
+      return GONE;
+    }
+    const others = entries.filter((other) => other !== entry);
+    switch (op.op) {
+      case 'edit':
+        if (held === undefined) this.save({ held: 'editing' });
+        return undefined;
+      case 'save': {
+        const next = { ...entry, ...this.masked(entry.id, op.text) };
+        this.save({ entries: entries.map((other) => (other === entry ? next : other)) });
+        this.endEdit();
+        return undefined;
+      }
+      case 'remove':
+        this.raw.delete(entry.id);
+        this.save({ entries: others, ...(others.length === 0 ? { held: undefined } : {}) });
+        return undefined;
+      case 'up':
+      case 'down': {
+        const to = Math.max(0, at + (op.op === 'up' ? -1 : 1));
+        this.save({ entries: [...others.slice(0, to), entry, ...others.slice(to)] });
+        return undefined;
+      }
+      case 'tell': {
+        const reason = this.host.whyNotTell();
+        if (reason === undefined) this.give(entry);
+        return reason;
+      }
+    }
+  }
+
+  /** 記録から読み直す。読めなければ投げる。 */
+  reload(): void {
+    this.saved = parseSaved(this.host.store.readQueue(this.conversationId));
+    this.open.clear();
+  }
+
+  /** 会話を開き直した。忘れた頃に作業が始まらないよう、残っている指示は利用者が続けるまで送らない。 */
+  recover(): void {
+    const { entries, sending, held } = this.saved;
+    if (entries.length + sending.length === 0) return;
+    if (held === undefined || held === 'editing') this.save({ held: 'reopened' });
+    for (const { id } of sending) {
+      const letter = this.letter(id);
+      // 渡す前に落ちた
+      if (this.host.store.queued.mark(this.conversationId, id) === 'none') this.putBack(id);
+      else if (letter !== undefined) this.host.courier.recover(letter);
+    }
+  }
+
+  /** この番号の指示を、CLIへ届ける形にする。渡していないか、届いた物ならundefined。 */
+  letter(id: string): Letter | undefined {
+    const entry = this.saved.sending.find((other) => other.id === id);
+    return entry === undefined ? undefined : this.letterOf(entry);
+  }
+
+  private get conversationId(): string {
+    return this.host.info().id;
+  }
+
+  /** この番号の指示を預かっているか、もう送ったか。 */
+  has(id: string): boolean {
+    const { entries, sending } = this.saved;
+    return (
+      [...entries, ...sending].some((entry) => entry.id === id) ||
+      this.host.store.queued.mark(this.conversationId, id) !== 'none'
+    );
+  }
+
+  private entryOf(id: string, text: string, mode: Mode): Entry {
+    return { id, mode, createdAt: new Date().toISOString(), ...this.masked(id, text) };
+  }
+  private masked(id: string, text: string): Pick<Entry, 'text' | 'hasSecret'> {
+    const safe = redact(text);
+    this.raw.set(id, text);
+    return { text: safe, hasSecret: safe !== text };
+  }
+
+  /** 空のときに止めた理由は、新しく預かる物には関わらない。 */
+  private freshHold(): Partial<Saved> {
+    return this.count === 0 ? { held: undefined } : {};
+  }
+
+  private save(change: Partial<Saved>): void {
+    this.saved = { ...this.saved, ...change };
+    this.host.store.writeQueue(this.conversationId, this.saved);
+    this.host.onChange();
+  }
+
+  private release(): void {
+    this.save({ held: undefined });
+    this.next();
+  }
+  private endEdit(): void {
+    if (this.saved.held === 'editing') this.release();
+  }
+
+  /** 待ち行列から外し、渡している物に入れる。途中で落ちても消えないよう、1回で書く。 */
+  private take(entry: Entry): void {
+    const { entries, sending } = this.saved;
+    this.open.add(entry.id);
+    this.save({
+      entries: entries.filter((other) => other !== entry),
+      sending: [...sending, entry],
+    });
+  }
+
+  private give(entry: Entry): void {
+    this.save(this.freshHold());
+    this.take(entry);
+    const { id } = entry;
+    this.host.store.queued.claimSending(this.conversationId, id, 1);
+    this.letterOf(entry).show('sending');
+    if (!this.host.tell(id, this.textOf(entry))) this.putBack(id);
+  }
+
+  /** 届いていない物を先頭に戻す。先に戻った物があれば、書いた順に並べる。 */
+  private putBack(id: string): void {
+    const { entries, sending } = this.saved;
+    const entry = sending.find((other) => other.id === id);
+    if (entry === undefined) return;
+    this.open.delete(id);
+    // 次に送るときは、会話の新しい所に出し、届いたかも別に確かめる
+    const back: Entry = { ...entry, id: randomUUID(), isBack: true };
+    const written = this.raw.get(id);
+    if (written !== undefined) this.raw.set(back.id, written);
+    this.raw.delete(id);
+    this.host.put({ id, kind: 'user', text: entry.text, delivery: 'queued' });
+    const after = entries.findIndex((e) => e.isBack !== true || e.createdAt > entry.createdAt);
+    const at = after < 0 ? entries.length : after;
+    this.save({
+      entries: [...entries.slice(0, at), back, ...entries.slice(at)],
+      sending: sending.filter((other) => other !== entry),
+    });
+  }
+
+  private textOf({ id, text }: Entry): string {
+    return `${this.raw.get(id) ?? text}\n\n${requestMarker(id)}`;
+  }
+
+  private letterOf(entry: Entry): Letter {
+    const { id, text, mode } = entry;
+    const delivery = this.host.find(id)?.delivery;
+    return {
+      id,
+      box: this.host.store.queued,
+      name: '待ち行列から送った指示',
+      delivery: delivery === 'lost' || delivery === 'queued' ? undefined : delivery,
+      marker: requestMarker(id),
+      giveUp: () => this.putBack(id),
+      show: (next) => {
+        this.host.put({ id, kind: 'user', text, delivery: next });
+        if (next !== 'sent') return;
+        this.open.delete(id);
+        this.raw.delete(id);
+        this.save({ sending: this.saved.sending.filter((other) => other.id !== id) });
+      },
+      send: () => this.host.transmit(this.textOf(entry), mode, isResuming(text)),
+    };
+  }
+}
+
+/** 待ち行列が無ければ空を返す。形が違えば投げる。 */
+function parseSaved(raw: unknown): Saved {
+  if (raw === undefined) return { entries: [], sending: [] };
+  const { held, entries, sending } = (raw ?? {}) as Partial<Record<keyof Saved, unknown>>;
+  const isWhole =
+    (held === undefined || REASONS.has(held)) &&
+    [entries, sending].every((list) => Array.isArray(list) && list.every(isEntry));
+  if (!isWhole) throw new Error('待ち行列の記録が壊れている');
+  return raw as Saved;
+}
+
+function isEntry(raw: unknown): raw is Entry {
+  const { id, text, mode, createdAt } = (raw ?? {}) as Partial<Record<keyof Entry, unknown>>;
+  return (
+    typeof id === 'string' &&
+    isId(id) &&
+    typeof text === 'string' &&
+    (mode === 'plan' || mode === 'default') &&
+    typeof createdAt === 'string'
+  );
+}

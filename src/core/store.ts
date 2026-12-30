@@ -6,6 +6,8 @@
  *                      plans/0001.json, 0001.html   計画の版。書いたら変えない
  *                      decisions/    許可・質問・計画への返事（letters.ts）
  *                      requests/     ほかのウィンドウからの依頼（requests.ts）
+ *                      queue.json    待ち行列（queue.ts）
+ *                      queue/        待ち行列から送った物と、応答の途中へ伝えた物の印（letters.ts）
  *                      notices/      利用者へ知らせた印（notices.ts）
  *                      owner.json    会話を動かしているウィンドウ（marks.ts）
  * windows/<ウィンドウ>.json           開いているウィンドウ（windows.ts）
@@ -58,6 +60,8 @@ export interface ConversationMeta {
   waiting: WaitingRequest[];
   /** 動いている道具の名前。長い処理と、応答が無いことを見分ける。 */
   runningTool?: string | undefined;
+  /** 待ち行列に残っている指示の数。 */
+  queued?: number | undefined;
   /** 最後に始めた作業が、承認した計画の作業なら、その版。終わるか、別の頼みを送ると消える。 */
   planWork?: number | undefined;
   /** 最後の作業の終わり方と時刻。次の作業を始めると消える。 */
@@ -111,6 +115,8 @@ export class ConversationStore {
   /** 許可・質問・計画への返事を、1回だけ届けた印。 */
   readonly decisions = new LetterBox((id) => this.path(id, 'decisions'));
   readonly requests = new RequestBox((id) => this.path(id, 'requests'));
+  /** 待ち行列から送った物と、応答の途中へ伝えた物を、1回だけ届けた印。 */
+  readonly queued = new LetterBox((id) => this.path(id, 'queue'));
   readonly notices = new NoticeBox((id) => this.path(id, 'notices'));
   readonly windows: WindowList;
   readonly changes: ChangeSignal;
@@ -182,6 +188,7 @@ export class ConversationStore {
       isTime(full.lastActiveAt) &&
       Object.hasOwn(STATUS_NAMES, full.status) &&
       ['string', 'undefined'].includes(typeof full.runningTool) &&
+      ['number', 'undefined'].includes(typeof full.queued) &&
       (full.ended === undefined || isTime(full.ended?.at)) &&
       (full.copiedAt === undefined || isTime(full.copiedAt)) &&
       Array.isArray(full.waiting) &&
@@ -273,6 +280,15 @@ export class ConversationStore {
   }
   writePlanOutcome(id: string, version: number, outcome: PlanOutcome): void {
     replace(this.planPath(id, version, 'outcome'), JSON.stringify({ outcome }));
+  }
+
+  /** 残してある待ち行列の中身。無ければundefined。 */
+  readQueue(id: string): unknown {
+    return readJson<unknown>(this.path(id, 'queue.json'));
+  }
+  writeQueue(id: string, queue: object): void {
+    mkdirSync(this.path(id, 'queue'), { recursive: true, mode: 0o700 });
+    replace(this.path(id, 'queue.json'), JSON.stringify(queue));
   }
 
   /** 決定を残す。先に決まっていれば、それを返して何も変えない。 */

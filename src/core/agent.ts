@@ -2,8 +2,10 @@
 import type { Answer, CliId, Mode, Profile, Question } from '../shared/model';
 import type { PastList, PastRecord, PastSession } from './past';
 
-/** CLIから届く出来事は、この9種だけ。 */
+/** CLIから届く出来事は、この11種だけ。 */
 export type AgentEvent =
+  /** 応答が始まった。裏の作業が終わったときなど、発言を送らなくても始まることがある。 */
+  | { type: 'begin' }
   | {
       type: 'text';
       id: string;
@@ -31,6 +33,12 @@ export type AgentEvent =
   | { type: 'plan'; requestId: string; markdown: string }
   | ({ type: 'profile' } & Profile)
   | { type: 'withdrawn'; /** CLIが答えを待つのをやめた要求 */ requestId: string }
+  | {
+      type: 'told';
+      /** tellで渡した番号 */ id: string;
+      /** CLIが読んだか。falseなら、読まれないまま取り消された */ isRead: boolean;
+    }
+  /** 応答が終わり、CLIに渡した発言も残っていない。 */
   | { type: 'end'; interrupted: boolean }
   | { type: 'failure'; message: string; /** CLIが止まり、もう送れない */ fatal: boolean };
 
@@ -45,6 +53,11 @@ export interface PlanAnswer {
 
 export interface AgentSession {
   send(text: string, mode: Mode): void;
+  /**
+   * 応答の途中へ、作業を止めずに伝える。CLIが読んだら、同じ番号のtoldを返す。
+   * 応答が終わるまでに読んだと分からない物は、toldを返さないことがある。今は渡せなければfalse。
+   */
+  tell(id: string, text: string): boolean;
   /** 要求がもう残っていなければfalse。 */
   answer(requestId: string, answer: AgentAnswer): boolean;
   interrupt(): void;

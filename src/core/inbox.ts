@@ -1,5 +1,5 @@
 /** ほかのウィンドウから届いた依頼を、会話を動かしているウィンドウが処理する。 */
-import type { ItemOf, Mode } from '../shared/model';
+import type { ItemOf, Mode, QueueOp } from '../shared/model';
 import type { Courier, Letter } from './courier';
 import { isResuming } from './plan/delivery';
 import {
@@ -24,8 +24,18 @@ export interface InboxHost {
   find(id: string): UserItem | undefined;
   /** 発言を会話に足すか、届き具合を変える。 */
   put(item: UserItem): void;
-  /** 今は発言を送れない理由。送れるときはundefined。 */
+  /** 発言を受け付けられない理由。受け付けられるときはundefined。 */
   refusal(): string | undefined;
+  /** 今すぐは発言を送れない理由。待てば送れる。 */
+  busyReason(): string | undefined;
+  /** 今すぐは送れず、待ち行列に入れる物か。idは、待ち行列での番号。 */
+  mustQueue(id: string): boolean;
+  /** 待ち行列に入れる。同じ番号の物は、2度は入れない。 */
+  enqueue(id: string, text: string, mode: Mode): void;
+  /** 応答の途中へ伝える。できなければ理由を返す。 */
+  tell(id: string, text: string, mode: Mode): string | undefined;
+  /** 待ち行列を操作する。できなければ理由を返す。 */
+  editQueue(op: QueueOp): string | undefined;
   /** isResume: 止まった作業の続きか。 */
   transmit(text: string, mode: Mode, isResume: boolean): void;
   interrupt(): void;
@@ -58,7 +68,7 @@ export class Inbox {
       const now = store.requests.state(this.conversationId, request.id);
       const item = this.host.find(request.id);
       if (now.state === 'sending') this.deliver(request);
-      else if (now.state === 'delivered' && item !== undefined && item.delivery !== 'sent') {
+      else if (now.state === 'delivered' && item !== undefined && !isDone(item)) {
         this.host.put({ ...item, delivery: 'sent' });
       } else if ((now.state === 'lost' || now.state === 'refused') && item?.delivery !== 'lost') {
         this.fail(request, now);
@@ -69,7 +79,7 @@ export class Inbox {
   /** この番号の発言を、CLIへ届ける形にする。ほかのウィンドウからの発言でなければundefined。 */
   letter(id: string): Letter | undefined {
     const item = this.host.find(id);
-    if (item?.delivery === undefined || item.delivery === 'lost') return undefined;
+    if (item?.delivery === undefined || !isSendable(item.delivery)) return undefined;
     const request = this.host.store.requests.read(this.conversationId, id);
     return request?.kind === 'send' ? this.letterOf(item, request) : undefined;
   }
@@ -100,7 +110,7 @@ export class Inbox {
   /** 送り手のウィンドウがもう無くても分かるように、届かなかった発言を会話に残す。 */
   private fail(request: WindowRequest, result: RequestResult): void {
     const { id } = request;
-    if (request.kind === 'send') {
+    if (request.kind === 'send' || request.kind === 'tell') {
       const { text } = request;
       this.host.put({ id, kind: 'user', text, delivery: 'lost', reason: result.reason });
     }
@@ -112,9 +122,23 @@ export class Inbox {
     switch (request.kind) {
       case 'send': {
         const refusal = this.host.refusal();
-        if (refusal === undefined) this.deliver(request);
+        if (refusal !== undefined) return refusal;
+        // 止まった作業を続ける頼み。もう動いているので、後で送っても意味が無い
+        const busy = request.isResume === true ? this.host.busyReason() : undefined;
+        if (busy !== undefined) return busy;
+        if (this.host.mustQueue(queuedId(request))) {
+          this.host.enqueue(queuedId(request), request.text, request.mode);
+          this.absorb(request);
+        } else this.deliver(request);
+        return undefined;
+      }
+      case 'tell': {
+        const refusal = this.host.tell(queuedId(request), request.text, request.mode);
+        if (refusal === undefined) this.absorb(request);
         return refusal;
       }
+      case 'queue':
+        return this.host.editQueue(request.op);
       case 'interrupt':
         this.host.interrupt();
         return undefined;
@@ -127,6 +151,12 @@ export class Inbox {
         // 新しい版のウィンドウから届いた物
         return 'このウィンドウの拡張機能が古く、頼まれた操作を知らない';
     }
+  }
+
+  /** 別の番号で預かった。頼んだウィンドウの画面に「送信中」のまま残さない。 */
+  private absorb({ id, text }: RequestOf<'send' | 'tell'>): void {
+    this.host.put({ id, kind: 'user', text, delivery: 'queued' });
+    this.host.store.requests.markSent(this.conversationId, id);
   }
 
   private deliver(request: RequestOf<'send'>): void {
@@ -143,7 +173,7 @@ export class Inbox {
       id,
       box: requests,
       name: '別のウィンドウからの発言',
-      delivery: item.delivery === 'lost' ? undefined : item.delivery,
+      delivery: isSendable(item.delivery) ? item.delivery : undefined,
       marker,
       ...(ageOf(request) <= RESUME_LIMIT_MS ? {} : { giveUp: () => this.fail(request, STALE) }),
       show: (delivery) => {
@@ -154,6 +184,20 @@ export class Inbox {
       send: () => this.host.transmit(`${text}\n\n${marker}`, mode, isResume),
     };
   }
+}
+
+type Told = Exclude<UserItem['delivery'], 'lost' | 'queued'>;
+/** 届き具合を、まだ見届ける物か。届かなかった物と、待ち行列に移した物は除く。 */
+function isSendable(delivery: UserItem['delivery']): delivery is Told {
+  return delivery !== 'lost' && delivery !== 'queued';
+}
+function isDone({ delivery }: UserItem): boolean {
+  return delivery === 'sent' || delivery === 'queued';
+}
+
+/** 待ち行列に入れるときの番号。依頼から決めるので、途中で落ちてやり直しても2度は入らない。 */
+function queuedId({ id }: WindowRequest): string {
+  return `q-${id}`;
 }
 
 /** CLIの記録から、この発言を探すための印。 */

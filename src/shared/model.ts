@@ -40,8 +40,11 @@ export type Item =
       id: string;
       kind: 'user';
       text: string;
-      /** ほかのウィンドウから送った発言が届いたか。lostは、届かなかった。 */
-      delivery?: Exclude<Delivery, 'none'> | 'lost';
+      /**
+       * 待ち行列から送った物、応答の途中へ伝えた物、ほかのウィンドウから送った物が届いたか。
+       * lost: 届かなかった。queued: 待ち行列に入れたので、会話には出さない。
+       */
+      delivery?: Exclude<Delivery, 'none'> | 'lost' | 'queued';
       /** 届かなかった理由。 */
       reason?: string;
     }
@@ -98,6 +101,29 @@ export const STATUS_NAMES: Record<Status, string> = {
   failed: '止まった',
 };
 
+/** 待ち行列の1件。応答が終わると、先頭から1件ずつ送る。 */
+export interface QueueEntry {
+  id: string;
+  text: string;
+  mode: Mode;
+  /** 認証情報に見える部分を伏せた文しか残っていないか。 */
+  isMasked?: boolean;
+}
+/**
+ * 待ち行列を止めている理由。止めている間は、応答が終わっても送らない。
+ * interrupted: 中断した。failed: 作業が失敗した。reopened: 会話を開き直した。editing: 直している途中。
+ */
+export type HoldReason = 'interrupted' | 'failed' | 'reopened' | 'editing';
+export interface QueueView {
+  entries: QueueEntry[];
+  held?: HoldReason;
+}
+/** 待ち行列への操作。editで止めて直し始め、saveかcancelで戻す。tellは、応答の途中へ今すぐ伝える。 */
+export type QueueOp =
+  | { op: 'edit' | 'remove' | 'up' | 'down' | 'tell'; id: string }
+  | { op: 'save'; id: string; text: string }
+  | { op: 'cancel' | 'resume' };
+
 /** 利用者の返事を待っている要求。 */
 export interface WaitingRequest {
   itemId: string;
@@ -133,6 +159,8 @@ export interface WorkRow {
   state: WorkState;
   /** 動いている道具。 */
   tool?: string;
+  /** 待ち行列に残っている指示の数。 */
+  queued?: number;
   cli: CliId;
   lastActiveAt: string;
 }
@@ -248,6 +276,8 @@ export interface ChatMeta {
   mode: Mode;
   profile?: Profile;
   status: Status;
+  /** 1件も無ければ無い。 */
+  queue?: QueueView;
   /** 別のウィンドウが動かしているか。送った物は、そのウィンドウへ頼む。 */
   isRemote: boolean;
   /** 送り先。 */
@@ -268,6 +298,9 @@ export type ToChat =
 export type FromChat =
   | { type: 'ready' }
   | { type: 'send'; text: string; cli: CliId; mode: Mode }
+  /** 応答の途中へ、作業を止めずに伝える。 */
+  | { type: 'tell'; text: string; mode: Mode }
+  | { type: 'queue'; op: QueueOp }
   | { type: 'interrupt' }
   /** 動かしているウィンドウを前に出す。 */
   | { type: 'reveal' }

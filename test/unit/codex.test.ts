@@ -19,12 +19,15 @@ let runs: Run[];
 let events: AgentEvent[];
 /** CLIが返した設定。やり取りの順とは別に見る。 */
 let profiles: AgentEvent[];
+/** 応答が始まった知らせと、それまでに届いた出来事の数。 */
+let begins: number[];
 let refs: string[];
 /** 呼び出しへの応え。Errorなら失敗を返す。 */
 let results: Record<string, Raw | Error>;
 
 const PROFILE = 'agent-sessions-plan';
 beforeEach(() => {
+  begins = [];
   [runs, events, profiles, refs] = [[], [], [], []];
   results = {
     'config/read': { config: { sandbox_mode: 'workspace-write', approval_policy: 'on-request' } },
@@ -80,7 +83,10 @@ function open(mode: Mode, resume?: string): AgentSession {
     mode,
     ...(resume === undefined ? {} : { resume }),
     onSession: (ref) => void refs.push(ref),
-    emit: (event) => void (event.type === 'profile' ? profiles : events).push(event),
+    emit: (event) => {
+      if (event.type === 'begin') begins.push(events.length);
+      else (event.type === 'profile' ? profiles : events).push(event);
+    },
   });
 }
 /** 会話を開いて最初の発言を送り、作業が始まった所まで進める。 */
