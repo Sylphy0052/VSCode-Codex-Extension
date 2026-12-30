@@ -246,7 +246,9 @@ describe('`@`の候補', () => {
 
   it('指す先の無いworktreeも、Gitで管理していないとはみなさない', async () => {
     writeFileSync(join(work, '.git'), 'gitdir: /no/such/place\n');
-    expect((await find(openChat(), 'a'))?.problem).toContain('/no/such/place');
+    // 断る文は、gitの版で違う
+    expect((await find(openChat(), 'a'))?.problem).toMatch(/^fatal: /);
+    expect(mock.workspace.findFiles).not.toHaveBeenCalled();
   });
 
   it('探す数の上限に達したら、全部ではないと伝える', async () => {
