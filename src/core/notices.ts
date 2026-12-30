@@ -26,6 +26,8 @@ export interface Notice {
   row?: string;
   /** 起動した時からあっても知らせるか。 */
   isLasting: boolean;
+  /** 終わったか止まった時刻。 */
+  at?: string;
 }
 
 /** shown: 知らせた。seen: 見えていたので出さなかった。gone: 出す前に、答えるか取り下げられた。 */
@@ -74,10 +76,9 @@ export function noticesOf(overview: Overview, board: Board, folders: string[]): 
     const common = { conversationId, kind, title, cli, folder, row: key };
     if (kind === 'stalled') return [{ ...common, id: timed(kind, row.since), isLasting: false }];
     if (kind === 'stopped') {
-      const id = conversation === undefined ? undefined : stopOf(conversation);
-      return id === undefined
-        ? []
-        : [{ ...common, id, isLasting: conversation?.isAbandoned === true }];
+      const at = conversation === undefined ? undefined : stoppedAt(conversation);
+      const isLasting = conversation?.isAbandoned === true || conversation?.ended?.how === 'lost';
+      return at === undefined ? [] : [{ ...common, id: timed(kind, at), at, isLasting }];
     }
     if (itemId === undefined) return [];
     return [
@@ -88,15 +89,17 @@ export function noticesOf(overview: Overview, board: Board, folders: string[]): 
     const { id, title, cli, cwd, ended, status, closed } = conversation;
     if (closed || status !== 'idle' || ended?.how !== 'done') return [];
     const common = { conversationId: id, title, cli, folder: nameOf(cwd) };
-    return [{ ...common, id: timed('done', ended.at), kind: 'done', isLasting: false }];
+    return [
+      { ...common, id: timed('done', ended.at), at: ended.at, kind: 'done', isLasting: false },
+    ];
   });
   return [...waiting, ...done];
 }
 
-/** 止まったことの印。利用者がウィンドウを閉じて止めた物は、知らせないのでundefined。 */
-function stopOf({ ended, isAbandoned, lastActiveAt }: SeenConversation): string | undefined {
-  if (ended?.how === 'failed') return timed('stopped', ended.at);
-  return isAbandoned ? timed('stopped', lastActiveAt) : undefined;
+/** 止まった時刻。利用者がウィンドウを閉じて止めた物は、知らせないのでundefined。 */
+function stoppedAt({ ended, isAbandoned, lastActiveAt }: SeenConversation): string | undefined {
+  if (ended?.how === 'failed' || ended?.how === 'lost') return ended.at;
+  return isAbandoned ? lastActiveAt : undefined;
 }
 
 /** 利用者が最後に前へ出したウィンドウ。通知はここに出す。 */
@@ -116,16 +119,16 @@ const KIND_TEXTS: Record<NoticeKind, string> = {
   done: '終わった',
 };
 const MAX_NAME = 40;
-const MAX_REQUEST = 80;
+const MAX_NOTICE_REQUEST = 80;
 const MAX_NAMES = 3;
 
-/** 通知の文。[名前](行き先)の形はリンクになるので、外から来た文では角かっこを替える。 */
 export function noticeText(notices: Notice[]): string {
   const [first] = notices;
   if (first === undefined) return '';
   const name = ({ title }: Notice): string => `「${toLabel(title, MAX_NAME)}」`;
   if (notices.length === 1) {
-    const request = first.request === undefined ? '' : `: ${toLabel(first.request, MAX_REQUEST)}`;
+    const request =
+      first.request === undefined ? '' : `: ${toLabel(first.request, MAX_NOTICE_REQUEST)}`;
     const place = `（${CLI_NAMES[first.cli]}・${first.folder}）`;
     return withoutLinks(`${name(first)} ${KIND_TEXTS[first.kind]}${request}${place}`);
   }
@@ -140,6 +143,7 @@ export function noticeText(notices: Notice[]): string {
   return withoutLinks(`${kinds.join('、')}: ${names.slice(0, MAX_NAMES).join('')}${rest}`);
 }
 
+/** 通知の文は[名前](行き先)がリンクになる。AIや利用者の文から、コマンドを動かすリンクを作らせない。 */
 export function withoutLinks(text: string): string {
   return text.replaceAll('[', '［').replaceAll(']', '］');
 }

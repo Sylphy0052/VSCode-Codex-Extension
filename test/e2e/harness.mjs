@@ -205,7 +205,12 @@ async function runCommand(page, title) {
       () => false,
     );
     if (!isOpen) continue;
-    await input.fill(`>${title}`);
+    // 別の画面が前に出ると、開いた入力欄がすぐ閉じることがある
+    const isFilled = await input.fill(`>${title}`, { timeout: 2_000 }).then(
+      () => true,
+      () => false,
+    );
+    if (!isFilled) continue;
     const found = await row.waitFor({ timeout: 1_000 }).then(
       () => true,
       () => false,

@@ -702,6 +702,12 @@ describe('Codexの題', () => {
     expect(turn['threadId']).toBe('side');
     expect(JSON.stringify(turn['input'])).toContain('索引を作って');
     const before = events.length;
+    receive({
+      id: 77,
+      method: 'item/tool/requestUserInput',
+      params: { threadId: 'side', questions: [] },
+    });
+    expect(answerTo(77)).toMatchObject({ error: {} });
     answer('{"title":"索引の作成"}');
     expect(await title).toBe('索引の作成');
     // 題のための会話は、応答にも裏の作業の数にも出さない
@@ -712,7 +718,7 @@ describe('Codexの題', () => {
   it('決めた形で返らなければ、題を付けない', async () => {
     const { title } = await ask();
     answer('索引の');
-    expect(await title).toBe('');
+    expect(await title).toBeUndefined();
   });
 
   it('軽いモデルが無ければ、重いモデルでは作らない', async () => {

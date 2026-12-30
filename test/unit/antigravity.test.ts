@@ -573,6 +573,6 @@ describe('Antigravityが付けた題', () => {
     vi.useFakeTimers();
     const title = session.title?.('依頼');
     vi.advanceTimersByTime(15_000);
-    expect(await title).toBe('');
+    expect(await title).toBeUndefined();
   });
 });

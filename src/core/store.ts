@@ -32,8 +32,8 @@ import { NoticeBox } from './notices';
 import { RequestBox } from './requests';
 import { WindowList } from './windows';
 
-/** interrupted: 利用者が止めた。failed: CLIの側の失敗で止まった。 */
-export type EndKind = 'done' | 'interrupted' | 'failed';
+/** interrupted: 利用者が止めた。failed: CLIの側の失敗で止まった。lost: 動かしていたウィンドウが落ちた。 */
+export type EndKind = 'done' | 'interrupted' | 'failed' | 'lost';
 export interface ConversationMeta {
   id: string;
   cli: CliId;

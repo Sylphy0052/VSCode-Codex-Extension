@@ -141,15 +141,15 @@ interface Waiting {
 interface Naming {
   id: string;
   answer: string;
-  finish(title: string): void;
+  finish(title: string | undefined): void;
 }
 
 /** 形を決めて頼んだ返事から、題を取り出す。 */
-function titleIn(answer: string): string {
+function titleIn(answer: string): string | undefined {
   try {
-    return text(record(JSON.parse(answer))['title']);
+    return text(record(JSON.parse(answer))['title']) || undefined;
   } catch {
-    return ''; // 途中で終わった
+    return undefined; // 途中で終わった
   }
 }
 
@@ -160,8 +160,6 @@ class CodexSession implements AgentSession {
   /** 会話を開き終えるまで待つための物。モードが変わるたびに作り直す。 */
   private opened: Promise<void>;
   private model: Raw = {};
-  /** 利用者の設定。 */
-  private config: Raw = {};
   /** 題を付けるための、残らない会話。 */
   private naming: Naming | undefined;
   /** プロセスを作り直すたびに進める。前のプロセスから遅れて届いた物と、要求の番号の重なりを見分ける。 */
@@ -305,8 +303,10 @@ class CodexSession implements AgentSession {
     const models = list((await rpc.call('model/list', {}))['data']);
     const model = models.map(({ id }) => text(id)).find((id) => LIGHT_MODEL.test(id));
     if (model === undefined) return undefined;
+    const { cwd } = this.start;
+    const { config } = await rpc.call('config/read', { cwd, includeLayers: false });
     const opened = await rpc.call('thread/start', {
-      cwd: this.start.cwd,
+      cwd,
       ephemeral: true,
       model,
       // 依頼の文に何が書いてあっても、コマンドを動かさせない
@@ -316,7 +316,9 @@ class CodexSession implements AgentSession {
       config: {
         model_reasoning_effort: 'low',
         web_search: 'disabled',
-        mcp_servers: serversOff(this.config),
+        mcp_servers: serversOff(record(config)),
+        agents: { enabled: false },
+        tools: { view_image: false },
         features: { plugins: false, apps: false, hooks: false, shell_tool: false },
       },
     });
@@ -373,7 +375,6 @@ class CodexSession implements AgentSession {
     rpc.notify('initialized');
     const { cwd } = this.start;
     const config = record((await rpc.call('config/read', { cwd, includeLayers: false }))['config']);
-    this.config = config;
     const own = text(config['developer_instructions']);
     const settings: Raw = {
       cwd,
@@ -555,6 +556,10 @@ class CodexSession implements AgentSession {
   }
 
   private onRequest(id: RequestId, method: string, params: Raw): void {
+    if (this.naming !== undefined && params['threadId'] === this.naming.id) {
+      this.rpc.refuse(id, 'not supported');
+      return;
+    }
     if (this.mode === 'plan' && REFUSED_IN_PLAN.has(method)) {
       this.rpc.respond(id, decision(method, params, false));
       return;

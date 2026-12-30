@@ -221,7 +221,7 @@ class ClaudeSession implements AgentSession {
     if (named !== undefined) {
       this.titles.delete(id);
       // 題が付かなくても、作業には関わらない
-      named(text(record(response['response'])['title']));
+      named(text(record(response['response'])['title']) || undefined);
       return;
     }
     if (subtype === undefined || response['subtype'] !== 'error') return;

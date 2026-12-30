@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 /** ウィンドウを1つ開く。返すのは、そのウィンドウを閉じる処理。 */
-function start(): () => void {
+function start(first: () => void = () => undefined): () => void {
   const subscriptions: { dispose(): unknown }[] = [];
   const context = {
     extensionUri: vscode.Uri.file('/ext'),
@@ -35,6 +35,7 @@ function start(): () => void {
     subscriptions,
   } as unknown as vscode.ExtensionContext;
   startApp(context, new Map([['claude', cli]]));
+  first();
   vi.advanceTimersByTime(0);
   const close = () => subscriptions.splice(0).forEach((s) => void s.dispose());
   onTestFinished(close);
@@ -278,6 +279,45 @@ describe('見えている物', () => {
   });
 });
 
+describe('落ちたウィンドウの会話の引き取り', () => {
+  const die = () =>
+    vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+    });
+  const restore = (id: string) => {
+    const panel = new mock.FakePanel('agentSessions.chat', '');
+    panel.visible = false;
+    void mock.serializers
+      .get('agentSessions.chat')
+      ?.deserializeWebviewPanel(panel, { conversationId: id });
+  };
+
+  it('隠れたタブで開いていた会話を引き取っても、止まったことを1回知らせる', async () => {
+    start();
+    begin('落ちる作業');
+    const [id = ''] = readdirSync(root());
+    vi.clearAllTimers();
+    start();
+    restore(id);
+    notice();
+    die();
+    await settle(TAKEOVER_MS);
+    expect(warnings()).toEqual(['「落ちる作業」 止まった（Claude Code・here）']);
+    expect(marks()).toHaveLength(1);
+  });
+
+  it('開き直したときに、一覧より先にタブが引き取っても知らせる', async () => {
+    start();
+    begin('落ちた作業');
+    const [id = ''] = readdirSync(root());
+    vi.clearAllTimers();
+    die();
+    start(() => restore(id));
+    await settle(TAKEOVER_MS);
+    expect(warnings()).toEqual(['「落ちた作業」 止まった（Claude Code・here）']);
+  });
+});
+
 describe('題の設定', () => {
   it.each([
     [undefined, '短い題'],
@@ -436,6 +476,57 @@ describe('複数のウィンドウ', () => {
     ghost();
     await settle(TAKEOVER_MS);
     expect(infos()).toHaveLength(1);
+  });
+
+  it('代わるウィンドウで会話が見えていても、後ろのウィンドウなので知らせる', async () => {
+    start();
+    ghost();
+    begin('作業', true);
+    ask();
+    vi.advanceTimersByTime(RECONCILE_MS + GROUP_MS);
+    ghost();
+    await settle(TAKEOVER_MS);
+    expect(infos()).toHaveLength(1);
+  });
+
+  it('知らせないまま閉じた昔の終わりは、そのフォルダーを開いても知らせない', async () => {
+    const close = start();
+    begin('昔の作業');
+    end();
+    close();
+    vi.advanceTimersByTime(60_000);
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/work/other') }];
+    start();
+    await settle();
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/work/here') }];
+    start();
+    await settle(TAKEOVER_MS);
+    expect(infos()).toEqual([]);
+  });
+
+  it('待っている間に時計が戻っても、知らせる', () => {
+    start();
+    begin('作業');
+    ask();
+    notice();
+    vi.setSystemTime(Date.now() - 3_600_000);
+    vi.advanceTimersByTime(GROUP_MS);
+    begin('次の作業');
+    ask('ls');
+    vi.advanceTimersByTime(RECONCILE_MS + GROUP_MS);
+    expect(infos()).toHaveLength(2);
+  });
+
+  it('知らせた記録を残せなくても知らせ、理由を1回だけ出す', async () => {
+    start();
+    begin('作業');
+    const [id = ''] = readdirSync(root());
+    writeFileSync(join(root(), id, 'notices'), '');
+    ask();
+    await settle();
+    expect(infos()).toHaveLength(1);
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain('知らせた記録を残せない');
   });
 
   it('代わるときに、前のウィンドウがこれからまとめる分は取らない', async () => {

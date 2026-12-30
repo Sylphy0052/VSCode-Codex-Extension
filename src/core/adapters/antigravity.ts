@@ -188,7 +188,7 @@ class AntigravitySession implements AgentSession {
     return new Promise((resolve) => {
       const finish = (): void => {
         clearTimeout(timer);
-        resolve(this.named);
+        resolve(this.named || undefined);
       };
       const timer = setTimeout(finish, TITLE_WAIT_MS);
       timer.unref();

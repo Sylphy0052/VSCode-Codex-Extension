@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { Conversation } from '../../src/core/conversation';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Conversation, TITLE_LIMIT_MS } from '../../src/core/conversation';
 import { ConversationStore } from '../../src/core/store';
 import { toLabel } from '../../src/core/label';
 import { firstTitle, titleSource, usableTitle } from '../../src/core/title';
@@ -83,6 +83,33 @@ describe('題の自動命名', () => {
     expect(cli.titled).toHaveLength(1);
   });
 
+  it('いつまでも返らなければ、待つのをやめて1行目のままにする', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    let give: (title: string) => void = () => undefined;
+    cli.title = () => new Promise((resolve) => (give = resolve));
+    const chat = begin();
+    end();
+    await vi.advanceTimersByTimeAsync(TITLE_LIMIT_MS);
+    give('遅すぎた題');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.info.title).toBe('検索を速くして');
+  });
+
+  it('記録に書けなければ、理由を画面に出す', async () => {
+    const chat = begin();
+    vi.spyOn(ConversationStore.prototype, 'writeMeta').mockImplementation(({ title }) => {
+      if (title === '索引の作成') throw new Error('空きが無い');
+    });
+    onTestFinished(() => void vi.restoreAllMocks());
+    end();
+    await settled();
+    expect(chat.allItems.at(-1)).toMatchObject({
+      level: 'error',
+      text: expect.stringContaining('空きが無い') as string,
+    });
+  });
+
   it('設定でオフにすると、頼まない', async () => {
     isOn = false;
     const chat = begin();
@@ -143,9 +170,10 @@ describe('題に使える文', () => {
       expect(text).not.toContain('sk-ant');
     }
     // 見えない文字を挟んでも、消した後の形で見つける
-    expect(toLabel(`${FAKE_KEY.slice(0, 9)}\u200B${FAKE_KEY.slice(9)}`, 80)).not.toContain(
-      'sk-ant',
-    );
+    for (const mark of ['\u200B', '\u200D', '\u2063', '\uFE0F', '\u{E0041}']) {
+      const split = `${FAKE_KEY.slice(0, 9)}${mark}${FAKE_KEY.slice(9)}`;
+      expect(toLabel(split, 80)).not.toContain('sk-ant');
+    }
   });
 
   it('文の向きを変える文字と制御文字を残さない', () => {

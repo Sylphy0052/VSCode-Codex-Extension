@@ -18,6 +18,7 @@ import { OWNER_STALE_MS } from './marks';
 import { Outbox } from './outbox';
 import { isResuming, PlanDelivery } from './plan/delivery';
 import { redact, redactAndCut } from './redact';
+import { keep, redactQuestion } from './redactItems';
 import type { RequestBody, Undelivered } from './requests';
 import { isCutOff, type ConversationMeta, type ConversationStore, type EndKind } from './store';
 import { firstTitle, titleSource, usableTitle } from './title';
@@ -29,6 +30,8 @@ export const INTERRUPT_MS = 10_000;
 export const REST_MS = 30 * 60_000;
 /** 作業が続いている間に、最後に動いた時刻を書き直す間隔。 */
 const SAVE_ACTIVE_MS = 30_000;
+/** 題を待つ時間。過ぎたら、依頼の1行目のままにする。 */
+export const TITLE_LIMIT_MS = 30_000;
 const MAX_WAITING_TITLE = 200;
 const MAX_TOOL_TITLE = 100;
 const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
@@ -173,7 +176,8 @@ export class Conversation {
     if (meta === undefined) return undefined;
     const conversation = new Conversation(meta, options);
     for (const item of options.store.readItems(id)) conversation.items.set(item.id, item);
-    if (options.store.claimOwner(id, options.owner)) conversation.restore();
+    const isAbandoned = options.store.isAbandoned(id);
+    if (options.store.claimOwner(id, options.owner)) conversation.restore(isAbandoned);
     else {
       conversation.isRemoteNow = true;
       conversation.state = meta.status;
@@ -367,7 +371,8 @@ export class Conversation {
     if (now - last >= REST_MS) this.dropSession();
   }
 
-  private restore(): void {
+  /** isAbandoned: 前に動かしていたウィンドウが落ちたか。引き取ると印が替わるので、その前に見ておく。 */
+  private restore(isAbandoned: boolean): void {
     const wasCutOff = isCutOff(this.meta);
     const wasFailed = this.meta.status === 'failed';
     this.expireRequests();
@@ -382,6 +387,11 @@ export class Conversation {
     }
     this.settle();
     if (wasCutOff) this.plans.finish('stopped');
+    // 落ちた時刻で残す。引き取る前に知らせた物と、同じ1件とみなすため
+    if (wasCutOff && isAbandoned && this.meta.ended === undefined) {
+      this.meta = { ...this.meta, ended: { at: this.meta.lastActiveAt, how: 'lost' } };
+      this.updateMeta({});
+    }
     // 止まったままなのに、開いただけで済んだ物に見せない
     if (wasCutOff && this.state === 'idle') this.setStatus('failed');
     this.plans.recover();
@@ -561,7 +571,7 @@ export class Conversation {
     this.updateMeta({ planWork: undefined });
     this.ask(event.requestId, item);
     this.options.onPlan(item.version);
-    void this.rename();
+    this.startRename();
   }
 
   private onEnd(isInterrupted: boolean): void {
@@ -575,7 +585,7 @@ export class Conversation {
     this.plans.finish(isInterrupted ? 'stopped' : 'done');
     this.markEnd(isInterrupted ? 'interrupted' : 'done');
     this.settle();
-    if (!isInterrupted) void this.rename();
+    if (!isInterrupted) this.startRename();
   }
 
   private onFailure(event: Extract<AgentEvent, { type: 'failure' }>): void {
@@ -596,6 +606,15 @@ export class Conversation {
     this.meta = { ...this.meta, ended: { at: new Date().toISOString(), how } };
   }
 
+  private startRename(): void {
+    this.rename().catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      // 記録に書けないので、画面にだけ出す
+      const text = `会話の題を替えられなかった: ${reason}`;
+      this.showOnly({ id: randomUUID(), kind: 'notice', level: 'error', text });
+    });
+  }
+
   /** 最初の応答の後に1回だけ、短い題に替える。失敗したら、依頼の1行目のままにする。 */
   private async rename(): Promise<void> {
     const { session } = this;
@@ -603,7 +622,10 @@ export class Conversation {
     const canRename = this.meta.isFirstTitle === true && this.options.canRename?.() !== false;
     if (!canRename || request === undefined || session?.title === undefined) return;
     this.updateMeta({ isFirstTitle: undefined });
-    const raw = await session.title(titleSource(request)).catch(() => undefined);
+    const raw = await Promise.race([
+      session.title(titleSource(request)).catch(() => undefined),
+      late(TITLE_LIMIT_MS),
+    ]);
     const title = usableTitle(raw, request);
     if (title !== undefined && this.holdOwner()) this.updateMeta({ title });
   }
@@ -641,10 +663,11 @@ export class Conversation {
       .readItems(this.meta.id)
       .filter((item) => JSON.stringify(item) !== JSON.stringify(this.items.get(item.id)));
     for (const item of changed) this.items.set(item.id, item);
+    const isAbandoned = store.isAbandoned(this.meta.id);
     if (store.claimOwner(this.meta.id, owner)) {
       this.isRemoteNow = false;
       this.state = 'idle';
-      this.restore();
+      this.restore(isAbandoned);
       this.options.onChange(this.allItems);
     } else if (changed.length > 0 || JSON.stringify(this.meta) !== before) {
       this.options.onChange(changed);
@@ -751,27 +774,6 @@ export class Conversation {
   }
 }
 
-/** 残す形の答え。書かれた認証情報は伏せる。CLIへも伏せた形で届く。 */
-function keep(answer: Answer): Answer {
-  if (answer.kind === 'plan') return { ...answer, comment: redact(answer.comment) };
-  if (answer.kind === 'permission') return answer;
-  const answers = Object.entries(answer.answers).map(([id, values]) => [id, values.map(redact)]);
-  return { kind: 'question', answers: Object.fromEntries(answers) as Record<string, string[]> };
-}
-
-function redactQuestion(question: Question): Question {
-  const labels = question.options.map((o) => redact(o.label));
-  return {
-    ...question,
-    text: redact(question.text),
-    options: question.options.map(({ description }, i) => {
-      const label = labels[i] ?? '';
-      // 伏せたら同じ文になった選択肢を、選び分けられるようにする
-      const isUnique = labels.indexOf(label) === labels.lastIndexOf(label);
-      return {
-        label: isUnique ? label : `${label}（${i + 1}）`,
-        ...(description === undefined ? {} : { description: redact(description) }),
-      };
-    }),
-  };
+function late(ms: number): Promise<undefined> {
+  return new Promise((resolve) => setTimeout(() => resolve(undefined), ms).unref());
 }

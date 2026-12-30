@@ -3,7 +3,7 @@ import { toLabel, toLine } from './label';
 
 const MAX_TITLE = 40;
 /** 題を作らせるときに渡す、依頼の長さ。 */
-const MAX_REQUEST = 2_000;
+const MAX_TITLE_SOURCE = 2_000;
 /** `#12`や`Issue 12`のような、Issueなどの番号。 */
 const NUMBERS =
   /(?:[#!]|\b(?:issue|pull request|pr|mr|bug|ticket)s?\b|\b(?:pr|mr)(?=\d)|課題|イシュー|チケット)[\s:-]*[#!]?(\d+)/gi;
@@ -14,7 +14,7 @@ export function firstTitle(request: string): string {
 
 /** 題を作らせるときに渡す文。伏せてから切る。 */
 export function titleSource(request: string): string {
-  return toLine(request).slice(0, MAX_REQUEST);
+  return toLabel(request, MAX_TITLE_SOURCE);
 }
 
 /** CLIが返した題。使えなければundefined。 */

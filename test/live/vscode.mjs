@@ -58,7 +58,10 @@ function records() {
   const marks = existsSync(folder) ? readdirSync(folder) : [];
   return {
     title: JSON.parse(read('meta.json')).title,
-    asked: new Set(lines.map((l) => JSON.parse(l)).flatMap((i) => ('state' in i ? [i.id] : []))),
+    /** 要求の番号と、最後の状態。 */
+    asked: new Map(
+      lines.map((l) => JSON.parse(l)).flatMap((i) => ('state' in i ? [[i.id, i.state]] : [])),
+    ),
     marks: new Map(
       marks.map((name) => [name.replace('.json', ''), JSON.parse(read(`notices/${name}`)).how]),
     ),
@@ -234,10 +237,11 @@ try {
   await toast.filter({ hasText: '終わった' }).getByText('会話を開く').click();
   await code.frame('.composer textarea');
 
-  // どの要求にも、知らせたか、見えていたかの記録が1つある
+  // どの要求にも、知らせたか、見えていたかの記録が1つある。一覧を読み直すより先に答えた物だけは、答えた記録で足りる
+  const answered = new Set(['allowed', 'denied', 'answered', 'approved', 'revised']);
   const { asked, marks, title: last } = records();
   assert.deepEqual(
-    [...asked].filter((id) => !marks.has(id)),
+    [...asked].filter(([id, state]) => !marks.has(id) && !answered.has(state)),
     [],
     '記録の無い要求がある',
   );

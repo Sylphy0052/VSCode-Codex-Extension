@@ -28,10 +28,9 @@ export default {
 
     const first = await begin(code, '後で終わる作業');
     await first.getByText('作業中').waitFor();
-    const second = await begin(code, '許可が要る[作業](command:workbench.action.quit)');
+    await begin(code, '許可が要る[作業](command:workbench.action.quit)');
     await code.command('View: Close All Editors');
     writeFileSync(join(code.work, 'finish'), '');
-    assert.ok(second);
     const toast = toasts(code).first();
     await toast.waitFor();
     await shot('notice');

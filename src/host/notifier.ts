@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
-import { frontOf, noticesOf, noticeText, type Notice, type NoticeMark } from '../core/notices';
+import {
+  frontOf,
+  noticesOf,
+  noticeText,
+  withoutLinks,
+  type Notice,
+  type NoticeMark,
+} from '../core/notices';
 import type { Overview } from '../core/overview';
 import type { Board } from '../shared/model';
 import type { BoardWatch } from './boardWatch';
@@ -25,9 +32,12 @@ export interface NotifierOptions {
 export class Notifier {
   /** 知らせたか、知らせないと決めた物。 */
   private readonly settled = new Set<string>();
+  /** 知らせる前の物と、見つけた時。時計が直されても待ちが延びないように、起動からの時間で測る。 */
   private readonly pending = new Map<string, { notice: Notice; at: number }>();
   private timer: NodeJS.Timeout | undefined;
   private hasStarted = false;
+  private readonly startedAt = Date.now();
+  private hasWarned = false;
 
   constructor(private readonly options: NotifierOptions) {
     options.watch.observe((overview, board) => this.update(overview, board));
@@ -52,16 +62,21 @@ export class Notifier {
       if (this.settled.has(key)) continue;
       const known = this.pending.get(key);
       if (known !== undefined) known.notice = notice;
-      // 起動する前に終わった物を、起動のたびに知らせない
-      else if (!this.hasStarted && !notice.isLasting) this.settled.add(key);
+      else if (this.isOld(notice)) this.settled.add(key);
       else if (this.options.hub.store.notices.has(notice)) this.settled.add(key);
       else if (this.isFront() && this.options.isShowing(notice)) {
         this.mark(notice, 'seen', randomUUID());
         this.settled.add(key);
-      } else this.pending.set(key, { notice, at: Date.now() });
+      } else this.pending.set(key, { notice, at: performance.now() });
     }
     this.hasStarted = true;
     this.schedule();
+  }
+
+  /** 起動する前に終わった物か。起動のたびや、そのフォルダーを開いたときに、昔の終わりを知らせない。 */
+  private isOld({ isLasting, at }: Notice): boolean {
+    if (isLasting) return false;
+    return !this.hasStarted || (at !== undefined && Date.parse(at) < this.startedAt);
   }
 
   private settle(key: string): void {
@@ -84,20 +99,21 @@ export class Notifier {
   /** いちばん古い1件を知らせるまでの残り。前に出るウィンドウは替わるので、長くは待たない。 */
   private waitOf(): number {
     const oldest = Math.min(...[...this.pending.values()].map(({ at }) => at));
-    return Math.max(GROUP_MS - (Date.now() - oldest), 1_000);
+    return Math.max(GROUP_MS - (performance.now() - oldest), 1_000);
   }
 
   private flush(): void {
     const isFront = this.isFront();
     const limit = isFront ? GROUP_MS : GROUP_MS + TAKEOVER_MS;
-    const late = [...this.pending].filter(([, { at }]) => Date.now() - at >= limit);
+    const late = [...this.pending].filter(([, { at }]) => performance.now() - at >= limit);
     // 代わるときは、前のウィンドウがこれからまとめる分まで取らない
     const due = isFront && late.length > 0 ? [...this.pending] : late;
     const group = randomUUID();
     const shown: Notice[] = [];
     for (const [key, { notice }] of due) {
       this.settle(key);
-      const how = this.options.isShowing(notice) ? 'seen' : 'shown';
+      // 後ろのウィンドウに出ていても、利用者が見ているとは限らない
+      const how = isFront && this.options.isShowing(notice) ? 'seen' : 'shown';
       if (this.mark(notice, how, group) && how === 'shown') shown.push(notice);
     }
     if (shown.length > 0) void this.show(shown);
@@ -117,7 +133,13 @@ export class Notifier {
         by: hub.owner,
         group,
       });
-    } catch {
+    } catch (error) {
+      if (!this.hasWarned) {
+        this.hasWarned = true;
+        const reason = error instanceof Error ? error.message : String(error);
+        const text = `知らせた記録を残せない。同じ通知が重なることがある: ${reason}`;
+        void vscode.window.showWarningMessage(withoutLinks(text));
+      }
       return true;
     }
   }

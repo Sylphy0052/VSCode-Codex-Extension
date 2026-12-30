@@ -447,7 +447,7 @@ describe('Claude Codeが作る題', () => {
   it('題を断られても、会話は止めない', async () => {
     const title = session.title?.('依頼');
     answer({ subtype: 'error', error: 'unknown subtype' });
-    expect(await title).toBe('');
+    expect(await title).toBeUndefined();
     expect(stops).toBe(0);
     expect(events).toEqual([]);
   });

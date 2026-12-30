@@ -2,7 +2,7 @@
 import { redact } from './redact';
 
 /** 見えない文字と、文の向きを変える文字。前後の文と違う意味に見せられる。 */
-const INVISIBLE = /[\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/gu;
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 const BREAKS = /[\p{Cc}\p{Zl}\p{Zp}\s]+/gu;
 
 /** 切っていない全文に掛ける。見えない文字を先に消さないと、それを挟んだ認証情報を見落とす。 */
