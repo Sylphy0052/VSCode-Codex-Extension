@@ -13,7 +13,7 @@ export interface SidebarOptions {
   newChat(): void;
   pickChat(): void;
   openChat(id: string): void;
-  closeChat(id: string): void;
+  closeChat(id: string): Promise<void>;
 }
 
 /** 左の列。要対応、このウィンドウの仕事、ほかのリポジトリ、CLIの状態を出す。 */
@@ -64,18 +64,27 @@ export class Sidebar implements vscode.WebviewViewProvider {
       case 'open':
       case 'close':
         if (!this.isShown(message.conversationId)) break;
-        if (message.type === 'open') this.options.openChat(message.conversationId);
-        else this.options.closeChat(message.conversationId);
+        void this.act(message.type, message.conversationId);
         break;
       case 'focusFolder': {
-        const target = watch.targetOf(message.path);
-        if (target !== undefined) focusWindow(target);
-        else {
+        if (!focusWindow(watch.targetOf(message.path))) {
           const text = 'そのフォルダーのウィンドウを前に出せない。自分で切り替える';
           void vscode.window.showInformationMessage(text);
         }
         break;
       }
+    }
+  }
+
+  /** 一覧に出した後に、記録が壊れたり消えたりすることがある。 */
+  private async act(type: 'open' | 'close', id: string): Promise<void> {
+    try {
+      if (type === 'open') this.options.openChat(id);
+      else await this.options.closeChat(id);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const what = type === 'open' ? '開けない' : '閉じられない';
+      void vscode.window.showWarningMessage(`会話を${what}: ${reason}`);
     }
   }
 

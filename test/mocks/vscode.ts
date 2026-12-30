@@ -5,12 +5,14 @@ export class Uri {
   private constructor(
     readonly scheme: string,
     readonly fsPath: string,
+    readonly authority = '',
   ) {}
   static file(path: string): Uri {
     return new Uri('file', path);
   }
   static parse(text: string): Uri {
-    return new Uri(text.slice(0, text.indexOf(':')), text);
+    const [, scheme = '', authority = ''] = /^([^:]*):(?:\/\/([^/]*))?/.exec(text) ?? [];
+    return new Uri(scheme, text, authority);
   }
   static joinPath(base: Uri, ...parts: string[]): Uri {
     return new Uri(base.scheme, [base.fsPath, ...parts].join('/'));

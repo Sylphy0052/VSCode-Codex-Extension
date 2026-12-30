@@ -14,6 +14,14 @@ export interface WindowInfo extends WindowPlace {
   owner: string;
 }
 
+function isPlace(place: WindowPlace | null | undefined): place is WindowPlace {
+  return (
+    Array.isArray(place?.folders) &&
+    place.folders.every((folder) => typeof folder === 'string') &&
+    ['string', 'undefined'].includes(typeof place.target)
+  );
+}
+
 export class WindowList {
   constructor(
     private readonly dir: string,
@@ -47,8 +55,8 @@ export class WindowList {
           return [];
         }
         if (owner === '') return []; // 中身が壊れた印
-        const place = readJson<WindowPlace>(path);
-        return place === undefined ? [] : [{ ...place, owner }];
+        const place = readJson<WindowPlace | null>(path);
+        return isPlace(place) ? [{ ...place, owner }] : [];
       });
   }
 

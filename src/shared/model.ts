@@ -109,6 +109,8 @@ export interface AttentionRow {
   folder: string;
   cli: CliId;
   since: string;
+  /** 止まった会話を、このウィンドウから閉じられるか。 */
+  canClose: boolean;
 }
 /** long: 道具が長く動いている。stalled: 長い間、何も届かない。 */
 export type WorkState = Status | 'long' | 'stalled';

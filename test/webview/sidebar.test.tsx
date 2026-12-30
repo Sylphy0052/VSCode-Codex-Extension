@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AttentionRow, Board, FromSidebar, ToSidebar } from '../../src/shared/model';
 import { lengthSince } from '../../src/webview/sidebar/ago';
 import { App, type Saved } from '../../src/webview/sidebar/App';
@@ -26,6 +26,7 @@ const asked: AttentionRow = {
   folder: 'repo',
   cli: 'claude',
   since: ago(3),
+  canClose: false,
 };
 const stopped: AttentionRow = {
   key: 'b:stopped',
@@ -35,6 +36,7 @@ const stopped: AttentionRow = {
   folder: 'web',
   cli: 'codex',
   since: ago(125),
+  canClose: true,
 };
 
 let posted: FromSidebar[];
@@ -78,11 +80,21 @@ describe('サイドバーの画面', () => {
     expect(posted.at(-1)).toEqual({ type: 'open', conversationId: 'a' });
   });
 
-  it('閉じるボタンは止まった物だけに出て、押すとその会話を閉じる', async () => {
-    await show({ attention: [asked, stopped] });
+  it('閉じるボタンは閉じられる物だけに出て、押すとその会話を閉じる', async () => {
+    const remote = { ...stopped, key: 'c', conversationId: 'c', canClose: false };
+    await show({ attention: [asked, stopped, remote] });
     expect(document.querySelectorAll('.close')).toHaveLength(1);
     await click('「画面を直す」を閉じて');
     expect(posted.at(-1)).toEqual({ type: 'close', conversationId: 'b' });
+  });
+
+  it('待った時間は、知らせが届かなくても進む', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    await show({ attention: [{ ...asked, since: ago(0) }] });
+    expect(document.querySelector('.time')?.textContent).toBe('今');
+    await act(() => void vi.advanceTimersByTime(90_000));
+    expect(document.querySelector('.time')?.textContent).toBe('1分');
   });
 
   it('作業中・長い処理・応答なしを、文字で分けて出す', async () => {

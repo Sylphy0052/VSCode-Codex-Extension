@@ -21,6 +21,7 @@ function chat(id: string, change: Partial<SeenConversation> = {}): SeenConversat
     lastActiveAt: ago(1),
     waiting: [],
     closed: false,
+    isAbandoned: false,
     ...change,
   };
 }
@@ -77,6 +78,32 @@ describe('要対応', () => {
     ];
     expect(attention(all)).toEqual([]);
     expect(board(all).others.map(({ name }) => name)).toEqual(['there']);
+  });
+
+  it('ウィンドウが落ちた会話は、そのリポジトリをどこでも開いていなくても出す', () => {
+    const away = { cwd: '/repos/not-open', isAbandoned: true };
+    const all = [chat('a', { status: 'failed', ...away }), chat('b', away)];
+    expect(attention(all)).toEqual(['a stopped']);
+    expect(board(all).others.map(({ name }) => name)).toEqual(['there']);
+  });
+
+  it('閉じられるのは、持ち主が居ないか、このウィンドウが動かしている、止まった会話だけ', () => {
+    const stalled = { lastActiveAt: ago(30) };
+    const all = [
+      chat('crashed', { status: 'failed' }),
+      chat('mine', runs(stalled)),
+      chat('yours', runs({ ...stalled, owner: 'you' })),
+      chat('asked', waits(['plan', 1])),
+    ];
+    const closable = board(all).attention.filter((row) => row.canClose);
+    expect(closable.map((row) => row.conversationId).sort()).toEqual(['crashed', 'mine']);
+  });
+
+  it('PCが寝ていた間は、応答を待った時間に数えない', () => {
+    const all = [chat('a', runs({ lastActiveAt: ago(600) }))];
+    const woke = (minutes: number) => ({ wokeAt: NOW - minutes * 60_000 });
+    expect(attention(all, woke(9))).toEqual([]);
+    expect(attention(all, woke(10))).toEqual(['a stalled']);
   });
 
   it('10分間何も届かない作業は「応答なし」にし、道具が動いていれば長い処理として分ける', () => {

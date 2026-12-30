@@ -60,6 +60,12 @@ export class Marks {
     return current === undefined || this.isGone(path, current) ? undefined : current.owner;
   }
 
+  /** 印だけが残り、持ち主が居ないか。 */
+  isAbandoned(path: string): boolean {
+    const current = this.read(path);
+    return current !== undefined && this.isGone(path, current);
+  }
+
   /**
    * 持ち主のプロセスが無ければ、すぐに居なくなったとみなす。
    * プロセスがあるときは、印が古いまま少し待っても変わらないことを確かめる。

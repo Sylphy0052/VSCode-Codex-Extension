@@ -1,9 +1,10 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { STALL_MS } from '../../src/core/board';
 import { startApp } from '../../src/host/app';
+import { RECHECK_MS } from '../../src/host/boardWatch';
 import { RECONCILE_MS } from '../../src/host/hub';
 import type { Board, ToSidebar } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
@@ -37,11 +38,24 @@ function start(): () => void {
   onTestFinished(close);
   return close;
 }
-function openSidebar(): mock.FakeView {
+/** 左の列を開く。画面の中身は、まだ読み込んでいない。 */
+function resolveSidebar(): mock.FakeView {
   const view = new mock.FakeView();
   mock.viewProviders.get('agentSessions.sidebar')?.resolveWebviewView(view);
+  return view;
+}
+function openSidebar(): mock.FakeView {
+  const view = resolveSidebar();
   view.panel.receive({ type: 'ready' });
   return view;
+}
+const conversations = () => join(storage, 'v2', 'conversations');
+/** いちばん新しい会話の記録を、直接書き換える。 */
+function rewrite(change: object): void {
+  const [id = ''] = readdirSync(conversations());
+  const path = join(conversations(), id, 'meta.json');
+  const meta = JSON.parse(readFileSync(path, 'utf8')) as object;
+  writeFileSync(path, JSON.stringify({ ...meta, ...change }));
 }
 const last = (view: mock.FakeView) => view.panel.posted.at(-1) as ToSidebar | undefined;
 function boardOf(view: mock.FakeView): Board {
@@ -78,6 +92,7 @@ describe('ステータスバーとバッジ', () => {
     ask();
     settle();
     expect(status()?.text).toBe('要対応 1 · 作業中 0');
+    expect(status()?.accessibilityInformation?.label).toBe('Agent Sessions、要対応 1、作業中 0');
   });
 
   it('バッジは要対応の件数で、0件になると消える', () => {
@@ -95,6 +110,83 @@ describe('ステータスバーとバッジ', () => {
 });
 
 describe('サイドバー', () => {
+  it('開き直した画面にも件数を付け、画面の用意ができたら一覧を送る', () => {
+    start();
+    begin('作業');
+    ask();
+    settle();
+    const view = resolveSidebar();
+    expect(view.badge).toMatchObject({ value: 1 });
+    view.panel.posted.length = 0;
+    view.panel.receive({ type: 'ready' });
+    expect(boardOf(view).attention).toHaveLength(1);
+  });
+
+  it('画面が無くなった後は送らず、ウィンドウを閉じた後は何も動かない', () => {
+    const close = start();
+    const view = openSidebar();
+    const count = view.panel.posted.length;
+    view.panel.dispose();
+    begin('作業');
+    settle();
+    expect(view.panel.posted).toHaveLength(count);
+    const again = openSidebar();
+    close();
+    const after = again.panel.posted.length;
+    vi.advanceTimersByTime(STALL_MS * 2);
+    expect(again.panel.posted).toHaveLength(after);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['待ち始めた時刻が無い', { waiting: [{ itemId: 'p', kind: 'plan', title: '題' }] }],
+    [
+      '待っている物の種類が分からない',
+      { waiting: [{ itemId: 'p', kind: 'x', title: '題', since: '2026-12-30' }] },
+    ],
+    ['最後に動いた時刻が日付でない', { lastActiveAt: 'x' }],
+    ['状態が分からない', { status: 'toString' }],
+    ['道具の名前が文でない', { runningTool: {} }],
+  ])('%s記録は、読めない会話に数え、ほかの会話は出し続ける', (_name, change) => {
+    start();
+    const view = openSidebar();
+    begin('壊れる');
+    rewrite(change);
+    // 動かしている間は記録が書き直されるので、別のウィンドウの会話として足す
+    renameSync(conversations(), `${conversations()}-broken`);
+    begin('残る');
+    const [id = ''] = readdirSync(`${conversations()}-broken`);
+    renameSync(join(`${conversations()}-broken`, id), join(conversations(), id));
+    settle();
+    expect(boardOf(view)).toMatchObject({ unreadable: 1, work: [{ title: '残る' }] });
+  });
+
+  it('一度読めた後に読めなくなり、同じ中身で読めるように戻っても、表示が戻る', () => {
+    start();
+    const view = openSidebar();
+    settle();
+    expect(boardOf(view).attention).toEqual([]);
+    writeFileSync(conversations(), 'フォルダーではない');
+    settle();
+    expect(last(view)?.type).toBe('failed');
+    rmSync(conversations());
+    settle();
+    expect(boardOf(view).attention).toEqual([]);
+  });
+
+  it('PCが寝ていた後は、すぐに応答なしにしない', () => {
+    start();
+    const view = openSidebar();
+    begin('作業');
+    settle();
+    // 寝ている間はタイマーが動かず、時計だけが進む
+    vi.setSystemTime(Date.now() + STALL_MS * 3);
+    settle();
+    expect(boardOf(view)).toMatchObject({ attention: [], running: 1 });
+    vi.advanceTimersByTime(STALL_MS);
+    expect(boardOf(view).attention).toMatchObject([{ kind: 'stalled' }]);
+  });
+
   it('会話が変わらなくても、時間がたつと応答なしになる', () => {
     start();
     const view = openSidebar();
@@ -114,6 +206,7 @@ describe('サイドバー', () => {
     const names = () => boardOf(view).blocked.map(({ name }) => name);
     expect(names()).toContain('Claude Code');
     reason = undefined;
+    vi.advanceTimersByTime(RECHECK_MS);
     settle();
     expect(names()).not.toContain('Claude Code');
   });
@@ -135,6 +228,7 @@ describe('サイドバー', () => {
     const view = openSidebar();
     expect(last(view)).toMatchObject({ type: 'failed', text: expect.stringContaining('ENOTDIR') });
     expect(status()?.text).toBe('会話の一覧を読めない');
+    expect(status()?.tooltip).toContain('ENOTDIR');
     rmSync(path);
     settle();
     expect(boardOf(view).attention).toEqual([]);
@@ -151,11 +245,32 @@ describe('サイドバー', () => {
     const count = mock.panels.length;
     view.panel.receive({ type: 'open', conversationId: '../../secret' });
     view.panel.receive({ type: 'open', conversationId: 1 });
+    view.panel.receive({ type: 'close', conversationId: '../../secret' });
     expect(mock.panels).toHaveLength(count);
+    expect(mock.window.showWarningMessage).not.toHaveBeenCalled();
     view.panel.receive({ type: 'open', conversationId: row?.conversationId });
     expect(mock.panels).toHaveLength(count + 1);
     expect(mock.panels.at(-1)?.title).toBe('作業');
   });
+
+  it.each(['open', 'close'])(
+    '一覧に出した後で記録が壊れていたら、理由を出す（%s）',
+    async (type) => {
+      const first = start();
+      begin('作業');
+      cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+      first();
+      start();
+      const view = openSidebar();
+      const [row] = boardOf(view).attention;
+      rewrite({ title: 1 });
+      view.panel.receive({ type, conversationId: row?.conversationId });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mock.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringMatching(/会話を(開けない|閉じられない): .*壊れている/),
+      );
+    },
+  );
 
   it('止まった会話を閉じると、要対応から消える', () => {
     start();
@@ -184,6 +299,24 @@ describe('サイドバー', () => {
       expect.objectContaining({ fsPath: expect.stringContaining('/work/here') as string }),
       { forceNewWindow: true },
     );
+  });
+
+  it.each([
+    ['別の機械を指す', 'vscode-remote://ssh-remote+evil/work/here'],
+    ['行き先が無い', undefined],
+  ])('ほかのウィンドウの記録が%sときは、開かずに知らせる', (_name, target) => {
+    start();
+    const folder = join(storage, 'v2', 'windows');
+    const [name = ''] = readdirSync(folder);
+    const mark = JSON.parse(readFileSync(join(folder, name), 'utf8')) as object;
+    writeFileSync(join(folder, name), JSON.stringify({ ...mark, target }));
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/work/there') }];
+    start();
+    const view = openSidebar();
+    settle();
+    view.panel.receive({ type: 'focusFolder', path: '/work/here' });
+    expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+    expect(mock.window.showInformationMessage).toHaveBeenCalledTimes(1);
   });
 
   it.each([

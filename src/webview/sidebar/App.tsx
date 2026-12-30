@@ -140,9 +140,9 @@ function Empty({ hasFolder, post }: { hasFolder: boolean; post(message: FromSide
 }
 
 function Attention({ row, now, post }: PartProps & { row: AttentionRow }) {
-  const { conversationId, kind, title, request } = row;
+  const { conversationId, kind, title, request, canClose } = row;
   const waited = lengthSince(row.since, now);
-  const canClose = kind === 'stopped' || kind === 'stalled';
+  const isStopped = kind === 'stopped' || kind === 'stalled';
   return (
     <li class={canClose ? 'closable' : undefined}>
       <button
@@ -155,7 +155,7 @@ function Attention({ row, now, post }: PartProps & { row: AttentionRow }) {
         <b>{title}</b>
         <small class="time">{waited}</small>
         <small class="sub">
-          <span class={canClose ? 'bad' : 'wait'}>{KINDS[kind]}</span>
+          <span class={isStopped ? 'bad' : 'wait'}>{KINDS[kind]}</span>
           {request !== undefined && <span class="request">: {request}</span>}
         </small>
         <small class="sub">

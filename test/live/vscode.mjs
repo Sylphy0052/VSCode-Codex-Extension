@@ -42,7 +42,7 @@ try {
     while (!(await check())) {
       if (Date.now() > limit) throw new Error(`${what}が来ない`);
       const rows = await side.locator('.sub').allInnerTexts();
-      for (const row of rows) if (/^作業中 .* · .* · /.test(row)) tools.add(row);
+      for (const row of rows) if (/^作業中 · .+ · ./.test(row)) tools.add(row);
       const allow = chat.getByRole('button', { name: '許可する', exact: true }).first();
       if (await allow.isVisible()) await allow.click({ timeout: 2_000 }).catch(() => {});
       await code.page.waitForTimeout(300);
@@ -86,8 +86,15 @@ try {
   await until('書き直し', () => readFileSync(file('report.html'), 'utf8').includes('確認済み'));
   await viewer.frameLocator('iframe').getByText('確認済み').first().waitFor();
   await until('終わり', idle);
+
+  // 前の応答の件数が残っているうちに送ると、新しい応答と見分けられない
   await status.getByText('要対応 0 · 作業中 0').waitFor();
-  assert.notEqual(tools.size, 0, '動いている道具の名前が、サイドバーに1回も出なかった');
+  tools.clear();
+  await box.fill('シェルのコマンド sleep 5 を1回だけ、そのまま前面で実行して。ほかは何もしない。');
+  await box.press('Enter');
+  await until('サイドバーの道具の名前', () => [...tools].some((row) => row.includes('sleep 5')));
+  await until('コマンドの終わり', idle);
+  await status.getByText('要対応 0 · 作業中 0').waitFor();
   await shot('viewer');
   console.log(
     `ok   ${cli}: 計画、差し戻し、承認、実行、資料への指摘、サイドバー（${[...tools][0]}）`,

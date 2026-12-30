@@ -132,18 +132,15 @@ export default {
     await side.locator('section[aria-label="ほかのリポジトリ"] .item').click();
     await until('相手のウィンドウが前', () => code.isFocused());
 
-    // 落ちたリポジトリもこのウィンドウで開いておく。閉じたリポジトリの分は出さない決まりのため
-    const both = join(code.dir, 'both.code-workspace');
-    writeFileSync(both, JSON.stringify({ folders: [{ path: 'another' }, { path: 'work' }] }));
-    const third = await code.openWindow(both);
-    const watching = await openSidebar(third);
-    await watching.getByText('作業中 · Claude Code · npm test').waitFor();
+    // 落ちたウィンドウのリポジトリは、もうどこでも開いていない
     await code.crashWindow('work');
-    await watching
+    await side
       .locator('section[aria-label="要対応"]')
       .getByText('止まった')
       .waitFor({ timeout: LIST_LIMIT_MS });
-    await third.page.screenshot({ path: 'test/e2e/out/sidebar-stopped.png' });
+    await other.page.screenshot({ path: 'test/e2e/out/sidebar-stopped.png' });
+    await side.getByRole('button', { name: '「長い作業」を閉じて' }).click();
+    await side.getByText('返事を待つ物は無い').waitFor();
   },
 
   ...Object.fromEntries(

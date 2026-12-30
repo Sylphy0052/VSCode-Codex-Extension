@@ -34,6 +34,8 @@ export interface BoardPlace {
   /** CLIを起動できない理由。 */
   blocked(cli: CliId): string | undefined;
   now: number;
+  /** PCがスリープから戻った時刻。寝ている間は何も届かないので、待った時間に数えない。 */
+  wokeAt?: number | undefined;
 }
 
 export function makeBoard(overview: Overview, place: BoardPlace): Board {
@@ -43,17 +45,20 @@ export function makeBoard(overview: Overview, place: BoardPlace): Board {
   const openFolders = new Set([...folders, ...overview.windows.flatMap((w) => w.folders)]);
   const isHere = ({ owner, cwd }: SeenConversation): boolean =>
     folders.includes(cwd) || place.isHere(owner);
-  // VS Codeで開いているリポジトリの分だけを扱う
+  // VS Codeで開いているリポジトリの分と、開いていたウィンドウが落ちた分だけを扱う
   const seen = overview.conversations
-    .filter((c) => c.owner !== undefined || openFolders.has(c.cwd))
-    .map((c) => ({ conversation: c, state: stateOf(c, now), isHere: isHere(c) }));
+    .filter((c) => c.owner !== undefined || c.isAbandoned || openFolders.has(c.cwd))
+    .map((c) => ({ conversation: c, state: stateOf(c, now, place.wokeAt), isHere: isHere(c) }));
   const nameOf = folderNames([...openFolders, ...seen.map((s) => s.conversation.cwd)]);
 
   const attention = seen
     .flatMap(({ conversation, state }) => {
       // 起動できないCLIの会話は1件ずつ並べず、CLIの状態に1つだけ出す
       const isHidden = state === 'failed' && reasons.get(conversation.cli) !== undefined;
-      return conversation.closed || isHidden ? [] : attentionOf(conversation, state, nameOf);
+      if (conversation.closed || isHidden) return [];
+      // ほかのウィンドウが動かしている会話は、そのウィンドウでしか閉じられない
+      const canClose = conversation.owner === undefined || place.isHere(conversation.owner);
+      return attentionOf(conversation, state, canClose, nameOf);
     })
     .sort((a, b) => a.since.localeCompare(b.since));
 
@@ -88,9 +93,10 @@ interface Seen {
   isHere: boolean;
 }
 
-function stateOf(conversation: SeenConversation, now: number): WorkState {
+function stateOf(conversation: SeenConversation, now: number, wokeAt = 0): WorkState {
   if (conversation.status !== 'running') return conversation.status;
-  if (now - Date.parse(conversation.lastActiveAt) < STALL_MS) return 'running';
+  const last = Math.max(Date.parse(conversation.lastActiveAt), wokeAt);
+  if (now - last < STALL_MS) return 'running';
   return conversation.runningTool === undefined ? 'stalled' : 'long';
 }
 function isRunning(state: WorkState): boolean {
@@ -100,9 +106,10 @@ function isRunning(state: WorkState): boolean {
 function attentionOf(
   { id, title, cli, cwd, waiting, lastActiveAt }: SeenConversation,
   state: WorkState,
+  canClose: boolean,
   nameOf: (path: string) => string,
 ): AttentionRow[] {
-  const common = { conversationId: id, title, cli, folder: nameOf(cwd) };
+  const common = { conversationId: id, title, cli, folder: nameOf(cwd), canClose: false };
   if (state === 'waiting') {
     return waiting.map(({ itemId, kind, title: request, since }) => {
       return { ...common, key: `${id}:${itemId}`, kind, request, since };
@@ -110,7 +117,7 @@ function attentionOf(
   }
   if (state !== 'failed' && state !== 'stalled') return [];
   const kind = state === 'failed' ? 'stopped' : 'stalled';
-  return [{ ...common, key: `${id}:${kind}`, kind, since: lastActiveAt }];
+  return [{ ...common, key: `${id}:${kind}`, kind, since: lastActiveAt, canClose }];
 }
 
 function isListed(conversation: SeenConversation, state: WorkState, now: number): boolean {
@@ -145,7 +152,9 @@ function otherFolders(
   nameOf: (path: string) => string,
 ): FolderRow[] {
   const away = seen.filter((s) => !s.isHere);
-  const paths = new Set([...openFolders, ...away.map((s) => s.conversation.cwd)]);
+  // 落ちたウィンドウの分は、開いているリポジトリには数えない。要対応の行から開ける
+  const running = away.filter((s) => s.conversation.owner !== undefined);
+  const paths = new Set([...openFolders, ...running.map((s) => s.conversation.cwd)]);
   return [...paths]
     .filter((path) => !folders.includes(path))
     .map((path) => {

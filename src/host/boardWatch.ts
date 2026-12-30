@@ -1,13 +1,21 @@
 import * as vscode from 'vscode';
 import { makeBoard } from '../core/board';
 import type { Overview } from '../core/overview';
-import type { ToSidebar } from '../shared/model';
+import type { Board, CliId, ToSidebar } from '../shared/model';
 import { RECONCILE_MS, type ConversationHub } from './hub';
+
+/** 定期の見直しがこれより長く空いたら、PCが寝ていたとみなす。 */
+const SLEEP_MS = 60_000;
+/** CLIがあるかを調べ直す間隔。PATHを全部たどるので、見直すたびには調べない。 */
+export const RECHECK_MS = 30_000;
 
 /** サイドバーとステータスバーに出す物を1か所で作り、変わったときだけ知らせる。 */
 export class BoardWatch {
   private overview: Overview | undefined;
   private current: ToSidebar | undefined;
+  private checkedAt = Date.now();
+  private wokeAt: number | undefined;
+  private readonly blocked = new Map<CliId, { reason: string | undefined; at: number }>();
   private readonly listeners = new Set<(state: ToSidebar) => void>();
   private readonly timers: NodeJS.Timeout[];
   private readonly stopWatching: () => void;
@@ -27,7 +35,7 @@ export class BoardWatch {
       // 起動を待たせないように、始めの1回は起動の後に読む
       setTimeout(() => hub.refreshAll(), 0),
       // 記録が変わらなくても、時間がたつことと、CLIが入ったことで変わる
-      setInterval(() => this.refresh(), RECONCILE_MS),
+      setInterval(() => this.check(), RECONCILE_MS),
     ];
     for (const timer of this.timers) timer.unref();
   }
@@ -44,14 +52,38 @@ export class BoardWatch {
 
   refresh(): void {
     if (this.overview === undefined) return;
-    const { hub } = this;
-    const board = makeBoard(this.overview, {
+    try {
+      this.publish({ type: 'board', board: this.make(this.overview) });
+    } catch (error) {
+      // 古い表示を残さない。次の見直しで、もう一度作る
+      const text = error instanceof Error ? error.message : String(error);
+      this.publish({ type: 'failed', text });
+    }
+  }
+
+  private make(overview: Overview): Board {
+    return makeBoard(overview, {
       folders: vscode.workspace.workspaceFolders?.map(({ uri }) => uri.fsPath) ?? [],
-      isHere: (owner) => hub.isHere(owner),
-      blocked: (cli) => hub.limits(cli).blocked,
+      isHere: (owner) => this.hub.isHere(owner),
+      blocked: (cli) => this.blockedReason(cli),
       now: Date.now(),
+      wokeAt: this.wokeAt,
     });
-    this.publish({ type: 'board', board });
+  }
+
+  private blockedReason(cli: CliId): string | undefined {
+    const known = this.blocked.get(cli);
+    if (known !== undefined && Date.now() - known.at < RECHECK_MS) return known.reason;
+    const reason = this.hub.limits(cli).blocked;
+    this.blocked.set(cli, { reason, at: Date.now() });
+    return reason;
+  }
+
+  private check(): void {
+    const now = Date.now();
+    if (now - this.checkedAt > SLEEP_MS) this.wokeAt = now;
+    this.checkedAt = now;
+    this.refresh();
   }
 
   /** そのフォルダーを開いているウィンドウを、前に出すときに開くURI。 */

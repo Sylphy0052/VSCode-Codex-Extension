@@ -50,7 +50,7 @@ export function startApp(
     newChat: () => chats.create(),
     pickChat: () => void chats.pick(),
     openChat: (id) => chats.reveal(id),
-    closeChat: (id) => void chats.close(id),
+    closeChat: (id) => chats.close(id),
   });
   const openHtml = async (uri: unknown): Promise<void> => {
     const target = uri instanceof vscode.Uri ? uri : await pickHtml();
@@ -72,7 +72,6 @@ export function startApp(
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       hub.announce(windowPlace());
       hub.refreshAll();
-      watch.refresh();
     }),
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
     vscode.commands.registerCommand('agentSessions.openChat', () => chats.pick()),
