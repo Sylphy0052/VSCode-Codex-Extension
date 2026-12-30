@@ -43,6 +43,8 @@ export interface ConversationMeta {
   /** 利用者かCLIが最後に動いた時刻。開いただけでは変わらない。 */
   lastActiveAt: string;
   waiting: WaitingRequest[];
+  /** 動いている道具の名前。長い処理と、応答が無いことを見分ける。 */
+  runningTool?: string | undefined;
   /** 利用者が閉じたか。その後に、利用者かCLIが動くと戻る。 */
   closed: boolean;
 }

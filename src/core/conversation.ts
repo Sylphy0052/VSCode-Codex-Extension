@@ -29,6 +29,7 @@ export const REST_MS = 30 * 60_000;
 /** 作業が続いている間に、最後に動いた時刻を書き直す間隔。 */
 const SAVE_ACTIVE_MS = 30_000;
 const MAX_WAITING_TITLE = 200;
+const MAX_TOOL_TITLE = 100;
 const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
 const NEWER_REQUEST = '計画が届いている。読んでから、計画への指摘として送る';
 /** 頼んだことができなかったときの言い方。 */
@@ -538,6 +539,8 @@ export class Conversation {
       ...(detail === undefined ? {} : { detail }),
       ...(output === undefined ? {} : { output }),
     });
+    const runningTool = this.runningTool();
+    if (runningTool !== this.meta.runningTool) this.updateMeta({ runningTool });
   }
 
   private onPlan(event: Extract<AgentEvent, { type: 'plan' }>): void {
@@ -672,7 +675,22 @@ export class Conversation {
 
   private setStatus(status: Status): void {
     this.state = status;
-    this.updateMeta({ running: this.isActive, status, waiting: this.waitingRequests() });
+    this.updateMeta({
+      running: this.isActive,
+      status,
+      waiting: this.waitingRequests(),
+      runningTool: this.runningTool(),
+    });
+  }
+
+  /** いちばん新しく始めて、まだ動いている道具。 */
+  private runningTool(): string | undefined {
+    if (!this.isActive) return undefined;
+    const tool = this.allItems.findLast(
+      (item) => item.kind === 'tool' && item.status === 'running',
+    );
+    // 項目の文は、伏せてから残してある
+    return tool?.kind === 'tool' ? tool.title.slice(0, MAX_TOOL_TITLE) : undefined;
   }
 
   private waitingRequests(): WaitingRequest[] {

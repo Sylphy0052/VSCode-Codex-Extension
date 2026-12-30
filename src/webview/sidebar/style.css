@@ -1,0 +1,237 @@
+:root {
+  --bg: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --text: var(--vscode-sideBar-foreground, var(--vscode-foreground));
+  --raise: var(--vscode-list-hoverBackground, rgb(128 128 128 / 22%));
+  --edge: var(--vscode-contrastBorder, transparent);
+}
+
+body {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+section {
+  position: relative;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+section:last-of-type {
+  border-bottom: 0;
+}
+
+h2 {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 8px 12px 4px;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.count {
+  min-width: 20px;
+  padding: 0 6px;
+  color: var(--vscode-badge-foreground);
+  background: var(--vscode-badge-background);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  font-weight: 400;
+  line-height: 18px;
+  text-align: center;
+}
+
+.detail {
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toggle {
+  position: absolute;
+  top: 7px;
+  right: 12px;
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.toggle[aria-pressed='true'] {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+}
+
+.note {
+  padding: 4px 12px;
+  overflow-wrap: anywhere;
+}
+
+.note .primary {
+  width: 100%;
+  margin-top: 8px;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  position: relative;
+  animation: rise 0.25s var(--ease);
+}
+
+.item {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  gap: 0 8px;
+  align-items: center;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  text-align: left;
+}
+
+.item.plain {
+  display: block;
+}
+
+.item:hover {
+  border-color: var(--edge);
+}
+
+.item:active {
+  transform: none;
+}
+
+.item:focus-visible,
+.close:focus-visible {
+  outline-offset: -2px;
+}
+
+.item b {
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plain b {
+  display: block;
+}
+
+small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sub {
+  grid-column: 2 / 4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+
+/* 警告やエラーの色は、明るいテーマでは小さい文字に薄すぎる。線の色と文の中身で示す */
+.wait,
+.bad {
+  color: var(--text);
+}
+
+.closable .item {
+  padding-bottom: 32px;
+}
+
+.close {
+  position: absolute;
+  bottom: 6px;
+  left: 48px;
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.thread {
+  width: 28px;
+  height: 16px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-linecap: round;
+  stroke-width: 1.8;
+}
+
+.thread circle {
+  fill: currentColor;
+  stroke: none;
+}
+
+.thread.run {
+  color: var(--accent);
+}
+
+.thread.wait {
+  color: var(--warn);
+}
+
+.thread.stop {
+  stroke: var(--err);
+}
+
+.thread.done {
+  stroke: var(--ok);
+}
+
+.travel {
+  animation: travel 1.8s linear infinite;
+}
+
+.ring {
+  transform-origin: 22px 8px;
+  animation: pulse 1.8s ease-out infinite;
+}
+
+@keyframes travel {
+  from {
+    opacity: 0;
+    transform: translateX(0);
+  }
+
+  15%,
+  85% {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateX(21px);
+  }
+}
+
+@keyframes pulse {
+  from {
+    opacity: 0.8;
+    transform: scale(1);
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(2);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}

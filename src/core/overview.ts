@@ -53,10 +53,19 @@ export class OverviewWatch {
   constructor(
     private readonly store: ConversationStore,
     private readonly onChange: (overview: Overview) => void,
+    private readonly onError: (reason: string) => void,
   ) {}
 
+  /** 読めなければ理由を知らせ、次に読めたときは、前と同じ中身でも知らせる。 */
   refresh(): void {
-    const overview = readOverview(this.store);
+    let overview: Overview;
+    try {
+      overview = readOverview(this.store);
+    } catch (error) {
+      this.last = undefined;
+      this.onError(error instanceof Error ? error.message : String(error));
+      return;
+    }
     const text = JSON.stringify(overview);
     if (text === this.last) return;
     this.last = text;

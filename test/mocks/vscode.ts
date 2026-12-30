@@ -82,7 +82,41 @@ export const serializers = new Map<
   { deserializeWebviewPanel(panel: FakePanel, state: unknown): Promise<void> }
 >();
 
+/** サイドバーの画面。 */
+export class FakeView {
+  readonly panel = new FakePanel('view', '');
+  readonly webview = this.panel.webview;
+  badge: { value: number; tooltip: string } | undefined;
+  onDidDispose = (listener: () => unknown) => this.panel.onDidDispose(listener);
+}
+export const viewProviders = new Map<string, { resolveWebviewView(view: FakeView): void }>();
+export const StatusBarAlignment = { Left: 1, Right: 2 } as const;
+export class FakeStatusBarItem {
+  name = '';
+  text = '';
+  tooltip = '';
+  command = '';
+  accessibilityInformation: { label: string } | undefined;
+  isShown = false;
+  show(): void {
+    this.isShown = true;
+  }
+  dispose(): void {
+    this.isShown = false;
+  }
+}
+export const statusBarItems: FakeStatusBarItem[] = [];
+
 export const window = {
+  registerWebviewViewProvider: vi.fn((id: string, provider: never) => {
+    viewProviders.set(id, provider);
+    return { dispose: vi.fn() };
+  }),
+  createStatusBarItem: vi.fn((_id: string, _alignment?: number) => {
+    const item = new FakeStatusBarItem();
+    statusBarItems.push(item);
+    return item;
+  }),
   activeTextEditor: undefined,
   createWebviewPanel: vi.fn(
     (viewType: string, title: string, _column?: unknown, _options?: unknown) => {

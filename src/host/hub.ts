@@ -20,6 +20,12 @@ export interface HubListener {
   onClose(): void;
 }
 
+export interface OverviewViewer {
+  onChange(overview: Overview): void;
+  /** 一覧を読めなかった。次の照合で、もう一度読む。 */
+  onError(reason: string): void;
+}
+
 export interface HubHooks {
   /** 別のウィンドウから、会話のタブを前に出すよう頼まれた。 */
   onReveal(id: string): void;
@@ -36,7 +42,7 @@ export class ConversationHub {
   private readonly timers: NodeJS.Timeout[];
   private readonly signal: SignalWatch;
   private readonly overview: OverviewWatch;
-  private readonly viewers = new Set<(overview: Overview) => void>();
+  private readonly viewers = new Set<OverviewViewer>();
   private place: WindowPlace = { folders: [] };
   private isDisposed = false;
 
@@ -45,9 +51,15 @@ export class ConversationHub {
     private readonly providers: ReadonlyMap<CliId, AgentProvider>,
     private readonly hooks: HubHooks,
   ) {
-    this.overview = new OverviewWatch(store, (overview) => {
-      for (const viewer of [...this.viewers]) viewer(overview);
-    });
+    this.overview = new OverviewWatch(
+      store,
+      (overview) => {
+        for (const viewer of [...this.viewers]) viewer.onChange(overview);
+      },
+      (reason) => {
+        for (const viewer of [...this.viewers]) viewer.onError(reason);
+      },
+    );
     this.signal = store.changes.watch(() => {
       try {
         this.poll();
@@ -74,9 +86,14 @@ export class ConversationHub {
   }
 
   /** 全部のウィンドウの会話のどれかが変わるたびに、全部の状態を渡す。 */
-  watchAll(viewer: (overview: Overview) => void): () => void {
+  watchAll(viewer: OverviewViewer): () => void {
     this.viewers.add(viewer);
     return () => void this.viewers.delete(viewer);
+  }
+
+  /** 次の照合を待たずに、全部の会話の状態を読む。 */
+  refreshAll(): void {
+    if (!this.isDisposed) this.overview.refresh();
   }
 
   isHere(owner: string | undefined): boolean {
