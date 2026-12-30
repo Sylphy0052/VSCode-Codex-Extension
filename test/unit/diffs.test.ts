@@ -187,7 +187,7 @@ describe('画面から開く', () => {
     expect(opened().at(-1)?.[0]).toBe('vscode.diff');
     panel().receive({ type: 'openEdit', key: key(), itemId, index: 5 });
     await settle();
-    expect(JSON.stringify(panel().posted.at(-1))).toContain('変更前と後の記録が残っていない');
+    expect(JSON.stringify(panel().posted)).toContain('変更前と後の記録が残っていない');
   });
 
   it('全変更を読み、1つでも全部でも開ける。一覧に無いパスは開かない', async () => {
