@@ -25,6 +25,8 @@ export interface NowPanelOptions {
   hub: ConversationHub;
   watch: BoardWatch;
   newChat(): void;
+  /** 「全体」を開く。 */
+  openTimeline(): void;
   openChat(id: string): void;
   closeChat(id: string): Promise<void>;
   diffs: Diffs;
@@ -196,6 +198,9 @@ export class NowPanel {
       case 'newChat':
         this.options.newChat();
         return;
+      case 'openTimeline':
+        this.options.openTimeline();
+        return;
       case 'openFolder':
         void vscode.commands.executeCommand('workbench.action.files.openFolder');
         return;
@@ -212,7 +217,10 @@ export class NowPanel {
 
   /** 出している1件への操作。 */
   private async act(
-    message: Exclude<FromNow, { type: 'show' | 'ready' | 'newChat' | 'openFolder' }>,
+    message: Exclude<
+      FromNow,
+      { type: 'show' | 'ready' | 'newChat' | 'openFolder' | 'openTimeline' }
+    >,
   ) {
     const { current } = this;
     if (current?.row.key !== message.key) {

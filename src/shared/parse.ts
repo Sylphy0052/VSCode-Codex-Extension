@@ -9,6 +9,7 @@ import {
   type FromNow,
   type FromPlan,
   type FromPlans,
+  type FromTimeline,
   type FromSidebar,
   type FromViewer,
   type QueueOp,
@@ -171,6 +172,7 @@ export function parseFromSidebar(raw: unknown): FromSidebar | undefined {
     case 'openFolder':
     case 'pick':
     case 'openClis':
+    case 'openTimeline':
       return { type: raw['type'] };
     case 'open':
     case 'close': {
@@ -190,6 +192,7 @@ export function parseFromNow(raw: unknown): FromNow | undefined {
   if (!isRecord(raw)) return undefined;
   const { type, key } = raw;
   if (type === 'ready' || type === 'newChat' || type === 'openFolder') return { type };
+  if (type === 'openTimeline') return { type };
   if (!isText(key)) return undefined;
   switch (type) {
     case 'show':
@@ -224,6 +227,20 @@ export function parseFromClis(raw: unknown): FromClis | undefined {
   if (type === 'login' || type === 'askLogout' || type === 'openSetting') return { type, cli };
   if (type !== 'logout' || !Array.isArray(seen) || !seen.every(isText)) return undefined;
   return typeof unreadable === 'number' ? { type, cli, seen, unreadable } : undefined;
+}
+
+/** 夏時間の切り替わる日は、23時間か25時間になる。 */
+const DAY_HOURS = { min: 22, max: 26 };
+const HOUR_MS = 60 * 60_000;
+
+export function parseFromTimeline(raw: unknown): FromTimeline | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { type, from, to, conversationId } = raw;
+  if (type === 'newChat' || type === 'openFolder' || type === 'openNow') return { type };
+  if (type === 'open') return isText(conversationId) ? { type, conversationId } : undefined;
+  if (type !== 'show' || typeof from !== 'number' || typeof to !== 'number') return undefined;
+  const hours = (to - from) / HOUR_MS;
+  return hours >= DAY_HOURS.min && hours <= DAY_HOURS.max ? { type, from, to } : undefined;
 }
 
 export function parseFromPlans(raw: unknown): FromPlans | undefined {

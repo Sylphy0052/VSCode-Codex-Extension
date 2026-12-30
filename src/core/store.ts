@@ -3,6 +3,7 @@
  *
  * conversations/<会話>/meta.json     今の状態。書き換える
  *                      items.jsonl   会話の中身。同じidは後の行が勝つ
+ *                      flow.jsonl    状態が変わった時刻（flow.ts）
  *                      plans/0001.json, 0001.html   計画の版。書いたら変えない
  *                      decisions/    許可・質問・計画への返事（letters.ts）
  *                      requests/     ほかのウィンドウからの依頼（requests.ts）
@@ -32,6 +33,7 @@ import {
   type Choice,
   type CliId,
   type ContextUse,
+  type EndKind,
   type Item,
   type Mode,
   type PlanOutcome,
@@ -42,6 +44,7 @@ import {
 import { ChangeSignal } from './changes';
 import { EditBox } from './edits';
 import { createOnce, isMissing, readJson, replace } from './files';
+import { FlowBox } from './flow';
 import { ImageBox } from './images';
 import { assertId, isId, LetterBox } from './letters';
 import { Marks } from './marks';
@@ -51,8 +54,6 @@ import type { Base } from './snapshot';
 import { StartBox } from './starts';
 import { WindowList } from './windows';
 
-/** interrupted: 利用者が止めた。failed: CLIの側の失敗で止まった。lost: 動かしていたウィンドウが落ちた。 */
-export type EndKind = 'done' | 'interrupted' | 'failed' | 'lost';
 export interface ConversationMeta {
   id: string;
   cli: CliId;
@@ -110,6 +111,11 @@ export function isCutOff(meta: Readonly<ConversationMeta>): boolean {
   );
 }
 
+/** 終わりを残せないまま、作業か返事待ちが途切れたか。計画の返事待ちは、閉じている間も続く。 */
+export function isBroken(meta: Readonly<ConversationMeta>): boolean {
+  return isCutOff(meta) && !meta.waiting.some(({ kind }) => kind === 'plan');
+}
+
 function isTime(value: unknown): value is string {
   return typeof value === 'string' && !Number.isNaN(Date.parse(value));
 }
@@ -151,6 +157,7 @@ export class ConversationStore {
   readonly queued = new LetterBox((id) => this.path(id, 'queue'));
   readonly notices = new NoticeBox((id) => this.path(id, 'notices'));
   readonly edits = new EditBox((id) => this.path(id, 'edits'));
+  readonly flow = new FlowBox((id) => this.path(id, 'flow.jsonl'));
   readonly images: ImageBox;
   readonly windows: WindowList;
   readonly changes: ChangeSignal;
@@ -367,9 +374,10 @@ export class ConversationStore {
   ownerOf(id: string): string | undefined {
     return this.marks.holder(this.path(id, 'owner.json'));
   }
-  /** 動かしていたウィンドウが、片付けをせずに落ちたか。普通に閉じたときは、印が消えている。 */
-  isAbandoned(id: string): boolean {
-    return this.marks.isAbandoned(this.path(id, 'owner.json'));
+  /** 動かしていたウィンドウが片付けをせずに落ちたなら、最後に生きていた時刻。普通に閉じたときは、印が消えている。 */
+  abandonedAt(id: string): string | undefined {
+    const at = this.marks.abandonedAt(this.path(id, 'owner.json'));
+    return at === undefined ? undefined : new Date(at).toISOString();
   }
 
   private path(id: string, ...parts: string[]): string {

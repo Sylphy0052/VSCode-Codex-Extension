@@ -122,6 +122,11 @@ function Empty({ view, post }: { view: NowView; post(message: FromNow): void }) 
           新しい会話を始める
         </button>
       )}
+      {hasConversations && (
+        <button class="primary" onClick={() => post({ type: 'openTimeline' })}>
+          全体を見る
+        </button>
+      )}
     </main>
   );
 }

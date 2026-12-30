@@ -27,6 +27,7 @@ const targets = [
       plans: 'src/webview/plans/main.tsx',
       clis: 'src/webview/clis/main.tsx',
       now: 'src/webview/now/main.tsx',
+      timeline: 'src/webview/timeline/main.tsx',
       viewer: 'src/webview/viewer/main.tsx',
       sidebar: 'src/webview/sidebar/main.tsx',
     },

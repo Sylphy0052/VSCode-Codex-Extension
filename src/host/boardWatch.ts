@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
-import { makeBoard } from '../core/board';
-import type { Overview } from '../core/overview';
-import type { Board, CliId, ToSidebar } from '../shared/model';
+import { makeBoard, stateOf } from '../core/board';
+import type { Overview, SeenConversation } from '../core/overview';
+import type { Board, CliId, ToSidebar, WorkState } from '../shared/model';
 import { RECONCILE_MS, type ConversationHub } from './hub';
 
 /** 定期の見直しがこれより長く空いたら、PCが寝ていたとみなす。 */
@@ -44,6 +44,16 @@ export class BoardWatch {
   /** 今の状態。まだ1回も読んでいなければundefined。 */
   get state(): ToSidebar | undefined {
     return this.current;
+  }
+
+  /** 最後に読んだ記録。まだ読んでいないか、読めなかったときはundefined。 */
+  get seen(): Overview | undefined {
+    return this.overview;
+  }
+
+  /** 一覧に出しているのと同じ、会話の今の状態。 */
+  stateOf(conversation: SeenConversation): WorkState {
+    return stateOf(conversation, Date.now(), this.wokeAt);
   }
 
   listen(listener: (state: ToSidebar) => void): void {

@@ -27,6 +27,7 @@
     "onWebviewPanel:agentSessions.plans",
     "onWebviewPanel:agentSessions.clis",
     "onWebviewPanel:agentSessions.now",
+    "onWebviewPanel:agentSessions.timeline",
     "onWebviewPanel:agentSessions.viewer"
   ],
   "main": "./dist/extension.js",
@@ -61,6 +62,12 @@
         "title": "いまを開く",
         "category": "Agent Sessions",
         "icon": "$(inbox)"
+      },
+      {
+        "command": "agentSessions.openTimeline",
+        "title": "全体を開く",
+        "category": "Agent Sessions",
+        "icon": "$(calendar)"
       },
       {
         "command": "agentSessions.openPlan",

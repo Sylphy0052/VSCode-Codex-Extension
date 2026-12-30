@@ -1,0 +1,178 @@
+.timeline {
+  max-width: 90em;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  margin-bottom: 24px;
+}
+
+h1 {
+  font-size: 20px;
+  line-height: 1.4;
+}
+
+h2 {
+  margin: 16px 0 4px;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+ul {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+
+.tag {
+  margin-left: 8px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+.empty {
+  padding: 8vh 0;
+}
+
+.empty .primary {
+  margin-top: 16px;
+}
+
+/* 目盛りと仕事の行で、線の左右をそろえる */
+.line {
+  display: grid;
+  grid-template: 'name track state' / minmax(0, 260px) minmax(0, 1fr) 8em;
+  gap: 4px 16px;
+  align-items: center;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-bottom-color: var(--border);
+  border-radius: 0;
+  text-align: left;
+}
+
+button.line:active {
+  transform: none;
+}
+
+.name {
+  grid-area: name;
+  display: grid;
+  min-width: 0;
+}
+
+.name b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track {
+  --cli: var(--accent);
+  grid-area: track;
+  position: relative;
+  height: 24px;
+  border-inline: 1px solid var(--border);
+}
+
+.track.claude {
+  --cli: var(--vscode-charts-orange, #d18616);
+}
+
+.track.codex {
+  --cli: var(--vscode-charts-blue, #3794ff);
+}
+
+.track.antigravity {
+  --cli: var(--vscode-charts-purple, #b180d7);
+}
+
+.track i {
+  position: absolute;
+  top: 6px;
+  height: 12px;
+  /* 数分の作業も、1日の幅の中で見えるようにする */
+  min-width: 3px;
+}
+
+.track .running {
+  background: var(--cli);
+  border: 1px solid var(--cli);
+}
+
+.track .waiting {
+  border: 2px dashed var(--cli);
+  border-inline-width: 0;
+}
+
+.edge {
+  position: absolute;
+  top: 0;
+  line-height: 22px;
+  font-size: 18px;
+  font-weight: bold;
+}
+
+.edge.before {
+  right: calc(100% + 3px);
+}
+
+.edge.next {
+  left: calc(100% + 3px);
+}
+
+.axis {
+  border-bottom: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.axis .track span {
+  position: absolute;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.state {
+  grid-area: state;
+}
+
+.state.stopped {
+  color: var(--err);
+}
+
+@media (width < 720px) {
+  .line {
+    grid-template: 'name state' 'track track' / minmax(0, 1fr) auto;
+    padding-inline: 14px;
+  }
+
+  .axis .track span:nth-child(even) {
+    display: none;
+  }
+}
+
+@media (width < 420px) {
+  .timeline {
+    padding: 16px 8px;
+  }
+
+  .line {
+    grid-template: 'name' 'state' 'track' / minmax(0, 1fr);
+  }
+
+  .axis .track span:not(:nth-child(4n + 1)) {
+    display: none;
+  }
+}
