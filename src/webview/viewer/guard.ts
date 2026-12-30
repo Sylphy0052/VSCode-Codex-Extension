@@ -101,10 +101,20 @@ export function guard(saved: Position | null): void {
   };
   let isRestored = saved === null;
   let timer = 0;
+  let hasMoved = false;
+  // 止まるのを待たずに知らせる。動かしている間に書き直されても、近い位置へ戻せる
   const report = (): void => {
     if (!isRestored) return;
-    clearTimeout(timer);
-    timer = window.setTimeout(() => tell({ viewer: 'position', position: position() }), 150);
+    if (timer !== 0) {
+      hasMoved = true;
+      return;
+    }
+    hasMoved = false;
+    tell({ viewer: 'position', position: position() });
+    timer = window.setTimeout(() => {
+      timer = 0;
+      if (hasMoved) report();
+    }, 150);
   };
   window.addEventListener('scroll', report, { passive: true });
   window.addEventListener('hashchange', () => {
@@ -148,6 +158,7 @@ export function guard(saved: Position | null): void {
         location.hash = id;
         document.getElementById(id)?.scrollIntoView();
       }
+      report();
     });
   };
   window.addEventListener('click', onClick, true);
