@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { Conversation } from '../../src/core/conversation';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Conversation, INTERRUPT_MS } from '../../src/core/conversation';
 import { requestMarker } from '../../src/core/inbox';
 import { ConversationStore } from '../../src/core/store';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
@@ -184,6 +184,38 @@ describe('待ち行列', () => {
     expect(texts().at(-1)).toBe(`鍵は${FAKE_KEY}`);
   });
 
+  it.each([
+    ['CLIが落ちた', 'failed', () => cli.emit({ type: 'failure', message: '切れた', fatal: true })],
+    ['中断が時間切れになった', 'interrupted', () => vi.advanceTimersByTime(INTERRUPT_MS)],
+    ['会話を閉じた', 'interrupted', (chat: Conversation) => chat.close()],
+    ['ウィンドウを閉じた', 'reopened', (chat: Conversation) => chat.dispose()],
+  ])('読まれる前に%sときも、直に送った発言を待ち行列に戻す', (_, held, stop) => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const chat = working();
+    cli.hasUnread = true;
+    chat.interrupt();
+    stop(chat);
+    chat.dispose();
+    const next = reopen(chat);
+    expect(waiting(next)).toEqual(['1つ目']);
+    expect(next.queue?.held).toBe(held);
+    expect(itemsOf(next.allItems, 'user')[0]?.delivery).toBe('queued');
+    expect(texts()).toEqual(['1つ目']);
+  });
+
+  it('ほかのウィンドウに引き取られた後は、読まれなかった発言を記録に書かない', () => {
+    const chat = working();
+    const store = new ConversationStore(root);
+    cli.hasUnread = true;
+    store.releaseOwner(chat.info.id, 'a');
+    const next = reopen(chat);
+    chat.poll();
+    expect(chat.isRemote).toBe(true);
+    expect(store.readQueue(chat.info.id)).toBeUndefined();
+    expect(next.queue).toBeUndefined();
+  });
+
   it('待ち行列から送って読まれる前に中断した物も、先頭に戻す', () => {
     const chat = working();
     chat.send('2つ目', 'default');
@@ -363,6 +395,42 @@ describe('応答の途中へ伝える', () => {
     cli.emit({ type: 'text', id: 't', text: 'はい', part: 'full' });
     other.poll();
     expect(itemsOf(other.allItems, 'user').at(-1)?.delivery).toBe('sent');
+  });
+
+  it('別のウィンドウから伝えた物は、先に中断していれば、続けるまで送らない', () => {
+    const chat = working();
+    const other = reopen(chat);
+    other.tell('途中へ', 'default');
+    chat.interrupt();
+    end(true);
+    chat.poll();
+    chat.poll();
+    other.poll();
+    expect(texts()).toEqual(['1つ目']);
+    expect(chat.queue).toMatchObject({ entries: [{ text: '途中へ' }], held: 'interrupted' });
+    expect(itemsOf(other.allItems, 'user').at(-1)?.delivery).toBe('queued');
+  });
+
+  it('別のウィンドウからの発言を待ち行列に戻した直後に落ちても、二重に送らない', async () => {
+    const chat = working();
+    end();
+    const other = reopen(chat);
+    other.send('外から', 'default');
+    chat.poll();
+    const store = new ConversationStore(root);
+    const { id } = chat.info;
+    const [request] = store.requests.all(id);
+    // 閉じる手順を踏まずに落ちた
+    store.releaseOwner(id, 'a');
+    // 待ち行列に入れた後、依頼に印を付ける前に落ちた
+    const entry = { id: `q-${request?.id}`, text: '外から', mode: 'default', createdAt: 'x' };
+    store.writeQueue(id, { entries: [entry], sending: [] });
+    cli.delivery = 'missing';
+    const next = reopen(chat, 'c');
+    await settled();
+    next.poll();
+    expect(waiting(next)).toEqual(['外から']);
+    expect(texts()).toEqual(['1つ目', '外から']);
   });
 
   it('別のウィンドウから届いた発言が読まれる前に中断したら、待ち行列の先頭に戻す', () => {

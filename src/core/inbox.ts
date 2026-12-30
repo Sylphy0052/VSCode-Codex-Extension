@@ -1,5 +1,5 @@
 /** ほかのウィンドウから届いた依頼を、会話を動かしているウィンドウが処理する。 */
-import type { ItemOf, Mode, QueueOp } from '../shared/model';
+import type { HoldReason, ItemOf, Mode, QueueOp } from '../shared/model';
 import type { Courier, Letter } from './courier';
 import { isResuming } from './plan/delivery';
 import {
@@ -31,12 +31,14 @@ export interface InboxHost {
   refusal(): string | undefined;
   /** 今すぐは発言を送れない理由。待てば送れる。 */
   busyReason(): string | undefined;
-  /** 今すぐは送れず、待ち行列に入れる物か。idは、待ち行列での番号。 */
-  mustQueue(id: string): boolean;
+  /** この番号の物を待ち行列で預かっているか、そこから送ったか。 */
+  isQueued(id: string): boolean;
+  /** 今すぐは送れず、待ち行列に入れる物か。 */
+  mustQueue(): boolean;
   /** 待ち行列に入れる。同じ番号の物は、2度は入れない。 */
   enqueue(id: string, text: string, mode: Mode): void;
-  /** CLIが読まないまま返した発言を、待ち行列の先頭に入れる。 */
-  takeBack(direct: Direct): void;
+  /** 送れなかった発言を、待ち行列の先頭に入れる。held: 続けて送らずに止める理由。 */
+  takeBack(direct: Direct, held?: HoldReason): void;
   /** 応答の途中へ伝える。できなければ理由を返す。 */
   tell(id: string, text: string, mode: Mode): string | undefined;
   /** 待ち行列を操作する。できなければ理由を返す。 */
@@ -138,8 +140,12 @@ export class Inbox {
         // 頼んだ後に応答が終わっていれば、ふつうの発言として送る
         if (this.host.busyReason() === undefined) {
           const reason = this.host.refusal();
-          if (reason === undefined) this.give(request);
-          return reason;
+          const how = this.host.info().ended?.how;
+          if (reason !== undefined) return reason;
+          // 中断か失敗で終わっていれば、利用者が続けるまで送らない
+          if (how === 'interrupted' || how === 'failed') this.takeBack(request, how);
+          else this.give(request);
+          return undefined;
         }
         const refusal = this.host.tell(queuedId(request), request.text, request.mode);
         if (refusal === undefined) this.absorb(request);
@@ -167,9 +173,15 @@ export class Inbox {
     this.host.store.requests.markSent(this.conversationId, id);
   }
 
+  private takeBack(request: Message, held?: HoldReason): void {
+    const { id, text, mode, createdAt } = request;
+    this.host.takeBack({ id, entryId: queuedId(request), text, mode, createdAt }, held);
+    this.host.store.requests.markSent(this.conversationId, id);
+  }
+
   /** 今送るか、待ち行列に入れる。 */
   private give(request: Message): void {
-    if (this.host.mustQueue(queuedId(request))) {
+    if (this.host.isQueued(queuedId(request)) || this.host.mustQueue()) {
       this.host.enqueue(queuedId(request), request.text, request.mode);
       this.absorb(request);
     } else this.deliver(request);
@@ -177,13 +189,18 @@ export class Inbox {
 
   private deliver(request: Message): void {
     const { id, text } = request;
+    // 待ち行列に入れた直後に落ちた
+    if (this.host.isQueued(queuedId(request))) {
+      this.absorb(request);
+      return;
+    }
     const item = this.host.find(id) ?? ({ id, kind: 'user', text } as const);
     this.host.courier.recover(this.letterOf(item, request));
   }
 
   private letterOf(item: UserItem, request: Message): Letter {
     const { requests } = this.host.store;
-    const { id, text, mode, createdAt } = request;
+    const { id, text, mode } = request;
     const asked = request.kind === 'send' ? request.isResume : undefined;
     const marker = requestMarker(id);
     return {
@@ -193,10 +210,7 @@ export class Inbox {
       delivery: isSendable(item.delivery) ? item.delivery : undefined,
       marker,
       ...(ageOf(request) <= RESUME_LIMIT_MS ? {} : { giveUp: () => this.fail(request, STALE) }),
-      takeBack: () => {
-        this.host.takeBack({ id, text, mode, createdAt });
-        requests.markSent(this.conversationId, id);
-      },
+      takeBack: () => this.takeBack(request),
       show: (delivery) => {
         this.host.put({ ...item, delivery });
         if (delivery === 'unknown') requests.setResult(this.conversationId, id, UNKNOWN);

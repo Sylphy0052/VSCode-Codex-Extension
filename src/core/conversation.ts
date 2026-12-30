@@ -12,12 +12,13 @@ import {
 } from '../shared/model';
 import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer } from './agent';
 import { Asks } from './asks';
-import { Courier, type Letter } from './courier';
+import { Courier, isReply, type Letter } from './courier';
 import { Inbox } from './inbox';
 import { OWNER_STALE_MS } from './marks';
 import { Outbox } from './outbox';
 import { isResuming, PlanDelivery } from './plan/delivery';
 import { SendQueue, type Direct } from './queue';
+import { mergeProfile } from './profile';
 import { redact, redactAndCut } from './redact';
 import { keep } from './redactItems';
 import type { RequestBody, Undelivered } from './requests';
@@ -36,15 +37,6 @@ const SAVE_ACTIVE_MS = 30_000;
 const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
 const ANSWER_FIRST = '先に、許可か質問に答える';
 const NEWER_REQUEST = '計画が届いている。読んでから、計画への指摘として送る';
-/** 届いても、送った物をCLIが受け取った証しにならない出来事。 */
-const NOT_REPLIES = new Set<AgentEvent['type']>([
-  'begin',
-  'told',
-  'unread',
-  'failure',
-  'withdrawn',
-  'profile',
-]);
 const OTHER_OWNER = '別のウィンドウがこの会話を動かしている';
 
 export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd'>;
@@ -129,9 +121,10 @@ export class Conversation {
       put: (item) => this.putUser(item),
       refusal: () => (this.plans.waiting() === undefined ? this.refusal() : NEWER_REQUEST),
       busyReason: () => this.busyReason,
-      mustQueue: (id) => this.sendQueue.has(id) || this.mustQueue(),
+      isQueued: (id) => this.sendQueue.has(id),
+      mustQueue: () => this.mustQueue(),
       enqueue: (id, text, mode) => this.sendQueue.add(text, mode, id),
-      takeBack: (direct) => this.sendQueue.takeBack(direct),
+      takeBack: (direct, held) => this.sendQueue.takeBack(direct, held),
       tell: (id, text, mode) => this.sendQueue.tell(text, mode, id),
       editQueue: (op) => this.sendQueue.apply(op),
       transmit,
@@ -575,7 +568,15 @@ export class Conversation {
     return this.session;
   }
 
+  /** 読まれなかった、画面から直に送った発言を待ち行列に戻す。 */
+  private takeBackDirect(): void {
+    if (this.direct !== undefined) this.sendQueue.takeBack(this.direct);
+    this.direct = undefined;
+  }
+
   private dropSession(): void {
+    // 引き取られた後は、記録に書かない
+    if (!this.isRemoteNow && this.session?.hasUnread?.() === true) this.takeBackDirect();
     this.run = '';
     this.session?.stop();
     this.session = undefined;
@@ -588,9 +589,7 @@ export class Conversation {
     // これより長く確かめていないと、ほかのウィンドウが引き取っていることがある
     if (Date.now() - this.heldAt > OWNER_STALE_MS && !this.holdOwner()) return;
     this.touch();
-    if (!NOT_REPLIES.has(event.type) && this.session?.hasUnread?.() !== true) {
-      this.courier.onReply();
-    }
+    if (isReply(event) && this.session?.hasUnread?.() !== true) this.courier.onReply();
     switch (event.type) {
       case 'begin':
         this.onBegin();
@@ -599,8 +598,7 @@ export class Conversation {
         this.sendQueue.onTold(event.id, event.isRead);
         break;
       case 'unread':
-        if (this.courier.onUnread() || this.direct === undefined) break;
-        this.sendQueue.takeBack(this.direct);
+        if (!this.courier.onUnread()) this.takeBackDirect();
         break;
       case 'text':
         this.talk.addText(event);
@@ -622,16 +620,9 @@ export class Conversation {
       case 'plan':
         this.onPlan(event);
         break;
-      case 'profile': {
-        const { model, permission } = { ...this.meta.profile, ...event };
-        this.updateMeta({
-          profile: {
-            ...(model === undefined ? {} : { model }),
-            ...(permission === undefined ? {} : { permission }),
-          },
-        });
+      case 'profile':
+        this.updateMeta({ profile: mergeProfile(this.meta.profile, event) });
         break;
-      }
       case 'withdrawn':
         this.asks.expire(event.requestId);
         this.settle();

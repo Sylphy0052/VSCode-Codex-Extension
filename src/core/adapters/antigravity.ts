@@ -104,6 +104,8 @@ class AntigravitySession implements AgentSession {
   /** 会話を開く間は、過去のやり取りが流れてくる。 */
   private isOpening = true;
   private isInterrupting = false;
+  /** 会話を開き終わるのを待っている発言があるか。 */
+  private isUnsent = false;
   private isGuarded = false;
   /** CLIが計画などの成果物を置く場所。見張りが受け取った物を使う。 */
   private artifacts = '';
@@ -141,8 +143,13 @@ class AntigravitySession implements AgentSession {
     this.opened = this.open();
   }
 
+  hasUnread(): boolean {
+    return this.isUnsent;
+  }
+
   send(message: string, mode: Mode): void {
     this.isInterrupting = false;
+    this.isUnsent = true;
     if (mode !== this.mode) {
       // 計画中の見張りは起動のときに決まるので、同じ会話を開き直す
       this.mode = mode;
@@ -152,6 +159,7 @@ class AntigravitySession implements AgentSession {
     const run = this.run;
     void this.opened.then(() => {
       if (run !== this.run) return;
+      this.isUnsent = false;
       if (!this.isInterrupting) {
         void this.prompt(message, true);
         return;

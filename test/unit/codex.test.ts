@@ -394,6 +394,19 @@ describe('Codexの応答', () => {
     ]);
   });
 
+  it('発言は、受け付けられるまで読まれていない扱いにし、断られたらそのままにする', async () => {
+    const session = open('default');
+    session.send('直して', 'default');
+    expect(session.hasUnread?.()).toBe(true);
+    await settle();
+    expect(session.hasUnread?.()).toBe(false);
+    results['turn/start'] = new Error('断られた');
+    session.send('次', 'default');
+    await settle();
+    expect(events.at(-1)).toMatchObject({ type: 'failure', fatal: true });
+    expect(session.hasUnread?.()).toBe(true);
+  });
+
   it('作業が始まる前に中断しても、始まったらすぐ止める', async () => {
     const session = open('default');
     session.send('直して', 'default');

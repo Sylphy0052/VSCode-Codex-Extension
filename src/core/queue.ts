@@ -24,6 +24,8 @@ interface Entry extends Omit<QueueEntry, 'isMasked'> {
 /** 待ち行列を通さずに送った発言。 */
 export interface Direct {
   id: string;
+  /** 待ち行列での番号。決めておくと、途中で落ちてやり直しても2度は入らない。 */
+  entryId?: string;
   text: string;
   mode: Mode;
   createdAt: string;
@@ -187,11 +189,13 @@ export class SendQueue {
     }
   }
 
-  /** 直に送った発言を、CLIが読まないまま返した。先頭に入れ、会話には出さない。 */
-  takeBack({ id, text, mode, createdAt }: Direct): void {
-    const entry = { ...this.entryOf(randomUUID(), text, mode), createdAt, isBack: true };
+  /** 直に送った発言を、CLIが読まないまま返した。先頭に入れ、会話には出さない。held: 続けて送らずに止める理由。 */
+  takeBack(direct: Direct, held?: HoldReason): void {
+    const { id, entryId = randomUUID(), text, mode, createdAt } = direct;
+    const entry = { ...this.entryOf(entryId, text, mode), createdAt, isBack: true };
+    // 途中で落ちても消えないよう、預かってから会話の側を隠す
+    this.save({ entries: this.withBack(entry), ...(held === undefined ? {} : { held }) });
     this.host.put({ id, kind: 'user', text: entry.text, delivery: 'queued' });
-    this.save({ entries: this.withBack(entry) });
   }
 
   /** 記録から読み直す。読めなければ投げる。ほかのウィンドウが直していることがあるので、前に預かった文は使わない。 */

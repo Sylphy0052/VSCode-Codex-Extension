@@ -126,7 +126,7 @@ export default {
     await first.getByRole('button', { name: '待ち行列に入れる' }).click();
     await first.getByText('待ち行列 1件').waitFor();
     await first.getByRole('button', { name: '中断する' }).click();
-    await first.getByText('中断したので、送らずに止めている').waitFor();
+    await first.getByText('中断したので、後から入れた分も含めて止めている').waitFor();
     await shot('chat-queue-held');
     await before.crash();
 

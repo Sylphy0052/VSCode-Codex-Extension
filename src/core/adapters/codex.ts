@@ -170,6 +170,8 @@ class CodexSession implements AgentSession {
   private turnId: string | undefined;
   private plan: string | undefined;
   private isInterrupting = false;
+  /** Codexがまだ受け付けていない発言があるか。 */
+  private isUnsent = false;
   private readonly pending = new Map<string, Waiting>();
   /** 作業を続けたまま聞いてきた質問。答えは、作業の途中への発言か、次の発言として送る。 */
   private readonly asides = new Map<string, Question[]>();
@@ -196,8 +198,13 @@ class CodexSession implements AgentSession {
     this.opened = this.open();
   }
 
+  hasUnread(): boolean {
+    return this.isUnsent;
+  }
+
   send(message: string, mode: Mode): void {
     this.isInterrupting = false;
+    this.isUnsent = true;
     if (mode !== this.mode) {
       // 計画中だけの制限は会話を開くときに決まるので、同じ会話を開き直す
       this.mode = mode;
@@ -444,6 +451,7 @@ class CodexSession implements AgentSession {
           settings: { ...this.model, developer_instructions: null },
         },
       });
+      this.isUnsent = false;
     } catch (error) {
       this.fail(error);
     }
@@ -451,6 +459,7 @@ class CodexSession implements AgentSession {
 
   private onTurn(id: string): void {
     this.turnId = id;
+    this.isUnsent = false;
     // 下位のエージェントの結果で、Codexが自分から続けることがある
     this.isHeld = false;
     // 発言が1つも無い会話は記録が残らず、続きから開けない

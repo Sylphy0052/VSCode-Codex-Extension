@@ -526,8 +526,10 @@ describe('Antigravityの応答', () => {
     expect(events.at(-1)).toEqual({ type: 'end', interrupted: true });
 
     session.send('次', 'plan');
+    expect(session.hasUnread?.()).toBe(true);
     session.interrupt();
     await settle();
+    expect(session.hasUnread?.()).toBe(false);
     expect(calls('session/prompt')).toHaveLength(0);
     expect(events.slice(-2)).toEqual([{ type: 'unread' }, { type: 'end', interrupted: true }]);
   });

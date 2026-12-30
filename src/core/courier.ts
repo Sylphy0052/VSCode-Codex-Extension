@@ -3,10 +3,21 @@
  * 送る前に印を残し、CLIが反応したら届いたとみなす。途中で落ちた物は、CLIの記録で確かめてから送り直す。
  */
 import type { Delivery } from '../shared/model';
-import type { AgentProvider } from './agent';
+import type { AgentEvent, AgentProvider } from './agent';
 import type { LetterBox } from './letters';
 import { redact } from './redact';
 import type { ConversationMeta } from './store';
+
+/** 届いても、送った物をCLIが受け取った証しにならない出来事。 */
+const NOT_REPLIES = new Set<AgentEvent['type']>([
+  'begin',
+  'told',
+  'unread',
+  'failure',
+  'withdrawn',
+  'profile',
+]);
+export const isReply = ({ type }: AgentEvent): boolean => !NOT_REPLIES.has(type);
 
 /** 届ける物。項目が変わるたびに作り直す。 */
 export interface Letter {
