@@ -19,3 +19,9 @@ export function near(path: string, cwd: string): string {
 
 /** 決まった見せ方が無い物の中身。組み立てた後では形が変わって見落とすので、先に値ごとに伏せる。 */
 export const showInput = (input: Raw): string => JSON.stringify(redactValue(input), null, 2);
+
+/** 許可の要求に付ける、確認の理由と種類。空なら付けない。 */
+export const toReason = (reason: string, type = ''): { reason?: string; reasonType?: string } => ({
+  ...(reason === '' ? {} : { reason }),
+  ...(type === '' ? {} : { reasonType: type }),
+});

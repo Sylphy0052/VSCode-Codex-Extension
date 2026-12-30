@@ -202,8 +202,14 @@ summary,
   margin-top: 8px;
 }
 
-.result {
+.result,
+.reason {
   color: var(--muted);
+}
+
+.reason {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
 }
 
 fieldset {

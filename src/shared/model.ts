@@ -40,6 +40,9 @@ export type Item =
       kind: 'permission';
       title: string;
       detail: string;
+      /** CLIが確認を求めた理由と、その種類 */
+      reason?: string;
+      reasonType?: string;
       state: 'waiting' | 'allowed' | 'denied' | 'expired';
     }
   | {

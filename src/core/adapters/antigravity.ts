@@ -9,7 +9,7 @@ import { PLAN_GUIDE } from '../plan/guide';
 import { answerText } from './answerText';
 import { guardCall, isArtifact, releasedFile, seenFile } from './antigravityGuard';
 import { findCommand, missingReason } from './command';
-import { list, near, oneLine, record, showInput, text, type Raw } from './raw';
+import { list, near, oneLine, record, showInput, text, toReason, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
 
 /** 計画中の見張り。 */
@@ -423,7 +423,10 @@ class AntigravitySession implements AgentSession {
     const key = `${this.run}:${JSON.stringify(id)}`;
     this.pending.set(key, { id, params });
     const shown = detail ?? showInput(args);
-    this.start.emit({ type: 'permission', requestId: key, title, detail: shown });
+    // CLIは理由を送ってこない。計画中は、見張りが聞かせた物だと分かる
+    const isGuarded = this.mode === 'plan' && guardCall(name, args, this.artifacts) !== undefined;
+    const reason = isGuarded ? toReason('計画を承認する前の操作', 'hook') : {};
+    this.start.emit({ type: 'permission', requestId: key, title, detail: shown, ...reason });
   }
 
   private choose({ id, params }: { id: RequestId; params: Raw }, allow: boolean): boolean {

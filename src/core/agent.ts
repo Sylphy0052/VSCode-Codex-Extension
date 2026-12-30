@@ -17,7 +17,15 @@ export type AgentEvent =
       output?: string;
       status: 'running' | 'done' | 'failed';
     }
-  | { type: 'permission'; requestId: string; title: string; detail: string }
+  | {
+      type: 'permission';
+      requestId: string;
+      title: string;
+      detail: string;
+      /** CLIが確認を求めた理由と、その種類。CLIが言わなければ無い */
+      reason?: string;
+      reasonType?: string;
+    }
   | { type: 'question'; requestId: string; questions: Question[] }
   | { type: 'plan'; requestId: string; markdown: string }
   | { type: 'withdrawn'; /** CLIが答えを待つのをやめた要求 */ requestId: string }

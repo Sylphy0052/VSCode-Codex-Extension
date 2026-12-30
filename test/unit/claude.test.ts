@@ -167,6 +167,25 @@ describe('Claude Codeへの返事', () => {
     expect(events.at(-1)).toEqual({ type: 'withdrawn', requestId: 'toolu_1' });
   });
 
+  it('確認の理由と種類を、届いたときだけ付ける', () => {
+    const outside = ask('Write', { file_path: '/tmp/a', content: 'a' });
+    Object.assign(outside['request'] as Raw, {
+      decision_reason: 'Path is outside allowed working directories',
+      decision_reason_type: 'workingDir',
+    });
+    const joined = ask('Bash', { command: 'a && b' }, 'toolu_3');
+    Object.assign(joined['request'] as Raw, { decision_reason_type: 'subcommandResults' });
+    receive(outside, ask('Bash', { command: 'ls' }, 'toolu_2'), joined);
+    expect(events[0]).toMatchObject({
+      reason: 'Path is outside allowed working directories',
+      reasonType: 'workingDir',
+    });
+    expect(events[1]).not.toHaveProperty('reason');
+    expect(events[1]).not.toHaveProperty('reasonType');
+    expect(events[2]).toMatchObject({ reasonType: 'subcommandResults' });
+    expect(events[2]).not.toHaveProperty('reason');
+  });
+
   it('許可は、見せた内容のまま通す。断ると理由が届く', () => {
     const input = { command: 'rm a\nrm b', description: '消す' };
     receive(ask('Bash', input), ask('Bash', input, 'toolu_2'));

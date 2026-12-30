@@ -10,7 +10,7 @@ import { PLAN_GUIDE } from '../plan/guide';
 import { missingReason, findCommand } from './command';
 import { answerText } from './answerText';
 import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
-import { list, record, text, type Raw } from './raw';
+import { list, record, text, toReason, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
 
 export interface CodexOptions {
@@ -480,7 +480,8 @@ class CodexSession implements AgentSession {
       return;
     }
     this.pending.set(key, { id, method, params });
-    this.start.emit({ type: 'permission', requestId: key, ...shown });
+    const reason = toReason(text(params['reason']));
+    this.start.emit({ type: 'permission', requestId: key, ...shown, ...reason });
   }
 }
 
