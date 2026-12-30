@@ -324,8 +324,10 @@ describe('Codex', () => {
     ['edit', 'th1', 'thread/resume', 'workspace-write'],
   ] as const)('権限%sを、続き%sの会話でもはっきり指定する', async (mode, ref, method, sandbox) => {
     config = { ...config, sandbox_mode: 'danger-full-access', approval_policy: 'never' };
-    start(provider, mode, ref);
+    start(provider, mode, ref).send('1', mode);
     await settle();
+    // Codexは、知らないモードの発言を断る
+    expect(paramsOf('turn/start')[0]).toMatchObject({ collaborationMode: { mode: 'default' } });
     expect(paramsOf(method)[0]).toMatchObject({
       sandbox,
       approvalPolicy: 'on-request',

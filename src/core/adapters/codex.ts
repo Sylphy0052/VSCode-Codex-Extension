@@ -452,7 +452,8 @@ class CodexSession implements AgentSession {
         threadId: this.ref,
         input: [{ type: 'text', text: message, text_elements: [] }],
         collaborationMode: {
-          mode: this.mode,
+          // 編集を任せるかは、会話を開くときの範囲で決めてある。Codexのモードには無い
+          mode: this.mode === 'plan' ? 'plan' : 'default',
           settings: { ...this.model, developer_instructions: null },
         },
       });

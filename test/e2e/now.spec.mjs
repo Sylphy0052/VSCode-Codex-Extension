@@ -12,7 +12,7 @@ async function begin(code, text, isPlan = false) {
   await code.command('View: Close All Editors');
   await code.command('Agent Sessions: 新しい会話');
   const chat = await code.frame('.composer textarea');
-  if (isPlan) await chat.getByRole('button', { name: '先に計画を出す' }).click();
+  if (isPlan) await chat.getByLabel('権限').selectOption('plan');
   await chat.locator('.composer textarea').fill(text);
   await chat.locator('.composer textarea').press('Enter');
   if (isPlan) await chat.locator('.msg.plan').waitFor();

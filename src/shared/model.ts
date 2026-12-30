@@ -38,8 +38,9 @@ export const MODE_SCOPES: Record<CliId, Record<Mode, string>> = {
     plan: PLAN_SCOPE,
   },
   antigravity: {
-    default: '編集とコマンドの前に聞く。Antigravityの設定で許可した操作は聞かない',
-    edit: '作業場所の編集は聞かない。コマンドの前には聞く',
+    default:
+      '編集とコマンドの前に聞く。一時フォルダーの中の編集と、Antigravityの設定で許可した操作は聞かない',
+    edit: '作業場所と一時フォルダーの編集は聞かない。コマンドの前には聞く',
     plan: PLAN_SCOPE,
   },
 };
