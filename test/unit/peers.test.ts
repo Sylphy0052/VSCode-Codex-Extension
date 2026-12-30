@@ -136,6 +136,14 @@ describe('別の会話へ送る', () => {
     expect(await call(me, 'send_message', letterTo(you, '1通目'))).toMatchObject({ isError: true });
   });
 
+  it('断った送信でも、その許可は使い終わる', async () => {
+    me.chat.send('計画して', 'plan');
+    expect((await speak()).text).toContain('計画が承認されるまで');
+    end(me);
+    me.chat.send('進めて', 'default');
+    expect((await call(me, 'send_message', letterTo(you))).text).toContain('許可を確かめられない');
+  });
+
   it('許可してから時間がたつと、その許可では送れない', async () => {
     me.cli.starts.at(-1)?.tools?.permit(letterTo(you));
     vi.useFakeTimers({ now: Date.now() + 61_000, toFake: ['Date'] });
@@ -223,11 +231,25 @@ describe('別の会話へ送る', () => {
     expect(you.cli.sent.at(-1)).toMatchObject({ mode: 'plan' });
   });
 
-  it('届いた文が「続けて」や`/`コマンドでも、利用者の操作として扱わない', async () => {
+  it('届いた文が`/`コマンドでも、利用者の操作として扱わない', async () => {
     await speak(letterTo(you, '/compact'));
     poll();
     expect(told().at(-1)).toMatch(/^別の会話「設計する」/);
     expect(told().at(-1)).toContain('［発言の番号 ');
+  });
+
+  it('届いた文が「続けて」でも、相手の中断した計画の作業を続けたことにしない', async () => {
+    you.chat.send('計画して', 'plan');
+    you.cli.emit({ type: 'plan', requestId: 'plan1', markdown: '# 計画' });
+    const plan = itemsOf(you.chat.allItems, 'plan').at(-1);
+    you.chat.answer(plan?.id ?? '', { kind: 'plan', approve: true, comment: '' });
+    end(you, true);
+    expect(you.chat.info.planWork).toBe(1);
+    await speak(letterTo(you, '続けて'));
+    poll();
+    you.chat.editQueue({ op: 'resume' });
+    expect(told().at(-1)).toContain('続けて');
+    expect(you.chat.info.planWork).toBeUndefined();
   });
 
   it('相手の利用者が消した文は、届かなかったと出す。直すことはできない', async () => {
