@@ -49,7 +49,7 @@ function begin(text: string, mode = 'default'): mock.FakePanel {
   const panel = mock.panels.at(-1);
   if (panel === undefined) throw new Error('タブが無い');
   panel.receive({ type: 'ready' });
-  panel.receive({ type: 'send', text, cli: 'claude', mode });
+  panel.receive({ type: 'send', text, cli: 'claude', mode, choice: {} });
   return panel;
 }
 const permission = (requestId = 'r') =>
@@ -355,7 +355,11 @@ describe('「いま」からの返事', () => {
     cli.delivery = 'missing';
     press('redeliver', { send: true });
     await vi.advanceTimersByTimeAsync(0);
-    expect(cli.sent.at(-1)).toMatchObject({ type: 'send', text: expect.stringContaining('承認') });
+    expect(cli.sent.at(-1)).toMatchObject({
+      type: 'send',
+      text: expect.stringContaining('承認'),
+      choice: {},
+    });
     cli.emit({ type: 'text', id: 't', text: '始める', part: 'full' });
     expect(card()?.reply?.step).toBe('resumed');
   });
@@ -368,7 +372,7 @@ describe('「いま」からの返事', () => {
     reply({ kind: 'plan', approve: true, comment: '' });
     cli.emit({ type: 'failure', message: '落ちた', fatal: true });
     expect(card()?.reply?.step).toBe('unknown');
-    chat.receive({ type: 'send', text: '作り直す', cli: 'claude', mode: 'plan' });
+    chat.receive({ type: 'send', text: '作り直す', cli: 'claude', mode: 'plan', choice: {} });
     planEvent('p2', '# 索引を2回作る');
     expect(card()?.reply).toMatchObject({
       step: 'missed',
@@ -439,7 +443,7 @@ describe('止まった会話', () => {
     openNow();
     expect(card()).toMatchObject({ row: { kind: 'stopped', canClose: true }, error: '落ちた' });
     press('resume', { text: `鍵は${FAKE_KEY}` });
-    expect(cli.sent.at(-1)).toMatchObject({ type: 'send', text: `鍵は${FAKE_KEY}` });
+    expect(cli.sent.at(-1)).toMatchObject({ type: 'send', text: `鍵は${FAKE_KEY}`, choice: {} });
     expect(card()?.reply?.step).toBe('sent');
     cli.emit({ type: 'text', id: 't', text: '続ける', part: 'full' });
     expect(card()?.reply?.step).toBe('resumed');
@@ -631,7 +635,7 @@ describe('別のウィンドウの会話', () => {
     const chat = watchStopped();
     press('resume', { text: '残りを頼む' });
     // 頼んだ直後に、動かしているウィンドウで別の作業が始まる
-    chat.receive({ type: 'send', text: '割り込み', cli: 'claude', mode: 'default' });
+    chat.receive({ type: 'send', text: '割り込み', cli: 'claude', mode: 'default', choice: {} });
     settle();
     expect(card()?.reply).toMatchObject({
       step: 'missed',
@@ -653,7 +657,7 @@ describe('別のウィンドウの会話', () => {
     press('resume', { text: '残りを頼む' });
     const tab = nowTab();
     if (tab !== undefined) tab.visible = false;
-    chat.receive({ type: 'send', text: '割り込み', cli: 'claude', mode: 'default' });
+    chat.receive({ type: 'send', text: '割り込み', cli: 'claude', mode: 'default', choice: {} });
     settle();
     expect(mock.window.showWarningMessage).toHaveBeenCalledTimes(1);
     const [shown, copy] = mock.window.showWarningMessage.mock.calls[0] as unknown as string[];
@@ -669,7 +673,7 @@ describe('別のウィンドウの会話', () => {
     here?.receive({ type: 'ready' });
     if (here !== undefined) here.visible = false;
     press('resume', { text: '残りを頼む' });
-    chat.receive({ type: 'send', text: '割り込み', cli: 'claude', mode: 'default' });
+    chat.receive({ type: 'send', text: '割り込み', cli: 'claude', mode: 'default', choice: {} });
     settle();
     expect(here).not.toBe(chat);
     expect(card()?.reply?.step).toBe('missed');
@@ -793,7 +797,7 @@ describe('過去の計画', () => {
     start();
     const chat = begin('検索を速くする', 'plan');
     const say = () =>
-      chat.receive({ type: 'send', text: '続けて', cli: 'claude', mode: 'default' });
+      chat.receive({ type: 'send', text: '続けて', cli: 'claude', mode: 'default', choice: {} });
     decide(true);
     text();
     cli.emit({ type: 'end', interrupted: true });
@@ -813,7 +817,7 @@ describe('過去の計画', () => {
     text();
     cli.emit({ type: 'failure', message: '落ちた', fatal: true });
     expect(states()).toEqual([['approved', 'stopped']]);
-    chat.receive({ type: 'send', text: '作り直す', cli: 'claude', mode: 'plan' });
+    chat.receive({ type: 'send', text: '作り直す', cli: 'claude', mode: 'plan', choice: {} });
     vi.advanceTimersByTime(1_000);
     planEvent('p2');
     cli.emit({ type: 'end', interrupted: false });
@@ -831,14 +835,14 @@ describe('過去の計画', () => {
       decide(true);
       text();
       cli.emit({ type: 'end', interrupted: true });
-      chat.receive({ type: 'send', text: said, cli: 'claude', mode: 'plan' });
+      chat.receive({ type: 'send', text: said, cli: 'claude', mode: 'plan', choice: {} });
       cli.emit({ type: 'end', interrupted: false });
       expect(states()).toEqual([['approved', 'stopped']]);
     },
   );
 
   const say = (chat: mock.FakePanel, text: string) => {
-    chat.receive({ type: 'send', text, cli: 'claude', mode: 'default' });
+    chat.receive({ type: 'send', text, cli: 'claude', mode: 'default', choice: {} });
     cli.emit({ type: 'end', interrupted: false });
   };
   /** 承認した計画の作業が、途中で落ちた会話。 */
@@ -877,7 +881,7 @@ describe('過去の計画', () => {
 
   it('止まった後に別の頼みをしたら、それが動いても終わっても「止まった」のまま', () => {
     const chat = failAfterApproval(true);
-    chat.receive({ type: 'send', text: '別の頼み', cli: 'claude', mode: 'default' });
+    chat.receive({ type: 'send', text: '別の頼み', cli: 'claude', mode: 'default', choice: {} });
     expect(states()).toEqual([['approved', 'stopped']]);
     cli.emit({ type: 'end', interrupted: false });
     expect(states()).toEqual([['approved', 'stopped']]);
@@ -999,7 +1003,7 @@ describe('過去の計画', () => {
     expect(status).toBe('idle');
     expect(JSON.stringify(chat.posted)).toContain('計画の結果を残せなかった');
     vi.advanceTimersByTime(1_000);
-    chat.receive({ type: 'send', text: '次の計画', cli: 'claude', mode: 'plan' });
+    chat.receive({ type: 'send', text: '次の計画', cli: 'claude', mode: 'plan', choice: {} });
     planEvent('p2');
     expect(states()).toEqual([
       ['waiting', undefined],

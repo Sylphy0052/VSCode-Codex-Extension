@@ -32,6 +32,7 @@ beforeEach(() => {
   results = {
     'config/read': { config: { sandbox_mode: 'workspace-write', approval_policy: 'on-request' } },
     'hooks/list': { data: [{ hooks: [], errors: [] }] },
+    'model/list': { data: [], nextCursor: null },
   };
 });
 afterEach(() => void vi.unstubAllEnvs());
@@ -57,13 +58,14 @@ function open(mode: Mode, resume?: string): AgentSession {
         it.sent.push(message as Raw);
         if (id === undefined || typeof method !== 'string') return true;
         const usesProfile = (given as Raw)['permissions'] === PROFILE;
+        const isWide = (given as Raw)['sandbox'] === 'workspace-write';
         const opened = {
           thread: { id: 'th1' },
           model: 'm',
           reasoningEffort: 'low',
           activePermissionProfile: usesProfile ? { id: PROFILE } : null,
           approvalPolicy: 'on-request',
-          sandbox: { type: 'workspaceWrite' },
+          sandbox: { type: isWide ? 'workspaceWrite' : 'readOnly' },
         };
         const result = results[method] ?? (method.startsWith('thread/') ? opened : {});
         const reply =
@@ -242,7 +244,7 @@ describe('Codexの計画中の制限', () => {
     expect(answerTo(1)).toMatchObject({ result: { permissions: {} } });
   });
 
-  it('承認すると、同じ会話を利用者の設定で開き直してから続ける', async () => {
+  it('承認すると、同じ会話を、選んだ権限で開き直してから続ける', async () => {
     const session = await begin('plan');
     const [planning] = runs;
     receive(item('completed', { type: 'plan', id: 'p', text: '# 直す' }), end('completed'));
@@ -250,7 +252,13 @@ describe('Codexの計画中の制限', () => {
       { type: 'plan', requestId: 'plan:turn1', markdown: '# 直す' },
       { type: 'end', interrupted: false },
     ]);
-    const answer = { kind: 'plan', approve: true, comment: '', text: '進めて' } as const;
+    const answer = {
+      kind: 'plan',
+      approve: true,
+      comment: '',
+      text: '進めて',
+      mode: 'default',
+    } as const;
     expect(session.answer('plan:turn1', answer)).toBe(false);
     session.send('進めて', 'default');
     await settle();
@@ -259,7 +267,7 @@ describe('Codexの計画中の制限', () => {
     const resumed = params('thread/resume');
     expect(resumed).toMatchObject({
       threadId: 'th1',
-      sandbox: 'workspace-write',
+      sandbox: 'read-only',
       approvalPolicy: 'on-request',
       approvalsReviewer: 'user',
     });
@@ -274,49 +282,6 @@ describe('Codexの計画中の制限', () => {
     planning?.line.onMessage(item('completed', { type: 'agentMessage', id: 'x', text: '遅れ' }));
     planning?.line.onExit({ reason: '止まった', code: 0 });
     expect(events).toHaveLength(before);
-  });
-});
-
-describe('Codexの承認後の設定', () => {
-  it.each([
-    [{ sandbox: { type: 'readOnly' }, activePermissionProfile: null }, { sandbox: 'read-only' }],
-    [
-      { sandbox: { type: 'workspaceWrite' }, activePermissionProfile: { id: 'mine' } },
-      { permissions: 'mine' },
-    ],
-  ])('Codexが決めた利用者の権限を、広げずに渡す', async (own, expected) => {
-    results['config/read'] = { config: { mcp_servers: { docs: {} } } };
-    results['thread/start'] = { ...own, thread: { id: 'tmp' }, approvalPolicy: 'untrusted' };
-    open('default', 'th1');
-    await settle();
-    expect(params('thread/start')).toEqual({
-      cwd: '/work',
-      ephemeral: true,
-      config: {
-        mcp_servers: { docs: { enabled: false } },
-        features: { plugins: false, apps: false },
-      },
-    });
-    const resumed = params('thread/resume');
-    expect(resumed).toMatchObject({ ...expected, approvalPolicy: 'untrusted' });
-    expect('sandbox' in resumed && 'permissions' in resumed).toBe(false);
-  });
-
-  it('権限を読めなければ、決め付けずに止める', async () => {
-    results['thread/start'] = { thread: { id: 'tmp' }, sandbox: { type: 'new' } };
-    open('default', 'th1');
-    await settle();
-    expect(run().sent.some((m) => m['method'] === 'thread/resume')).toBe(false);
-    expect(events).toMatchObject([{ type: 'failure', fatal: true }]);
-  });
-
-  it('新しい会話では、権限を指定せずCodexに任せる', async () => {
-    await begin('default');
-    const start = params('thread/start');
-    for (const key of ['sandbox', 'permissions', 'approvalPolicy']) {
-      expect(start).not.toHaveProperty(key);
-    }
-    expect(start).toMatchObject({ approvalsReviewer: 'user' });
   });
 });
 
@@ -755,8 +720,8 @@ it('Codexが返したモデルと権限を知らせる', async () => {
   await begin('default');
   await begin('plan');
   expect(profiles).toEqual([
-    { type: 'profile', permission: 'workspace-write・on-request', model: 'm' },
-    { type: 'profile', permission: `${PROFILE}・on-request`, model: 'm' },
+    { type: 'profile', permission: 'read-only・on-request' },
+    { type: 'profile', permission: `${PROFILE}・on-request` },
   ]);
 });
 

@@ -2,30 +2,43 @@
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatMeta, FromChat, Item, ToChat } from '../../src/shared/model';
+import type {
+  ChatMeta,
+  CliId,
+  CliOption,
+  FromChat,
+  Item,
+  Start,
+  ToChat,
+} from '../../src/shared/model';
 import { App, type Saved } from '../../src/webview/chat/App';
 
 const meta: ChatMeta = {
   title: '会話',
   cli: 'claude',
   mode: 'default',
+  choice: {},
   status: 'idle',
   isRemote: false,
   folder: 'repo',
 };
-const clis = [
-  { id: 'claude', name: 'Claude Code' },
-  { id: 'codex', name: 'Codex', blocked: 'まだ' },
-] as const;
+const start: Start = { mode: 'default', choice: {} };
+const clis: CliOption[] = [
+  { id: 'claude', name: 'Claude Code', start },
+  { id: 'codex', name: 'Codex', blocked: 'まだ', start },
+];
 
 let posted: FromChat[];
+/** モデルの候補を頼んだCLI。画面を開くと必ず頼むので、ほかの操作とは別に見る。 */
+let listed: CliId[];
+const post = (message: FromChat): void => {
+  if (message.type === 'catalog') listed.push(message.cli);
+  else posted.push(message);
+};
 let saved: Saved[];
 async function show(items: Item[], change: Partial<ChatMeta> = {}, state: Saved = {}) {
   await act(() =>
-    render(
-      <App saved={state} post={(m) => void posted.push(m)} save={(s) => void saved.push(s)} />,
-      document.body,
-    ),
+    render(<App saved={state} post={post} save={(s) => void saved.push(s)} />, document.body),
   );
   await receive({ type: 'reset', meta: { ...meta, ...change }, items, clis: [...clis] });
 }
@@ -54,7 +67,7 @@ const labels = () => [...document.querySelectorAll('button')].map((b) => b.textC
 
 beforeEach(() => {
   render(null, document.body);
-  posted = [];
+  [posted, listed] = [[], []];
   saved = [];
   window.scrollTo = vi.fn();
 });
@@ -69,6 +82,7 @@ describe('入力欄', () => {
       text: '検索を速くして',
       cli: 'claude',
       mode: 'default',
+      choice: {},
     });
     expect(composer()?.value).toBe('');
   });
@@ -363,7 +377,7 @@ describe('待ち行列', () => {
     expect(document.querySelector('.queue')?.textContent).toContain('待ち行列 2件');
     expect(rows().map((r) => r.querySelector('.queued')?.textContent)).toEqual([
       '先の指示',
-      '先に計画後の指示',
+      '先に計画を出す後の指示',
     ]);
     expect(rows()[1]?.textContent).toContain('伏せた文のまま送る');
     await clickIn(0, '上へ動かす');

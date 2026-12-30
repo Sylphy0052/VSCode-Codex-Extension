@@ -42,19 +42,28 @@ interface BodyProps<K extends 'permission' | 'question'> {
 /** 求められた操作と、許可するかのボタン。 */
 export function PermissionBody({ item, isBusy = false, onAnswer }: BodyProps<'permission'>) {
   const answer = (allow: boolean): void => onAnswer({ kind: 'permission', allow });
+  const isPlanning = item.isPlanning === true;
+  const button = (allow: boolean, label: string) => (
+    <button
+      key={label}
+      class={allow === isPlanning ? undefined : 'primary'}
+      disabled={isBusy}
+      onClick={() => answer(allow)}
+    >
+      {label}
+    </button>
+  );
+  const allow = button(true, '許可する');
+  const deny = button(false, '許可しない');
   return (
     <>
       <Reason item={item} />
       <pre>{item.detail}</pre>
+      {item.state === 'waiting' && isPlanning && (
+        <p class="early">まだ計画を承認していない。許可すると、承認の前に動きます。</p>
+      )}
       {item.state === 'waiting' ? (
-        <div class="row">
-          <button class="primary" disabled={isBusy} onClick={() => answer(true)}>
-            許可する
-          </button>
-          <button disabled={isBusy} onClick={() => answer(false)}>
-            許可しない
-          </button>
-        </div>
+        <div class="row">{isPlanning ? [deny, allow] : [allow, deny]}</div>
       ) : (
         <p class="result">{PERMISSION_RESULT[item.state]}</p>
       )}

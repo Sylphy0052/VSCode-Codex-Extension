@@ -4,7 +4,15 @@
  * 書くのは会話を動かしているウィンドウだけで、ほかのウィンドウは読むだけにする。
  */
 import { randomUUID } from 'node:crypto';
-import type { HoldReason, ItemOf, Mode, QueueEntry, QueueOp, QueueView } from '../shared/model';
+import {
+  isMode,
+  type HoldReason,
+  type ItemOf,
+  type Mode,
+  type QueueEntry,
+  type QueueOp,
+  type QueueView,
+} from '../shared/model';
 import type { Courier, Letter } from './courier';
 import { requestMarker } from './inbox';
 import { isId } from './letters';
@@ -364,7 +372,7 @@ function isEntry(raw: unknown): raw is Entry {
     typeof id === 'string' &&
     isId(id) &&
     typeof text === 'string' &&
-    (mode === 'plan' || mode === 'default') &&
+    isMode(mode) &&
     typeof createdAt === 'string'
   );
 }

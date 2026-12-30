@@ -268,7 +268,13 @@ describe('Antigravityの計画', () => {
     await writePlan('# 直す');
     const [planning] = runs;
     const plan = events.find((e) => e.type === 'plan');
-    const answer = { kind: 'plan', approve: true, comment: '', text: '進めて' } as const;
+    const answer = {
+      kind: 'plan',
+      approve: true,
+      comment: '',
+      text: '進めて',
+      mode: 'default',
+    } as const;
     expect(session.answer(plan?.requestId ?? '', answer)).toBe(false);
     session.send('進めて', 'default');
     await settle();
@@ -372,12 +378,10 @@ describe('Antigravityの計画', () => {
     expect(events.at(-1)).toEqual({ type: 'end', interrupted: false });
   });
 
-  it('計画の後は、利用者が選んでいたモードに戻す', async () => {
-    currentMode = 'accept-edits';
+  it('計画の後は、選んでいた権限に戻す', async () => {
     const session = await begin('plan');
     await finish();
-    currentMode = 'default';
-    session.send('次', 'default');
+    session.send('次', 'edit');
     await settle();
     expect(paramsOf(calls('session/set_mode')[0])).toMatchObject({ modeId: 'accept-edits' });
   });

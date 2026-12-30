@@ -2,7 +2,7 @@
 import type { AttentionRow, Item, NowCard, ReplyView } from '../shared/model';
 import type { Conversation } from './conversation';
 import { planHtml } from './plan/stored';
-import type { ConversationMeta, ConversationStore } from './store';
+import { nextMode, type ConversationMeta, type ConversationStore } from './store';
 
 /** 待った時間の長い順。後回しにした物は、後回しにした順で最後に並べる。 */
 export function queueOf(attention: AttentionRow[], later: readonly string[]): AttentionRow[] {
@@ -13,7 +13,7 @@ export function queueOf(attention: AttentionRow[], later: readonly string[]): At
 export interface Material {
   /** 会話の作業場。 */
   cwd?: string;
-  shown: Pick<NowCard, 'asked' | 'item' | 'html' | 'lastText' | 'error' | 'problem'>;
+  shown: Pick<NowCard, 'asked' | 'item' | 'html' | 'nextMode' | 'lastText' | 'error' | 'problem'>;
 }
 
 export function materialOf(store: ConversationStore, row: AttentionRow): Material {
@@ -48,7 +48,7 @@ function shownOf(
   if (item?.kind !== 'plan' || html === undefined) {
     return { ...asked, problem: '求められた内容の記録が見つからない' };
   }
-  return { ...asked, item, html };
+  return { ...asked, item, html, nextMode: nextMode(meta) };
 }
 
 function given<K extends string>(key: K, value: string | undefined): { [P in K]?: string } {

@@ -60,7 +60,7 @@ function openChat(): mock.FakePanel {
   return panel;
 }
 const send = (panel: mock.FakePanel, text: string, mode = 'default') =>
-  panel.receive({ type: 'send', text, cli: 'claude', mode });
+  panel.receive({ type: 'send', text, cli: 'claude', mode, choice: {} });
 /** まとめて送る分が画面へ届くのを待って、いちばん新しい項目を返す。 */
 async function itemsIn(panel: mock.FakePanel) {
   await new Promise((done) => setTimeout(done, 70));
@@ -103,7 +103,7 @@ describe('拡張機能の起動', () => {
     onTestFinished(() => settings.mockRestore());
     activate(context());
     const panel = openChat();
-    panel.receive({ type: 'send', cli: 'claude', mode: 'default', text: '頼む' });
+    panel.receive({ type: 'send', cli: 'claude', mode: 'default', text: '頼む', choice: {} });
     expect((panel.posted as ToChat[]).at(-1)).toMatchObject({
       type: 'refused',
       text: expect.stringContaining('/no/such/claude'),
@@ -170,7 +170,9 @@ describe('会話の画面', () => {
     const panel = openChat();
     send(panel, '検索を速くして');
     cli.emit({ type: 'text', id: 'm', text: '調べます', part: 'full' });
-    expect(cli.sent).toEqual([{ type: 'send', text: '検索を速くして', mode: 'default' }]);
+    expect(cli.sent).toEqual([
+      { type: 'send', text: '検索を速くして', mode: 'default', choice: {} },
+    ]);
     expect((await itemsIn(panel)).map((i) => i.kind)).toEqual(['user', 'text']);
     expect(panel.title).toBe('検索を速くして');
   });
@@ -187,7 +189,7 @@ describe('会話の画面', () => {
     prepare();
     start();
     const panel = openChat();
-    panel.receive({ type: 'send', text: 'やって', cli: id, mode: 'default' });
+    panel.receive({ type: 'send', text: 'やって', cli: id, mode: 'default', choice: {} });
     const last = panel.posted.at(-1) as ToChat;
     expect(last).toMatchObject({ type: 'refused', draft: 'やって' });
     expect(last.type === 'refused' && last.text).toMatch(reason);
@@ -200,9 +202,9 @@ describe('会話の画面', () => {
     for (const bad of [
       null,
       'send',
-      { type: 'send', text: 1, cli: 'claude', mode: 'default' },
-      { type: 'send', text: 'x', cli: '__proto__', mode: 'default' },
-      { type: 'send', text: 'x', cli: 'claude', mode: 'bypass' },
+      { type: 'send', text: 1, cli: 'claude', mode: 'default', choice: {} },
+      { type: 'send', text: 'x', cli: '__proto__', mode: 'default', choice: {} },
+      { type: 'send', text: 'x', cli: 'claude', mode: 'bypass', choice: {} },
       { type: 'openPlan', version: '../1' },
     ]) {
       expect(() => panel.receive(bad)).not.toThrow();

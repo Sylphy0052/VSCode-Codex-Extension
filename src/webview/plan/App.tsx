@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { FromPlan, PlanView, ToPlan } from '../../shared/model';
+import { MODE_NAMES, type FromPlan, type PlanView, type ToPlan } from '../../shared/model';
 import { PlanFrame } from '../common/PlanFrame';
 
 export interface AppProps {
@@ -124,7 +124,9 @@ export function App({ post, save, drafts: first }: AppProps) {
               <button disabled={comment.trim() === ''} onClick={() => answer(false)}>
                 差し戻す
               </button>
-              <span class="small muted">送り先: {plan.place}</span>
+              <span class="small muted">
+                送り先: {plan.place} · 承認の後の権限: {MODE_NAMES[plan.nextMode]}
+              </span>
             </div>
           </>
         ) : (

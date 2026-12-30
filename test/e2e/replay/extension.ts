@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { env } from 'node:process';
 import type * as vscode from 'vscode';
 import type { AgentProvider, AgentSession, AgentStart } from '../../../src/core/agent';
+import type { Choice } from '../../../src/shared/model';
 import { startApp } from '../../../src/host/app';
 
 const OUTSIDE = env['AS_OUTSIDE'] ?? 'http://127.0.0.1:9';
@@ -37,9 +38,11 @@ class ReplaySession implements AgentSession {
     options.onSession(options.resume ?? 'replay-session');
   }
 
-  send(text: string, mode: string): void {
-    this.record({ send: text, mode });
+  send(text: string, mode: string, choice?: Choice): void {
+    this.record({ send: text, mode, choice });
     const { emit } = this.options;
+    const { model = 'opus', effort } = choice ?? {};
+    emit({ type: 'profile', permission: mode, model: `claude-${model}`, effort });
     if (mode === 'plan') {
       emit({ type: 'plan', requestId: 'plan-1', markdown: planText('測る') });
     } else if (text.includes('許可')) {
@@ -129,6 +132,14 @@ export function activate(context: vscode.ExtensionContext): void {
   const provider: AgentProvider = {
     id: 'claude',
     start: (options) => new ReplaySession(options),
+    catalog: () =>
+      Promise.resolve({
+        models: [
+          { id: 'opus', name: 'Opus', note: '難しい仕事に向く', efforts: ['low', 'high'] },
+          { id: 'haiku', name: 'Haiku', note: '速い', efforts: ['low'] },
+        ],
+        unset: { name: 'Opus', efforts: ['low', 'high'] },
+      }),
     listPast: ([cwd = '']) =>
       Promise.resolve({
         sessions: [

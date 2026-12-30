@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Mode, Question } from '../../shared/model';
+import type { Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { PLAN_ALTERNATIVE, PLAN_GUIDE } from '../plan/guide';
 import { answerText } from './answerText';
+import { answeredModel, catalogAntigravity, optionOf } from './antigravityModels';
 import { guardCall, isArtifact, releasedFile, seenFile } from './antigravityGuard';
 import { greetAntigravity, listAntigravity, readAntigravity } from './antigravityHistory';
 import { describeCall, hasBadExit, outputOf } from './antigravityItems';
@@ -27,6 +28,8 @@ export interface AntigravityOptions {
   guard: PlanGuard;
 }
 
+/** 権限の選び方の、CLIの言い方。 */
+const CLI_MODES: Record<Mode, string> = { default: 'default', edit: 'accept-edits', plan: 'plan' };
 const BRAIN = join(homedir(), '.gemini', 'antigravity-cli', 'brain');
 /** 見張りが動いた印を待つ長さ。印はモデルを呼ぶ前に置かれる。 */
 const GUARD_WAIT_MS = 20_000;
@@ -42,11 +45,15 @@ export function antigravityProvider(options: AntigravityOptions): AgentProvider 
     id: 'antigravity',
     blocked: () => missingReason(options.command()),
     start: (start) => new AntigravitySession(start, options),
+    catalog: (cwd) => catalogAntigravity(options, cwd),
     wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),
     listPast: (folders) => listAntigravity(options, folders),
     readPast: (past) => readAntigravity(options, past),
   };
 }
+
+const transcriptOf = (ref: string, name: 'transcript' | 'transcript_full'): string =>
+  join(BRAIN, ref, '.system_generated', 'logs', `${name}.jsonl`);
 
 /** 途中で終わった理由。 */
 const STOPS: Record<string, string> = {
@@ -130,8 +137,12 @@ class AntigravitySession implements AgentSession {
   /** CLIが付けた題と、それを待っている相手。 */
   private named = '';
   private onNamed: () => void = () => undefined;
-  /** 計画の前の、利用者が選んだモード。 */
-  private ownMode: string | undefined;
+  /** 頼まれたモデルと深さ。無ければ、CLIの設定のまま。 */
+  private choice: Choice | undefined;
+  /** 今の設定の項目と、会話を開いたときの項目。CLIは、開くたびに利用者の設定の値へ戻す。 */
+  private settings: Raw[] = [];
+  private ownSettings: Raw[] = [];
+  private cliMode = '';
   private readonly pending = new Map<string, { id: RequestId; params: Raw }>();
 
   constructor(
@@ -147,14 +158,25 @@ class AntigravitySession implements AgentSession {
     return this.isUnsent;
   }
 
-  send(message: string, mode: Mode): void {
+  send(message: string, mode: Mode, choice?: Choice): void {
     this.isInterrupting = false;
     this.isUnsent = true;
-    if (mode !== this.mode) {
+    const isSame = JSON.stringify([mode, choice]) === JSON.stringify([this.mode, this.choice]);
+    const isPlanning = mode === 'plan';
+    const wasPlanning = this.mode === 'plan';
+    this.mode = mode;
+    this.choice = choice;
+    if (isPlanning !== wasPlanning) {
       // 計画中の見張りは起動のときに決まるので、同じ会話を開き直す
-      this.mode = mode;
       this.rpc.stop();
       this.opened = this.open();
+    } else if (!isSame) {
+      const { run, rpc } = this;
+      this.opened = this.opened
+        .then(() => (run === this.run ? this.applySettings(rpc) : undefined))
+        .catch((error: unknown) => {
+          if (run === this.run) this.fail(error);
+        });
     }
     const run = this.run;
     void this.opened.then(() => {
@@ -294,16 +316,51 @@ class AntigravitySession implements AgentSession {
     const ref = this.ref ?? text(opened['sessionId']);
     this.ref = ref;
     this.start.onSession(ref);
-    // 計画の間だけ切り替え、実行は利用者の設定のモードで進める
-    const current = text(record(opened['modes'])['currentModeId']);
-    if (current !== '' && current !== 'plan') this.ownMode ??= current;
-    const wanted = this.mode === 'plan' ? 'plan' : (this.ownMode ?? 'default');
-    if (wanted !== current) {
-      await rpc.call('session/set_mode', { sessionId: ref, modeId: wanted });
-    }
-    const model = text(record(opened['models'])['currentModelId']);
-    this.start.emit({ type: 'profile', permission: wanted, ...(model === '' ? {} : { model }) });
+    this.settings = list(opened['configOptions']);
+    this.ownSettings = this.settings;
+    // 会話を開き直すと、CLIは権限も初めの値へ戻す
+    this.cliMode = text(record(opened['modes'])['currentModeId']);
+    await this.applySettings(rpc);
     this.isOpening = false;
+  }
+
+  /** 権限・モデル・深さを、頼まれた値にする。CLIが受け付けた値だけを知らせる。 */
+  private async applySettings(rpc: Rpc): Promise<void> {
+    const permission = CLI_MODES[this.mode];
+    if (permission !== this.cliMode) {
+      await rpc.call('session/set_mode', { sessionId: this.ref, modeId: permission });
+      this.cliMode = permission;
+    }
+    const own = (id: string): string => text(optionOf(this.ownSettings, id)?.['currentValue']);
+    const model = this.choice?.model ?? own('model');
+    await this.setOption(rpc, 'model', model);
+    // 選べる深さは、モデルで変わる。設定の深さは、設定のモデルの物
+    const isOwn = model === own('model');
+    await this.setOption(
+      rpc,
+      'thought_level',
+      this.choice?.effort ?? (isOwn ? own('thought_level') : ''),
+    );
+    const now = (id: string): string => text(optionOf(this.settings, id)?.['currentValue']);
+    this.start.emit({
+      type: 'profile',
+      permission,
+      ...(now('model') === '' ? {} : { model: now('model'), isModelAsked: true }),
+      effort: now('thought_level') || undefined,
+    });
+  }
+
+  private async setOption(rpc: Rpc, configId: string, value: string): Promise<void> {
+    const option = optionOf(this.settings, configId);
+    if (value === '' || option?.['currentValue'] === value) return;
+    if (!list(option?.['options']).some((each) => each['value'] === value)) {
+      // 選べる深さはモデルで違う。無ければCLIが決めた深さのままにし、画面にはその値を出す
+      if (configId === 'thought_level') return;
+      throw new Error(`モデル「${value}」は、今は使えない。ほかのモデルを選ぶ`);
+    }
+    const params = { sessionId: this.ref, configId, value };
+    const changed = await rpc.call('session/set_config_option', params);
+    this.settings = list(changed['configOptions']);
   }
 
   /** 発言を送り、作業の終わりまで受け持つ。 */
@@ -412,6 +469,16 @@ class AntigravitySession implements AgentSession {
       this.start.emit({ type: 'plan', requestId, markdown: plan });
     }
     this.start.emit({ type: 'end', interrupted: isInterrupted });
+    void this.confirmModel();
+  }
+
+  /** 実際に答えたモデルは、CLIの記録にだけ残る。読めなければ、指定した値と出したままにする。 */
+  private async confirmModel(): Promise<void> {
+    const { run, turn } = this;
+    const log = await readFile(transcriptOf(this.ref ?? '', 'transcript'), 'utf8').catch(() => '');
+    const model = answeredModel(log);
+    if (model === undefined || run !== this.run || turn !== this.turn) return;
+    this.start.emit({ type: 'profile', model });
   }
 
   /** 計画は書いた後に直されることがあるので、作業の終わりのファイルを読む。 */
@@ -539,7 +606,15 @@ class AntigravitySession implements AgentSession {
     // CLIは理由を送ってこない。計画中は、見張りが聞かせた物だと分かる
     const isGuarded = this.mode === 'plan' && guardCall(name, args, this.artifacts) !== undefined;
     const reason = isGuarded ? toReason('計画を承認する前の操作', 'hook') : {};
-    this.start.emit({ type: 'permission', requestId: key, title, detail: shown, ...reason });
+    const planning = this.mode === 'plan' ? { isPlanning: true } : {};
+    this.start.emit({
+      type: 'permission',
+      requestId: key,
+      title,
+      detail: shown,
+      ...reason,
+      ...planning,
+    });
   }
 
   private choose({ id, params }: { id: RequestId; params: Raw }, allow: boolean): boolean {
@@ -568,7 +643,7 @@ async function wasDelivered(
   ref: string,
   marker: string,
 ): Promise<'delivered' | 'missing' | 'unknown'> {
-  const path = join(BRAIN, ref, '.system_generated', 'logs', 'transcript_full.jsonl');
+  const path = transcriptOf(ref, 'transcript_full');
   let log: string;
   try {
     log = await readFile(path, 'utf8');

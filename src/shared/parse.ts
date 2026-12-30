@@ -1,14 +1,15 @@
 /** 画面から届いた値を確かめる。形が違う物は捨てる。 */
 import {
   isCliId,
+  isMode,
   type Answer,
+  type Choice,
   type FromChat,
   type FromNow,
   type FromPlan,
   type FromPlans,
   type FromSidebar,
   type FromViewer,
-  type Mode,
   type QueueOp,
 } from './model';
 
@@ -41,8 +42,18 @@ function parseAnswer(raw: unknown): Answer | undefined {
   return undefined;
 }
 
-function isMode(value: unknown): value is Mode {
-  return value === 'plan' || value === 'default';
+const MAX_NAME = 200;
+function parseChoice(raw: unknown): Choice | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { model, effort } = raw;
+  const isName = (value: unknown): value is string =>
+    typeof value === 'string' && value !== '' && value.length <= MAX_NAME;
+  if (model !== undefined && !isName(model)) return undefined;
+  if (effort !== undefined && !isName(effort)) return undefined;
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+  };
 }
 
 function parseQueueOp(raw: unknown): QueueOp | undefined {
@@ -73,9 +84,19 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
       return { type: raw['type'] };
     case 'send': {
       const { text, cli, mode } = raw;
+      const choice = parseChoice(raw['choice']);
       if (!isText(text) || text.trim() === '' || !isCliId(cli)) return undefined;
-      return isMode(mode) ? { type: 'send', text, cli, mode } : undefined;
+      if (!isMode(mode) || choice === undefined) return undefined;
+      return { type: 'send', text, cli, mode, choice };
     }
+    case 'choose': {
+      const { cli, mode } = raw;
+      const choice = parseChoice(raw['choice']);
+      if (!isCliId(cli) || !isMode(mode) || choice === undefined) return undefined;
+      return { type: 'choose', cli, mode, choice };
+    }
+    case 'catalog':
+      return isCliId(raw['cli']) ? { type: 'catalog', cli: raw['cli'] } : undefined;
     case 'tell': {
       const { text, mode } = raw;
       if (!isText(text) || text.trim() === '' || !isMode(mode)) return undefined;

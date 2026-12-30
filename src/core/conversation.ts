@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   CLI_NAMES,
   type Answer,
+  type Choice,
   type Item,
   type ItemOf,
   type Mode,
@@ -22,7 +23,13 @@ import { mergeProfile } from './profile';
 import { redact, redactAndCut } from './redact';
 import { keep } from './redactItems';
 import type { RequestBody, Undelivered } from './requests';
-import { isCutOff, type ConversationMeta, type ConversationStore, type EndKind } from './store';
+import {
+  isCutOff,
+  nextMode,
+  type ConversationMeta,
+  type ConversationStore,
+  type EndKind,
+} from './store';
 import { Talk } from './talk';
 import { askTitle, firstTitle } from './title';
 import { runningTool, waitingRequests } from './waiting';
@@ -39,7 +46,7 @@ const ANSWER_FIRST = '先に、許可か質問に答える';
 const NEWER_REQUEST = '計画が届いている。読んでから、計画への指摘として送る';
 const OTHER_OWNER = '別のウィンドウがこの会話を動かしている';
 
-export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd'>;
+export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd' | 'choice'>;
 
 export interface ConversationOptions {
   store: ConversationStore;
@@ -127,6 +134,7 @@ export class Conversation {
       takeBack: (direct, held) => this.sendQueue.takeBack(direct, held),
       tell: (id, text, mode) => this.sendQueue.tell(text, mode, id),
       editQueue: (op) => this.sendQueue.apply(op),
+      choose: (choice) => this.updateMeta({ choice }),
       transmit,
       interrupt: () => void this.interrupt(),
       reveal: () => options.onReveal?.(),
@@ -176,6 +184,7 @@ export class Conversation {
       cwd: start.cwd,
       title: '新しい会話',
       mode: 'default',
+      ...(start.choice === undefined ? {} : { choice: start.choice }),
       createdAt,
       running: false,
       status: 'idle',
@@ -288,6 +297,12 @@ export class Conversation {
     if (op.op !== 'save') this.outbox.post({ kind: 'queue', op });
     else this.outbox.post({ kind: 'queue', op: { ...op, text: redact(op.text) } }, op.text);
     return undefined;
+  }
+
+  /** モデルと深さを選ぶ。次に送る発言から効く。待ち行列に残っている指示にも効く。 */
+  choose(choice: Choice): void {
+    if (this.holdOwner()) this.updateMeta({ choice });
+    else this.outbox.post({ kind: 'choose', choice });
   }
 
   /** 別のウィンドウに頼んだ文を、届くまでこの画面に出す。 */
@@ -514,13 +529,13 @@ export class Conversation {
     this.settle();
   }
 
-  private replyToPlan(itemId: string, answer: PlanAnswer): void {
+  private replyToPlan(itemId: string, answer: Omit<PlanAnswer, 'mode'>): void {
     const requestId = this.asks.take(itemId);
-    const mode = answer.approve ? 'default' : 'plan';
+    const mode = answer.approve ? nextMode(this.meta) : 'plan';
     const item = this.talk.get(itemId);
     const planWork = answer.approve && item?.kind === 'plan' ? item.version : undefined;
     this.updateMeta({ mode, planWork, ended: undefined });
-    if (requestId !== undefined && this.session?.answer(requestId, answer) === true) {
+    if (requestId !== undefined && this.session?.answer(requestId, { ...answer, mode }) === true) {
       this.isActive = true;
       this.settle();
     } else this.transmit(answer.text, mode, planWork);
@@ -533,10 +548,13 @@ export class Conversation {
     this.isActive = true;
     this.isUnasked = false;
     this.touch();
-    this.updateMeta({ mode, planWork, ended: undefined, copiedAt: undefined });
+    this.updateMeta({
+      ...{ mode, workMode: mode === 'plan' ? nextMode(this.meta) : mode },
+      ...{ planWork, ended: undefined, copiedAt: undefined },
+    });
     this.settle();
     try {
-      this.startSession(mode).send(text, mode);
+      this.startSession(mode).send(text, mode, this.meta.choice);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.handle({ type: 'failure', message, fatal: true });

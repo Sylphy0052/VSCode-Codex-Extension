@@ -17,6 +17,7 @@ const UNDONE: Record<RequestBody['kind'], string> = {
   send: '別のウィンドウへ送れなかった',
   tell: '別のウィンドウへ送れなかった',
   queue: '待ち行列を変えられなかった',
+  choose: 'モデルと深さを変えられなかった',
   interrupt: '中断できなかった',
   reveal: '動かしているウィンドウを前に出せなかった',
   redeliver: '送り直せなかった',

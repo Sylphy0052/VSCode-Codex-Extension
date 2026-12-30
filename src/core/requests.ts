@@ -5,7 +5,7 @@
  * <番号>.result   届かなかったか、届いたか分からない理由
  */
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
-import type { Mode, QueueOp } from '../shared/model';
+import type { Choice, Mode, QueueOp } from '../shared/model';
 import { createOnce, isMissing, readJson, replace } from './files';
 import { LetterBox } from './letters';
 
@@ -18,6 +18,8 @@ export type RequestBody =
   /** 応答の途中へ、作業を止めずに伝える。 */
   | { kind: 'tell'; text: string; mode: Mode }
   | { kind: 'queue'; op: QueueOp }
+  /** モデルと深さを変える。 */
+  | { kind: 'choose'; choice: Choice }
   | { kind: 'interrupt' }
   /** 会話のタブを前に出す。 */
   | { kind: 'reveal' }

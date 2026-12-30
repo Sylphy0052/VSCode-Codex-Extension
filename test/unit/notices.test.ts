@@ -52,7 +52,7 @@ function begin(text: string, isVisible = false): mock.FakePanel {
   const panel = mock.panels.at(-1);
   if (panel === undefined) throw new Error('タブが無い');
   panel.receive({ type: 'ready' });
-  panel.receive({ type: 'send', text, cli: 'claude', mode: 'default' });
+  panel.receive({ type: 'send', text, cli: 'claude', mode: 'default', choice: {} });
   panel.visible = isVisible;
   return panel;
 }
@@ -141,14 +141,14 @@ describe('通知する出来事', () => {
     const panel = begin('作業');
     end();
     await settle();
-    panel.receive({ type: 'send', text: '次', cli: 'claude', mode: 'default' });
+    panel.receive({ type: 'send', text: '次', cli: 'claude', mode: 'default', choice: {} });
     end();
     await settle();
     expect(infos()).toHaveLength(2);
-    panel.receive({ type: 'send', text: '次', cli: 'claude', mode: 'default' });
+    panel.receive({ type: 'send', text: '次', cli: 'claude', mode: 'default', choice: {} });
     fail();
     await settle();
-    panel.receive({ type: 'send', text: '次', cli: 'claude', mode: 'default' });
+    panel.receive({ type: 'send', text: '次', cli: 'claude', mode: 'default', choice: {} });
     fail();
     await settle();
     expect(warnings()).toHaveLength(2);
@@ -595,7 +595,7 @@ describe('複数のウィンドウ', () => {
     start();
     mock.focusListeners.at(-1)?.({ focused: true });
     await settle();
-    panel.receive({ type: 'send', text: '続き', cli: 'claude', mode: 'default' });
+    panel.receive({ type: 'send', text: '続き', cli: 'claude', mode: 'default', choice: {} });
     end();
     // 前からあるウィンドウが代わる前に、後から開いたウィンドウが出す
     await settle();

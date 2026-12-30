@@ -14,6 +14,7 @@ const plan: PlanView = {
   delivery: 'none',
   itemId: 'i2',
   place: 'repo',
+  nextMode: 'edit',
 };
 let posted: FromPlan[];
 let saved: Saved | undefined;

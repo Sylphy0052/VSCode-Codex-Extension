@@ -93,7 +93,17 @@ CLIごとの違い:
 
 - 候補は、Claude Codeの`initialize`の返事、Codexの`model/list`、Antigravityの`session/new`の返事から取り、送る前に照らす
 - Antigravityは、`session/load`でモデルと権限の両方が既定に戻る。再開の後に、両方を指定し直す
-- Antigravityのモデルは、設定を受け付けた値を「指定した値」として出し、実際のモデル名は記録から読めたときだけ出す。記録の`model`は、測ったときに目で見ただけで、ログには残していない。作るときに確かめ直す
+- Antigravityのモデルは、設定を受け付けた値を「指定した値」として出し、実際のモデル名は記録から読めたときだけ出す。記録の`model`は、PR9で確かめ直した（`claude-sonnet-5-5-medium`のように、深さの付いた名前で残る）
+
+PR9で測ったこと（Claude Code 2.1.358、Codex 0.179.0、Antigravity 1.6.5。各1回）:
+
+- Claude Codeの`set_model`に`default`を渡すと、利用者の設定（`settings.json`の`model`）ではなく、CLIの既定のモデルになる。設定のモデルは`get_settings`の`effective.model`にある
+- Claude Codeは`--resume`で前に選んだモデルへ戻す。深さは戻さず、設定の値になる
+- Claude Codeのモデルの候補は、`disableAllHooks`を渡すと利用者のフックを動かさずに読める。約5秒かかる
+- Codexは`thread/start`の`sandbox`と`approvalPolicy`で、利用者の設定より優先して権限を決められる。返事の`sandbox.type`と`approvalPolicy`で確かめる
+- Codexの`turn/start`は、`collaborationMode.settings`の`model`と`reasoning_effort`に従う。深さを`null`にすると、知らせの`effort`も`null`になる
+- Antigravityの深さの候補は、今のモデルの分だけが`thought_level`に届く。ほかのモデルの分は、`models.availableModels`の番号の終わり（`-high`など）から読む。深さを選べないモデルでは`thought_level`が無い
+- Antigravityは、発言を送らなかった会話を一覧に残さない
 
 ## 脇道の質問
 

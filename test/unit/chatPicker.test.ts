@@ -62,7 +62,7 @@ function shown() {
   return { panel, texts: items.map((item) => 'text' in item && item.text) };
 }
 const send = (panel: mock.FakePanel, text: string): void =>
-  panel.receive({ type: 'send', text, cli: 'claude', mode: 'default' });
+  panel.receive({ type: 'send', text, cli: 'claude', mode: 'default', choice: {} });
 
 describe('CLIの履歴から開く', () => {
   it('CLIの側に残る会話を足して並べ、選ぶと前のやり取りから続けられる', async () => {

@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   STATUS_NAMES,
+  type Choice,
   type CliId,
   type FromChat,
   type Mode,
-  type Profile,
+  type Start,
   type ToChat,
 } from '../../shared/model';
 import { ItemView } from './Items';
 import type { AnswerDraft } from '../common/requests';
 import { Queue, type Editing } from './Queue';
+import { Confirmed, Settings } from './Settings';
 import { reduce, type ChatView } from './state';
 
 export interface Saved {
@@ -17,6 +19,8 @@ export interface Saved {
   draft?: string;
   cli?: CliId;
   mode?: Mode;
+  /** 会話を始める前に選んだモデルと深さ。始めた後は、会話の記録にある。 */
+  choice?: Choice;
   /** 質問への書きかけの答え。 */
   answers?: Record<string, AnswerDraft>;
   /** 直している途中の、待ち行列の指示。 */
@@ -40,7 +44,8 @@ export function App({ saved, post, save }: AppProps) {
   const [view, setView] = useState<ChatView | undefined>(undefined);
   const [draft, setDraft] = useState(saved.draft ?? '');
   const [cli, setCli] = useState<CliId | undefined>(saved.cli);
-  const [mode, setMode] = useState<Mode>(saved.mode ?? 'default');
+  const [mode, setMode] = useState(saved.mode);
+  const [choice, setChoice] = useState(saved.choice);
   const [answers, setAnswers] = useState(saved.answers ?? {});
   const [editing, setEditing] = useState(saved.editing);
   const isAtBottom = useRef(true);
@@ -77,13 +82,14 @@ export function App({ saved, post, save }: AppProps) {
     if (view === undefined) return;
     save({
       draft,
-      mode,
       answers,
+      ...(mode === undefined ? {} : { mode }),
+      ...(choice === undefined ? {} : { choice }),
       ...(conversationId === undefined ? {} : { conversationId }),
       ...(cli === undefined ? {} : { cli }),
       ...(editing === undefined ? {} : { editing }),
     });
-  }, [view === undefined, conversationId, draft, cli, mode, answers, editing]);
+  }, [view === undefined, conversationId, draft, cli, mode, choice, answers, editing]);
 
   // 直している間に、ほかのウィンドウが送ったか消した
   const queued = view?.meta.queue?.entries;
@@ -102,11 +108,16 @@ export function App({ saved, post, save }: AppProps) {
     if (hostMode !== undefined) setMode(hostMode);
   }, [hostMode]);
 
-  if (view === undefined) return <p class="loading muted">読み込み中</p>;
+  const usable = view?.clis.find((c) => c.blocked === undefined)?.id;
+  const chosen = conversationId === undefined ? (cli ?? usable ?? view?.meta.cli) : view?.meta.cli;
+  const option = view?.clis.find((c) => c.id === chosen);
+  const canList = option !== undefined && option.blocked === undefined;
+  useEffect(() => {
+    if (canList && chosen !== undefined) post({ type: 'catalog', cli: chosen });
+  }, [canList, chosen]);
+
+  if (view === undefined || chosen === undefined) return <p class="loading muted">読み込み中</p>;
   const { meta, items, clis } = view;
-  const usable = clis.find((c) => c.blocked === undefined)?.id;
-  const chosen = conversationId === undefined ? (cli ?? usable ?? meta.cli) : meta.cli;
-  const option = clis.find((c) => c.id === chosen);
   const waitingPlan = items.some((i) => i.kind === 'plan' && i.state === 'waiting');
   const waitingOther = items.some(
     (i) => (i.kind === 'permission' || i.kind === 'question') && i.state === 'waiting',
@@ -114,17 +125,34 @@ export function App({ saved, post, save }: AppProps) {
   const isRunning = meta.status === 'running';
   const isBusy = isRunning || (waitingOther && !waitingPlan);
   const planBlocked = option?.planBlocked;
-  const sendMode: Mode = planBlocked === undefined ? mode : 'default';
+  const first = conversationId === undefined ? option?.start : meta;
+  const wanted = mode ?? first?.mode ?? 'default';
+  const sendMode: Mode = wanted === 'plan' && planBlocked !== undefined ? 'default' : wanted;
+  const sendChoice = (conversationId === undefined ? choice : undefined) ?? first?.choice ?? {};
   const canSend = draft.trim() !== '' && option?.blocked === undefined;
 
   const give = (message: FromChat): void => {
     if (!canSend) return;
     isAtBottom.current = true;
-    setView({ meta, items, clis });
+    setView({ meta, items, clis, catalogs: view.catalogs });
     setDraft('');
     post(message);
   };
-  const send = (): void => give({ type: 'send', text: draft, cli: chosen, mode: sendMode });
+  const send = (): void =>
+    give({ type: 'send', text: draft, cli: chosen, mode: sendMode, choice: sendChoice });
+  const choose = (next: Start): void => {
+    setMode(next.mode);
+    if (conversationId === undefined) setChoice(next.choice);
+    // CLIを替えて戻ったときも、今選んだ物から始める
+    setView({ ...view, clis: clis.map((c) => (c.id === chosen ? { ...c, start: next } : c)) });
+    post({ type: 'choose', cli: chosen, ...next });
+  };
+  const changeCli = (next: CliId): void => {
+    setCli(next);
+    // 権限とモデルは、CLIごとに前に選んだ物にする
+    setMode(undefined);
+    setChoice(undefined);
+  };
   const onKeyDown = (event: KeyboardEvent): void => {
     // 変換の確定に使うEnterでは送らない
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229)
@@ -187,7 +215,7 @@ export function App({ saved, post, save }: AppProps) {
             aria-label="使うCLI"
             value={chosen}
             disabled={conversationId !== undefined}
-            onChange={(e) => setCli(e.currentTarget.value as CliId)}
+            onChange={(e) => changeCli(e.currentTarget.value as CliId)}
           >
             {clis.map((c) => (
               <option key={c.id} value={c.id} disabled={c.blocked !== undefined}>
@@ -196,14 +224,6 @@ export function App({ saved, post, save }: AppProps) {
               </option>
             ))}
           </select>
-          <button
-            aria-pressed={sendMode === 'plan'}
-            disabled={planBlocked !== undefined || waitingPlan}
-            title="変更の前に計画を出させ、承認してから進める"
-            onClick={() => setMode(mode === 'plan' ? 'default' : 'plan')}
-          >
-            先に計画を出す
-          </button>
           <span class="small muted dest">
             送り先: <b>{meta.folder}</b>
             {meta.branch !== undefined && <> › {meta.branch}</>} › {option?.name}
@@ -230,26 +250,15 @@ export function App({ saved, post, save }: AppProps) {
             </button>
           </span>
         </div>
+        <Settings
+          {...{ cli: chosen, mode: sendMode, choice: sendChoice, planBlocked }}
+          catalog={view.catalogs[chosen]}
+          isPlanWaiting={waitingPlan}
+          onChoose={choose}
+          onReload={() => post({ type: 'catalog', cli: chosen })}
+        />
         {items.length > 0 && <Confirmed profile={meta.profile} />}
-        {planBlocked !== undefined && (
-          <p class="small muted">計画モードは使えない: {planBlocked}</p>
-        )}
       </footer>
     </div>
-  );
-}
-
-/** CLIが返した設定。頼んだだけの値は出さない。 */
-function Confirmed({ profile }: { profile: Profile | undefined }) {
-  const values = [
-    profile?.model && `モデル ${profile.model}`,
-    profile?.permission && `権限 ${profile.permission}`,
-  ].filter(Boolean);
-  return (
-    <p class="small muted">
-      {values.length > 0
-        ? `CLIが返した設定: ${values.join(' · ')}`
-        : 'モデルと権限は、次に送ったときにCLIへ確かめて出す'}
-    </p>
   );
 }

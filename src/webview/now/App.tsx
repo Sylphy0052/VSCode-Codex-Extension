@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   CLI_NAMES,
+  MODE_NAMES,
   STALL_MS,
   type FromNow,
   type NowCard,
@@ -299,6 +300,9 @@ function Body({ card, draft, isBusy, setDraft, post, send }: CardProps) {
             </button>
           </div>
           <Place card={card} />
+          {card.nextMode !== undefined && (
+            <p class="small muted">承認の後の権限: {MODE_NAMES[card.nextMode]}</p>
+          )}
         </footer>
       </>
     );
