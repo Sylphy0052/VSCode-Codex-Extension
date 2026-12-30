@@ -1,0 +1,54 @@
+/**
+ * Antigravityの会話に、流れを変えずに質問する。会話を複製して聞く（1.6.5で確かめた形）。
+ * 複製はCLIの履歴に残り、消す手段が無いので、番号を残して一覧から除く。
+ */
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import type { AntigravityOptions } from './antigravity';
+import { askFolder, forkFile, seenFile, writeHooks } from './antigravityGuard';
+import { greetAntigravity } from './antigravityHistory';
+import { record, text, type Raw } from './raw';
+import { withRpc } from './rpc';
+
+const ASK_MS = 2 * 60_000;
+
+export function askAntigravity(
+  { command, connect, guard }: AntigravityOptions,
+  { cwd, ref, question }: { cwd: string; ref: string; question: string },
+): Promise<string> {
+  const folder = askFolder(guard.folder);
+  mkdirSync(folder, { recursive: true });
+  writeHooks({ folder, script: guard.script }, 'agent-sessions-ask', ['deny']);
+  let fork = '';
+  let answer = '';
+  let ran = '';
+  const onNotification = (method: string, params: Raw): void => {
+    // 複製した会話を開く間は、過去のやり取りが流れてくる
+    if (method !== 'session/update' || fork === '') return;
+    const update = record(params['update']);
+    const kind = text(update['sessionUpdate']);
+    if (kind === 'agent_message_chunk') answer += text(record(update['content'])['text']);
+    if (kind.startsWith('tool_call') && update['status'] === 'completed') {
+      ran = text(update['name']) || '名前は不明';
+    }
+  };
+  const options = { command, connect, cwd, onNotification, limitMs: ASK_MS };
+  return withRpc({ ...options, args: ['acp', '--add-dir', folder] }, async (rpc) => {
+    await greetAntigravity(rpc);
+    const made = await rpc.call('session/fork', { cwd, mcpServers: [], sessionId: ref });
+    const id = text(made['sessionId']);
+    if (id === '') throw new Error('Antigravityが会話を複製できなかった');
+    writeFileSync(forkFile(folder, id), '');
+    fork = id;
+    const prompt = [{ type: 'text', text: question }];
+    const result = await rpc.call('session/prompt', { sessionId: id, prompt });
+    // フックが読み込まれないと、CLIは黙って道具を通す
+    if (!existsSync(seenFile(folder, id))) {
+      throw new Error('質問の間に道具を止める見張りが動かなかったので、答えを使わない');
+    }
+    if (ran !== '') throw new Error(`質問の間に、止めたはずの道具が動いた: ${ran}`);
+    if (result['stopReason'] !== 'end_turn' || answer.trim() === '') {
+      throw new Error('Antigravityが答えを返さなかった');
+    }
+    return answer.trim();
+  });
+}

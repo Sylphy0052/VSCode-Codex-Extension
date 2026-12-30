@@ -6,7 +6,7 @@ import { describeTool, guardPlan } from '../../src/core/adapters/claudeTools';
 import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import { findCommand } from '../../src/core/adapters/command';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
-import { FAKE_KEY, temporaryDir } from './helpers';
+import { FAKE_KEY, FakeTools, temporaryDir } from './helpers';
 
 // 届く行の形は、Claude Code 2.1.358の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -744,5 +744,185 @@ describe('Claude Codeの残量と下位のエージェント', () => {
     receive(reply({ subtype: 'error', error: 'unknown' }));
     expect(events).toHaveLength(before);
     expect(stops).toBe(0);
+  });
+});
+
+describe('会話間のツール', () => {
+  const ARGS = { to: 'c2', body: '型を変えた', expectReply: false };
+  const SEND = 'mcp__task-messaging__send_message';
+  let tools: FakeTools;
+  const start = (mode: 'default' | 'plan' = 'default'): AgentSession => {
+    tools = new FakeTools();
+    sent = [];
+    return claudeProvider({
+      command: () => 'claude',
+      connect: (options) => {
+        line = options;
+        return { send: (m) => sent.push(m as Raw) > 0, stop: () => undefined };
+      },
+    }).start({
+      cwd: '/work',
+      mode,
+      tools,
+      onSession: () => undefined,
+      emit: (e) => events.push(e),
+    });
+  };
+  const settle = () => new Promise((done) => setTimeout(done, 0));
+  /** `sdk`は、この起動で渡したMCP。 */
+  const own = (tool: string, input: Raw, source = 'sdk'): Raw => {
+    const message = ask(tool, input);
+    const request = { ...(message['request'] as Raw), mcp_server: { source } };
+    return { ...message, request };
+  };
+  const decision = (): unknown =>
+    ((reply() as Raw | undefined)?.['hookSpecificOutput'] as Raw | undefined)?.[
+      'permissionDecision'
+    ];
+
+  it('設定ファイルを書き換えず、起動の引数と初めの指示でツールを渡す', () => {
+    start();
+    const config = line.args[line.args.indexOf('--mcp-config') + 1] ?? '';
+    expect(JSON.parse(config)).toEqual({
+      mcpServers: { 'task-messaging': { type: 'sdk', name: 'task-messaging' } },
+    });
+    expect(sent[0]).toMatchObject({ request: { sdkMcpServers: ['task-messaging'] } });
+  });
+
+  it('CLIから届いたMCPの1通に答え、通知にも返事を返す', async () => {
+    start();
+    const call = (message: Raw): Raw => ({
+      ...{ type: 'control_request', request_id: 'm1' },
+      request: { subtype: 'mcp_message', server_name: 'task-messaging', message },
+    });
+    receive(call({ id: 7, method: 'tools/list' }));
+    await settle();
+    expect(reply()).toEqual({ mcp_response: { jsonrpc: '2.0', id: 7, result: {} } });
+    receive(call({ method: 'notifications/initialized' }));
+    await settle();
+    expect(reply()).toEqual({ mcp_response: { jsonrpc: '2.0', id: 0, result: {} } });
+    expect(tools.handled).toHaveLength(2);
+  });
+
+  it('送信は利用者に聞き、許可したときだけ、CLIへ返す前に1回分を通す', () => {
+    const chat = start();
+    receive(own(SEND, ARGS));
+    expect(events.at(-1)).toMatchObject({
+      ...{ type: 'permission', title: '別の会話へ送る: 相手', detail: '型を変えた' },
+      isSpeaking: true,
+    });
+    chat.answer('toolu_1', { kind: 'permission', allow: false });
+    expect([tools.permits, reply()]).toMatchObject([[], { behavior: 'deny' }]);
+    receive(own(SEND, ARGS));
+    chat.answer('toolu_1', { kind: 'permission', allow: true });
+    expect([tools.permits, reply()]).toMatchObject([[ARGS], { behavior: 'allow' }]);
+  });
+
+  it('送信のほかのツールと、許してある送信は、聞かずに通す', () => {
+    start();
+    receive(own('mcp__task-messaging__list_sessions', {}));
+    expect(reply()).toMatchObject({ behavior: 'allow' });
+    tools.isAllowed = true;
+    receive(own(SEND, ARGS));
+    expect(reply()).toMatchObject({ behavior: 'allow' });
+    expect([events, tools.permits]).toEqual([[], []]);
+  });
+
+  it('利用者の設定にある同じ名前のMCPは、ふつうの操作として聞く', () => {
+    start();
+    const before = sent.length;
+    receive(own('mcp__task-messaging__list_sessions', {}, 'user'));
+    expect(events).toHaveLength(1);
+    expect(events[0]).not.toHaveProperty('isSpeaking');
+    expect(sent).toHaveLength(before);
+  });
+
+  it('CLIの設定で許してあっても、初めの送信は必ず聞かせる', () => {
+    start();
+    receive(hook(SEND, ARGS, 'default'));
+    expect(decision()).toBe('ask');
+    receive(hook('SendMessage', { to: 'other', message: 'a' }, 'default'));
+    expect(decision()).toBe('ask');
+    receive(hook('mcp__task-messaging__list_sessions', {}, 'default'));
+    expect(decision()).toBeUndefined();
+    tools.isAllowed = true;
+    for (const [name, input] of [
+      [SEND, ARGS],
+      ['SendMessage', { to: 'other' }],
+    ] as const) {
+      receive(hook(name, input, 'default'));
+      expect(decision()).toBeUndefined();
+    }
+  });
+
+  it('CLIの本体の送信は、計画中は許してあっても断り、下位のエージェント宛ては止めない', () => {
+    start('plan');
+    tools.isAllowed = true;
+    receive(hook('SendMessage', { to: 'other', message: 'a' }));
+    expect(decision()).toBe('deny');
+    start();
+    receive(
+      assistant('m1', { type: 'tool_use', id: 't1', name: 'Agent', input: { name: 'reader' } }),
+    );
+    // 始まるまでは、同じ名前の別の会話かもしれない
+    receive(hook('SendMessage', { to: 'reader', message: 'a' }, 'default'));
+    expect(decision()).toBe('ask');
+    const started = { type: 'system', subtype: 'task_started', task_type: 'local_agent' };
+    receive({ ...started, task_id: 'a1', tool_use_id: 't1' });
+    for (const to of ['reader', 'a1', 'main']) {
+      receive(hook('SendMessage', { to, message: 'a' }, 'default'));
+      expect([to, decision()]).toEqual([to, undefined]);
+    }
+  });
+
+  it('CLIの本体の送信を聞くときも、「この会話の間は許可」を選べる', () => {
+    start();
+    receive(ask('SendMessage', { to: 'other', message: 'a' }));
+    expect(events.at(-1)).toMatchObject({ type: 'permission', isSpeaking: true });
+  });
+
+  it('動いている会話に、流れに残さずに質問する', async () => {
+    const chat = start();
+    const answered = chat.ask?.('型は？');
+    const asked = sent.at(-1);
+    expect(asked).toMatchObject({ request: { subtype: 'side_question', question: '型は？' } });
+    const respond = (more: Raw): Raw => ({
+      type: 'control_response',
+      response: { request_id: asked?.['request_id'], ...more },
+    });
+    receive(respond({ subtype: 'success', response: { response: 'Peer型' } }));
+    expect(await answered).toBe('Peer型');
+    const failed = chat.ask?.('型は？');
+    const id = sent.at(-1)?.['request_id'];
+    receive({
+      type: 'control_response',
+      response: { subtype: 'error', request_id: id, error: 'no' },
+    });
+    await expect(failed).rejects.toThrow('no');
+    const cut = chat.ask?.('型は？');
+    chat.stop();
+    await expect(cut).rejects.toThrow('止めた');
+    expect(events).toEqual([]);
+  });
+
+  it('動いていない会話には、記録を残さない別のプロセスで質問する', async () => {
+    const provider = claudeProvider({
+      command: () => 'claude',
+      connect: (options) => {
+        line = options;
+        const send = (message: unknown): boolean => {
+          const { request_id, request } = message as { request_id: string; request: Raw };
+          const response = request['subtype'] === 'side_question' ? { response: 'Peer型' } : {};
+          const body = { subtype: 'success', request_id, response };
+          queueMicrotask(() => options.onMessage({ type: 'control_response', response: body }));
+          return true;
+        };
+        return { send, stop: () => undefined };
+      },
+    });
+    expect(await provider.ask?.({ cwd: '/work', ref: 's1', question: '型は？' })).toBe('Peer型');
+    expect(line.args).toEqual(
+      expect.arrayContaining(['--no-session-persistence', '--resume', 's1']),
+    );
   });
 });

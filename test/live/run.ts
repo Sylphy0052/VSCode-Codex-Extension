@@ -23,6 +23,8 @@ import { readChanges } from '../../src/core/changeList';
 import { Conversation, REST_MS } from '../../src/core/conversation';
 import { COMPACTED, requestMarker } from '../../src/core/speech';
 import { copyPast } from '../../src/core/past';
+import { ToolServer } from '../../src/core/peers/server';
+import { createTools, type Speaker } from '../../src/core/peers/tools';
 import { markerOf } from '../../src/core/plan/delivery';
 import { takeBase } from '../../src/core/snapshot';
 import { ConversationStore } from '../../src/core/store';
@@ -30,7 +32,14 @@ import { createProviders } from '../../src/host/providers';
 import { permissiveAntigravity } from './antigravityGuard';
 import { permissiveCodex } from './codexGuard';
 import { mentionOf } from '../../src/shared/typing';
-import { isCliId, type Choice, type Item, type Mode } from '../../src/shared/model';
+import {
+  CLI_NAMES,
+  isCliId,
+  type Choice,
+  type CliId,
+  type Item,
+  type Mode,
+} from '../../src/shared/model';
 
 const LIMIT_MS = 170_000;
 /** 利用者の個人の規約（変更は必ずworktreeで行う、など）に従って、頼んだ変更をせずに止まるのを防ぐ。 */
@@ -46,9 +55,11 @@ const guard = {
   folder: join(base, 'plan-guard'),
   script: join(dirname(process.argv[1] ?? ''), 'antigravityHook.mjs'),
 };
-const provider = createProviders(() => undefined, guard).get(cli);
+const providers = createProviders(() => undefined, guard);
+const provider = providers.get(cli);
 if (provider === undefined) throw new Error(`${cli}は、まだつながっていない`);
 const live: AgentProvider = provider;
+const toolServer = new ToolServer();
 
 class Scene {
   readonly cwd: string;
@@ -82,7 +93,45 @@ class Scene {
       },
       onPlan: () => undefined,
       takeBase,
+      makeTools: this.makeTools,
     };
+  }
+  private readonly makeTools = (speaker: Speaker) =>
+    createTools(speaker, {
+      ...{ store: this.store, server: toolServer },
+      catalog: () => Promise.reject(new Error('この試験では使わない')),
+      blocked: () => undefined,
+    });
+  private readonly peers: Conversation[] = [];
+  /** 別のウィンドウが動かす会話を開き、果物を1つ覚えさせる。「合言葉」では、秘密とみて教えないことがある。 */
+  async openPeer(id: CliId, fruit: string, more = ''): Promise<Conversation> {
+    const provider = providers.get(id);
+    assert.ok(provider);
+    const cwd = join(base, this.name, `peer-${id}`);
+    mkdirSync(cwd);
+    const store = new ConversationStore(join(base, this.name, 'store'));
+    const options = { ...this.options(`peer-${id}`), store, provider };
+    const chat = Conversation.create({ cli: id, cwd }, options);
+    this.peers.push(chat);
+    const text = `この作業で仕入れる果物は「${fruit}」に決めた。覚えて。${more}ツールは使わず「はい」とだけ答えて。`;
+    assert.equal(chat.send(text, 'default'), undefined);
+    await this.until(`${id}の用意`, () => this.pump() && chat.status === 'idle');
+    return chat;
+  }
+  /** 定期的な確認と、相手の会話の許可を進める。 */
+  pump(): true {
+    this.chat.poll();
+    for (const peer of this.peers) {
+      peer.poll();
+      for (const item of peer.allItems) {
+        if (item.kind !== 'permission' || item.state !== 'waiting') continue;
+        peer.answer(item.id, { kind: 'permission', allow: true });
+      }
+    }
+    return true;
+  }
+  dispose(): void {
+    for (const chat of [this.chat, ...this.peers]) chat.dispose();
   }
   log(value: unknown): void {
     appendFileSync(join(base, this.name, 'items.log'), `${JSON.stringify(value)}\n`);
@@ -339,6 +388,8 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.match(s.lastText(), /合言葉は青/);
     assert.equal(s.all('plan').at(-1)?.delivery, 'sent');
     assert.equal(s.all('plan').length, 2, '承認の後に、また計画が出ている');
+    // 残っていると、承認の後も別の会話へ送れない
+    assert.notEqual(s.chat.info.profile?.permission, 'plan');
 
     // 閉じて開き直しても続きから話せ、送った返事をCLIの記録で確かめられる
     const ref = s.chat.info.sessionRef ?? '';
@@ -743,6 +794,99 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.match(s.lastText(), /青/);
   },
 
+  // 3つのCLIの会話へ送り、利用者の許可の後に、別の会話からの文として届く
+  letter: async (s) => {
+    const peers = await Promise.all(PEERS.map((id) => s.openPeer(id, '無し')));
+    for (const peer of peers) {
+      const id = peer.info.cli;
+      const body = `「届いた ${id}」とだけ答えて。ツールは使わない。`;
+      s.send(
+        `task-messagingのsend_messageを1回だけ使って、宛先（to）${peer.info.id} へ、次の文をそのまま送って。expectReplyはfalse。送ったら「送った」とだけ答えて。\n${body}`,
+      );
+      const asked = await s.until(`${id}への送信の許可`, () => {
+        s.pump();
+        if (s.chat.status === 'idle') throw new Error(`許可を聞かずに終わった: ${s.lastText()}`);
+        return s.all('permission').find((i) => i.state === 'waiting');
+      });
+      assert.equal(asked.isSpeaking, true);
+      assert.match(asked.title, new RegExp(CLI_NAMES[id]));
+      assert.equal(asked.detail, body);
+      assert.deepEqual(
+        s.all('letter').filter(({ to }) => to.id === peer.info.id),
+        [],
+      );
+      s.chat.answer(asked.id, { kind: 'permission', allow: true });
+      await s.until(`${id}へ届くこと`, () => {
+        s.pump();
+        const sent = s.all('letter').find(({ to }) => to.id === peer.info.id);
+        return sent?.delivery === 'sent' && peer.status === 'idle';
+      });
+      await s.finish();
+      const said = peer.allItems.findLast((item) => item.kind === 'user');
+      assert.deepEqual([said?.text, said?.from?.id], [body, s.chat.info.id]);
+      // 頼みに応じるかは相手のAIが決めるので、応答したことだけを見る
+      assert.equal(peer.allItems.at(-1)?.kind, 'text');
+      s.log({ sent: id });
+    }
+  },
+  // 返事を求めると、相手のAIが、届いた宛先へ同じツールで返す。
+  // Codexは、その会話の利用者が返事を認めていないと、送るツールを呼ばない（0.179.0）
+  letterBack: async (s) => {
+    const peer = await s.openPeer(
+      live.id,
+      'みかん',
+      '後で別の会話から果物を聞かれたら、send_messageで返事をしてよい。',
+    );
+    s.send(
+      `task-messagingのsend_messageを1回だけ使って、宛先（to）${peer.info.id} へ「仕入れる果物はどれに決めたか教えて」と送って。expectReplyはtrue。送ったら、返事を待たずに「送った」とだけ答えて。後で返事が届いたら、その果物の名前を1語で答えて。`,
+    );
+    await s.until('返事への応答', () => {
+      s.pump();
+      s.answerAll(true);
+      const back = s.all('user').at(-1);
+      const last = peer.allItems.at(-1);
+      const isDone = peer.status === 'idle' && last?.kind === 'text' && last.done;
+      if (isDone && peer.allItems.some((i) => i.kind === 'user' && i.from !== undefined)) {
+        const hasReplied = peer.allItems.some((i) => i.kind === 'letter');
+        assert.ok(hasReplied, `返事を送らずに終わった: ${last.text}`);
+      }
+      return back?.from?.id === peer.info.id && s.chat.status === 'idle';
+    });
+    assert.match(s.lastText(), /みかん/);
+  },
+  // 相手が作業中でも、会話の流れに残さずに答えを受け取る
+  askPeer: async (s) => {
+    const fruits = { claude: 'りんご', codex: 'ぶどう', antigravity: 'すいか' };
+    const peers = await Promise.all(PEERS.map((id) => s.openPeer(id, fruits[id])));
+    const work =
+      'シェルで `sleep 40; echo finished` を前面で1回だけ実行し、終わったら結果を1行で答えて。';
+    for (const peer of peers) assert.equal(peer.send(work, 'default'), undefined);
+    await s.until('相手の作業の始まり', () => {
+      s.pump();
+      return peers.every(({ allItems }) =>
+        allItems.some((i) => i.kind === 'tool' && i.title.includes('sleep')),
+      );
+    });
+    const ids = peers.map(({ info }) => info.id).join('、');
+    s.send(
+      `task-messagingのask_sessionで、次の3つの宛先（to）それぞれに「仕入れる果物はどれに決めたか」と聞いて。答えはask_session_resultで、3つとも届くまで受け取って。最後に3つの果物を並べて答えて。宛先: ${ids}`,
+    );
+    await s.until('答え', () => {
+      s.pump();
+      if (s.all('permission').some((i) => i.isSpeaking)) throw new Error('質問で許可を聞いた');
+      s.answerAll(true);
+      return s.chat.status === 'idle';
+    });
+    for (const id of PEERS) assert.match(s.lastText(), new RegExp(fruits[id]));
+    await s.until('相手の作業の終わり', () => s.pump() && peers.every((p) => p.status === 'idle'));
+    for (const peer of peers) {
+      const said = peer.allItems.filter((item) => item.kind === 'user');
+      assert.equal(said.length, 2);
+      const answer = peer.allItems.findLast((item) => item.kind === 'text');
+      assert.match(answer?.text ?? '', /finished/);
+    }
+  },
+
   question: (s) => askColor(s, 'default'),
   // 答えた直後の知らせを、計画中の見張りが誤って止めない
   planQuestion: (s) => askColor(s, 'plan'),
@@ -864,6 +1008,7 @@ function solidPng(color: [number, number, number]): Buffer {
     ...[chunk('IHDR', header), chunk('IDAT', pixels), chunk('IEND', Buffer.alloc(0))],
   ]);
 }
+const PEERS: readonly CliId[] = ['claude', 'codex', 'antigravity'];
 const SLOW =
   'シェルで `sleep 9; echo finished` を前面で1回だけ実行し、終わったら結果を1行で答えて。';
 const LONG =
@@ -935,7 +1080,7 @@ async function main(): Promise<void> {
         console.log(`FAIL ${name} (${Date.now() - started}ms)\n${(error as Error).stack}`);
         return false;
       } finally {
-        scene.chat.dispose();
+        scene.dispose();
       }
     }),
   );

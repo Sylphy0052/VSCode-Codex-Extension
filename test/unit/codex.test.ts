@@ -6,7 +6,7 @@ import type { AgentAnswer, AgentEvent, AgentSession } from '../../src/core/agent
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { createProviders } from '../../src/host/providers';
 import type { Mode } from '../../src/shared/model';
-import { FAKE_KEY, temporaryDir } from './helpers';
+import { FAKE_KEY, FakeTools, temporaryDir } from './helpers';
 
 // やり取りの形は、Codex 0.179.0の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -24,10 +24,13 @@ let begins: number[];
 let refs: string[];
 /** 呼び出しへの応え。Errorなら失敗を返す。 */
 let results: Record<string, Raw | Error>;
+/** 会話に渡す、会話間のツール。 */
+let tools: FakeTools | undefined;
 
 const PROFILE = 'agent-sessions-plan';
 beforeEach(() => {
   begins = [];
+  tools = undefined;
   [runs, events, profiles, refs] = [[], [], [], []];
   results = {
     'config/read': { config: { sandbox_mode: 'workspace-write', approval_policy: 'on-request' } },
@@ -83,6 +86,7 @@ function open(mode: Mode, resume?: string): AgentSession {
   }).start({
     cwd: '/work',
     mode,
+    ...(tools === undefined ? {} : { tools }),
     ...(resume === undefined ? {} : { resume }),
     onSession: (ref) => void refs.push(ref),
     emit: (event) => {
@@ -893,5 +897,126 @@ describe('Codexの残量と下位のエージェント', () => {
     receive(activity('started'));
     session.send('任せる', 'edit');
     expect(states()).toEqual(['reader:running', 'reader:stopped']);
+  });
+});
+
+describe('会話間のツール', () => {
+  const ARGS = { to: 'c2', body: '型を変えた', expectReply: false };
+  const elicit = (tool_name: string, serverName = 'task-messaging'): Raw =>
+    request(9, 'mcpServer/elicitation/request', {
+      ...{ serverName, message: '使う？' },
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name, tool_params: ARGS },
+    });
+
+  it.each([
+    ['default', undefined, 'thread/start'],
+    ['default', 'th1', 'thread/resume'],
+    ['plan', undefined, 'thread/start'],
+  ] as const)('%sの会話を開くとき、送信だけを聞く設定で受け口を渡す', async (mode, ref, method) => {
+    tools = new FakeTools();
+    results['config/read'] = { config: { mcp_servers: { mine: { command: 'x' } } } };
+    open(mode, ref);
+    await settle();
+    const { mcp_servers: servers } = params(method)['config'] as { mcp_servers: Raw };
+    expect(servers['task-messaging']).toEqual({
+      url: 'http://127.0.0.1:1/mcp',
+      http_headers: { Authorization: 'Bearer fake' },
+      default_tools_approval_mode: 'approve',
+      tools: { send_message: { approval_mode: 'prompt' } },
+    });
+    // 計画中に利用者のMCPへ掛ける制限は、そのまま残る
+    expect('mine' in servers).toBe(mode === 'plan');
+  });
+
+  it('送信は利用者に聞き、許可したときだけ1回分を通す', async () => {
+    tools = new FakeTools();
+    const session = await begin('default');
+    receive(elicit('send_message'));
+    expect(events.at(-1)).toMatchObject({
+      ...{ type: 'permission', detail: '型を変えた', isSpeaking: true },
+    });
+    session.answer(asked(), { kind: 'permission', allow: false });
+    expect(answerTo(9)).toMatchObject({ result: { action: 'decline' } });
+    expect(tools.permits).toEqual([]);
+    receive(elicit('send_message'));
+    session.answer(asked(), { kind: 'permission', allow: true });
+    expect(answerTo(9)).toMatchObject({ result: { action: 'accept' } });
+    expect(tools.permits).toEqual([ARGS]);
+  });
+
+  it('許してある送信は聞かずに通し、ほかのMCPは今までどおり聞く', async () => {
+    tools = new FakeTools();
+    tools.isAllowed = true;
+    await begin('default');
+    receive(elicit('send_message'));
+    expect(answerTo(9)).toMatchObject({ result: { action: 'accept' } });
+    expect(events).toEqual([]);
+    receive(elicit('send_message', 'mine'));
+    expect(events.at(-1)).toMatchObject({ type: 'permission', title: 'mine: send_message' });
+    expect(events.at(-1)).not.toHaveProperty('isSpeaking');
+  });
+
+  it.each([
+    [{ status: 'failed', error: { message: '枠が無い' } }, '途中まで', '枠が無い'],
+    [{ status: 'interrupted' }, '途中まで', '答えを返さなかった'],
+    [{ status: 'completed' }, '', '答えを返さなかった'],
+  ])('質問の応答が終わりまで行かないか、空なら、答えにしない %j', async (turn, said, reason) => {
+    results['thread/fork'] = { thread: { id: 'th9' } };
+    const connect = (line: LineProcessOptions) => ({
+      send: (message: unknown): boolean => {
+        const { id, method } = message as { id?: number; method: string };
+        if (id === undefined) return true;
+        queueMicrotask(() => {
+          line.onMessage({ id, result: results[method] ?? {} });
+          if (method !== 'turn/start') return;
+          const item = { type: 'agentMessage', text: said };
+          const threadId = 'th9';
+          line.onMessage({ method: 'item/completed', params: { threadId, item } });
+          line.onMessage({ method: 'turn/completed', params: { threadId, turn } });
+        });
+        return true;
+      },
+      stop: () => undefined,
+    });
+    const provider = codexProvider({ command: () => 'codex', connect });
+    const query = { cwd: '/work', ref: 'th1', question: '型は？' };
+    await expect(provider.ask?.(query)).rejects.toThrow(reason);
+  });
+
+  it('質問は、道具を止めた、残らない複製にする', async () => {
+    results['config/read'] = { config: { mcp_servers: { mine: { command: 'x' } } } };
+    results['thread/fork'] = { thread: { id: 'th9' } };
+    const connect = (line: LineProcessOptions) => {
+      const it: Run = { line, sent: [], isStopped: false };
+      runs.push(it);
+      const send = (message: unknown): boolean => {
+        const { id, method } = message as { id?: number; method: string };
+        it.sent.push(message as Raw);
+        if (id === undefined) return true;
+        queueMicrotask(() => {
+          line.onMessage({ id, result: results[method] ?? {} });
+          if (method !== 'turn/start') return;
+          const say = (threadId: string, text: string): void =>
+            line.onMessage({
+              method: 'item/completed',
+              params: { threadId, item: { type: 'agentMessage', text } },
+            });
+          say('th9', 'Peer型');
+          say('other', '別の会話の文');
+          const turn = { status: 'completed' };
+          line.onMessage({ method: 'turn/completed', params: { threadId: 'th9', turn } });
+        });
+        return true;
+      };
+      return { send, stop: () => void (it.isStopped = true) };
+    };
+    const provider = codexProvider({ command: () => 'codex', connect });
+    expect(await provider.ask?.({ cwd: '/work', ref: 'th1', question: '型は？' })).toBe('Peer型');
+    expect(params('thread/fork')).toMatchObject({
+      ...{ threadId: 'th1', ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only' },
+      config: { mcp_servers: { mine: { enabled: false } }, features: { shell_tool: false } },
+    });
+    expect(params('turn/start')['threadId']).toBe('th9');
+    expect(run().isStopped).toBe(true);
   });
 });

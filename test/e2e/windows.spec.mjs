@@ -133,4 +133,53 @@ export default {
     assert.match(await shown(second), /別のウィンドウ/);
     assert.equal(sent(code, '長い作業').length, 1);
   },
+
+  '3つのウィンドウの会話の間で、許可した文だけが1回ずつ届き、作業中の相手には終わってから届く':
+    async (open, shot) => {
+      const { code, chat } = await openOwner(open);
+      const openPeer = async (name) => {
+        const window = await openAnother(code, name);
+        await window.command('Agent Sessions: 新しい会話');
+        const peer = await window.frame('.composer textarea');
+        await say(peer, `${name}の用意`);
+        await peer.getByText('始めます。').waitFor();
+        return { window, peer };
+      };
+      const { peer: idle } = await openPeer('second');
+      const { window: third, peer: busy } = await openPeer('third');
+      await say(busy, '後で終わる作業');
+      await busy.getByText('作業中').waitFor();
+      const letters = (body) =>
+        code.received().filter((r) => r.send?.startsWith('別の会話（') && r.send.includes(body));
+
+      await say(chat, '伝言 その1');
+      await chat.getByText('別の会話へ送る: secondの用意').waitFor();
+      await new Promise((done) => setTimeout(done, 1_500));
+      assert.equal(letters('その1').length, 0);
+      await shot('letter-ask');
+      await chat.getByRole('button', { name: '許可する', exact: true }).click();
+      await idle
+        .locator('.msg.peer')
+        .getByText('別の会話「始め」（Claude Code）のAIから')
+        .waitFor();
+      await idle.getByText('伝言を読みました。').waitFor();
+
+      await chat.getByText('別の会話へ送る: thirdの用意').waitFor();
+      await chat.getByRole('button', { name: 'この会話の間は許可する' }).click();
+      await chat.getByText('受け付けた。まだ届いていない: 相手の会話が作業中').waitFor();
+      await busy.locator('.queue').getByText('別の会話「始め」（Claude Code）から').waitFor();
+      assert.equal(letters('その1').length, 1);
+      await shot('letter-waiting');
+      await third.page.screenshot({ path: 'test/e2e/out/letter-queued.png' });
+      writeFileSync(join(code.work, 'finish'), '');
+      await busy.getByText('伝言を読みました。').waitFor();
+      await until('2通とも届いた状態', async () => {
+        return (await chat.locator('.msg.peer .result').allInnerTexts()).join() === '届いた,届いた';
+      });
+
+      await say(chat, '伝言 その2');
+      await until('聞かずに2通とも届いた状態', () => letters('その2').length === 2);
+      assert.equal(letters('その1').length, 2);
+      await third.page.screenshot({ path: 'test/e2e/out/letter-received.png' });
+    },
 };

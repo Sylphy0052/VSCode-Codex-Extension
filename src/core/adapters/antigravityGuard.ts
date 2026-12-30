@@ -2,8 +2,9 @@
  * Antigravityの計画中の見張り。CLIが道具を使う前に別のプロセスとして起動し、標準入力の内容を見て答えを返す。
  * CLIの計画モードは変更を止めない。自動承認や許可のルールがあると、承認の前でも変更が通る（1.6.4で確かめた）。
  */
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { replace } from '../files';
 import { record, text, type Raw } from './raw';
 import { isReadCommand } from './readOnly';
 
@@ -16,6 +17,8 @@ const READERS = new Set(
 /** 実行の結果を変えない引数。ほかの指定があれば、読むだけのコマンドでも聞く。 */
 const RUN_KEYS = new Set(['CommandLine', 'Cwd', 'WaitMsBeforeAsync', 'toolSummary', 'toolAction']);
 const REASON = 'The plan is not approved yet. Do not change anything until the user approves it.';
+
+const ASK_REASON = 'Answer only from the conversation so far. Tools are not available.';
 
 /** 計画などの成果物の置き場の中か。 */
 export function isArtifact(path: string, folder: string): boolean {
@@ -65,9 +68,37 @@ const fileOf =
 export const seenFile = fileOf('seen');
 /** 計画の制限を外した印。CLIは会話の作業場所を覚えていて、計画の後に開き直しても見張りを呼ぶ。 */
 export const releasedFile = fileOf('released');
+/** 質問のために複製した会話の印。 */
+export const forkFile = fileOf('fork');
+/** 質問の間、全部の道具を断る見張りの置き場。計画中の見張りとは分ける。 */
+export const askFolder = (folder: string): string => join(folder, 'ask');
+/** 質問のために複製した会話か。CLIの履歴に残り、消せないので、一覧から除く。 */
+export function isFork(folder: string, ref: string): boolean {
+  return existsSync(forkFile(askFolder(folder), ref));
+}
 
-/** 標準入力の内容への答え。 */
-export function respond(input: string, folder: string): Raw {
+/** 見張りのフックを、作業場所とは別のフォルダーに置く。利用者の設定と作業場所は書き換えない。 */
+export function writeHooks(
+  { folder, script }: { folder: string; script: string },
+  name: string,
+  more: string[] = [],
+): void {
+  const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
+  const run = [process.execPath, script, folder, ...more].map(quote).join(' ');
+  const handler = { type: 'command', command: `ELECTRON_RUN_AS_NODE=1 ${run}`, timeout: 25 };
+  const hooks = {
+    [name]: {
+      PreInvocation: [handler],
+      PreToolUse: [{ matcher: '*', hooks: [handler] }],
+    },
+  };
+  mkdirSync(join(folder, '.agents'), { recursive: true });
+  // 同時に始めたCLIに、書きかけを読ませない。読めないと、CLIは黙って道具を通す
+  replace(join(folder, '.agents', 'hooks.json'), JSON.stringify(hooks, null, 2));
+}
+
+/** 標準入力の内容への答え。deniesAll: 質問の間で、全部の道具を断る。 */
+export function respond(input: string, folder: string, deniesAll = false): Raw {
   const hook = record(JSON.parse(input));
   // 下位のエージェントは、親の会話に従う
   const conversation = text(hook['rootConversationId']) || text(hook['conversationId']);
@@ -78,6 +109,7 @@ export function respond(input: string, folder: string): Raw {
     }
     return {};
   }
+  if (deniesAll) return { decision: 'deny', reason: ASK_REASON };
   const call = record(hook['toolCall']);
   const decision = guardCall(
     text(call['name']),

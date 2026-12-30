@@ -12,11 +12,13 @@ import { PLAN_ALTERNATIVE, PLAN_GUIDE, PLAN_ONLY_ELSEWHERE } from '../plan/guide
 import { commandOf } from '../speech';
 import { missingReason, findCommand } from './command';
 import { answerText } from './answerText';
+import { askCodex, serversOff } from './codexAsk';
 import { greetCodex, listCodex, readCodex } from './codexHistory';
 import { COMPACT, inputOf, toInput, whyNotSay } from './codexInput';
 import { catalogCodex, pickModel, readModels, type CodexModels } from './codexModels';
 import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
 import { list, record, text, toReason, type Raw } from './raw';
+import { SEND, toSpeaking } from './speaking';
 import { Rpc, type Connect, type RequestId } from './rpc';
 import { usageCodex } from './usage';
 
@@ -55,6 +57,7 @@ export function codexProvider(options: CodexOptions): AgentProvider {
     wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),
     listPast: (folders) => listCodex(options, folders),
     readPast: (past) => readCodex(options, past),
+    ask: (query) => askCodex(options, query),
   };
 }
 
@@ -114,12 +117,6 @@ function approversOf(found: Raw | undefined): string[] {
   return approvers.map((hook) => text(hook['key']));
 }
 
-/** 残らない会話では、利用者のMCPを起動しない。 */
-function serversOff(config: Raw): Raw {
-  const names = Object.keys(record(config['mcp_servers']));
-  return Object.fromEntries(names.map((name) => [name, { enabled: false }]));
-}
-
 const SANDBOXES: Record<string, string> = {
   readOnly: 'read-only',
   workspaceWrite: 'workspace-write',
@@ -147,6 +144,8 @@ interface Waiting {
   id: RequestId;
   method: string;
   params: Raw;
+  /** 別の会話への送信なら、その中身。 */
+  speech?: Raw;
 }
 
 interface Naming {
@@ -244,7 +243,10 @@ class CodexSession implements AgentSession {
     // 計画は作業の終わりに出るので、返事は次の発言として送る
     if (waiting === undefined || answer.kind === 'plan') return false;
     this.pending.delete(requestId);
-    const { id, method, params } = waiting;
+    const { id, method, params, speech } = waiting;
+    if (speech !== undefined && answer.kind === 'permission' && answer.allow) {
+      this.start.tools?.permit(speech);
+    }
     if (answer.kind === 'question') {
       const answers = Object.entries(answer.answers).map(([key, values]) => [
         key,
@@ -439,6 +441,12 @@ class CodexSession implements AgentSession {
       developerInstructions: `${own === '' ? '' : `${own}\n\n`}計画モードでの決まり:\n${PLAN_GUIDE}`,
       ...(await this.permissions(rpc, config)),
     };
+    const peers = await this.peerServer();
+    if (peers !== undefined) {
+      const base = record(settings['config']);
+      const servers = { ...record(base['mcp_servers']), ...peers };
+      settings['config'] = { ...base, mcp_servers: servers };
+    }
     const opened =
       this.ref === undefined
         ? await rpc.call('thread/start', settings)
@@ -457,6 +465,22 @@ class CodexSession implements AgentSession {
     this.model = { model: opened['model'], reasoning_effort: opened['reasoningEffort'] ?? null };
     this.ref = text(record(opened['thread'])['id']);
     this.start.emit({ type: 'profile', permission });
+  }
+
+  /** 会話間のツールの受け口。設定ファイルには書かず、この会話を開くときだけ渡す。 */
+  private async peerServer(): Promise<Raw | undefined> {
+    const { tools } = this.start;
+    if (tools === undefined) return undefined;
+    const { url, token } = await tools.endpoint();
+    return {
+      [tools.name]: {
+        url,
+        http_headers: { Authorization: `Bearer ${token}` },
+        // 送信だけは、いつもこちらへ聞かせる。ほかは相手の会話を変えない
+        default_tools_approval_mode: 'approve',
+        tools: { [SEND]: { approval_mode: 'prompt' } },
+      },
+    };
   }
 
   private async permissions(rpc: Rpc, config: Raw): Promise<Raw> {
@@ -715,6 +739,26 @@ class CodexSession implements AgentSession {
       this.start.emit({ type: 'question', requestId: key, questions: toQuestions(questions) });
       return;
     }
+    const name = this.agents.get(text(params['threadId']))?.name;
+    const agent = name === undefined ? {} : { agent: name };
+    const { tools } = this.start;
+    const meta = record(params['_meta']);
+    if (
+      tools !== undefined &&
+      method === 'mcpServer/elicitation/request' &&
+      params['serverName'] === tools.name &&
+      meta['codex_approval_kind'] === 'mcp_tool_call'
+    ) {
+      const speech = record(meta['tool_params']);
+      const speaking = toSpeaking(tools, text(meta['tool_name']), speech);
+      if (speaking === undefined) {
+        this.rpc.respond(id, decision(method, params, true));
+        return;
+      }
+      this.pending.set(key, { id, method, params, speech });
+      this.start.emit({ ...{ type: 'permission', requestId: key }, ...speaking, ...agent });
+      return;
+    }
     const change = this.changes.get(text(params['itemId']));
     const shown = toPermission(method, params, change, this.start.cwd);
     if (shown === undefined) {
@@ -724,8 +768,6 @@ class CodexSession implements AgentSession {
     this.pending.set(key, { id, method, params });
     const reason = toReason(text(params['reason']));
     const planning = this.mode === 'plan' ? { isPlanning: true } : {};
-    const name = this.agents.get(text(params['threadId']))?.name;
-    const agent = name === undefined ? {} : { agent: name };
     this.start.emit({
       ...{ type: 'permission', requestId: key, ...shown },
       ...{ ...agent, ...reason, ...planning },

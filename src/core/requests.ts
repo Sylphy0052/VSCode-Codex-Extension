@@ -2,10 +2,11 @@
  * ほかのウィンドウが動かしている会話への依頼。届ける物の印（letters.ts）に、次の2つを足す。
  *
  * <番号>.taken    「受け付けた」（持ち主）か「取り消した」（送り手）。先に作れたほうだけが有効
- * <番号>.result   届かなかったか、届いたか分からない理由
+ * <番号>.result   届かなかったか、届いたか分からない理由。別の会話から届いた文では、途中の進み具合も書く
+ * <番号>.answer   質問への答え
  */
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
-import type { Choice, Mode, QueueOp } from '../shared/model';
+import type { Choice, Mode, Peer, QueueOp } from '../shared/model';
 import { createOnce, isMissing, readJson, replace } from './files';
 import { LetterBox } from './letters';
 
@@ -24,7 +25,11 @@ export type RequestBody =
   /** 会話のタブを前に出す。 */
   | { kind: 'reveal' }
   /** 届いたか分からない物を、送り直すか、届いたことにする。 */
-  | { kind: 'redeliver'; itemId: string; send: boolean };
+  | { kind: 'redeliver'; itemId: string; send: boolean }
+  /** 別の会話のAIが書いた文。 */
+  | { kind: 'message'; text: string; from: Peer; expectReply: boolean }
+  /** 別の会話のAIからの、会話の流れに混ぜない質問。 */
+  | { kind: 'ask'; question: string; from: Peer };
 export type WindowRequest = RequestBody & { id: string; createdAt: string };
 /** 頼んで、できなかったこと。 */
 export interface Undelivered {
@@ -36,8 +41,14 @@ export interface Undelivered {
 }
 export type RequestOf<K extends RequestBody['kind']> = Extract<WindowRequest, { kind: K }>;
 
-/** lost: 届かなかった。refused: 持ち主が断った。unknown: 届いたか分からない。 */
-export type RequestResult = { state: 'lost' | 'refused' | 'unknown'; reason: string };
+/**
+ * lost: 届かなかった。refused: 持ち主が断った。unknown: 届いたか分からない。
+ * 別の会話から届いた文だけの物。queued: 待ち行列にある（reasonは待っている理由）。sending: CLIへ送っている。
+ */
+export type RequestResult = {
+  state: 'lost' | 'refused' | 'unknown' | 'queued' | 'sending';
+  reason: string;
+};
 export type RequestState =
   { state: 'posted' | 'accepted' | 'sending' | 'delivered' } | RequestResult;
 type Taker = 'owner' | 'sender';
@@ -105,6 +116,26 @@ export class RequestBox extends LetterBox {
     const by = this.takenBy(conversationId, id);
     if (by === 'sender') return { state: 'lost', reason: '取り消した' };
     return { state: by === undefined ? 'posted' : 'accepted' };
+  }
+
+  /** 今の状態。受け付けられないまま時間が過ぎた物は、取り消す。送り手が呼ぶ。 */
+  stateOrLate(conversationId: string, id: string, postedAt: number): RequestState {
+    const state = this.state(conversationId, id);
+    if (state.state !== 'posted' || Date.now() - postedAt < REQUEST_LIMIT_MS) return state;
+    // 取り消すより先に受け付けられていたら、そのまま結果を待つ
+    if (!this.take(conversationId, id, 'sender')) return this.state(conversationId, id);
+    this.setResult(conversationId, id, LATE);
+    return LATE;
+  }
+
+  /** 質問に答えた。 */
+  answer(conversationId: string, id: string, answer: string): void {
+    replace(this.path(conversationId, id, 'answer'), JSON.stringify({ answer }));
+    this.markSent(conversationId, id);
+  }
+  readAnswer(conversationId: string, id: string): string | undefined {
+    const path = this.path(conversationId, id, 'answer');
+    return readOr<{ answer: string } | undefined>(path, undefined)?.answer;
   }
 
   read(conversationId: string, id: string): WindowRequest | undefined {

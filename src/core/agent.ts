@@ -56,6 +56,8 @@ export type AgentEvent =
       reasonType?: string;
       /** 計画の承認を待つ間の要求か */
       isPlanning?: boolean;
+      /** 別の会話への送信か */
+      isSpeaking?: boolean;
       /** ファイルの変更の中身。 */
       edits?: Edit[];
     }
@@ -104,6 +106,30 @@ export interface AgentSession {
   backgroundCount(): number | undefined;
   /** 依頼に付ける短い題。会話の流れには残さない。作れなければundefined。 */
   title?(request: string): Promise<string | undefined>;
+  /** 会話の流れに残さずに質問する。答えられなければ投げる。無ければ、provider.askを使う。 */
+  ask?(question: string): Promise<string>;
+}
+
+/** 別の会話へ送る前に、利用者に見せる物。 */
+export interface SpeechReview {
+  title: string;
+  detail: string;
+}
+/** 会話間のツールの受け口。CLIを動かすたびに作り、止めたら使えなくする。 */
+export interface ToolLink {
+  /** MCPの名前。 */
+  readonly name: string;
+  /** MCPの1通に答える。通知にはundefinedを返す。 */
+  handle(message: unknown, signal?: AbortSignal): Promise<Record<string, unknown> | undefined>;
+  /** HTTPで話すCLIに渡す受け口。 */
+  endpoint(): Promise<{ url: string; token: string }>;
+  /** send_messageを使う前に、利用者に聞く内容。聞かなくてよければundefined。 */
+  review(args: Record<string, unknown>): SpeechReview | undefined;
+  /** 利用者が許可した。同じ中身の送信を1回だけ通す。CLIへ許可を返す前に呼ぶ。 */
+  permit(args: Record<string, unknown>): void;
+  /** この会話の間は、聞かずに送ってよいか。 */
+  canSpeak(): boolean;
+  close(): void;
 }
 
 export interface AgentStart {
@@ -111,6 +137,8 @@ export interface AgentStart {
   mode: Mode;
   /** 続きから始める会話の番号。 */
   resume?: string;
+  /** AIが使う、会話間のツール。無ければ渡さない。 */
+  tools?: ToolLink;
   onSession(ref: string): void;
   emit(event: AgentEvent): void;
 }
@@ -140,6 +168,8 @@ export interface AgentProvider {
   }): Promise<'delivered' | 'missing' | 'unknown'>;
   /** このフォルダーで始めた前の会話。ターミナルや旧版で始めた物も含み、裏の呼び出しは除く。読めなければ投げる。 */
   listPast(folders: string[]): Promise<PastList>;
+  /** 会話を開かずに、その流れに残さずに質問する。道具は使わせない。答えられなければ投げる。 */
+  ask?(query: { cwd: string; ref: string; question: string }): Promise<string>;
   /** 前のやり取り。読めなければ投げる。 */
   readPast(past: Pick<PastSession, 'cwd' | 'ref'>): Promise<PastRecord>;
 }

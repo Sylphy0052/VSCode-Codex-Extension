@@ -1,5 +1,6 @@
 import { numberImages } from '../../shared/images';
 import {
+  CLI_NAMES,
   MODE_NAMES,
   type FromChat,
   type HoldReason,
@@ -109,13 +110,18 @@ interface WaitingProps {
 }
 
 function Waiting({ entry, canTell, isFirst, isLast, canEdit, onEdit, post }: WaitingProps) {
-  const { id, text, mode, isMasked } = entry;
+  const { id, text, mode, isMasked, from } = entry;
   const ask = (op: 'remove' | 'up' | 'down' | 'tell'): void =>
     post({ type: 'queue', op: { op, id } });
   return (
     <>
       <p class="queued" title={text}>
-        {mode !== 'default' && <span class="tag">{MODE_NAMES[mode]}</span>}
+        {from !== undefined && (
+          <span class="tag">
+            別の会話「{from.title}」（{CLI_NAMES[from.cli]}）から
+          </span>
+        )}
+        {from === undefined && mode !== 'default' && <span class="tag">{MODE_NAMES[mode]}</span>}
         {numberImages(text)}
       </p>
       {isMasked === true && (
@@ -129,9 +135,11 @@ function Waiting({ entry, canTell, isFirst, isLast, canEdit, onEdit, post }: Wai
         >
           今すぐ伝える
         </button>
-        <button disabled={!canEdit} onClick={onEdit}>
-          直す
-        </button>
+        {from === undefined && (
+          <button disabled={!canEdit} onClick={onEdit}>
+            直す
+          </button>
+        )}
         <button aria-label="上へ動かす" disabled={isFirst} onClick={() => ask('up')}>
           ↑
         </button>

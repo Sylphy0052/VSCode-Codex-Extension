@@ -3,6 +3,8 @@ import type { AgentProvider } from '../core/agent';
 import { Conversation, type ConversationOptions } from '../core/conversation';
 import type { SignalWatch } from '../core/changes';
 import { copyPast, type PastList, type PastSession } from '../core/past';
+import { ToolServer } from '../core/peers/server';
+import { createTools } from '../core/peers/tools';
 import { OverviewWatch, readOverview, type Overview } from '../core/overview';
 import type { Undelivered } from '../core/requests';
 import type { ConversationStore } from '../core/store';
@@ -64,6 +66,8 @@ export class ConversationHub {
   private readonly catalogs = new Map<string, Promise<Catalog>>();
   /** 読んだ利用枠。アカウントごとの物なので、作業場所では分けない。 */
   private readonly usages = new Map<CliId, { at: number; reading: Promise<Usage> }>();
+  /** HTTPで話すCLIのための、会話間のツールの受け口。初めて要るときに開く。 */
+  private readonly toolServer = new ToolServer();
   private place: WindowPlace = { folders: [] };
   private isDisposed = false;
 
@@ -269,6 +273,7 @@ export class ConversationHub {
     this.signal.dispose();
     for (const conversation of this.live.values()) conversation.dispose();
     this.live.clear();
+    this.toolServer.dispose();
     this.store.windows.remove(this.owner);
   }
 
@@ -314,6 +319,13 @@ export class ConversationHub {
       owner: this.owner,
       canRename: () => this.hooks.canRename?.() ?? true,
       ...(takeBase === undefined ? {} : { takeBase }),
+      makeTools: (speaker) =>
+        createTools(speaker, {
+          store: this.store,
+          server: this.toolServer,
+          catalog: (each, cwd) => this.catalog(each, cwd),
+          blocked: (each) => this.limits(each).blocked,
+        }),
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
       onReveal: () => {

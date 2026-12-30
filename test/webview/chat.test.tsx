@@ -273,6 +273,61 @@ describe('経過', () => {
     expect(document.querySelector('.reason')?.textContent).toBe(`確認の理由: ${text}`);
   });
 
+  it('別の会話への送信だけは、この会話の間は聞かずに許すことも選べる', async () => {
+    const item = { id: 'p', kind: 'permission', title: '送る', detail: 'x' } as const;
+    const label = 'この会話の間は許可する';
+    await show([{ ...item, state: 'waiting' }], { status: 'waiting' });
+    expect(labels()).not.toContain(label);
+    await show([{ ...item, isSpeaking: true, state: 'allowed' }]);
+    expect(labels()).not.toContain(label);
+    await show([{ ...item, isSpeaking: true, state: 'waiting' }], { status: 'waiting' });
+    await click('許可する');
+    await click(label);
+    expect(posted.flatMap((m) => (m.type === 'answer' ? [m.answer] : []))).toEqual([
+      { kind: 'permission', allow: true },
+      { kind: 'permission', allow: true, isForAll: true },
+    ]);
+  });
+
+  it('別の会話から届いた文は、利用者の発言と分けて、送り手を出す', async () => {
+    const from = { id: 'other', title: '調べ物', cli: 'codex' } as const;
+    await show([
+      { id: 'u', kind: 'user', text: '利用者の文' },
+      { id: 'v', kind: 'user', text: '届いた文', from },
+    ]);
+    expect(document.querySelectorAll('.msg.me')).toHaveLength(1);
+    expect(document.querySelector('.msg.me')?.textContent).toBe('利用者の文');
+    expect(document.querySelector('.msg.peer')?.textContent).toBe(
+      '別の会話「調べ物」（Codex）のAIから届いた文届いた文',
+    );
+  });
+
+  it.each([
+    ['accepted', '相手の会話が作業中', '受け付けた。まだ届いていない: 相手の会話が作業中', null],
+    ['sending', undefined, '送っている', null],
+    ['sent', undefined, '届いた', null],
+    ['unknown', '相手が閉じた', '届いたか確かめられない: 相手が閉じた', null],
+    ['lost', '相手が断った', '届かなかった: 相手が断った', 'alert'],
+  ] as const)(
+    '別の会話へ送った文に、宛先と届き具合を出す %s',
+    async (delivery, reason, said, role) => {
+      const to = { id: 'other', title: '調べ物', cli: 'antigravity' } as const;
+      const letter = {
+        id: 'l',
+        kind: 'letter',
+        to,
+        text: '頼む',
+        at: '2026-12-30T00:00:00Z',
+      } as const;
+      await show([{ ...letter, delivery, ...(reason === undefined ? {} : { reason }) }]);
+      const shown = document.querySelector('.msg.peer');
+      expect(shown?.textContent).toContain('別の会話「調べ物」（Antigravity）へAIが送った文');
+      expect(shown?.querySelector('.said')?.textContent).toBe('頼む');
+      expect(shown?.querySelector('.result')?.textContent).toBe(said);
+      expect(shown?.querySelector('.result')?.getAttribute('role')).toBe(role);
+    },
+  );
+
   it('理由も、意味のある種類も無ければ、理由の欄を出さない', async () => {
     const item = { kind: 'permission', title: 'Bash', detail: 'x', state: 'waiting' } as const;
     await show(
@@ -402,6 +457,21 @@ describe('待ち行列', () => {
       { op: 'remove', id: 'a' },
       { op: 'tell', id: 'b' },
     ]);
+  });
+
+  it('別の会話から届いた文は、送り手を出し、直させない。消すことはできる', async () => {
+    const from = { id: 'other', title: '調べ物', cli: 'codex' } as const;
+    const entry = { id: 'a', text: '届いた文', mode: 'plan', from } as const;
+    await open({ queue: { entries: [entry, { id: 'b', text: '自分の文', mode: 'plan' }] } });
+    expect(rows()[0]?.querySelector('.queued')?.textContent).toBe(
+      '別の会話「調べ物」（Codex）から届いた文',
+    );
+    const names = (at: number) =>
+      [...(rows()[at]?.querySelectorAll('button') ?? [])].map((b) => b.textContent);
+    expect(names(0)).not.toContain('直す');
+    expect(names(1)).toContain('直す');
+    await clickIn(0, '消す');
+    expect(ops()).toEqual([{ op: 'remove', id: 'a' }]);
   });
 
   it('直し始めたと知らせ、保存した文を送る。やめると元のまま続ける', async () => {

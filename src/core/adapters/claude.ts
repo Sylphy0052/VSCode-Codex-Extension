@@ -8,11 +8,12 @@ import { LineProcess, type LineProcessOptions } from '../lineProcess';
 import { base64Of, type ImageFile } from '../images';
 import { PLAN_GUIDE } from '../plan/guide';
 import { COMPACTED } from '../speech';
-import { catalogClaude } from './claudeCatalog';
+import { askClaude, catalogClaude } from './claudeCatalog';
 import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { describeTool, guardPlan, isPlanFile, type Input } from './claudeTools';
 import { claudeEnv, findCommand, missingReason } from './command';
 import { isRecord, list, record, showInput, text, toReason, type Raw } from './raw';
+import { SEND, toSpeaking } from './speaking';
 import { usageClaude } from './usage';
 
 type Transport = Pick<LineProcess, 'send' | 'stop'>;
@@ -24,6 +25,11 @@ export interface ClaudeOptions {
 }
 
 const GUARD = 'plan-guard';
+/** Claude Code同士で文を送る、CLIの本体の道具。許可を聞かずに送る。 */
+const OWN_SEND = 'SendMessage';
+/** 会話の流れに残さない質問。 */
+const ASIDE = 'side_question';
+const ASIDE_MS = 2 * 60_000;
 /** 会話が使っている量を聞く指示。 */
 const CONTEXT = 'get_context_usage';
 /** 裏の作業の状態の、CLIの言い方。 */
@@ -54,12 +60,22 @@ export function claudeProvider(options: ClaudeOptions): AgentProvider {
     wasDelivered: ({ ref, marker, requestId }) => wasDelivered(ref, marker, requestId),
     listPast: listClaude,
     readPast: ({ ref }) => readClaude(ref),
+    ask: async ({ cwd, ref, question }) => {
+      const requests = [{ subtype: 'initialize' }, { subtype: ASIDE, question }];
+      const resume = { args: ['--resume', ref], limitMs: ASIDE_MS };
+      const [, answer] = await askClaude(options, cwd, requests, resume);
+      return answerIn(record(answer));
+    },
   };
 }
 
 /** 起動の引数。利用者の設定（許可、hook、CLAUDE.mdなど）は、端末で使うときと同じに読ませる。 */
-export function claudeArgs(start: Pick<AgentStart, 'mode' | 'resume'>): string[] {
+export function claudeArgs(start: Pick<AgentStart, 'mode' | 'resume' | 'tools'>): string[] {
+  const { tools } = start;
+  // `sdk`のMCPは、別の接続を作らず、この入出力で話す
+  const servers = tools && { mcpServers: { [tools.name]: { type: 'sdk', name: tools.name } } };
   return [
+    ...(servers === undefined ? [] : ['--mcp-config', JSON.stringify(servers)]),
     '--print',
     ...['--input-format', 'stream-json'],
     ...['--output-format', 'stream-json'],
@@ -83,7 +99,10 @@ class ClaudeSession implements AgentSession {
   private readonly process: Transport;
   private mode: Mode;
   /** 答えを待っている要求。番号は道具の呼び出しの番号で、CLIの記録にも残る。 */
-  private readonly pending = new Map<string, { requestId: string; input: Input }>();
+  private readonly pending = new Map<
+    string,
+    { requestId: string; input: Input; isPeer?: boolean }
+  >();
   private readonly tools = new Map<string, { title: string; detail?: string }>();
   /** 今の応答の番号と、その中で届いた塊の数。 */
   private message = { id: '', blocks: 0 };
@@ -96,6 +115,14 @@ class ClaudeSession implements AgentSession {
   private readonly controls = new Map<string, string>();
   /** 題を頼んだ指示と、その返事の渡し先。 */
   private readonly titles = new Map<string, (title: string | undefined) => void>();
+  /** 質問した指示と、その返事の渡し先。 */
+  private readonly asides = new Map<string, (response: Raw) => void>();
+  /** 答えている途中の、会話間のツールへの要求。 */
+  private readonly calls = new Map<string, AbortController>();
+  /** 下位のエージェントを始める道具に渡した名前。始められなければ、別の会話の名前かもしれない。 */
+  private readonly named = new Map<string, string>();
+  /** 始まった下位のエージェントの名前。 */
+  private readonly helpers = new Set<string>();
   /** 裏で動いている作業と、下位のエージェントの数。 */
   private tasks = 0;
   /** 下位のエージェント。鍵はCLIの作業の番号で、idは始めた道具の番号。 */
@@ -137,11 +164,15 @@ class ClaudeSession implements AgentSession {
       onMessage: (message) => {
         if (isRecord(message)) this.receive(message);
       },
-      onExit: ({ reason }) => start.emit({ type: 'failure', message: reason, fatal: true }),
+      onExit: ({ reason }) => {
+        this.dropAsides(reason);
+        start.emit({ type: 'failure', message: reason, fatal: true });
+      },
     });
     this.control({
       subtype: 'initialize',
       hooks: { PreToolUse: [{ hookCallbackIds: [GUARD] }] },
+      ...(start.tools === undefined ? {} : { sdkMcpServers: [start.tools.name] }),
     });
     this.firstSettings = this.control({ subtype: 'get_settings' });
   }
@@ -236,7 +267,10 @@ class ClaudeSession implements AgentSession {
     const waiting = this.pending.get(id);
     if (waiting === undefined) return false;
     this.pending.delete(id);
-    const { requestId, input } = waiting;
+    const { requestId, input, isPeer } = waiting;
+    if (isPeer === true && answer.kind === 'permission' && answer.allow) {
+      this.start.tools?.permit(input);
+    }
     const allow = (updatedInput: Input): boolean =>
       this.respond(requestId, { behavior: 'allow', updatedInput });
     const deny = (message: string): boolean =>
@@ -296,7 +330,15 @@ class ClaudeSession implements AgentSession {
   }
 
   stop(): void {
+    this.dropAsides('Claude Codeを止めた');
     this.process.stop();
+  }
+  /** 答えの届かない質問を、時間切れまで待たせない。 */
+  private dropAsides(reason: string): void {
+    for (const [id, settle] of this.asides) {
+      this.asides.delete(id);
+      settle({ subtype: 'error', error: reason });
+    }
   }
 
   backgroundCount(): number | undefined {
@@ -360,6 +402,7 @@ class ClaudeSession implements AgentSession {
         this.onRequest(text(message['request_id']), record(message['request']));
         break;
       case 'control_cancel_request':
+        this.calls.get(text(message['request_id']))?.abort();
         for (const [id, { requestId }] of this.pending) {
           if (requestId !== message['request_id']) continue;
           this.pending.delete(id);
@@ -377,6 +420,12 @@ class ClaudeSession implements AgentSession {
     const id = text(response['request_id']);
     const subtype = this.controls.get(id);
     this.controls.delete(id);
+    const aside = this.asides.get(id);
+    if (aside !== undefined) {
+      this.asides.delete(id);
+      aside(response);
+      return;
+    }
     const named = this.titles.get(id);
     if (named !== undefined) {
       this.titles.delete(id);
@@ -485,6 +534,8 @@ class ClaudeSession implements AgentSession {
       const id = text(message['tool_use_id']) || taskId;
       const name = text(message['description']) || text(message['subagent_type']) || '名前は無い';
       this.agents.set(taskId, { id, name });
+      const helper = this.named.get(id) ?? '';
+      if (helper !== '') this.helpers.add(helper);
       // 始めた道具の行を、このエージェントの行に替える
       this.tools.delete(id);
       const task = text(message['prompt']);
@@ -542,6 +593,7 @@ class ClaudeSession implements AgentSession {
   private onTool(block: Raw): void {
     const [id, name, input] = [text(block['id']), text(block['name']), record(block['input'])];
     if (SCHEDULERS.has(name)) this.schedules.add(id);
+    if (name === 'Agent') this.named.set(id, text(input['name']));
     if (HIDDEN.has(name) || isPlanFile(text(input['file_path']))) return;
     const { edits, ...shown } = describeTool(name, input, this.start.cwd);
     const tool = { ...shown, ...pathsOf(edits) };
@@ -573,6 +625,10 @@ class ClaudeSession implements AgentSession {
       this.respond(requestId, this.guard(record(request['input'])));
       return;
     }
+    if (request['subtype'] === 'mcp_message') {
+      void this.onPeerCall(requestId, request);
+      return;
+    }
     if (request['subtype'] !== 'can_use_tool') {
       // 応えないとCLIが待ち続ける
       this.process.send({
@@ -584,6 +640,22 @@ class ClaudeSession implements AgentSession {
     const name = text(request['tool_name']);
     const input = record(request['input']);
     const id = text(request['tool_use_id']) || requestId;
+    const agent = this.agents.get(text(request['agent_id']))?.name;
+    const by = agent === undefined ? {} : { agent };
+    const { tools } = this.start;
+    // 利用者の設定に同じ名前のMCPがあっても、それとは取り違えない
+    const isOwn = record(request['mcp_server'])['source'] === 'sdk';
+    const tool = isOwn ? this.peerTool(name) : undefined;
+    if (tools !== undefined && tool !== undefined) {
+      const speaking = toSpeaking(tools, tool, input);
+      if (speaking === undefined) {
+        this.respond(requestId, { behavior: 'allow', updatedInput: input });
+        return;
+      }
+      this.pending.set(id, { requestId, input, isPeer: true });
+      this.start.emit({ ...{ type: 'permission', requestId: id }, ...speaking, ...by });
+      return;
+    }
     this.pending.set(id, { requestId, input });
     if (name === 'ExitPlanMode') {
       this.start.emit({ type: 'plan', requestId: id, markdown: text(input['plan']) });
@@ -594,13 +666,13 @@ class ClaudeSession implements AgentSession {
       const { title, detail, edits } = describeTool(name, input, this.start.cwd);
       const why = text(request['description']) || text(input['description']);
       const shown = detail ?? showInput(input);
-      const agent = this.agents.get(text(request['agent_id']))?.name;
       this.start.emit({
         type: 'permission',
         requestId: id,
         title,
         detail: name === 'Bash' && why !== '' ? `# ${why}\n${shown}` : shown,
-        ...(agent === undefined ? {} : { agent }),
+        ...by,
+        ...(name === OWN_SEND ? { isSpeaking: true } : {}),
         ...(edits === undefined ? {} : { edits }),
         ...(this.mode === 'plan' ? { isPlanning: true } : {}),
         ...toReason(text(request['decision_reason']), text(request['decision_reason_type'])),
@@ -610,18 +682,76 @@ class ClaudeSession implements AgentSession {
 
   private guard(hook: Raw): Raw {
     const isPlanning = text(hook['permission_mode']) === 'plan' || this.mode === 'plan';
-    const decision = isPlanning
-      ? guardPlan(text(hook['tool_name']), record(hook['tool_input']))
-      : undefined;
-    if (decision === undefined) return {};
-    return {
+    const [name, input] = [text(hook['tool_name']), record(hook['tool_input'])];
+    const answer = (permissionDecision: string, permissionDecisionReason: string): Raw => ({
       hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: decision,
-        permissionDecisionReason:
-          '計画が承認されるまで、変更はできない。ExitPlanModeで計画を出して承認を待つ。',
+        ...{ hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason },
       },
-    };
+    });
+    // 利用者の設定で許してあっても、別の会話への初めの送信は聞かせる
+    const { tools } = this.start;
+    if (tools !== undefined && this.peerTool(name) === SEND) {
+      return tools.review(input) === undefined ? {} : answer('ask', SPEAK_REASON);
+    }
+    if (tools !== undefined && name === OWN_SEND && !this.isHelper(text(input['to']))) {
+      if (isPlanning) return answer('deny', '計画が承認されるまで、別の会話へは送れない。');
+      return tools.canSpeak() ? {} : answer('ask', SPEAK_REASON);
+    }
+    const decision = isPlanning ? guardPlan(name, input) : undefined;
+    if (decision === undefined) return {};
+    return answer(
+      decision,
+      '計画が承認されるまで、変更はできない。ExitPlanModeで計画を出して承認を待つ。',
+    );
+  }
+
+  /** 会話間のツールの名前。ほかの道具ならundefined。 */
+  private peerTool(name: string): string | undefined {
+    const head = `mcp__${this.start.tools?.name ?? ''}__`;
+    return this.start.tools !== undefined && name.startsWith(head)
+      ? name.slice(head.length)
+      : undefined;
+  }
+  /** この会話の下位のエージェントか、その親か。会話の外へは出ない。 */
+  private isHelper(to: string): boolean {
+    return to === 'main' || this.agents.has(to) || this.helpers.has(to);
+  }
+
+  /** 会話間のツールへの、MCPの1通。通知にも返事を返さないと、CLIが待ち続ける。 */
+  private async onPeerCall(requestId: string, request: Raw): Promise<void> {
+    const { tools } = this.start;
+    const gone = new AbortController();
+    this.calls.set(requestId, gone);
+    const answer =
+      tools !== undefined
+        ? await tools.handle(request['message'], gone.signal)
+        : { jsonrpc: '2.0', id: null, error: { code: -32601, message: 'unknown server' } };
+    this.calls.delete(requestId);
+    this.respond(requestId, { mcp_response: answer ?? { jsonrpc: '2.0', id: 0, result: {} } });
+  }
+
+  /** 応答の途中でも聞ける。会話の記録には残らない。 */
+  ask(question: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const id = this.control({ subtype: ASIDE, question });
+      const timer = setTimeout(() => {
+        this.asides.delete(id);
+        reject(new Error('Claude Codeが時間内に答えなかった'));
+      }, ASIDE_MS);
+      timer.unref();
+      this.asides.set(id, (response) => {
+        clearTimeout(timer);
+        if (response['subtype'] === 'error') {
+          reject(new Error(text(response['error']) || '理由は不明'));
+          return;
+        }
+        try {
+          resolve(answerIn(record(response['response'])));
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+    });
   }
 
   private onResult(message: Raw): void {
@@ -650,6 +780,15 @@ class ClaudeSession implements AgentSession {
     } else this.start.emit({ type: 'failure', message: `Claude Code: ${reason}`, fatal: false });
     this.isInterrupting = false;
   }
+}
+
+const SPEAK_REASON = '別の会話への送信は、利用者が許可する。';
+
+/** 質問への返事の中の文。無ければ投げる。 */
+function answerIn(response: Raw): string {
+  const answer = text(response['response']);
+  if (answer === '') throw new Error('Claude Codeが答えを返さなかった');
+  return answer;
 }
 
 function toQuestion(raw: Raw, index: number): Question {

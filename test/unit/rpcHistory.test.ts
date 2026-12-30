@@ -1,7 +1,10 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { listAntigravity, readAntigravity } from '../../src/core/adapters/antigravityHistory';
 import { listCodex, readCodex } from '../../src/core/adapters/codexHistory';
+import { askFolder, forkFile } from '../../src/core/adapters/antigravityGuard';
 import { withRpc, type Connect } from '../../src/core/adapters/rpc';
+import { temporaryDir } from './helpers';
 
 // やり取りの形は、Codex 0.179.0とAntigravity CLI 1.6.5の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -26,7 +29,8 @@ function cli(reply: Reply) {
     },
     stop: () => void (stops += 1),
   });
-  return { calls, stops: () => stops, options: { command: () => 'cli', connect } };
+  const guard = { folder: temporaryDir(), script: 'hook.js' };
+  return { calls, stops: () => stops, options: { command: () => 'cli', connect, guard } };
 }
 
 describe('Codexの前の会話', () => {
@@ -139,6 +143,18 @@ describe('Antigravityの前の会話', () => {
     // フォルダーごとに聞くので、全部の分が2回届く
     const both = await listAntigravity(options, [CWD, '/other']);
     expect(both.sessions.map(({ title }) => title)).toEqual(['bの題', 'cの題', 'aの題']);
+  });
+
+  it('質問のために複製した会話を除く', async () => {
+    const session = (sessionId: string): Raw => ({
+      ...{ sessionId, updatedAt: '2026-12-20T10:00:00Z', cwd: CWD, title: `${sessionId}の題` },
+    });
+    const { options } = cli(() => ({ sessions: [session('a'), session('b')] }));
+    const folder = askFolder(options.guard.folder);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(forkFile(folder, 'b'), '');
+    const { sessions } = await listAntigravity(options, [CWD]);
+    expect(sessions.map(({ title }) => title)).toEqual(['aの題']);
   });
 
   it('会話を開くと流れてくるやり取りを、分かれた文をつないで出す', async () => {

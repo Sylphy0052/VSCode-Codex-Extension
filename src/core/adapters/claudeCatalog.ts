@@ -81,7 +81,12 @@ function toOption(model: Raw): ModelOption {
 }
 
 /** 会話を始めずに、指示を順に出し、返事を同じ順で返す。 */
-export function askClaude(options: ClaudeOptions, cwd: string, requests: Raw[]): Promise<Raw[]> {
+export function askClaude(
+  options: ClaudeOptions,
+  cwd: string,
+  requests: Raw[],
+  { args = [], limitMs = LIMIT_MS }: { args?: string[]; limitMs?: number } = {},
+): Promise<Raw[]> {
   return new Promise((resolve, reject) => {
     const answers = new Map<string, Raw>();
     const ids: string[] = requests.map(() => randomUUID());
@@ -93,11 +98,11 @@ export function askClaude(options: ClaudeOptions, cwd: string, requests: Raw[]):
     };
     const timer = setTimeout(
       () => finish(() => reject(new Error('Claude Codeが時間内に返事をしなかった'))),
-      LIMIT_MS,
+      limitMs,
     );
     const process = connect({
       command: findCommand(options.command()) ?? options.command(),
-      args: ARGS,
+      args: [...ARGS, ...args],
       cwd,
       environment: claudeEnv(),
       onMessage: (message) => {

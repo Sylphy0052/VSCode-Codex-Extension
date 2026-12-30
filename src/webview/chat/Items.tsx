@@ -1,7 +1,7 @@
 import { useMemo } from 'preact/hooks';
 import { htmlPaths } from '../../shared/htmlPaths';
 import { numberImages } from '../../shared/images';
-import type { AgentStatus, FromChat, Item } from '../../shared/model';
+import { CLI_NAMES, type AgentStatus, type FromChat, type Item } from '../../shared/model';
 import { EMPTY_DRAFT, PermissionBody, QuestionBody, type AnswerDraft } from '../common/requests';
 import { Images } from './Images';
 import { renderMarkdown } from './markdown';
@@ -24,7 +24,12 @@ export function ItemView({ item, images, post, draft, onDraft }: ItemProps) {
       // 待ち行列に移した。そちらに出す
       if (item.delivery === 'queued') return null;
       return (
-        <li class="msg me">
+        <li class={item.from === undefined ? 'msg me' : 'msg peer'}>
+          {item.from !== undefined && (
+            <p class="small muted">
+              別の会話「{item.from.title}」（{CLI_NAMES[item.from.cli]}）のAIから届いた文
+            </p>
+          )}
           <p class="said">{numberImages(item.text)}</p>
           <Images {...{ text: item.text, images, post }} />
           {item.delivery !== undefined && item.delivery !== 'sent' && (
@@ -34,6 +39,19 @@ export function ItemView({ item, images, post, draft, onDraft }: ItemProps) {
             </p>
           )}
           {item.delivery === 'unknown' && <Redeliver itemId={item.id} post={post} />}
+        </li>
+      );
+    case 'letter':
+      return (
+        <li class="msg peer">
+          <p class="small muted">
+            別の会話「{item.to.title}」（{CLI_NAMES[item.to.cli]}）へAIが送った文
+          </p>
+          <p class="said">{item.text}</p>
+          <p class="small result" role={item.delivery === 'lost' ? 'alert' : undefined}>
+            {LETTER_SAID[item.delivery]}
+            {item.reason !== undefined && `: ${item.reason}`}
+          </p>
         </li>
       );
     case 'text':
@@ -81,6 +99,15 @@ export function ItemView({ item, images, post, draft, onDraft }: ItemProps) {
 /** ほかのウィンドウから送った発言の、届き具合。 */
 const SAID = {
   sending: '送信中',
+  unknown: '届いたか確かめられない',
+  lost: '届かなかった',
+} as const;
+
+/** 別の会話へ送った文の、届き具合。 */
+const LETTER_SAID = {
+  accepted: '受け付けた。まだ届いていない',
+  sending: '送っている',
+  sent: '届いた',
   unknown: '届いたか確かめられない',
   lost: '届かなかった',
 } as const;
