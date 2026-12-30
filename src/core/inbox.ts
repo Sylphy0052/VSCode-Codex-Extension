@@ -2,6 +2,7 @@
 import type { Choice, HoldReason, ItemOf, Mode, QueueOp } from '../shared/model';
 import type { Courier, Letter } from './courier';
 import { isResuming } from './plan/delivery';
+import { markerFor, withMarker } from './speech';
 import {
   ageOf,
   LATE,
@@ -207,13 +208,12 @@ export class Inbox {
     const { requests } = this.host.store;
     const { id, text, mode } = request;
     const asked = request.kind === 'send' ? request.isResume : undefined;
-    const marker = requestMarker(id);
     return {
       id,
       box: requests,
       name: '別のウィンドウからの発言',
       delivery: isSendable(item.delivery) ? item.delivery : undefined,
-      marker,
+      marker: markerFor(text, id),
       ...(ageOf(request) <= RESUME_LIMIT_MS ? {} : { giveUp: () => this.fail(request, STALE) }),
       takeBack: () => this.takeBack(request),
       show: (delivery) => {
@@ -221,7 +221,7 @@ export class Inbox {
         if (delivery === 'unknown') requests.setResult(this.conversationId, id, UNKNOWN);
         else requests.clearResult(this.conversationId, id);
       },
-      send: () => this.host.transmit(`${text}\n\n${marker}`, mode, asked ?? isResuming(text)),
+      send: () => this.host.transmit(withMarker(text, id), mode, asked ?? isResuming(text)),
     };
   }
 }
@@ -242,11 +242,6 @@ function isDone({ delivery }: UserItem): boolean {
 /** 待ち行列に入れるときの番号。依頼から決めるので、途中で落ちてやり直しても2度は入らない。 */
 function queuedId({ id }: WindowRequest): string {
   return `q-${id}`;
-}
-
-/** CLIの記録から、この発言を探すための印。 */
-export function requestMarker(id: string): string {
-  return `［発言の番号 ${id}］`;
 }
 
 const STALE: RequestResult = {

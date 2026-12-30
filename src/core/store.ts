@@ -9,7 +9,9 @@
  *                      queue.json    待ち行列（queue.ts）。読めなければ queue.unreadable-<時刻>.json に退ける
  *                      queue/        待ち行列から送った物と、応答の途中へ伝えた物の印（letters.ts）
  *                      notices/      利用者へ知らせた印（notices.ts）
+ *                      images/       発言に付けた画像（images.ts）
  *                      owner.json    会話を動かしているウィンドウ（marks.ts）
+ * images/                              まだ送っていない画像（images.ts）
  * starts/<CLI>.json                   次の会話の初めの値（starts.ts）
  * windows/<ウィンドウ>.json           開いているウィンドウ（windows.ts）
  * signal/changed                      記録が変わった知らせ（changes.ts）
@@ -38,6 +40,7 @@ import {
 } from '../shared/model';
 import { ChangeSignal } from './changes';
 import { createOnce, isMissing, readJson, replace } from './files';
+import { ImageBox } from './images';
 import { assertId, isId, LetterBox } from './letters';
 import { Marks } from './marks';
 import { NoticeBox } from './notices';
@@ -136,12 +139,14 @@ export class ConversationStore {
   /** 待ち行列から送った物と、応答の途中へ伝えた物を、1回だけ届けた印。 */
   readonly queued = new LetterBox((id) => this.path(id, 'queue'));
   readonly notices = new NoticeBox((id) => this.path(id, 'notices'));
+  readonly images: ImageBox;
   readonly windows: WindowList;
   readonly changes: ChangeSignal;
   readonly starts: StartBox;
   private readonly marks = new Marks();
 
   constructor(private readonly root: string) {
+    this.images = new ImageBox(join(root, 'images'), (id) => this.path(id, 'images'));
     this.windows = new WindowList(join(root, 'windows'), this.marks);
     this.changes = new ChangeSignal(join(root, 'signal'));
     this.starts = new StartBox(join(root, 'starts'));

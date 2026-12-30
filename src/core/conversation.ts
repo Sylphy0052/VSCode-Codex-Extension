@@ -11,6 +11,7 @@ import {
   type QueueView,
   type Status,
 } from '../shared/model';
+import { imageIds } from '../shared/images';
 import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer } from './agent';
 import { Asks } from './asks';
 import { Courier, isReply, type Letter } from './courier';
@@ -44,6 +45,7 @@ const SAVE_ACTIVE_MS = 30_000;
 const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
 const ANSWER_FIRST = '先に、許可か質問に答える';
 const NEWER_REQUEST = '計画が届いている。読んでから、計画への指摘として送る';
+const NO_PLAN_IMAGES = '計画への指摘に画像は付けられない。画像を外して送る';
 const OTHER_OWNER = '別のウィンドウがこの会話を動かしている';
 
 export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd' | 'choice'>;
@@ -149,7 +151,7 @@ export class Conversation {
       canSend: () => this.refusal() === undefined && this.busyReason === undefined,
       whyNotTell: () => this.whyNotTell(),
       transmit,
-      tell: (id, text) => this.session?.tell(id, text) === true,
+      tell: (id, text) => this.passOn(id, text),
       onChange: () => this.updateMeta({ queued: this.sendQueue.count || undefined }),
     });
     this.outbox = new Outbox({
@@ -257,11 +259,14 @@ export class Conversation {
     const isHere = this.holdOwner();
     const plan = this.plans.waiting();
     if (plan !== undefined && !this.courier.isChecking) {
+      if (imageIds(text).length > 0) return NO_PLAN_IMAGES;
       return this.answer(plan.id, { kind: 'plan', approve: false, comment: text });
     }
     // 計画への指摘は、待ち行列に入れると計画へ届かない
     const refusal = this.refusal() ?? (plan === undefined ? undefined : this.busyReason);
     if (refusal !== undefined) return refusal;
+    const lacking = this.claimImages(text);
+    if (lacking !== undefined) return lacking;
     if (!isHere) {
       // 依頼はファイルに残るので、認証情報を伏せてから渡す
       const shown = redact(text);
@@ -285,6 +290,8 @@ export class Conversation {
 
   /** 応答の途中へ、作業を止めずに伝える。応答が先に終わっていれば、ふつうの発言として送る。 */
   tell(text: string, mode: Mode): Refusal {
+    const lacking = this.claimImages(text);
+    if (lacking !== undefined) return lacking;
     if (this.holdOwner()) {
       return this.isActive || this.isWaiting()
         ? this.sendQueue.tell(text, mode)
@@ -296,6 +303,8 @@ export class Conversation {
 
   /** 待ち行列を操作する。別のウィンドウが動かしている会話では、そのウィンドウに頼む。 */
   editQueue(op: QueueOp): Refusal {
+    const lacking = op.op === 'save' ? this.claimImages(op.text) : undefined;
+    if (lacking !== undefined) return lacking;
     if (this.holdOwner()) return this.sendQueue.apply(op);
     if (op.op !== 'save') this.outbox.post({ kind: 'queue', op });
     else this.outbox.post({ kind: 'queue', op: { ...op, text: redact(op.text) } }, op.text);
@@ -316,6 +325,26 @@ export class Conversation {
   /** 計画に入るときは、承認の後に戻る権限を覚えておく。 */
   private modesFor(mode: Mode): Pick<ConversationMeta, 'mode' | 'workMode'> {
     return { mode, workMode: mode === 'plan' ? nextMode(this.meta) : mode };
+  }
+
+  /** 文に付いた画像を、この会話の物にする。別のウィンドウに頼むときも、先に移しておく。 */
+  private claimImages(text: string): Refusal {
+    try {
+      return this.options.store.images.claim(this.meta.id, text);
+    } catch (error) {
+      return `付けた画像を移せなかった: ${redact(String(error))}`;
+    }
+  }
+
+  /** 応答の途中へ伝える。今は渡せなければfalse。 */
+  private passOn(id: string, text: string): boolean {
+    try {
+      const said = this.options.store.images.spoken(this.meta.id, text);
+      return this.session?.tell(id, said.text, said.images) === true;
+    } catch (error) {
+      this.talk.notice('error', redact(String(error)));
+      return false;
+    }
   }
 
   /** 別のウィンドウに頼んだ文を、届くまでこの画面に出す。 */
@@ -570,7 +599,8 @@ export class Conversation {
     });
     this.settle();
     try {
-      this.startSession(mode).send(text, mode, this.meta.choice);
+      const said = this.options.store.images.spoken(this.meta.id, text);
+      this.startSession(mode).send(said.text, mode, this.meta.choice, said.images);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.handle({ type: 'failure', message, fatal: true });

@@ -26,8 +26,8 @@ export interface Letter {
   /** 知らせに出す名前。 */
   readonly name: string;
   readonly delivery: Delivery | undefined;
-  /** 送った文に入れた、CLIの記録から探すための印。 */
-  readonly marker: string;
+  /** 送った文に入れた、CLIの記録から探すための印。`/`コマンドには付けられないので無い。 */
+  readonly marker: string | undefined;
   /** 答えた要求の、CLIの側の番号。次の発言として送る物には無い。 */
   readonly requestId?: string;
   /** 時間がたって、届いていないと分かっても送り直さない物の後始末。送り直してよければ無い。 */
@@ -145,11 +145,11 @@ export class Courier {
     const { provider } = this.host;
     const { cwd, sessionRef: ref } = this.host.info();
     letter.show('sending');
-    const query = { cwd, marker, ...(requestId === undefined ? {} : { requestId }) };
+    const by = requestId === undefined ? {} : { requestId };
     const check =
-      provider === undefined || ref === undefined
+      provider === undefined || ref === undefined || marker === undefined
         ? Promise.resolve('unknown' as const)
-        : provider.wasDelivered({ ...query, ref }).catch(() => 'unknown' as const);
+        : provider.wasDelivered({ cwd, marker, ...by, ref }).catch(() => 'unknown' as const);
     this.checking.add(id);
     const { life } = this;
     check

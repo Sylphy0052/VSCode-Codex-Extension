@@ -18,7 +18,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { AgentProvider } from '../../src/core/agent';
 import { Conversation, REST_MS } from '../../src/core/conversation';
-import { requestMarker } from '../../src/core/inbox';
+import { requestMarker } from '../../src/core/speech';
 import { copyPast } from '../../src/core/past';
 import { markerOf } from '../../src/core/plan/delivery';
 import { ConversationStore } from '../../src/core/store';

@@ -1,4 +1,5 @@
 /** 会話の題。始めは依頼の1行目で、最初の応答の後に1回だけ、CLIが作った短い題に替える。 */
+import { numberImages } from '../shared/images';
 import { toLabel, toLine } from './label';
 
 const MAX_TITLE = 40;
@@ -11,12 +12,12 @@ const NUMBERS =
   /(?:[#!]|\b(?:issue|pull request|pr|mr|bug|ticket)s?\b|\b(?:pr|mr)(?=\d)|課題|イシュー|チケット)[\s:-]*[#!]?(\d+)/gi;
 
 export function firstTitle(request: string): string {
-  return toLabel(request.trim().split('\n')[0] ?? '', MAX_TITLE);
+  return toLabel(numberImages(request).trim().split('\n')[0] ?? '', MAX_TITLE);
 }
 
 /** 題を作らせるときに渡す文。伏せてから切る。 */
 export function titleSource(request: string): string {
-  return toLabel(request, MAX_TITLE_SOURCE);
+  return toLabel(numberImages(request), MAX_TITLE_SOURCE);
 }
 
 /** CLIに短い題を頼む。失敗するか、待っても来なければundefined。 */

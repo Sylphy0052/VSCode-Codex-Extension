@@ -67,9 +67,18 @@ export interface ModelOption {
   /** このモデルで選べる深さ。選べなければ空。 */
   efforts: string[];
 }
-/** 選べるモデル。 */
+/** `/`で動かせるコマンドかskill。 */
+export interface CommandOption {
+  name: string;
+  note?: string;
+  /** 引数の書き方。 */
+  hint?: string;
+}
+/** 選べるモデルと、使えるコマンド。 */
 export interface Catalog {
   models: ModelOption[];
+  /** CLIが一覧を返さなければ無い。 */
+  commands?: CommandOption[];
   /** 選ばないときに使われるモデル。分からなければ無い。 */
   unset?: Pick<ModelOption, 'name' | 'efforts'>;
 }
@@ -362,7 +371,13 @@ export type ToChat =
   | { type: 'patch'; meta: ChatMeta; items: Item[] }
   | { type: 'refused'; text: string; draft?: string }
   /** problem: 候補を読めなかった理由。 */
-  | { type: 'catalog'; cli: CliId; catalog?: Catalog; problem?: string };
+  | { type: 'catalog'; cli: CliId; catalog?: Catalog; problem?: string }
+  /** `@`の候補。 */
+  | { type: 'files'; query: string; paths: string[]; problem?: string }
+  /** 文に入れる物。画像の印、ファイル、選択範囲。isPasted: 貼り付けた画像の返事か。problem: 付けられない理由。 */
+  | { type: 'insert'; text?: string; isPasted?: boolean; problem?: string }
+  /** 文に付いた画像。problem: 出せない理由。 */
+  | { type: 'image'; id: string; src?: string; problem?: string };
 
 export type FromChat =
   | { type: 'ready' }
@@ -375,6 +390,14 @@ export type FromChat =
   /** 応答の途中へ、作業を止めずに伝える。 */
   | { type: 'tell'; text: string; mode: Mode }
   | { type: 'queue'; op: QueueOp }
+  /** `@`の候補を知りたい。 */
+  | { type: 'files'; query: string }
+  /** 貼り付けた画像。dataはbase64。 */
+  | { type: 'paste'; data: string }
+  /** 付けるファイルを選ぶ。 */
+  | { type: 'pickFiles' }
+  /** 文に付いた画像を見たい。 */
+  | { type: 'image'; id: string }
   | { type: 'interrupt' }
   /** 動かしているウィンドウを前に出す。 */
   | { type: 'reveal' }

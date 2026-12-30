@@ -5,7 +5,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
+import { base64Of, type ImageFile } from '../images';
 import { PLAN_ALTERNATIVE, PLAN_GUIDE } from '../plan/guide';
+import { commandOf, COMPACTED } from '../speech';
 import { answerText } from './answerText';
 import { answeredModel, catalogAntigravity, optionOf } from './antigravityModels';
 import { guardCall, isArtifact, releasedFile, seenFile } from './antigravityGuard';
@@ -93,6 +95,12 @@ function writeGuard({ folder, script }: PlanGuard): void {
   writeFileSync(join(folder, '.agents', 'hooks.json'), JSON.stringify(hooks, null, 2));
 }
 
+const toTextPart = (part: string): Raw => ({ type: 'text', text: part });
+const toImagePart = ({ path, type }: ImageFile): Raw => ({
+  ...{ type: 'image', mimeType: type },
+  data: base64Of(path),
+});
+
 class AntigravitySession implements AgentSession {
   private rpc!: Rpc;
   private mode: Mode;
@@ -114,6 +122,8 @@ class AntigravitySession implements AgentSession {
   /** 会話を開き終わるのを待っている発言があるか。 */
   private isUnsent = false;
   private isGuarded = false;
+  /** 会話を要約して縮めるよう頼んだか。 */
+  private isCompacting = false;
   /** CLIが計画などの成果物を置く場所。見張りが受け取った物を使う。 */
   private artifacts = '';
   private guardTimer: NodeJS.Timeout | undefined;
@@ -160,7 +170,7 @@ class AntigravitySession implements AgentSession {
     return this.isUnsent;
   }
 
-  send(message: string, mode: Mode, choice?: Choice): void {
+  send(message: string, mode: Mode, choice?: Choice, images: ImageFile[] = []): void {
     this.isInterrupting = false;
     this.isUnsent = true;
     const isSame = JSON.stringify([mode, choice]) === JSON.stringify([this.mode, this.choice]);
@@ -185,7 +195,7 @@ class AntigravitySession implements AgentSession {
       if (run !== this.run) return;
       this.isUnsent = false;
       if (!this.isInterrupting) {
-        void this.prompt(message, true);
+        void this.prompt(message, true, images);
         return;
       }
       // 会話を開いている間に中断した
@@ -195,10 +205,10 @@ class AntigravitySession implements AgentSession {
   }
 
   /** CLIは、許可か質問の返事を待っている間は受け取らない。 */
-  tell(id: string, message: string): boolean {
+  tell(id: string, message: string, images: ImageFile[] = []): boolean {
     if (this.asked === undefined || this.isAsking || this.pending.size > 0) return false;
     this.told.set(id, this.messageId);
-    void this.ask([message], id);
+    void this.ask([...images.map(toImagePart), toTextPart(message)], id);
     return true;
   }
   private onTold(id: string, isRead: boolean): void {
@@ -368,7 +378,7 @@ class AntigravitySession implements AgentSession {
   }
 
   /** 発言を送り、作業の終わりまで受け持つ。 */
-  private async prompt(message: string, isFirst: boolean): Promise<void> {
+  private async prompt(message: string, isFirst: boolean, images: ImageFile[] = []): Promise<void> {
     this.turn += 1;
     this.asked = undefined;
     this.clearQuestions();
@@ -379,11 +389,16 @@ class AntigravitySession implements AgentSession {
     }
     if (this.mode === 'plan') this.watchGuard();
     const guide = planRequest(this.start.cwd, this.options.guard.folder);
-    await this.ask(this.mode === 'plan' && isFirst ? [guide, message] : [message]);
+    this.isCompacting = commandOf(message)?.name === 'compact';
+    await this.ask([
+      ...(this.mode === 'plan' && isFirst ? [toTextPart(guide)] : []),
+      ...images.map(toImagePart),
+      toTextPart(message),
+    ]);
   }
 
   /** toldId: 応答の途中へ伝える物の番号。CLIは前の発言をその場で終わったことにし、続きは後の発言が受け持つ。 */
-  private async ask(parts: string[], toldId?: string): Promise<void> {
+  private async ask(prompt: Raw[], toldId?: string): Promise<void> {
     const run = this.run;
     const asked: Asked = { before: this.asked };
     this.asked = asked;
@@ -391,7 +406,7 @@ class AntigravitySession implements AgentSession {
     try {
       const result = await this.rpc.call('session/prompt', {
         sessionId: this.ref,
-        prompt: parts.map((part) => ({ type: 'text', text: part })),
+        prompt,
       });
       asked.isEnded = true;
       if (isCurrent()) this.onTurnEnd(text(result['stopReason']));
@@ -448,6 +463,16 @@ class AntigravitySession implements AgentSession {
     this.told.clear();
     // 中断すると裏のコマンドも止まるが、終わったという知らせは届かないことがある
     if (isInterrupted) this.working.clear();
+    else if (this.isCompacting && stopReason === 'end_turn') {
+      // 要約したことは、CLIが何も知らせない
+      this.start.emit({
+        type: 'tool',
+        id: `compact:${this.turn}`,
+        title: COMPACTED,
+        status: 'done',
+      });
+    }
+    this.isCompacting = false;
     if (this.questions !== undefined && !isInterrupted) {
       // 質問をすると、CLIは作業を終える。答えを送るまで、続いていることにする
       const { questions } = this;

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Conversation, INTERRUPT_MS } from '../../src/core/conversation';
-import { requestMarker } from '../../src/core/inbox';
+import { requestMarker } from '../../src/core/speech';
 import { ConversationStore } from '../../src/core/store';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
 

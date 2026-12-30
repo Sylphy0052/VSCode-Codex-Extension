@@ -385,6 +385,7 @@ describe('Codex', () => {
     // 2頁に分かれて届く
     if (method === 'model/list' && params['cursor'] === 'c') return { data: ROWS.slice(1) };
     if (method === 'model/list') return { data: ROWS.slice(0, 1), nextCursor: 'c' };
+    if (method === 'skills/list') return { data: [{ cwd: '/work', skills: SKILLS }] };
     if (!method.startsWith('thread/')) return {};
     const type = params['sandbox'] === 'workspace-write' ? 'workspaceWrite' : 'readOnly';
     return {
@@ -524,13 +525,22 @@ describe('Codex', () => {
     expect(profiles().at(-1)).toEqual({ type: 'profile', model: 'other', effort: undefined });
   });
 
-  it('選べるモデルを読む。隠されたモデルは出さない', async () => {
+  const SKILLS = [
+    { name: 'deploy', description: '公開する', path: '/s/deploy/SKILL.md', enabled: true },
+    { name: 'off', description: '切ってある', path: '/s/off/SKILL.md', enabled: false },
+  ];
+
+  it('選べるモデルと、使えるskillを読む。隠されたモデルと、切ってあるskillは出さない', async () => {
     expect(await provider.catalog('/work')).toEqual({
       models: [
         { id: 'astra', name: 'Astra', note: '賢い', efforts: ['low', 'ultra'] },
         { id: 'luna', name: 'Luna', efforts: ['medium', 'high'] },
       ],
       unset: { name: 'Luna', efforts: ['medium', 'high'] },
+      commands: [
+        { name: 'compact', note: 'ここまでの会話を要約して縮める' },
+        { name: 'deploy', note: '公開する' },
+      ],
     });
     expect(paramsOf('thread/start')).toEqual([]);
     expect(stops).toBe(1);
@@ -542,6 +552,18 @@ describe('Antigravity', () => {
   const provider = antigravityProvider({ command: () => 'agy', connect, guard });
   const EFFORTS: Record<string, string[]> = { neon: ['low', 'high'], opus: ['low', 'medium'] };
   const PAIRS = ['neon-low', 'neon-high', 'neon-pro', 'opus-low', 'opus-medium'];
+  const COMMANDS = {
+    method: 'session/update',
+    params: {
+      update: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [
+          { name: 'plan', description: '計画する' },
+          { name: 'learn', description: '覚える', input: { hint: '<覚えること>' } },
+        ],
+      },
+    },
+  };
   let now: { model: string; effort: string };
   /** 利用者の設定の深さ。 */
   let ownEffort: string;
@@ -564,6 +586,8 @@ describe('Antigravity', () => {
       return { configOptions: optionsNow() };
     }
     if (method !== 'session/new' && method !== 'session/load') return {};
+    // 会話を開いた返事の後に届く
+    if (method === 'session/new') setTimeout(() => receive(COMMANDS), 1);
     // 会話を開くたびに、利用者の設定の値へ戻る
     now = { model: 'neon', effort: ownEffort };
     return {
@@ -704,7 +728,7 @@ describe('Antigravity', () => {
     expect(answeredModel('')).toBeUndefined();
   });
 
-  it('選べるモデルと、モデルごとの深さを読む', async () => {
+  it('選べるモデルと、モデルごとの深さと、使えるコマンドを読む', async () => {
     expect(await provider.catalog('/work')).toEqual({
       models: [
         { id: 'neon', name: 'neon', efforts: ['low', 'high'] },
@@ -713,6 +737,8 @@ describe('Antigravity', () => {
         { id: 'opus', name: 'opus', efforts: ['low', 'medium'] },
       ],
       unset: { name: 'neon', efforts: ['low', 'high'] },
+      // 計画は、この拡張機能の権限の欄で選ぶ
+      commands: [{ name: 'learn', note: '覚える', hint: '<覚えること>' }],
     });
     expect(asked()).toEqual([]);
     expect(stops).toBe(1);

@@ -1,27 +1,32 @@
 import { useMemo } from 'preact/hooks';
 import { htmlPaths } from '../../shared/htmlPaths';
+import { numberImages } from '../../shared/images';
 import type { FromChat, Item } from '../../shared/model';
 import { EMPTY_DRAFT, PermissionBody, QuestionBody, type AnswerDraft } from '../common/requests';
+import { Images } from './Images';
 import { renderMarkdown } from './markdown';
+import type { ImageState } from './state';
 
 type Post = (message: FromChat) => void;
 type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
 
 export interface ItemProps {
   item: Item;
+  images: Readonly<Record<string, ImageState>>;
   post: Post;
   draft?: AnswerDraft | undefined;
   onDraft(itemId: string, draft: AnswerDraft): void;
 }
 
-export function ItemView({ item, post, draft, onDraft }: ItemProps) {
+export function ItemView({ item, images, post, draft, onDraft }: ItemProps) {
   switch (item.kind) {
     case 'user':
       // 待ち行列に移した。そちらに出す
       if (item.delivery === 'queued') return null;
       return (
         <li class="msg me">
-          <p class="said">{item.text}</p>
+          <p class="said">{numberImages(item.text)}</p>
+          <Images {...{ text: item.text, images, post }} />
           {item.delivery !== undefined && item.delivery !== 'sent' && (
             <p class="small result" role={item.delivery === 'sending' ? undefined : 'alert'}>
               {SAID[item.delivery]}

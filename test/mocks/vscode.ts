@@ -47,6 +47,7 @@ export class FakePanel {
   reveal = vi.fn();
   private onMessage: Listener<unknown> = () => undefined;
   private onDispose: (() => unknown)[] = [];
+  private onView: () => void = () => undefined;
   readonly webview = {
     html: '',
     options: {} as unknown,
@@ -68,6 +69,15 @@ export class FakePanel {
   onDidDispose(listener: () => unknown) {
     this.onDispose.push(listener);
     return { dispose: () => undefined };
+  }
+  onDidChangeViewState(listener: () => void) {
+    this.onView = listener;
+    return { dispose: () => undefined };
+  }
+  /** 前に出したか、隠したことにする。 */
+  setView(view: { active: boolean; visible: boolean }): void {
+    Object.assign(this, view);
+    this.onView();
   }
   receive(message: unknown): void {
     this.onMessage(message);

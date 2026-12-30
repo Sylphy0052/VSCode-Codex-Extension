@@ -1,5 +1,13 @@
 import type { ChatMeta, CliId, CliOption, Item, ToChat } from '../../shared/model';
 
+type Told<K extends ToChat['type'], P extends string> = Pick<
+  Extract<ToChat, { type: K }>,
+  P & keyof Extract<ToChat, { type: K }>
+>;
+/** `@`の候補。 */
+export type FilesState = Told<'files', 'query' | 'paths' | 'problem'>;
+/** 文に付いた画像。 */
+export type ImageState = Told<'image', 'src' | 'problem'>;
 /** 選べるモデルか、読めなかった理由。 */
 export type CatalogState = Pick<Extract<ToChat, { type: 'catalog' }>, 'catalog' | 'problem'>;
 
@@ -8,19 +16,29 @@ export interface ChatView {
   items: Item[];
   clis: CliOption[];
   catalogs: Partial<Record<CliId, CatalogState>>;
+  files?: FilesState;
+  images: Readonly<Record<string, ImageState>>;
   /** できなかった理由。次に何かを送るまで出す。 */
-  refused?: string;
+  refused?: string | undefined;
 }
 
 /** 届いた知らせで画面の中身を作り直す。初めの全体が届くまでは何も出さない。 */
 export function reduce(view: ChatView | undefined, message: ToChat): ChatView | undefined {
   if (message.type === 'reset') {
     const { meta, items, clis } = message;
-    return { meta, items, clis, catalogs: view?.catalogs ?? {} };
+    return { meta, items, clis, catalogs: view?.catalogs ?? {}, images: view?.images ?? {} };
   }
   if (view === undefined) return view;
   if (message.type === 'catalog') {
     return { ...view, catalogs: { ...view.catalogs, [message.cli]: message } };
+  }
+  if (message.type === 'files') return { ...view, files: message };
+  if (message.type === 'image') {
+    return { ...view, images: { ...view.images, [message.id]: message } };
+  }
+  // 文に入れる物は、入力欄が受け取る
+  if (message.type === 'insert') {
+    return message.problem === undefined ? view : { ...view, refused: message.problem };
   }
   if (message.type === 'refused') return { ...view, refused: message.text };
   const changed = new Map(message.items.map((item) => [item.id, item]));

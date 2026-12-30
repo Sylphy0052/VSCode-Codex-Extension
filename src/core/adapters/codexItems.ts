@@ -1,5 +1,6 @@
 /** Codexの作業と要求の見せ方。 */
 import type { Question } from '../../shared/model';
+import { COMPACTED } from '../speech';
 import { list, near, oneLine, record, showInput, text, type Raw } from './raw';
 
 export interface ShownItem {
@@ -58,6 +59,8 @@ export function describeItem(item: Raw, cwd: string): ShownItem | undefined {
         isFailed,
       };
     }
+    case 'contextCompaction':
+      return { title: COMPACTED };
     case 'webSearch':
       return { title: `Web検索: ${oneLine(text(item['query']))}` };
     default:

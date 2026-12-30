@@ -51,6 +51,11 @@
         "enablement": "activeWebviewPanelId == 'agentSessions.chat'"
       },
       {
+        "command": "agentSessions.attachSelection",
+        "title": "選択範囲を会話に付ける",
+        "category": "Agent Sessions"
+      },
+      {
         "command": "agentSessions.openNow",
         "title": "いまを開く",
         "category": "Agent Sessions",
@@ -122,6 +127,13 @@
           "command": "agentSessions.openChat",
           "when": "view == 'agentSessions.sidebar'",
           "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "agentSessions.attachSelection",
+          "when": "editorHasSelection",
+          "group": "1_modification@90"
         }
       ]
     },

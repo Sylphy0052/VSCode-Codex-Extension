@@ -11,6 +11,8 @@ import {
   type ToChat,
 } from '../shared/model';
 import { parseFromChat } from '../shared/parse';
+import { pasteImage, pickFiles, readSelection } from './attachments';
+import { FileList } from './fileList';
 import type { ConversationHub } from './hub';
 import { openLink } from './links';
 import { currentFolder, focusWindow, folderName, readBranch } from './place';
@@ -31,11 +33,21 @@ export interface ChatPanelsOptions {
   warnUndelivered(title: string, reason: string, draft: string | undefined): void;
 }
 
+interface Tab {
+  /** 会話の番号。始める前の会話には無い。 */
+  id(): string | undefined;
+  folder(): string | undefined;
+  /** 入力欄に入れる。 */
+  insert(text: string): void;
+}
+
 /** 会話のタブ。1つの会話につき1枚。 */
 export class ChatPanels {
   private readonly open = new Map<string, vscode.WebviewPanel>();
-  /** タブと、その会話の番号。始める前の会話には番号が無い。 */
-  private readonly tabs = new Map<vscode.WebviewPanel, () => string | undefined>();
+  private readonly tabs = new Map<vscode.WebviewPanel, Tab>();
+  /** 最後に前に出ていたタブ。 */
+  private lastActive: vscode.WebviewPanel | undefined;
+  private readonly files = new FileList();
 
   constructor(private readonly options: ChatPanelsOptions) {}
 
@@ -76,13 +88,28 @@ export class ChatPanels {
 
   /** 前に出ている会話を閉じる。 */
   async closeActive(): Promise<void> {
-    const [panel, idOf] = [...this.tabs].find(([tab]) => tab.active) ?? [];
-    const id = idOf?.();
+    const [panel, tab] = [...this.tabs].find(([each]) => each.active) ?? [];
+    const id = tab?.id();
     if (id === undefined) {
       panel?.dispose();
       return;
     }
     await this.close(id);
+  }
+
+  /** エディターで選んでいる範囲を、最後に使った会話の入力欄へ入れる。会話のタブが無ければ、新しく開く。 */
+  attachSelection(): void {
+    const editor = vscode.window.activeTextEditor;
+    const last = this.lastActive ?? [...this.tabs.keys()].at(-1);
+    const target = last === undefined ? undefined : this.tabs.get(last);
+    const selected = readSelection(editor, target?.folder() ?? currentFolder());
+    if (selected.text === undefined) {
+      void vscode.window.showWarningMessage(selected.problem ?? '');
+      return;
+    }
+    const panel = last ?? this.create();
+    this.tabs.get(panel)?.insert(selected.text);
+    panel.reveal();
   }
 
   /** 会話を閉じる。途中の作業があれば、止めてよいかを先に聞く。 */
@@ -136,6 +163,8 @@ export class ChatPanels {
     const pending = new Map<string, Item>();
     /** 画面が隠れている間に、送れなかったと分かった文。 */
     const held: { text: string; draft?: string }[] = [];
+    /** 画面の用意ができていない間に、入力欄へ入れるよう頼まれた文。 */
+    const inserts: string[] = [];
 
     const post = (message: ToChat): void => void panel.webview.postMessage(message);
     const cwd = (): string | undefined => conversation?.info.cwd ?? currentFolder();
@@ -238,6 +267,29 @@ export class ChatPanels {
         (error: unknown) => post({ type: 'catalog', cli, problem: reasonOf(error) }),
       );
     };
+    const insert = (text: string): void => {
+      if (isReady && panel.visible) post({ type: 'insert', text });
+      else inserts.push(text);
+    };
+    const sendFiles = (query: string): void => {
+      const folder = cwd();
+      if (folder === undefined) {
+        post({ type: 'files', query, paths: [], problem: '先にフォルダーを開く' });
+        return;
+      }
+      this.files.find(folder, query).then(
+        (paths) => post({ type: 'files', query, paths }),
+        (error: unknown) => post({ type: 'files', query, paths: [], problem: reasonOf(error) }),
+      );
+    };
+    const sendImage = (id: string): void => {
+      try {
+        const src = hub.store.images.dataUrl(conversation?.info.id, id);
+        post({ type: 'image', id, ...(src === undefined ? { problem: '残っていない' } : { src }) });
+      } catch (error) {
+        post({ type: 'image', id, problem: reasonOf(error) });
+      }
+    };
     const receive = (message: FromChat): void => {
       switch (message.type) {
         case 'choose':
@@ -250,6 +302,21 @@ export class ChatPanels {
           isReady = true;
           reset();
           for (const message of held.splice(0)) post({ type: 'refused', ...message });
+          for (const text of inserts.splice(0)) post({ type: 'insert', text });
+          break;
+        case 'files':
+          sendFiles(message.query);
+          break;
+        case 'paste':
+          post({ type: 'insert', isPasted: true, ...pasteImage(hub.store.images, message.data) });
+          break;
+        case 'pickFiles':
+          void pickFiles(hub.store.images, cwd()).then((picked) => {
+            if (picked !== undefined && !isClosed) post({ type: 'insert', ...picked });
+          });
+          break;
+        case 'image':
+          sendImage(message.id);
           break;
         case 'send':
           send(message);
@@ -302,14 +369,23 @@ export class ChatPanels {
     panel.onDidDispose(() => {
       isClosed = true;
       this.tabs.delete(panel);
+      if (this.lastActive === panel) this.lastActive = undefined;
       clearTimeout(timer);
       if (conversation !== undefined) this.open.delete(conversation.info.id);
       stopListening?.();
     });
-    this.tabs.set(panel, () => conversation?.info.id);
+    this.tabs.set(panel, { id: () => conversation?.info.id, folder: cwd, insert });
+    if (panel.active) this.lastActive = panel;
+    panel.onDidChangeViewState(() => {
+      if (panel.active) this.lastActive = panel;
+      // 隠れた画面は消え、次に見えたときに作り直される。用意ができたら、また知らせてくる
+      if (!panel.visible) isReady = false;
+    });
     if (first !== undefined) bind(first);
     updateBranch();
-    panel.webview.html = webviewHtml(panel.webview, extensionUri, 'chat');
+    panel.webview.html = webviewHtml(panel.webview, extensionUri, 'chat', {
+      showsImages: true,
+    });
   }
 
   private clis(onProblem: (text: string) => void): CliOption[] {

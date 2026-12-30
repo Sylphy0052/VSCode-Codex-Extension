@@ -1,4 +1,5 @@
 /** 「いま」に出す1件を選び、答える材料を集める。会話の持ち主にならないよう、記録を読むだけにする。 */
+import { numberImages } from '../shared/images';
 import type { AttentionRow, Item, NowCard, ReplyView } from '../shared/model';
 import type { Conversation } from './conversation';
 import { planHtml } from './plan/stored';
@@ -59,7 +60,7 @@ function textOf(items: Item[], kind: 'user' | 'text'): string | undefined {
   // 待ち行列に戻した指示は、まだ頼んでいない
   const isAsked = (i: Item): boolean => i.kind !== 'user' || i.delivery !== 'queued';
   const item = items.findLast((i) => i.kind === kind && isAsked(i));
-  return item !== undefined && 'text' in item ? item.text : undefined;
+  return item !== undefined && 'text' in item ? numberImages(item.text) : undefined;
 }
 
 /** 見ている間に要対応から外れた1件について、外れた理由を言う。 */

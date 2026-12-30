@@ -52,13 +52,15 @@ export class FakeProvider implements AgentProvider {
     this.starts.push(options);
     options.onSession(`session-${this.starts.length}`);
     return {
-      send: (text, mode, choice) =>
+      send: (text, mode, choice, images = []) =>
         void this.sent.push({
           ...{ type: 'send', text, mode },
           ...(choice === undefined ? {} : { choice }),
+          ...(images.length === 0 ? {} : { images }),
         }),
-      tell: (id, text) => {
-        if (this.canTell) this.sent.push({ type: 'tell', id, text });
+      tell: (id, text, images = []) => {
+        const extra = images.length === 0 ? {} : { images };
+        if (this.canTell) this.sent.push({ type: 'tell', id, text, ...extra });
         return this.canTell;
       },
       answer: (requestId, answer) => {
