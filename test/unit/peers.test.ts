@@ -6,6 +6,7 @@ import { createTools } from '../../src/core/peers/tools';
 import { REQUEST_LIMIT_MS } from '../../src/core/requests';
 import { ConversationStore } from '../../src/core/store';
 import type { Catalog, CliId } from '../../src/shared/model';
+import { parseFromChat } from '../../src/shared/parse';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
 
 type Args = Record<string, unknown>;
@@ -505,4 +506,18 @@ describe('HTTPの受け口', () => {
     });
     expect(await call(me, 'nothing')).toMatchObject({ isError: true });
   });
+});
+
+it('画面の返事は、許すときの真の値だけを「この会話の間」と読む', () => {
+  const read = (answer: Record<string, unknown>) =>
+    parseFromChat({ type: 'answer', itemId: 'p', answer: { kind: 'permission', ...answer } });
+  const said = (answer: Record<string, unknown>) => ({
+    type: 'answer',
+    itemId: 'p',
+    answer: { kind: 'permission', ...answer },
+  });
+  expect(read({ allow: true, isForAll: true })).toEqual(said({ allow: true, isForAll: true }));
+  expect(read({ allow: true })).toEqual(said({ allow: true }));
+  expect(read({ allow: true, isForAll: 'yes' })).toEqual(said({ allow: true }));
+  expect(read({ allow: false, isForAll: true })).toEqual(said({ allow: false }));
 });
