@@ -515,6 +515,10 @@ describe('別のウィンドウの会話への、発言の外の依頼', () => {
     expect(cli.sent.at(-1)).toMatchObject({ type: 'send', choice: { model: 'm7' } });
     // 送った発言の権限は、次からも使う
     expect(owner.info.mode).toBe('edit');
+    // 受け取った側で待ち行列に入っても同じ
+    other.send('その次', 'plan');
+    owner.poll();
+    expect(owner.info).toMatchObject({ mode: 'plan', workMode: 'edit' });
   });
 
   it('前に出すよう頼むと、動かしているウィンドウだけが受ける', () => {

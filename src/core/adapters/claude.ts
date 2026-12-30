@@ -87,6 +87,8 @@ class ClaudeSession implements AgentSession {
   private choice: Choice = NOT_CHOSEN;
   /** 利用者の設定で決まるモデル。選ぶのをやめたときに戻す。CLIの「default」は、設定のモデルではない。 */
   private ownModel: string | undefined;
+  /** 起動したときに、設定を聞いた指示。 */
+  private readonly firstSettings: string;
   /** 設定を読めなかった理由。 */
   private settingsError: string | undefined;
   /** CLIが今使っている権限の名前。 */
@@ -119,7 +121,7 @@ class ClaudeSession implements AgentSession {
       subtype: 'initialize',
       hooks: { PreToolUse: [{ hookCallbackIds: [GUARD] }] },
     });
-    this.control({ subtype: 'get_settings' });
+    this.firstSettings = this.control({ subtype: 'get_settings' });
   }
 
   send(message: string, mode: Mode, choice?: Choice): void {
@@ -177,12 +179,15 @@ class ClaudeSession implements AgentSession {
     if (isNewModel || isNewEffort) this.control({ subtype: 'get_settings' });
   }
 
-  private onSettings(settings: Raw): void {
+  /** isFirst: 何も変えないうちに聞いた物か。変えた後の値からは、設定のモデルが分からない。 */
+  private onSettings(settings: Raw, isFirst: boolean): void {
     const applied = record(settings['applied']);
     const own = text(record(settings['effective'])['model']);
     // 続きから始めたときに効いているのは、前に選んだモデル
-    this.ownModel ??=
-      (this.start.resume === undefined ? text(applied['model']) : own) || own || 'default';
+    if (isFirst) {
+      const now = this.start.resume === undefined ? text(applied['model']) : '';
+      this.ownModel = now || own || 'default';
+    }
     this.start.emit({ type: 'profile', effort: text(applied['effort']) || undefined });
     this.advance();
   }
@@ -256,7 +261,8 @@ class ClaudeSession implements AgentSession {
       const { id } = this.postponed;
       this.postponed = undefined;
       this.onCancelled(id);
-      return;
+      // 裏の作業の終わりなどで、CLIが自分から始めた応答が動いていれば、それも止める
+      if (!this.isResponding && this.unread.size === 0) return;
     }
     // 読んでいない発言が残っていると、CLIは中断した後に、その発言で作業を再開する
     for (const id of this.unread.keys()) {
@@ -366,7 +372,7 @@ class ClaudeSession implements AgentSession {
         // 設定のモデルへ戻すとき以外は、読めなくても作業には関わらない
         this.settingsError = text(response['error']);
         this.advance();
-      } else this.onSettings(record(response['response']));
+      } else this.onSettings(record(response['response']), id === this.firstSettings);
       return;
     }
     if (subtype !== undefined && response['subtype'] === 'error') {

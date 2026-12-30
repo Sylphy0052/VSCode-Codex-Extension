@@ -135,10 +135,7 @@ export class Conversation {
       tell: (id, text, mode) => this.sendQueue.tell(text, mode, id),
       editQueue: (op) => this.sendQueue.apply(op),
       choose: (mode, choice) => this.setChosen(mode, choice),
-      transmit: (text, mode, isResume) => {
-        this.setChosen(mode, undefined);
-        transmit(text, mode, isResume);
-      },
+      transmit,
       interrupt: () => void this.interrupt(),
       reveal: () => options.onReveal?.(),
       redeliver: (itemId, shouldSend) => this.redeliver(itemId, shouldSend),
@@ -269,6 +266,8 @@ export class Conversation {
       // 依頼はファイルに残るので、認証情報を伏せてから渡す
       const shown = redact(text);
       const how = isResume === undefined ? {} : { isResume };
+      // 発言は後から送り直すことがある。その間に選び直した権限を戻さないよう、選んだことは別に伝える
+      if (mode !== this.meta.mode) this.choose(mode);
       this.showPosted({ kind: 'send', text: shown, mode, ...how }, text);
       return undefined;
     }

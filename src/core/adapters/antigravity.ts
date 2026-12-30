@@ -142,6 +142,8 @@ class AntigravitySession implements AgentSession {
   /** 今の設定の項目と、会話を開いたときの項目。CLIは、開くたびに利用者の設定の値へ戻す。 */
   private settings: Raw[] = [];
   private ownSettings: Raw[] = [];
+  /** 設定の深さを使えないモデルで、CLIが決めた深さ。 */
+  private readonly modelEfforts = new Map<string, string>();
   private cliMode = '';
   private readonly pending = new Map<string, { id: RequestId; params: Raw }>();
 
@@ -333,10 +335,17 @@ class AntigravitySession implements AgentSession {
     }
     const own = (id: string): string => text(optionOf(this.ownSettings, id)?.['currentValue']);
     const model = this.choice?.model ?? own('model');
-    await this.setOption(rpc, 'model', model);
-    // CLIは、モデルを変えても前に選んだ深さを使い続ける。選ぶのをやめたら、設定の深さへ戻す
-    await this.setOption(rpc, 'thought_level', this.choice?.effort ?? own('thought_level'));
     const now = (id: string): string => text(optionOf(this.settings, id)?.['currentValue']);
+    const before = now('thought_level');
+    await this.setOption(rpc, 'model', model);
+    // 前の深さを使えないモデルでは、CLIが深さを決める
+    if (now('thought_level') !== before) this.modelEfforts.set(model, now('thought_level'));
+    // CLIは、モデルを変えても前に選んだ深さを使い続ける。選ぶのをやめたら、設定の深さか、CLIが決めた深さへ戻す
+    const canUseOwn = list(optionOf(this.settings, 'thought_level')?.['options']).some(
+      (each) => each['value'] === own('thought_level'),
+    );
+    const unset = canUseOwn ? own('thought_level') : (this.modelEfforts.get(model) ?? '');
+    await this.setOption(rpc, 'thought_level', this.choice?.effort ?? unset);
     this.start.emit({
       type: 'profile',
       permission,

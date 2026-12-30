@@ -197,6 +197,34 @@ describe('Claude Code', () => {
     expect([session.hasUnread?.(), stops]).toEqual([true, 1]);
   });
 
+  it('初めに設定を読めなければ、後で選んだモデルを、設定のモデルと取り違えない', async () => {
+    const own = settings;
+    settings = undefined;
+    const session = start(provider, 'default');
+    respond('get_settings', { subtype: 'error', error: '壊れている' });
+    settings = { applied: { model: 'claude-haiku-5-5' }, effective: {} };
+    session.send('1', 'default', { model: 'haiku' });
+    await settle();
+    settings = own;
+    session.send('2', 'default', {});
+    expect(events.at(-1)).toMatchObject({ message: expect.stringContaining('壊れている') });
+    expect(requests().filter((r) => 'user' in r)).toHaveLength(1);
+  });
+
+  it('切替を待つ間に、CLIが自分から始めた応答も中断できる', () => {
+    isAccepted = false;
+    const session = start(provider, 'edit');
+    session.send('1', 'default');
+    receive({ type: 'system', subtype: 'init', permissionMode: 'acceptEdits' });
+    session.interrupt();
+    expect(requests().at(-1)).toEqual({ subtype: 'interrupt' });
+    expect(kinds()).toContain('unread');
+    // 応答の終わりは、CLIが知らせる
+    expect(kinds()).not.toContain('end');
+    respond('set_permission_mode', { subtype: 'success', response: {} });
+    expect(requests().filter((r) => 'user' in r)).toEqual([]);
+  });
+
   it('CLIが知らない権限へ移っていても、選んだ権限をはっきり指定し直す', () => {
     const session = start(provider, 'default');
     receive({ type: 'system', subtype: 'status', permissionMode: 'auto' });
@@ -529,8 +557,10 @@ describe('Antigravity', () => {
     if (method === 'session/set_config_option') {
       const value = String(params['value']);
       // モデルを変えても、そのモデルで選べる限り、前の深さを使い続ける（1.6.5で確かめた）
-      if (params['configId'] === 'model') now = { ...now, model: value };
-      else now = { ...now, effort: value };
+      if (params['configId'] === 'model') {
+        const canKeep = EFFORTS[value]?.includes(now.effort) !== false;
+        now = { model: value, effort: canKeep ? now.effort : 'medium' };
+      } else now = { ...now, effort: value };
       return { configOptions: optionsNow() };
     }
     if (method !== 'session/new' && method !== 'session/load') return {};
@@ -602,6 +632,7 @@ describe('Antigravity', () => {
       // 設定の値に戻す
       'mode=default',
       'model=neon',
+      'thought_level=high',
       'prompt',
     ]);
     expect(stops).toBe(0);
@@ -612,6 +643,13 @@ describe('Antigravity', () => {
     await talk(session, 'default', { model: 'neon', effort: 'low' });
     await talk(session, 'default', { model: 'neon' });
     expect(asked()).toEqual(['thought_level=low', 'prompt', 'thought_level=high', 'prompt']);
+  });
+
+  it('設定の深さを使えないモデルで選ぶのをやめたら、CLIが決めた深さへ戻す', async () => {
+    const session = start(provider, 'default');
+    await talk(session, 'default', { model: 'opus', effort: 'low' });
+    await talk(session, 'default', { model: 'opus' });
+    expect(asked().slice(-2)).toEqual(['thought_level=medium', 'prompt']);
   });
 
   it('ほかのモデルのまま深さを選ぶのをやめても、前の深さを残さない', async () => {
