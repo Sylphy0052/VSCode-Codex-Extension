@@ -1,4 +1,5 @@
 /** Codex。`codex app-server`とJSON-RPCで話す（0.179.0で確かめた形）。 */
+import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -195,8 +196,11 @@ class CodexSession implements AgentSession {
     this.steering += 1;
     const settle = (isLost: boolean): void => {
       this.steering -= 1;
-      // 届かなかった答えは、今の作業の終わりを待って送る
-      if (isLost && (this.isHeld || this.turnId === turnId)) this.lost.push(message);
+      if (isLost) {
+        this.lost.push(message);
+        // 動いている作業があれば、その終わりを待って送る。もう終わっていれば、送らずに知らせる
+        if (!this.isHeld && this.turnId === undefined) this.reportLost();
+      }
       if (this.isHeld) this.release();
     };
     const input = [{ type: 'text', text: message, text_elements: [] }];
@@ -217,6 +221,13 @@ class CodexSession implements AgentSession {
       this.isHeld = false;
       this.start.emit({ type: 'end', interrupted: false });
     }
+  }
+
+  /** 計画や失敗で終わると、届かなかった答えを送る先が無い。答えたままに見せない。 */
+  private reportLost(): void {
+    if (this.lost.length === 0) return;
+    const note = `質問への答えが届かなかった。要るなら次の発言に書く。\n${this.lost.splice(0).join('\n')}`;
+    this.start.emit({ type: 'text', id: `lost:${randomUUID()}`, text: note, part: 'full' });
   }
 
   private dropAsides(): void {
@@ -420,16 +431,14 @@ class CodexSession implements AgentSession {
     const [plan, isInterrupted] = [this.plan, turn['status'] === 'interrupted'];
     this.plan = undefined;
     if (turn['status'] === 'failed') {
+      this.reportLost();
       this.dropAsides();
       const reason = text(record(turn['error'])['message']) || '理由は不明';
       this.start.emit({ type: 'failure', message: `Codex: ${reason}`, fatal: false });
       return;
     }
     if (isInterrupted || plan !== undefined) {
-      if (!isInterrupted && this.lost.length > 0) {
-        const note = `質問への答えが届かなかった。要るなら計画への返事に書く。\n${this.lost.join('\n')}`;
-        this.start.emit({ type: 'text', id: `lost:${id}`, text: note, part: 'full' });
-      }
+      this.reportLost();
       this.dropAsides();
     } else {
       this.isHeld = true;

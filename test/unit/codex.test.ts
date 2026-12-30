@@ -175,20 +175,22 @@ describe('Codexの計画中の制限', () => {
     ]);
   });
 
-  it('届かなかった質問への答えは、計画と一緒に知らせる', async () => {
-    results['turn/steer'] = new Error('no active turn');
-    const session = await begin('plan');
-    const questions = [{ title: '色は?', options: ['赤'] }];
-    receive(item('completed', { type: 'agentMessage', id: 'q', text: '', questions }));
-    session.answer(asked(), { kind: 'question', answers: { '0': ['赤'] } });
-    await settle();
-    receive(item('completed', { type: 'plan', id: 'p', text: '# 直す' }), end('completed'));
-    expect(events.slice(1)).toMatchObject([
-      { type: 'text', text: expect.stringContaining('色は? → 赤') },
-      { type: 'plan' },
-      { type: 'end', interrupted: false },
-    ]);
-  });
+  it.each(['先', '後'])(
+    '届かなかった質問への答えを、計画と一緒に知らせる（失敗が%s）',
+    async (order) => {
+      results['turn/steer'] = new Error('no active turn');
+      const session = await begin('plan');
+      const questions = [{ title: '色は?', options: ['赤'] }];
+      receive(item('completed', { type: 'agentMessage', id: 'q', text: '', questions }));
+      session.answer(asked(), { kind: 'question', answers: { '0': ['赤'] } });
+      if (order === '先') await settle();
+      receive(item('completed', { type: 'plan', id: 'p', text: '# 直す' }), end('completed'));
+      await settle();
+      const note = { type: 'text', text: expect.stringContaining('色は? → 赤') };
+      const ended = [{ type: 'plan' }, { type: 'end', interrupted: false }];
+      expect(events.slice(1)).toMatchObject(order === '先' ? [note, ...ended] : [...ended, note]);
+    },
+  );
 
   it('ファイルの変更と範囲の拡大は、聞かずに断る', async () => {
     await begin('plan');
@@ -515,6 +517,19 @@ describe('Codexへの返事', () => {
       expect(events.some((e) => e.type === 'end')).toBe(false);
       receive(note('turn/completed', { turn: { id: 'turn2', status: 'completed', error: null } }));
       expect(events.at(-1)).toEqual({ type: 'end', interrupted: false });
+    });
+
+    it('届かなかったと分かる前に次の作業が始まっていたら、その終わりに送り直す', async () => {
+      results['turn/steer'] = new Error('no active turn');
+      const session = await begin('default');
+      receive(aside);
+      session.answer(asked(), reply);
+      receive(end('completed'), note('turn/started', { turn: { id: 'turn2' } }));
+      await settle();
+      expect(starts()).toHaveLength(1);
+      receive(note('turn/completed', { turn: { id: 'turn2', status: 'completed', error: null } }));
+      await settle();
+      expect(starts()).toHaveLength(2);
     });
 
     it('答えずに中断できる', async () => {
