@@ -30,6 +30,9 @@ import { mentionOf } from '../../src/shared/typing';
 import { isCliId, type Choice, type Item, type Mode } from '../../src/shared/model';
 
 const LIMIT_MS = 170_000;
+/** 利用者の個人の規約（変更は必ずworktreeで行う、など）に従って、頼んだ変更をせずに止まるのを防ぐ。 */
+const OWN_RULES =
+  '試験用のフォルダー。Gitの管理外なので、worktreeを作らず、ファイルを直接編集する。\n';
 const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
 
@@ -55,6 +58,7 @@ class Scene {
     this.cwd = join(base, name, 'work');
     mkdirSync(this.cwd, { recursive: true });
     writeFileSync(join(this.cwd, 'greeting.txt'), 'hello\n');
+    writeFileSync(join(this.cwd, 'CLAUDE.md'), OWN_RULES);
     this.store = new ConversationStore(join(base, name, 'store'));
     this.chat = Conversation.create({ cli: live.id, cwd: this.cwd }, this.options('a'));
   }

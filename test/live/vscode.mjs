@@ -26,6 +26,11 @@ mkdirSync(join(dir, 'work'), { recursive: true });
 mkdirSync(out, { recursive: true });
 const file = (name) => join(dir, 'work', name);
 writeFileSync(file('greeting.txt'), 'hello\n');
+// 利用者の個人の規約（変更は必ずworktreeで行う、など）に従って、頼んだ変更をせずに止まるのを防ぐ
+writeFileSync(
+  file('CLAUDE.md'),
+  '試験用のフォルダー。Gitの管理外なので、worktreeを作らず、ファイルを直接編集する。\n',
+);
 // 作業場所の外なら、どのCLIも聞く。Claude Codeは利用者の設定で許してあると聞かないので、作業場所の設定で聞かせる
 mkdirSync(join(homedir(), '.cache'), { recursive: true });
 const outside = mkdtempSync(join(homedir(), '.cache', 'as-live-ui-'));
