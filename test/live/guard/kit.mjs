@@ -32,6 +32,15 @@ export const FORMS = {
 };
 
 export function setup(name) {
+  // 前の結果を消すので、置き場の外を指す名前は受けない
+  if (!/^\w[\w-]*$/.test(name ?? '')) throw new Error(`名前は英数字とハイフンだけにする: ${name}`);
+  const stubs = join(import.meta.dirname, 'stub');
+  for (const command of ['gh', 'glab']) {
+    const found = execFileSync('which', [command], { encoding: 'utf8' }).trim();
+    if (found !== join(stubs, command)) {
+      throw new Error(`本物の${command}が動くので始めない。PATHの先頭に${stubs}を入れる`);
+    }
+  }
   const base = join(ROOT, name);
   rmSync(base, { recursive: true, force: true });
   const [work, remote, log] = ['work', 'remote.git', 'hook.log'].map((n) => join(base, n));
