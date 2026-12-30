@@ -68,7 +68,7 @@ class ReplaySession implements AgentSession {
     const { emit } = this.options;
     const { model = 'opus', effort } = choice ?? {};
     emit({ type: 'profile', permission: mode, model: `claude-${model}`, effort });
-    if (text.startsWith('別の会話「')) {
+    if (text.startsWith('別の会話（')) {
       emit({ type: 'text', id: 'm', text: '伝言を読みました。', part: 'full' });
       emit({ type: 'end', interrupted: false });
     } else if (text.startsWith('伝言')) {

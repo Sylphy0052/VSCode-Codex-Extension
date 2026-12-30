@@ -81,6 +81,10 @@ export interface ConversationOptions {
 /** できなかった理由。できたときはundefinedを返す。 */
 type Refusal = string | undefined;
 
+const NEW_TITLE = '新しい会話';
+const isFromUser = (item: Item): item is ItemOf<'user'> =>
+  item.kind === 'user' && item.from === undefined;
+
 export class Conversation {
   private readonly talk: Talk;
   private readonly asks: Asks;
@@ -164,7 +168,10 @@ export class Conversation {
       ask: (id, question, from) => this.answerPeer(wrapQuestion(id, { from, text: question })),
       editQueue: (op) => this.sendQueue.apply(op),
       choose: (mode, choice) => this.setChosen(mode, choice),
-      transmit,
+      transmit: (text, mode, isResume) => {
+        this.sendQueue.goOn();
+        transmit(text, mode, isResume);
+      },
       interrupt: () => void this.interrupt(),
       reveal: () => options.onReveal?.(),
       redeliver: (itemId, shouldSend) => this.redeliver(itemId, shouldSend),
@@ -212,7 +219,7 @@ export class Conversation {
       id: randomUUID(),
       cli: start.cli,
       cwd: start.cwd,
-      title: '新しい会話',
+      title: NEW_TITLE,
       mode: 'default',
       ...(start.choice === undefined ? {} : { choice: start.choice }),
       createdAt,
@@ -313,6 +320,7 @@ export class Conversation {
     const direct = { id: randomUUID(), text, mode, createdAt: new Date().toISOString() };
     this.putUser({ id: direct.id, kind: 'user', text: redact(text) });
     this.setChosen(mode, undefined);
+    this.sendQueue.goOn();
     this.transmit(text, mode, this.plans.resumed(mode, isResume ?? isResuming(text)), direct);
     return undefined;
   }
@@ -582,7 +590,8 @@ export class Conversation {
   private restIfIdle(): void {
     if (this.session === undefined) return;
     const now = Date.now();
-    const isBusy = this.isActive || this.isWaiting() || this.sendQueue.count > 0;
+    const isBusy =
+      this.isActive || this.isWaiting() || this.sendQueue.count > 0 || this.inbox.isAnswering;
     if (isBusy || this.session.backgroundCount() !== 0) this.busyAt = now;
     const last = Math.max(this.busyAt, Date.parse(this.meta.lastActiveAt));
     if (now - last >= REST_MS) this.dropSession();
@@ -921,7 +930,7 @@ export class Conversation {
   /** 最初の応答の後に1回だけ、短い題に替える。失敗したら、依頼の1行目のままにする。 */
   private async rename(): Promise<void> {
     const { session } = this;
-    const request = this.allItems.find((item) => item.kind === 'user')?.text;
+    const request = this.allItems.find(isFromUser)?.text;
     const canRename = this.meta.isFirstTitle === true && this.options.canRename?.() !== false;
     if (!canRename || request === undefined || session?.title === undefined) return;
     this.updateMeta({ isFirstTitle: undefined });
@@ -963,9 +972,12 @@ export class Conversation {
     return this.talk.isWaiting;
   }
 
-  /** 利用者の発言を足す。初めの発言は、会話の題にもなる。 */
+  /** 利用者の発言を足す。初めの発言は、会話の題にもなる。別の会話から届いた文は、題にしない。 */
   private putUser(item: ItemOf<'user'>): void {
-    if (this.allItems.every(({ id }) => id === item.id)) {
+    const others = this.allItems.filter(({ id }) => id !== item.id);
+    const isFirst =
+      others.length === 0 || (this.meta.title === NEW_TITLE && !others.some(isFromUser));
+    if (isFromUser(item) && isFirst) {
       this.updateMeta({ title: firstTitle(item.text), isFirstTitle: true });
     }
     this.talk.put(item);

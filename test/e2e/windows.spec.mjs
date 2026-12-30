@@ -150,7 +150,7 @@ export default {
       await say(busy, '後で終わる作業');
       await busy.getByText('作業中').waitFor();
       const letters = (body) =>
-        code.received().filter((r) => r.send?.startsWith('別の会話「') && r.send.includes(body));
+        code.received().filter((r) => r.send?.startsWith('別の会話（') && r.send.includes(body));
 
       await say(chat, '伝言 その1');
       await chat.getByText('別の会話へ送る: secondの用意').waitFor();

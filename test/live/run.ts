@@ -388,6 +388,8 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.match(s.lastText(), /合言葉は青/);
     assert.equal(s.all('plan').at(-1)?.delivery, 'sent');
     assert.equal(s.all('plan').length, 2, '承認の後に、また計画が出ている');
+    // 残っていると、承認の後も別の会話へ送れない
+    assert.notEqual(s.chat.info.profile?.permission, 'plan');
 
     // 閉じて開き直しても続きから話せ、送った返事をCLIの記録で確かめられる
     const ref = s.chat.info.sessionRef ?? '';
@@ -821,8 +823,8 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
       await s.finish();
       const said = peer.allItems.findLast((item) => item.kind === 'user');
       assert.deepEqual([said?.text, said?.from?.id], [body, s.chat.info.id]);
-      const answer = peer.allItems.findLast((item) => item.kind === 'text');
-      assert.match(answer?.text ?? '', new RegExp(`届いた ${id}`));
+      // 頼みに応じるかは相手のAIが決めるので、応答したことだけを見る
+      assert.equal(peer.allItems.at(-1)?.kind, 'text');
       s.log({ sent: id });
     }
   },

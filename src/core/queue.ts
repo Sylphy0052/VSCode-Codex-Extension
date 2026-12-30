@@ -166,6 +166,13 @@ export class SendQueue {
     if (this.count > 0 || this.open.size > 0) this.save({ held: reason });
   }
 
+  /** 利用者が次の発言をした。別の会話から届いた文しか無ければ、止まった理由はもう無い。 */
+  goOn(): void {
+    const { entries, held } = this.saved;
+    if (held === undefined || entries.length === 0) return;
+    if (entries.every(({ from }) => from !== undefined)) this.save({ held: undefined });
+  }
+
   /** 応答が終わった。届いたと分からないままの物を、CLIの記録で確かめる。 */
   settle(): void {
     const ids = [...this.open];
@@ -314,8 +321,10 @@ export class SendQueue {
   private save(change: Partial<Saved>): void {
     if (this.isUnreadable) this.host.store.setQueueAside(this.conversationId);
     this.isUnreadable = false;
-    this.saved = { ...this.saved, ...change };
-    this.host.store.writeQueue(this.conversationId, this.saved);
+    const next = { ...this.saved, ...change };
+    // 先に書く。書けなかった物を持っていると、残っていない文を「受け付けた」と知らせる
+    this.host.store.writeQueue(this.conversationId, next);
+    this.saved = next;
     this.report();
     this.host.onChange();
   }

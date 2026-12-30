@@ -119,7 +119,9 @@ class ClaudeSession implements AgentSession {
   private readonly asides = new Map<string, (response: Raw) => void>();
   /** 答えている途中の、会話間のツールへの要求。 */
   private readonly calls = new Map<string, AbortController>();
-  /** 下位のエージェントに付けた名前。 */
+  /** 下位のエージェントを始める道具に渡した名前。始められなければ、別の会話の名前かもしれない。 */
+  private readonly named = new Map<string, string>();
+  /** 始まった下位のエージェントの名前。 */
   private readonly helpers = new Set<string>();
   /** 裏で動いている作業と、下位のエージェントの数。 */
   private tasks = 0;
@@ -162,7 +164,10 @@ class ClaudeSession implements AgentSession {
       onMessage: (message) => {
         if (isRecord(message)) this.receive(message);
       },
-      onExit: ({ reason }) => start.emit({ type: 'failure', message: reason, fatal: true }),
+      onExit: ({ reason }) => {
+        this.dropAsides(reason);
+        start.emit({ type: 'failure', message: reason, fatal: true });
+      },
     });
     this.control({
       subtype: 'initialize',
@@ -325,7 +330,15 @@ class ClaudeSession implements AgentSession {
   }
 
   stop(): void {
+    this.dropAsides('Claude Codeを止めた');
     this.process.stop();
+  }
+  /** 答えの届かない質問を、時間切れまで待たせない。 */
+  private dropAsides(reason: string): void {
+    for (const [id, settle] of this.asides) {
+      this.asides.delete(id);
+      settle({ subtype: 'error', error: reason });
+    }
   }
 
   backgroundCount(): number | undefined {
@@ -521,6 +534,8 @@ class ClaudeSession implements AgentSession {
       const id = text(message['tool_use_id']) || taskId;
       const name = text(message['description']) || text(message['subagent_type']) || '名前は無い';
       this.agents.set(taskId, { id, name });
+      const helper = this.named.get(id) ?? '';
+      if (helper !== '') this.helpers.add(helper);
       // 始めた道具の行を、このエージェントの行に替える
       this.tools.delete(id);
       const task = text(message['prompt']);
@@ -578,7 +593,7 @@ class ClaudeSession implements AgentSession {
   private onTool(block: Raw): void {
     const [id, name, input] = [text(block['id']), text(block['name']), record(block['input'])];
     if (SCHEDULERS.has(name)) this.schedules.add(id);
-    if (name === 'Agent' && text(input['name']) !== '') this.helpers.add(text(input['name']));
+    if (name === 'Agent') this.named.set(id, text(input['name']));
     if (HIDDEN.has(name) || isPlanFile(text(input['file_path']))) return;
     const { edits, ...shown } = describeTool(name, input, this.start.cwd);
     const tool = { ...shown, ...pathsOf(edits) };

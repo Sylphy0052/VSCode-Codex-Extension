@@ -956,6 +956,33 @@ describe('会話間のツール', () => {
     expect(events.at(-1)).not.toHaveProperty('isSpeaking');
   });
 
+  it.each([
+    [{ status: 'failed', error: { message: '枠が無い' } }, '途中まで', '枠が無い'],
+    [{ status: 'interrupted' }, '途中まで', '答えを返さなかった'],
+    [{ status: 'completed' }, '', '答えを返さなかった'],
+  ])('質問の応答が終わりまで行かないか、空なら、答えにしない %j', async (turn, said, reason) => {
+    results['thread/fork'] = { thread: { id: 'th9' } };
+    const connect = (line: LineProcessOptions) => ({
+      send: (message: unknown): boolean => {
+        const { id, method } = message as { id?: number; method: string };
+        if (id === undefined) return true;
+        queueMicrotask(() => {
+          line.onMessage({ id, result: results[method] ?? {} });
+          if (method !== 'turn/start') return;
+          const item = { type: 'agentMessage', text: said };
+          const threadId = 'th9';
+          line.onMessage({ method: 'item/completed', params: { threadId, item } });
+          line.onMessage({ method: 'turn/completed', params: { threadId, turn } });
+        });
+        return true;
+      },
+      stop: () => undefined,
+    });
+    const provider = codexProvider({ command: () => 'codex', connect });
+    const query = { cwd: '/work', ref: 'th1', question: '型は？' };
+    await expect(provider.ask?.(query)).rejects.toThrow(reason);
+  });
+
   it('質問は、道具を止めた、残らない複製にする', async () => {
     results['config/read'] = { config: { mcp_servers: { mine: { command: 'x' } } } };
     results['thread/fork'] = { thread: { id: 'th9' } };

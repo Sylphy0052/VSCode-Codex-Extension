@@ -863,8 +863,12 @@ describe('会話間のツール', () => {
     start();
     receive(
       assistant('m1', { type: 'tool_use', id: 't1', name: 'Agent', input: { name: 'reader' } }),
-      ...[{ type: 'system', subtype: 'task_started', task_type: 'local_agent', task_id: 'a1' }],
     );
+    // 始まるまでは、同じ名前の別の会話かもしれない
+    receive(hook('SendMessage', { to: 'reader', message: 'a' }, 'default'));
+    expect(decision()).toBe('ask');
+    const started = { type: 'system', subtype: 'task_started', task_type: 'local_agent' };
+    receive({ ...started, task_id: 'a1', tool_use_id: 't1' });
     for (const to of ['reader', 'a1', 'main']) {
       receive(hook('SendMessage', { to, message: 'a' }, 'default'));
       expect([to, decision()]).toEqual([to, undefined]);
@@ -895,6 +899,9 @@ describe('会話間のツール', () => {
       response: { subtype: 'error', request_id: id, error: 'no' },
     });
     await expect(failed).rejects.toThrow('no');
+    const cut = chat.ask?.('型は？');
+    chat.stop();
+    await expect(cut).rejects.toThrow('止めた');
     expect(events).toEqual([]);
   });
 

@@ -39,8 +39,14 @@ export class Dispatch {
     this.lastAt = Math.max(Date.now(), this.lastAt + 1);
     const at = new Date(this.lastAt).toISOString();
     const item = { id, kind: 'letter', to, text, at, delivery: 'accepted' } as const;
-    store.requests.post(to.id, { kind: 'message', text, from, expectReply, id, createdAt: at });
+    // 先に残す。置いた後に残せないと、届くのに送り手に記録が無く、AIがもう一度送る
     this.host.put(item);
+    try {
+      store.requests.post(to.id, { kind: 'message', text, from, expectReply, id, createdAt: at });
+    } catch (error) {
+      this.host.put({ ...item, delivery: 'lost', reason: '依頼を書き込めなかった' });
+      throw error;
+    }
     store.changes.send();
     return item;
   }

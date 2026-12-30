@@ -4,6 +4,7 @@
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { replace } from '../files';
 import { record, text, type Raw } from './raw';
 import { isReadCommand } from './readOnly';
 
@@ -92,7 +93,8 @@ export function writeHooks(
     },
   };
   mkdirSync(join(folder, '.agents'), { recursive: true });
-  writeFileSync(join(folder, '.agents', 'hooks.json'), JSON.stringify(hooks, null, 2));
+  // 同時に始めたCLIに、書きかけを読ませない。読めないと、CLIは黙って道具を通す
+  replace(join(folder, '.agents', 'hooks.json'), JSON.stringify(hooks, null, 2));
 }
 
 /** 標準入力の内容への答え。deniesAll: 質問の間で、全部の道具を断る。 */

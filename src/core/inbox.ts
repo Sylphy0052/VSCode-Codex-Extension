@@ -12,7 +12,8 @@ import {
   type WindowRequest,
 } from './requests';
 import type { Direct, Incoming } from './queue';
-import { redact, redactAndCut } from './redact';
+import { toAnswer } from './peers/words';
+import { redact } from './redact';
 import type { ConversationMeta, ConversationStore } from './store';
 
 type UserItem = ItemOf<'user'>;
@@ -21,9 +22,6 @@ type Message = RequestOf<'send' | 'tell'>;
 
 /** 受け付けた後に落ちた発言を、利用者に聞かずに送り直してよい時間。過ぎた物は、本人がもう忘れていることがある。 */
 export const RESUME_LIMIT_MS = 5 * 60_000;
-
-/** 質問への答えの長さの上限。 */
-const MAX_ANSWER = 8_000;
 
 export interface InboxHost {
   readonly store: ConversationStore;
@@ -64,15 +62,23 @@ export interface InboxHost {
 export class Inbox {
   /** 今答えている質問。 */
   private readonly asking = new Set<string>();
+  /** 答えたが、記録に書けなかった質問。 */
+  private readonly unwritten = new Set<string>();
 
   constructor(private readonly host: InboxHost) {}
+
+  /** 質問に答えている途中か。 */
+  get isAnswering(): boolean {
+    return this.asking.size > 0;
+  }
 
   /** 終わっていない依頼を、古い順に処理する。会話の持ち主だけが、定期的に呼ぶ。 */
   poll(): void {
     const { store, courier } = this.host;
     for (const request of store.requests.pending(this.conversationId)) {
       if (request.kind === 'ask') {
-        if (!this.asking.has(request.id) && this.accept(request)) this.respond(request);
+        const isTaken = this.asking.has(request.id) || this.unwritten.has(request.id);
+        if (!isTaken && this.accept(request)) this.respond(request);
         continue;
       }
       // 前に送った物が届いたかを確かめてから、次を受け付ける
@@ -141,17 +147,22 @@ export class Inbox {
     this.asking.add(id);
     this.host
       .ask(id, question, from)
+      .then(toAnswer)
       .then(
-        (answer) => requests.answer(conversationId, id, redactAndCut(answer, MAX_ANSWER)),
+        (answer) => requests.answer(conversationId, id, answer),
         (error: unknown) => {
           const reason = redact(error instanceof Error ? error.message : String(error));
           requests.setResult(conversationId, id, { state: 'refused', reason });
         },
       )
-      .catch(() => {
-        // 記録に書けない。次に見たときに、もう一度答える
-      })
-      .finally(() => this.asking.delete(id));
+      .then(
+        () => this.asking.delete(id),
+        () => {
+          // 記録に書けない。番号を残して、同じ質問で利用枠を使い続けないようにする
+          this.unwritten.add(id);
+          this.asking.delete(id);
+        },
+      );
   }
 
   /** 送り手のウィンドウがもう無くても分かるように、届かなかった発言を会話に残す。 */
