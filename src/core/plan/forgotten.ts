@@ -11,7 +11,7 @@ const GOT = '(?:いただ|頂|もら|得)';
 const HOLDING = new RegExp(
   [
     `${REPLY}[^。\\n]{0,8}まで[^。\\n]{0,20}${ACT}[^。\\n]{0,10}(?:ません|ない|せず)`,
-    `${REPLY}[^。\\n]{0,8}まで[^。\\n]{0,8}(?:待機し|待ちし|待ちます)`,
+    `${REPLY}[^。\\n]{0,8}まで[^。\\n]{0,8}(?:待機し|待ちし|待ちます|保留)`,
     `(?:${REPLY}|確認)[^。\\n]{0,8}${GOT}[^。\\n]{0,5}から[^。\\n]{0,12}${ACT}`,
     `決めていただくまで[^。\\n]{0,10}(?:ません|ない|せず)`,
     `${ACT}[^。\\n]{0,12}${REPLY}[^。\\n]{0,5}${GOT}[^。\\n]{0,3}から`,
@@ -43,6 +43,10 @@ const PLAN =
 /** 見出しの行か、行の全体を太字にした物。 */
 const HEADING = /^\s*(?:#{1,6}\s+|\*\*[^*]+\*\*[:：]?\s*$)/;
 const ENTRY = /^\s*(?:[-*・]\s+|・|\d+[.)．]\s*|\|)/;
+/** 番号の付いた手順。終わった事の報告は、番号を付けずに並べることが多い。 */
+const STEP = /^\s*\d+[.)．]\s*/;
+/** 計画の書き方の案内（`guide.ts`）で求めた見出し。両方あれば、承認の求め方の言い回しによらず計画とみなす。 */
+const GUIDED = [/^\s*#{1,6}\s*進め方\s*$/, /^\s*#{1,6}\s*決めてほしいこと\s*$/];
 const MIN_ENTRIES = 2;
 const LAST_LINES = 3;
 
@@ -53,7 +57,7 @@ const linesOf = (text: string): string[] => text.split('\n').filter((line) => li
 
 /**
  * 見出しか1行目に計画とあるか、最後に計画の承認を求めていて、手順が並んでいるか。
- * 手順だけを並べた応答は、返事があるまで手を付けないと書いてあるときだけ、計画とみなす。
+ * 計画と書かずに並べただけの応答は、番号付きか、返事があるまで手を付けないと書いてあるときだけ、計画とみなす。
  */
 function isPlan(text: string, asking: string): boolean {
   const lines = linesOf(text);
@@ -61,6 +65,7 @@ function isPlan(text: string, asking: string): boolean {
   const isNamed =
     [asking, first].some((line) => PLAN.test(line)) ||
     lines.some((line) => HEADING.test(line) && PLAN.test(line)) ||
+    STEP.test(first) ||
     (ENTRY.test(first) && HOLDING.test(asking));
   return isNamed && lines.filter((line) => ENTRY.test(line)).length >= MIN_ENTRIES;
 }
@@ -74,6 +79,7 @@ export function forgottenPlan(items: readonly Item[]): string | undefined {
   const last = texts.at(-1);
   if (last === undefined) return undefined;
   const lines = linesOf(last);
+  if (GUIDED.every((heading) => lines.some((line) => heading.test(line)))) return last;
   // 返事があるまで手を付けないことは、初めに断ってから計画を書くことがある
   const [first = ''] = lines;
   const opening = HOLDING.test(first) ? [first] : [];
