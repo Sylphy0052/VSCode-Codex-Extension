@@ -50,7 +50,8 @@ const lineOf = (frame, title) => frame.locator('button.line', { hasText: title }
 /** 線の左端と右端を、目盛りの幅に対する割合で返す。 */
 const spans = (line) =>
   line.locator('.track').evaluate((track) => {
-    const { left, width } = track.getBoundingClientRect();
+    const axis = track.ownerDocument.querySelector('.axis .track');
+    const { left, width } = axis.getBoundingClientRect();
     return [...track.querySelectorAll('i')].map((bar) => {
       const box = bar.getBoundingClientRect();
       return [bar.className, (box.left - left) / width, (box.right - left) / width];
@@ -105,12 +106,13 @@ export default {
     await day.getByRole('button', { name: '前の日', exact: true }).focus();
     await code.page.keyboard.press('Enter');
     await day.getByText('3件の仕事').waitFor();
-    near(await spans(lineOf(day, '検索を速くする')), [
+    const search = [
       ['running', 9, 12],
       ['waiting', 12, 13.5],
       ['running', 13.5, 15],
       ['running', 18, 18.33],
-    ]);
+    ];
+    near(await spans(lineOf(day, '検索を速くする')), search);
     near(await spans(lineOf(day, '夜をまたぐ移行')), [['running', 0, 1.5]]);
     await lineOf(day, '夜をまたぐ移行').locator('.edge.before').waitFor();
     await lineOf(day, '検索を速くする').getByText('× 中断した').waitFor();
@@ -118,6 +120,10 @@ export default {
     await shot('timeline-yesterday');
     // サイドバーを閉じて広くすると、名前・線・状態が1行に並ぶ
     await code.command('View: Toggle Primary Side Bar Visibility');
+    await day.locator('body').evaluate(async ({ ownerDocument: { defaultView: view } }) => {
+      while (view.innerWidth < 720) await new Promise((done) => view.requestAnimationFrame(done));
+    });
+    near(await spans(lineOf(day, '検索を速くする')), search);
     await shot('timeline-wide');
 
     await day.getByRole('button', { name: '前の日', exact: true }).click();

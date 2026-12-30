@@ -50,7 +50,7 @@ ul {
 /* 目盛りと仕事の行で、線の左右をそろえる */
 .line {
   display: grid;
-  grid-template: 'name track state' / minmax(0, 260px) minmax(0, 1fr) 8em;
+  grid-template: 'name track state' / minmax(0, 260px) minmax(0, 1fr) 112px;
   gap: 4px 16px;
   align-items: center;
   width: 100%;
