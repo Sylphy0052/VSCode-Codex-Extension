@@ -530,6 +530,18 @@ describe('Codex', () => {
     { name: 'off', description: '切ってある', path: '/s/off/SKILL.md', enabled: false },
   ];
 
+  it('skillの一覧だけを読めなければ、理由を付けて、モデルは返す', async () => {
+    const before = reply;
+    reply = (message) =>
+      message['method'] === 'skills/list'
+        ? { id: message['id'], error: { code: 1, message: 'broken skill' } }
+        : before(message);
+    const catalog = await provider.catalog('/work');
+    expect(catalog.models).toHaveLength(2);
+    expect(catalog.commands).toBeUndefined();
+    expect(catalog.commandsProblem).toContain('broken skill');
+  });
+
   it('選べるモデルと、使えるskillを読む。隠されたモデルと、切ってあるskillは出さない', async () => {
     expect(await provider.catalog('/work')).toEqual({
       models: [

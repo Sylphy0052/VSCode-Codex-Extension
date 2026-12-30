@@ -819,6 +819,14 @@ describe('Codexの画像と`/`コマンド', () => {
     ]);
   });
 
+  it('`/compact`に付けた文と画像は消えるので、送る前に断る', () => {
+    const { whyNotSay } = codexProvider({ command: () => 'codex' });
+    expect(whyNotSay?.('/compact', 0)).toBeUndefined();
+    expect(whyNotSay?.('/compact 要点', 0)).toContain('付けられない');
+    expect(whyNotSay?.('/compact', 1)).toContain('付けられない');
+    expect(whyNotSay?.('/deploy 本番', 1)).toBeUndefined();
+  });
+
   it('skillの一覧を読めなければ、コマンドを文として送らず、失敗を知らせる', async () => {
     results['skills/list'] = new Error('broken');
     await say('/deploy 本番');

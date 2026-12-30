@@ -561,6 +561,43 @@ describe('画像と`/`コマンド', () => {
     expect(last()).toMatchObject({ type: 'answer', answer: { approve: false, comment: 'ここ' } });
   });
 
+  it('計画への返事を待つ間のコマンドは、指摘として渡さずに断る', () => {
+    const chat = Conversation.create({ cli: 'claude', cwd: '/work' }, options('a'));
+    chat.send('計画して', 'plan');
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: '## 結論\n索引を作る。' });
+    expect(chat.send('/compact', 'default')).toContain('先に計画へ答える');
+    expect(cli.sent.filter((s) => s.type === 'answer')).toEqual([]);
+  });
+
+  it('CLIへ渡すと一部が消える文は、送る・伝える・待ち行列で直すのどれでも断る', () => {
+    const chat = working();
+    cli.refused = { text: '/compact 要点', reason: '文は付けられない' };
+    chat.send('2つ目', 'default');
+    const save = { op: 'save', id: idOf(chat, '2つ目'), text: '/compact 要点' } as const;
+    expect([
+      chat.send('/compact 要点', 'default'),
+      chat.tell('/compact 要点', 'default'),
+      chat.editQueue(save),
+    ]).toEqual(Array(3).fill('文は付けられない'));
+    expect(waiting(chat)).toEqual(['2つ目']);
+  });
+
+  it('待ち行列から送ったコマンドは、届いたかを記録から決めつけず、利用者に確かめる', async () => {
+    const chat = working();
+    chat.send('/compact', 'default');
+    end();
+    // 印が無いので記録には見つからないが、届いていないとは言えない
+    cli.delivery = 'missing';
+    cli.emit({ type: 'failure', message: '切れた', fatal: true });
+    await settled();
+    chat.poll();
+    expect(itemsOf(chat.allItems, 'user').at(-1)).toMatchObject({
+      text: '/compact',
+      delivery: 'unknown',
+    });
+    expect(texts()).toEqual(['1つ目', '/compact']);
+  });
+
   it('コマンドは応答の途中へ伝えられないと断り、待ち行列からは印を付けずに送る', () => {
     const chat = working();
     expect(chat.tell('/compact 要点', 'default')).toContain('待ち行列に入れる');

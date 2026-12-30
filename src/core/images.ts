@@ -63,10 +63,9 @@ export class ImageBox {
     return imageMark(id);
   }
 
-  /** 文に付いた画像を、この会話の物にする。送れなければ、何も移さずに理由を返す。 */
-  claim(conversationId: string, text: string): string | undefined {
+  /** 文に付いた画像を送れない理由。会話を始める前なら、conversationIdは無い。 */
+  whyNot(conversationId: string | undefined, text: string): string | undefined {
     const ids = imageIds(text);
-    if (ids.length === 0) return undefined;
     if (ids.length > MAX_IMAGES) {
       return `画像は1回に${MAX_IMAGES}枚まで。今は${ids.length}枚付いている`;
     }
@@ -79,6 +78,15 @@ export class ImageBox {
       const now = (total / MB).toFixed(1);
       return `画像は合わせて${MAX_IMAGE_TOTAL / MB}MBまで。今は${now}MBある`;
     }
+    return undefined;
+  }
+
+  /** 文に付いた画像を、この会話の物にする。送れなければ、何も移さずに理由を返す。 */
+  claim(conversationId: string, text: string): string | undefined {
+    const reason = this.whyNot(conversationId, text);
+    const ids = imageIds(text);
+    if (reason !== undefined || ids.length === 0) return reason;
+    const found = ids.map((id) => this.find(conversationId, id));
     const folder = this.folderOf(conversationId);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     for (const file of found) {

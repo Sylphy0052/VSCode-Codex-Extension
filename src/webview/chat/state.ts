@@ -5,7 +5,7 @@ type Told<K extends ToChat['type'], P extends string> = Pick<
   P & keyof Extract<ToChat, { type: K }>
 >;
 /** `@`の候補。 */
-export type FilesState = Told<'files', 'query' | 'paths' | 'problem'>;
+export type FilesState = Told<'files', 'query' | 'paths' | 'problem' | 'note'>;
 /** 文に付いた画像。 */
 export type ImageState = Told<'image', 'src' | 'problem'>;
 /** 選べるモデルか、読めなかった理由。 */

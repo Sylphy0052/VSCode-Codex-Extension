@@ -12,6 +12,7 @@ import {
   type Status,
 } from '../shared/model';
 import { imageIds } from '../shared/images';
+import { isCommand } from './speech';
 import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer } from './agent';
 import { Asks } from './asks';
 import { Courier, isReply, type Letter } from './courier';
@@ -46,6 +47,7 @@ const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
 const ANSWER_FIRST = '先に、許可か質問に答える';
 const NEWER_REQUEST = '計画が届いている。読んでから、計画への指摘として送る';
 const NO_PLAN_IMAGES = '計画への指摘に画像は付けられない。画像を外して送る';
+const NO_PLAN_COMMAND = '計画への返事を待っている間は、`/`コマンドを動かせない。先に計画へ答える';
 const OTHER_OWNER = '別のウィンドウがこの会話を動かしている';
 
 export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd' | 'choice'>;
@@ -260,12 +262,13 @@ export class Conversation {
     const plan = this.plans.waiting();
     if (plan !== undefined && !this.courier.isChecking) {
       if (imageIds(text).length > 0) return NO_PLAN_IMAGES;
+      if (isCommand(text)) return NO_PLAN_COMMAND;
       return this.answer(plan.id, { kind: 'plan', approve: false, comment: text });
     }
     // 計画への指摘は、待ち行列に入れると計画へ届かない
     const refusal = this.refusal() ?? (plan === undefined ? undefined : this.busyReason);
     if (refusal !== undefined) return refusal;
-    const lacking = this.claimImages(text);
+    const lacking = this.claim(text);
     if (lacking !== undefined) return lacking;
     if (!isHere) {
       // 依頼はファイルに残るので、認証情報を伏せてから渡す
@@ -290,7 +293,7 @@ export class Conversation {
 
   /** 応答の途中へ、作業を止めずに伝える。応答が先に終わっていれば、ふつうの発言として送る。 */
   tell(text: string, mode: Mode): Refusal {
-    const lacking = this.claimImages(text);
+    const lacking = this.claim(text);
     if (lacking !== undefined) return lacking;
     if (this.holdOwner()) {
       return this.isActive || this.isWaiting()
@@ -303,7 +306,7 @@ export class Conversation {
 
   /** 待ち行列を操作する。別のウィンドウが動かしている会話では、そのウィンドウに頼む。 */
   editQueue(op: QueueOp): Refusal {
-    const lacking = op.op === 'save' ? this.claimImages(op.text) : undefined;
+    const lacking = op.op === 'save' ? this.claim(op.text) : undefined;
     if (lacking !== undefined) return lacking;
     if (this.holdOwner()) return this.sendQueue.apply(op);
     if (op.op !== 'save') this.outbox.post({ kind: 'queue', op });
@@ -327,8 +330,10 @@ export class Conversation {
     return { mode, workMode: mode === 'plan' ? nextMode(this.meta) : mode };
   }
 
-  /** 文に付いた画像を、この会話の物にする。別のウィンドウに頼むときも、先に移しておく。 */
-  private claimImages(text: string): Refusal {
+  /** 渡せる文かを確かめ、付いた画像をこの会話の物にする。別のウィンドウに頼むときも、先に移しておく。 */
+  private claim(text: string): Refusal {
+    const reason = this.options.provider?.whyNotSay?.(text, imageIds(text).length);
+    if (reason !== undefined) return reason;
     try {
       return this.options.store.images.claim(this.meta.id, text);
     } catch (error) {

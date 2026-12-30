@@ -43,20 +43,25 @@ export function Compose(props: ComposeProps) {
   /** 利用者が閉じた候補の場所。 */
   const [closed, setClosed] = useState<string | undefined>(undefined);
 
+  /** 候補が届く前に、Enterを押したか。 */
+  const [isHurried, setIsHurried] = useState(false);
+
   const found = triggerAt(draft, caret);
   const trigger = isComment && found?.kind === 'command' ? undefined : found;
   const place = trigger === undefined ? undefined : `${trigger.kind}:${trigger.from}`;
-  const { options, status } =
+  const { options, status: told } =
     trigger === undefined || place === closed ? NOTHING : optionsFor(trigger, catalog, files);
   const query = trigger?.kind === 'file' ? trigger.query : undefined;
   /** 書いた分の候補が、まだ届いていないか。出ているのは、前に書いた分の候補。 */
   const isStale = query !== undefined && place !== closed && files?.query !== query;
+  const status = isStale && isHurried ? '候補を探している。Escで閉じると、このまま送れる' : told;
   const chosen = isStale ? undefined : options[Math.min(at, options.length - 1)];
 
   useEffect(() => {
     if (query !== undefined) post({ type: 'files', query });
   }, [query]);
   useEffect(() => setAt(0), [place, trigger?.query]);
+  useEffect(() => setIsHurried(false), [isStale]);
   useEffect(() => {
     if (place === undefined) setClosed(undefined);
   }, [place]);
@@ -100,13 +105,20 @@ export function Compose(props: ComposeProps) {
     if (event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault();
     // 候補を選ぶつもりのEnterで、書きかけの名前を送らない
-    if (!isStale) onSend();
+    if (isStale) setIsHurried(true);
+    else onSend();
   };
   const onPaste = (event: ClipboardEvent): void => {
     const pasted = [...(event.clipboardData?.files ?? [])].filter((f) =>
       f.type.startsWith('image/'),
     );
     if (pasted.length === 0) return;
+    // 表計算などは、文と一緒に見た目の画像も渡す。文を選び、画像を外したことを伝える
+    const words = event.clipboardData?.getData('text/plain').trim() ?? '';
+    if (words !== '' && !pasted.some(({ name }) => name === words)) {
+      props.onProblem('文だけを貼り付けた。画像も要るときは、画像だけをコピーして貼り付ける');
+      return;
+    }
     event.preventDefault();
     for (const file of pasted) {
       if (file.size > MAX_IMAGE) props.onProblem(TOO_LARGE);
@@ -219,12 +231,13 @@ function optionsFor(
     if (files?.problem !== undefined) {
       return { options: [], status: `ファイルの候補を読めない: ${files.problem}` };
     }
-    return { options: (files?.paths ?? []).map((path) => ({ part: mentionOf(path), name: path })) };
+    const options = (files?.paths ?? []).map((path) => ({ part: mentionOf(path), name: path }));
+    return { options, ...(files?.note === undefined ? {} : { status: files.note }) };
   }
   if (catalog === undefined) return { options: [], status: 'コマンドを読み込み中' };
   const commands = catalog.catalog?.commands;
   if (commands === undefined) {
-    const why = catalog.problem ?? 'CLIから一覧が届かない';
+    const why = catalog.problem ?? catalog.catalog?.commandsProblem ?? 'CLIから一覧が届かない';
     return { options: [], status: `コマンドの候補を読めない: ${why}` };
   }
   const wanted = query.toLowerCase();

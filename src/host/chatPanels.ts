@@ -236,9 +236,8 @@ export class ChatPanels {
           post({ type: 'refused', text: '先にフォルダーを開く', draft: message.text });
           return;
         }
-        const { blocked } = hub.limits(message.cli);
-        if (blocked !== undefined) {
-          const text = `${CLI_NAMES[message.cli]}を使えない: ${blocked}`;
+        const text = hub.whyNotStart(message.cli, message.text);
+        if (text !== undefined) {
           post({ type: 'refused', text, draft: message.text });
           return;
         }
@@ -282,7 +281,7 @@ export class ChatPanels {
         return;
       }
       this.files.find(folder, query).then(
-        (paths) => post({ type: 'files', query, paths }),
+        (found) => post({ type: 'files', query, ...found }),
         (error: unknown) => post({ type: 'files', query, paths: [], problem: reasonOf(error) }),
       );
     };

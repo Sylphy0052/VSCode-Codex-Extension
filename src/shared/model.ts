@@ -79,6 +79,8 @@ export interface Catalog {
   models: ModelOption[];
   /** CLIが一覧を返さなければ無い。 */
   commands?: CommandOption[];
+  /** コマンドだけを読めなかった理由。 */
+  commandsProblem?: string;
   /** 選ばないときに使われるモデル。分からなければ無い。 */
   unset?: Pick<ModelOption, 'name' | 'efforts'>;
 }
@@ -372,8 +374,8 @@ export type ToChat =
   | { type: 'refused'; text: string; draft?: string }
   /** problem: 候補を読めなかった理由。 */
   | { type: 'catalog'; cli: CliId; catalog?: Catalog; problem?: string }
-  /** `@`の候補。 */
-  | { type: 'files'; query: string; paths: string[]; problem?: string }
+  /** `@`の候補。problem: 読めなかった理由。note: 候補と一緒に伝えること。 */
+  | { type: 'files'; query: string; paths: string[]; problem?: string; note?: string }
   /** 文に入れる物。画像の印、ファイル、選択範囲。isPasted: 貼り付けた画像の返事か。problem: 付けられない理由。 */
   | { type: 'insert'; text?: string; isPasted?: boolean; problem?: string }
   /** 文に付いた画像。problem: 出せない理由。 */

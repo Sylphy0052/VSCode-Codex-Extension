@@ -9,6 +9,13 @@ import type { Rpc } from './rpc';
 /** 会話を要約して縮めるコマンド。`thread/compact/start`に割り当てる。 */
 export const COMPACT = 'compact';
 
+/** 要約の操作は、番号しか受け取らない。 */
+export function whyNotSay(message: string, imageCount: number): string | undefined {
+  const command = commandOf(message);
+  if (command?.name !== COMPACT || (command.args === '' && imageCount === 0)) return undefined;
+  return 'Codexの`/compact`には、文も画像も付けられない。`/compact`だけにして送る';
+}
+
 export function toInput(message: string, images: ImageFile[]): Raw[] {
   return [
     { type: 'text', text: message, text_elements: [] },

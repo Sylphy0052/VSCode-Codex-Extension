@@ -41,6 +41,11 @@ export class FakeProvider implements AgentProvider {
   /** 応答の外で動いている作業の数。 */
   background: number | undefined = 0;
   failToStart: Error | undefined;
+  /** 渡せない文と、その理由。 */
+  refused: { text: string; reason: string } | undefined;
+  whyNotSay(text: string): string | undefined {
+    return this.refused?.text === text ? this.refused.reason : undefined;
+  }
   /** 題を頼まれた依頼と、その返事。 */
   readonly titled: string[] = [];
   title: () => Promise<string | undefined> = () => Promise.resolve(undefined);

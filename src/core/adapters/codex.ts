@@ -12,7 +12,7 @@ import { commandOf } from '../speech';
 import { missingReason, findCommand } from './command';
 import { answerText } from './answerText';
 import { greetCodex, listCodex, readCodex } from './codexHistory';
-import { COMPACT, inputOf, toInput } from './codexInput';
+import { COMPACT, inputOf, toInput, whyNotSay } from './codexInput';
 import { catalogCodex, pickModel, readModels, type CodexModels } from './codexModels';
 import { describeItem, toAsides, toPermission, toQuestions } from './codexItems';
 import { list, record, text, toReason, type Raw } from './raw';
@@ -46,6 +46,7 @@ export function codexProvider(options: CodexOptions): AgentProvider {
   return {
     id: 'codex',
     blocked: () => missingReason(options.command()),
+    whyNotSay,
     start: (start) => new CodexSession(start, options),
     catalog: (cwd) => catalogCodex(options, cwd),
     wasDelivered: ({ ref, marker }) => wasDelivered(ref, marker),

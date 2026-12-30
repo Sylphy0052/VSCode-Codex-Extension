@@ -93,6 +93,8 @@ export interface AgentProvider {
   blocked?(): string | undefined;
   /** 計画モードを使えないときの理由。 */
   planBlocked?(): string | undefined;
+  /** この文を渡せない理由。渡すと一部が消える物を、送る前に断る。 */
+  whyNotSay?(text: string, imageCount: number): string | undefined;
   start(options: AgentStart): AgentSession;
   /** 選べるモデルと`/`コマンド。読めなければ投げる。CLIの側に会話は残さない。 */
   catalog(cwd: string): Promise<Catalog>;

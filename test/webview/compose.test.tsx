@@ -52,10 +52,14 @@ async function press(key: string): Promise<void> {
   const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
   await act(() => void box().dispatchEvent(event));
 }
-async function paste(...files: File[]): Promise<void> {
+async function paste(...files: File[]): Promise<Event> {
+  return pasteWith('', ...files);
+}
+async function pasteWith(text: string, ...files: File[]): Promise<Event> {
   const event = new Event('paste', { bubbles: true, cancelable: true });
-  Object.assign(event, { clipboardData: { files } });
+  Object.assign(event, { clipboardData: { files, getData: () => text } });
   await act(() => void box().dispatchEvent(event));
+  return event;
 }
 const options = () =>
   [...document.querySelectorAll('[role=option]')].map((o) => o.querySelector('b')?.textContent);
@@ -111,6 +115,9 @@ describe('`/`の候補', () => {
     expect(document.querySelector('.options')?.textContent).toBe('コマンドを読み込み中');
     await receive({ type: 'catalog', cli: 'claude', problem: 'ログインが切れた' });
     expect(document.querySelector('.options')?.textContent).toContain('ログインが切れた');
+    const catalog = { models: [], commandsProblem: 'skillが壊れている' };
+    await receive({ type: 'catalog', cli: 'claude', catalog });
+    expect(document.querySelector('.options')?.textContent).toContain('skillが壊れている');
   });
 
   it('計画への指摘では、動かせないので出さない', async () => {
@@ -141,6 +148,7 @@ describe('`@`の候補', () => {
     await press('Enter');
     expect(box().value).toBe('@qu');
     expect(of('send')).toEqual([]);
+    expect(document.querySelector('.options')?.textContent).toContain('候補を探している');
     await receive({ type: 'files', query: 'qu', paths: ['queue.ts'] });
     await press('Enter');
     expect(box().value).toBe('@queue.ts ');
@@ -169,6 +177,14 @@ describe('`@`の候補', () => {
     await receive({ type: 'files', query: 'q', paths: [], problem: '読めない' });
     expect(document.querySelector('.options')?.textContent).toContain('読めない');
   });
+
+  it('全部を探せていなければ、候補と一緒に伝える', async () => {
+    await show();
+    await type('@q');
+    await receive({ type: 'files', query: 'q', paths: ['q.ts'], note: '一部から探している' });
+    expect(options()).toEqual(['q.ts']);
+    expect(document.querySelector('.options')?.textContent).toContain('一部から探している');
+  });
 });
 
 describe('画像', () => {
@@ -192,6 +208,7 @@ describe('画像', () => {
     await show();
     await type('見て');
     await paste(picture());
+    await vi.waitFor(() => expect(of('paste')).toHaveLength(1));
     await receive({ type: 'insert', isPasted: true, problem: 'この形の画像は送れない' });
     expect(alert()).toBe('この形の画像は送れない');
     await press('Enter');
@@ -209,6 +226,21 @@ describe('画像', () => {
     await show();
     await paste(new File(['x'], 'a.txt', { type: 'text/plain' }));
     expect(of('paste')).toEqual([]);
+  });
+
+  it('文と画像が一緒に来たら、文は欄に任せ、画像を外したと伝える', async () => {
+    await show();
+    const event = await pasteWith('A1\tB1', picture());
+    expect(event.defaultPrevented).toBe(false);
+    expect(of('paste')).toEqual([]);
+    expect(alert()).toContain('文だけを貼り付けた');
+  });
+
+  it('文がファイルの名前だけなら、画像を付ける', async () => {
+    await show();
+    const event = await pasteWith('a.png', picture());
+    expect(event.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(of('paste')).toHaveLength(1));
   });
 
   it('付けた画像を見せ、外すと文からも消える', async () => {

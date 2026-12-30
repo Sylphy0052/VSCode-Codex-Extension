@@ -14,12 +14,14 @@ const MB = 1024 * 1024;
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
 const PICTURE = /^［画像 [0-9a-f]{12}\.png］$/;
 let work: string;
+let storage: string;
 let cli: FakeProvider;
 beforeEach(() => {
   vi.clearAllMocks();
   mock.panels.length = 0;
   work = temporaryDir();
   mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(work) }];
+  storage = temporaryDir();
   cli = new FakeProvider();
   const subscriptions: { dispose(): unknown }[] = [];
   onTestFinished(() => {
@@ -28,7 +30,7 @@ beforeEach(() => {
   });
   const context = {
     extensionUri: vscode.Uri.file('/ext'),
-    globalStorageUri: vscode.Uri.file(temporaryDir()),
+    globalStorageUri: vscode.Uri.file(storage),
     subscriptions,
   };
   startApp(context as unknown as vscode.ExtensionContext, new Map([['claude', cli]]));
@@ -110,6 +112,20 @@ describe('画像の貼り付け', () => {
       { type: 'image', id: '0123456789ab.png', problem: '残っていない' },
     ]);
   });
+});
+
+it('送れない画像の数なら、会話を作らずに断り、書いた文を戻す', () => {
+  const panel = openChat();
+  for (let i = 0; i < 6; i += 1) panel.receive({ type: 'paste', data: PNG.toString('base64') });
+  const text = told(panel, 'insert')
+    .map((m) => m.text)
+    .join('');
+  send(panel, text);
+  expect(told(panel, 'refused')).toEqual([
+    { type: 'refused', text: expect.stringContaining('5枚まで'), draft: text },
+  ]);
+  expect(cli.starts).toEqual([]);
+  expect(existsSync(join(storage, 'v2', 'conversations'))).toBe(false);
 });
 
 describe('ファイルの選択', () => {
@@ -207,6 +223,21 @@ describe('`@`の候補', () => {
     writeFileSync(join(work, 'a.ts'), 'x');
     vi.mocked(mock.workspace.findFiles).mockResolvedValueOnce([mock.Uri.file(join(work, 'a.ts'))]);
     expect(await find(openChat(), 'a')).toMatchObject({ paths: ['a.ts'] });
+  });
+
+  it('Gitのrepoなのに一覧を読めなければ、ほかの探し方に替えずに理由を返す', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: work });
+    writeFileSync(join(work, '.git', 'index'), 'broken');
+    const found = await find(openChat(), 'a');
+    expect(found).toMatchObject({ paths: [], problem: expect.stringContaining('index') });
+    expect(mock.workspace.findFiles).not.toHaveBeenCalled();
+  });
+
+  it('探す数の上限に達したら、全部ではないと伝える', async () => {
+    writeFileSync(join(work, 'a.ts'), 'x');
+    const many = Array.from({ length: 20_000 }, () => mock.Uri.file(join(work, 'a.ts')));
+    vi.mocked(mock.workspace.findFiles).mockResolvedValueOnce(many);
+    expect((await find(openChat(), 'a'))?.note).toContain('20,000件の中から');
   });
 
   it('読めなければ、0件ではなく理由を返し、次に頼まれたら読み直す', async () => {
