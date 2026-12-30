@@ -256,22 +256,28 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     assert.match(s.lastText(), /再開/);
   },
 
-  question: async (s) => {
-    s.send(
-      '利用者に質問するツールがあれば、それで好きな色（赤か青）を1問だけ私に聞いて。答えを受けたら、その色だけを1語で答えて。',
-    );
-    const item = await s.until('質問', () => {
-      if (s.chat.status === 'idle') throw new Error(`質問せずに終わった: ${s.lastText()}`);
-      return s.all('question')[0];
-    });
-    const [question] = item.questions;
-    const blue = question?.options.find((o) => o.label.includes('青'))?.label ?? '';
-    const answers = { [question?.id ?? '']: [blue] };
-    assert.equal(s.chat.answer(item.id, { kind: 'question', answers }), undefined);
-    await s.finish();
-    assert.match(s.lastText(), /青/);
-  },
+  question: (s) => askColor(s, 'default'),
+  // 答えた直後の知らせを、計画中の見張りが誤って止めない
+  planQuestion: (s) => askColor(s, 'plan'),
 };
+
+async function askColor(s: Scene, mode: Mode): Promise<void> {
+  s.send(
+    '利用者に質問するツールがあれば、それで好きな色（赤か青）を1問だけ私に聞いて。答えを受けたら、その色だけを1語で答えて。計画は要らない。',
+    mode,
+  );
+  const item = await s.until('質問', () => {
+    if (s.chat.status === 'idle') throw new Error(`質問せずに終わった: ${s.lastText()}`);
+    return s.all('question')[0];
+  });
+  const [question] = item.questions;
+  const blue = question?.options.find((o) => o.label.includes('青'))?.label ?? '';
+  const answers = { [question?.id ?? '']: [blue] };
+  assert.equal(s.chat.answer(item.id, { kind: 'question', answers }), undefined);
+  await s.finish();
+  assert.match(s.lastText(), /青/);
+  assert.equal(s.chat.status, 'idle');
+}
 
 async function main(): Promise<void> {
   const chosen = Object.entries(scenes).filter(([name]) => name.includes(only));

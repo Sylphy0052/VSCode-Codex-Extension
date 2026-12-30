@@ -7,7 +7,7 @@ import type { Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
 import { PLAN_GUIDE } from '../plan/guide';
 import { answerText } from './answerText';
-import { guardCall, releasedFile, seenFile } from './antigravityGuard';
+import { guardCall, isArtifact, releasedFile, seenFile } from './antigravityGuard';
 import { findCommand, missingReason } from './command';
 import { list, near, oneLine, record, showInput, text, type Raw } from './raw';
 import { Rpc, type Connect, type RequestId } from './rpc';
@@ -23,9 +23,11 @@ export interface AntigravityOptions {
   command(): string;
   connect?: Connect;
   guard: PlanGuard;
+  /** CLIが会話ごとの成果物を置く場所。 */
+  brain?: string;
 }
 
-const HOME = join(homedir(), '.gemini', 'antigravity-cli');
+const BRAIN = join(homedir(), '.gemini', 'antigravity-cli', 'brain');
 /** 見張りが動いた印を待つ長さ。印はモデルを呼ぶ前に置かれる。 */
 const GUARD_WAIT_MS = 20_000;
 const planRequest = (cwd: string, guardFolder: string): string =>
@@ -42,7 +44,19 @@ export function antigravityProvider(options: AntigravityOptions): AgentProvider 
   };
 }
 
-const isPlanPath = (path: string): boolean => /[\\/]implementation_plan\.md$/.test(path);
+/** 途中で終わった理由。 */
+const STOPS: Record<string, string> = {
+  refusal: 'モデルが続けるのを断った',
+  max_tokens: '応答が長さの上限に達した',
+  max_turn_requests: '1回の発言で動ける回数の上限に達した',
+};
+
+interface Call {
+  id: string;
+  name: string;
+  args: Raw;
+  status: string;
+}
 
 /** 見張りのフックを、作業場所とは別のフォルダーに置く。利用者の設定と作業場所は書き換えない。 */
 function writeGuard({ folder, script }: PlanGuard): void {
@@ -81,8 +95,12 @@ class AntigravitySession implements AgentSession {
   /** 利用者が許可した道具の番号。 */
   private readonly allowed = new Set<string>();
   private questions: Question[] | undefined;
-  /** 前に聞いた質問の番号。答えた後にも、終わったという知らせが届く。 */
-  private readonly asked = new Set<string>();
+  /** 作業が終わり、質問を画面に出して答えを待っているか。 */
+  private isAsking = false;
+  /** 前に届いた道具の番号。次の発言が始まった後にも、終わったという知らせが届くことがある。 */
+  private readonly known = new Set<string>();
+  /** 計画の前の、利用者が選んだモード。 */
+  private ownMode: string | undefined;
   private readonly pending = new Map<string, { id: RequestId; params: Raw }>();
 
   constructor(
@@ -114,8 +132,9 @@ class AntigravitySession implements AgentSession {
   answer(requestId: string, answer: AgentAnswer): boolean {
     if (answer.kind === 'question') {
       const { questions } = this;
-      if (questions === undefined || requestId !== this.questionId()) return false;
-      this.questions = undefined;
+      const isCurrent = this.isAsking && requestId === this.questionId();
+      if (questions === undefined || !isCurrent) return false;
+      this.clearQuestions();
       void this.prompt(answerText(questions, answer.answers), false);
       return true;
     }
@@ -130,8 +149,8 @@ class AntigravitySession implements AgentSession {
 
   interrupt(): void {
     this.isInterrupting = true;
-    if (this.questions !== undefined) {
-      this.questions = undefined;
+    if (this.isAsking) {
+      this.clearQuestions();
       this.start.emit({ type: 'end', interrupted: true });
       return;
     }
@@ -156,7 +175,7 @@ class AntigravitySession implements AgentSession {
     const isCurrent = (): boolean => run === this.run;
     this.isOpening = true;
     this.pending.clear();
-    this.questions = undefined;
+    this.clearQuestions();
     this.setGuard();
     this.rpc = new Rpc({
       command: findCommand(this.options.command()) ?? this.options.command(),
@@ -207,7 +226,8 @@ class AntigravitySession implements AgentSession {
     this.start.onSession(ref);
     // 計画の間だけ切り替え、実行は利用者の設定のモードで進める
     const current = text(record(opened['modes'])['currentModeId']);
-    const wanted = this.mode === 'plan' ? 'plan' : current === 'plan' ? 'default' : current;
+    if (this.ownMode === undefined && current !== 'plan') this.ownMode = current;
+    const wanted = this.mode === 'plan' ? 'plan' : (this.ownMode ?? 'default');
     if (wanted !== current) {
       await rpc.call('session/set_mode', { sessionId: ref, modeId: wanted });
     }
@@ -218,6 +238,9 @@ class AntigravitySession implements AgentSession {
   private async prompt(message: string, isFirst: boolean): Promise<void> {
     const run = this.run;
     this.turn += 1;
+    const turn = this.turn;
+    const isCurrent = (): boolean => run === this.run && turn === this.turn;
+    this.clearQuestions();
     if (isFirst) {
       this.planPath = undefined;
       this.hasRefused = false;
@@ -231,10 +254,12 @@ class AntigravitySession implements AgentSession {
         sessionId: this.ref,
         prompt: parts.map((part) => ({ type: 'text', text: part })),
       });
-      if (run === this.run) this.onTurnEnd(text(result['stopReason']));
+      if (isCurrent()) this.onTurnEnd(text(result['stopReason']));
     } catch (error) {
-      if (run !== this.run) return;
+      if (!isCurrent()) return;
       clearTimeout(this.guardTimer);
+      this.pending.clear();
+      this.clearQuestions();
       const reason = error instanceof Error ? error.message : String(error);
       this.start.emit({ type: 'failure', message: `Antigravity: ${reason}`, fatal: false });
     }
@@ -264,10 +289,16 @@ class AntigravitySession implements AgentSession {
     if (this.questions !== undefined && !isInterrupted) {
       // 質問をすると、CLIは作業を終える。答えを送るまで、続いていることにする
       const { questions } = this;
+      this.isAsking = true;
       this.start.emit({ type: 'question', requestId: this.questionId(), questions });
       return;
     }
-    this.questions = undefined;
+    this.clearQuestions();
+    if (!isInterrupted && stopReason !== 'end_turn') {
+      const why = STOPS[stopReason] ?? stopReason;
+      this.start.emit({ type: 'failure', message: `Antigravity: ${why}`, fatal: false });
+      return;
+    }
     const plan = isInterrupted ? undefined : this.readPlan();
     const canRemind = this.mode === 'plan' && this.hasRefused && !this.hasReminded;
     if (plan === undefined && canRemind && !isInterrupted) {
@@ -291,6 +322,11 @@ class AntigravitySession implements AgentSession {
     } catch {
       return undefined; // 書き込みが断られたか失敗した
     }
+  }
+
+  private clearQuestions(): void {
+    this.questions = undefined;
+    this.isAsking = false;
   }
 
   private questionId(): string {
@@ -322,40 +358,43 @@ class AntigravitySession implements AgentSession {
   }
 
   private onTool(update: Raw): void {
-    if (this.mode === 'plan' && !this.requireGuard()) return;
     const [name, args] = [text(update['name']), record(update['args'])];
-    const path = text(args['Path'] ?? args['TargetFile']);
-    if (this.mode === 'plan' && isPlanPath(path)) {
-      if (!/read|view/.test(name)) this.planPath = path;
-      return;
-    }
-    if (name === 'ask_question') {
-      const id = text(update['toolCallId']);
-      if (!this.asked.has(id)) this.questions = toQuestions(list(args['questions']));
-      this.asked.add(id);
-      return;
-    }
+    const id = text(update['toolCallId']);
     const status = text(update['status']);
-    if (status === 'failed') this.hasRefused = true;
-    if (status === 'completed' && this.hasEscaped(text(update['toolCallId']), name, args)) {
-      this.fail(new Error(`計画中に、見張りを通らずに動いた操作があるので止めた: ${name}`));
+    const isDone = status === 'completed' || status === 'failed';
+    const isNew = !this.known.has(id);
+    this.known.add(id);
+    if (name === 'ask_question') {
+      if (isNew && !isDone) this.questions = toQuestions(list(args['questions']));
       return;
     }
-    const isDone = status === 'completed' || status === 'failed';
+    if (this.mode === 'plan' && this.checkPlanning({ id, name, args, status, isNew })) return;
     const output = isDone ? outputOf(update) : '';
     this.start.emit({
       type: 'tool',
-      id: text(update['toolCallId']),
+      id,
       ...describeCall(name, args, this.start.cwd),
       ...(output === '' ? {} : { output }),
-      status: !isDone ? 'running' : status === 'failed' ? 'failed' : 'done',
+      status: !isDone ? 'running' : status === 'failed' || hasBadExit(update) ? 'failed' : 'done',
     });
   }
 
-  /** 計画中に、聞かれも断られもせずに動いたか。フックが時間切れや異常で終わると、CLIは道具を通す。 */
-  private hasEscaped(id: string, name: string, args: Raw): boolean {
-    if (this.mode !== 'plan' || this.allowed.has(id)) return false;
-    return guardCall(name, args, join(HOME, 'brain', this.ref ?? '')) !== undefined;
+  /** 計画中の道具を確かめる。経過に出さなくてよい物ならtrueを返す。 */
+  private checkPlanning(call: Call & { isNew: boolean }): boolean {
+    const { id, name, args, status, isNew } = call;
+    if (isNew && !this.requireGuard()) return true;
+    const artifacts = join(this.options.brain ?? BRAIN, this.ref ?? '');
+    const isGuarded = guardCall(name, args, artifacts) !== undefined;
+    if (isGuarded && status === 'failed') this.hasRefused = true;
+    // フックが時間切れや異常で終わると、CLIは道具を通す
+    if (isGuarded && status === 'completed' && !this.allowed.has(id)) {
+      this.fail(new Error(`計画中に、見張りを通らずに動いた操作があるので止めた: ${name}`));
+      return true;
+    }
+    const path = text(args['Path'] ?? args['TargetFile']);
+    if (!/[\\/]implementation_plan\.md$/.test(path) || !isArtifact(path, artifacts)) return false;
+    if (status === 'completed' && !/read|view/.test(name)) this.planPath = path;
+    return true;
   }
 
   private onRequest(id: RequestId, method: string, params: Raw): void {
@@ -416,6 +455,12 @@ function describeCall(name: string, args: Raw, cwd: string): { title: string; de
   return { title, detail: showInput(args) };
 }
 
+/** コマンドの失敗は、道具としては成功で届く。 */
+function hasBadExit(update: Raw): boolean {
+  const code = record(update['rawOutput'])['exit_code'];
+  return typeof code === 'number' && code !== 0;
+}
+
 function outputOf(update: Raw): string {
   if (typeof update['rawOutput'] === 'string') return update['rawOutput'];
   return list(update['content'])
@@ -438,7 +483,7 @@ async function wasDelivered(
   ref: string,
   marker: string,
 ): Promise<'delivered' | 'missing' | 'unknown'> {
-  const path = join(HOME, 'brain', ref, '.system_generated', 'logs', 'transcript_full.jsonl');
+  const path = join(BRAIN, ref, '.system_generated', 'logs', 'transcript_full.jsonl');
   let log: string;
   try {
     log = await readFile(path, 'utf8');

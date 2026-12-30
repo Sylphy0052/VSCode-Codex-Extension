@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { antigravityProvider, hasUserInput } from '../../src/core/adapters/antigravity';
@@ -24,13 +24,18 @@ interface Run {
 let runs: Run[];
 let events: AgentEvent[];
 let folder: string;
+/** 見張りの入口。 */
+let script: string;
+let brain: string;
 let currentMode: string;
 /** 見張りが動いて、印を置くか。 */
 let isGuardAlive: boolean;
 
 beforeEach(() => {
-  [runs, events, folder] = [[], [], join(temporaryDir(), 'guard')];
-  [currentMode, isGuardAlive] = ['default', true];
+  [runs, events, folder] = [[], [], join(temporaryDir(), "it's a guard")];
+  script = '/ext/dist/hook.js';
+  [currentMode, isGuardAlive, brain] = ['default', true, temporaryDir()];
+  mkdirSync(join(brain, 's1'));
 });
 afterEach(() => void vi.useRealTimers());
 
@@ -46,7 +51,8 @@ const paramsOf = (message: Raw | undefined): Raw => (message?.['params'] ?? {}) 
 function open(mode: Mode, resume?: string): AgentSession {
   return antigravityProvider({
     command: () => 'agy',
-    guard: { folder, script: '/ext/dist/hook.js' },
+    guard: { folder, script },
+    brain,
     connect: (line) => {
       const it: Run = { line, sent: [], isStopped: false };
       runs.push(it);
@@ -118,7 +124,7 @@ const types = (): string[] => events.map((e) => e.type);
 
 /** 計画のファイルを書いて、発言を終える。 */
 async function writePlan(markdown: string): Promise<void> {
-  const path = join(temporaryDir(), 'implementation_plan.md');
+  const path = join(brain, 's1', 'implementation_plan.md');
   writeFileSync(path, markdown);
   receive(tool('p', 'write_file', { Path: path, Content: markdown }, 'completed'));
   await finish();
@@ -173,12 +179,19 @@ describe('Antigravityの見張り', () => {
       platform: 'node',
       logLevel: 'error',
     });
+    // CLIと同じく、設定に書いたコマンドをシェルから起動する
+    script = outfile;
+    await begin('plan');
+    const { 'agent-sessions-plan': hooks } = JSON.parse(
+      readFileSync(join(folder, '.agents', 'hooks.json'), 'utf8'),
+    ) as Record<string, { PreToolUse: { hooks: { command: string }[] }[] }>;
+    const command = hooks?.PreToolUse[0]?.hooks[0]?.command ?? '';
     const reply = (stdin: string): unknown =>
-      JSON.parse(
-        spawnSync(process.execPath, [outfile, temporaryDir()], { input: stdin }).stdout.toString(),
-      );
+      JSON.parse(spawnSync('sh', ['-c', command], { input: stdin }).stdout.toString());
     expect(reply('壊れた入力')).toMatchObject({ decision: 'deny' });
     expect(reply(input(write))).toMatchObject({ decision: 'deny' });
+    writeFileSync(releasedFile(folder, 's1'), '');
+    expect(reply(input(write))).toEqual({});
   });
 });
 
@@ -260,6 +273,51 @@ describe('Antigravityの計画', () => {
     expect(events.at(-1)).toMatchObject({ type: 'failure', fatal: true });
   });
 
+  it('計画の置き場の外に書いた同じ名前のファイルは、計画として扱わない', async () => {
+    const outside = join(temporaryDir(), 'implementation_plan.md');
+    writeFileSync(outside, '# 古い計画');
+    await begin('plan');
+    receive(
+      tool('w', 'write_file', { Path: outside }),
+      tool('w', 'write_file', { Path: outside }, 'failed'),
+    );
+    await finish();
+    expect(types()).not.toContain('plan');
+    expect(calls('session/prompt')).toHaveLength(2);
+    receive(tool('w2', 'write_file', { Path: outside }, 'completed'));
+    expect(events.at(-1)).toMatchObject({ type: 'failure', fatal: true });
+  });
+
+  it('計画中の質問に答えた直後の、前の道具の知らせでは止めない', async () => {
+    const session = await begin('plan');
+    const args = { questions: [{ question: '色は?', options: ['赤'] }] };
+    receive(tool('q', 'ask_question', args));
+    await finish();
+    isGuardAlive = false; // 印は、発言より遅れて置かれる
+    session.answer(asked(), { kind: 'question', answers: { '0': ['赤'] } });
+    receive(tool('q', 'ask_question', args, 'completed'));
+    expect(types()).toEqual(['question']);
+    expect(run().isStopped).toBe(false);
+  });
+
+  it('読み取りの失敗だけなら、計画を促さない', async () => {
+    await begin('plan');
+    receive(tool('r', 'read_file', { Path: '/work/none' }, 'failed'));
+    await finish();
+    expect(calls('session/prompt')).toHaveLength(1);
+    expect(events.at(-1)).toEqual({ type: 'end', interrupted: false });
+  });
+
+  it('計画の後は、利用者が選んでいたモードに戻す', async () => {
+    currentMode = 'accept-edits';
+    const session = await begin('plan');
+    await finish();
+    currentMode = 'default';
+    session.send('次', 'default');
+    await settle();
+    expect(paramsOf(calls('session/set_mode')[0])).toMatchObject({ modeId: 'accept-edits' });
+  });
+
   it('断られて計画を出さずに終わったら、1回だけ促す', async () => {
     await begin('plan');
     receive(tool('w', 'write_file', { Path: '/work/a' }, 'failed'));
@@ -336,6 +394,43 @@ describe('Antigravityの応答', () => {
     expect(calls('session/cancel')).toHaveLength(1);
     await finish('cancelled');
     expect(events.at(-1)).toEqual({ type: 'end', interrupted: true });
+  });
+
+  it('質問の道具が届いた後、作業が終わる前の中断も、CLIへ頼む', async () => {
+    const session = await begin('default');
+    receive(tool('q', 'ask_question', { questions: [{ question: '色は?', options: [] }] }));
+    session.interrupt();
+    expect(calls('session/cancel')).toHaveLength(1);
+    expect(events).toEqual([]);
+    await finish('cancelled');
+    expect(events).toEqual([{ type: 'end', interrupted: true }]);
+  });
+
+  it('質問の後に失敗したら、次の発言に前の質問を残さない', async () => {
+    const session = await begin('default');
+    receive(tool('q', 'ask_question', { questions: [{ question: '色は?', options: [] }] }));
+    receive({ id: calls('session/prompt')[0]?.['id'], error: { code: 1, message: '枠が無い' } });
+    await settle();
+    session.send('続けて', 'default');
+    await settle();
+    receive(say('はい'));
+    await finish();
+    expect(types()).toEqual(['failure', 'text', 'end']);
+  });
+
+  it('途中で終わった理由と、コマンドの失敗を見せる', async () => {
+    await begin('default');
+    const failed = tool('c', 'run_command', { CommandLine: 'npm test' }, 'completed');
+    const { update: body } = paramsOf(failed) as { update: Raw };
+    body['rawOutput'] = { output: '失敗', exit_code: 1 };
+    receive(failed);
+    expect(events.at(-1)).toMatchObject({ type: 'tool', status: 'failed' });
+    await finish('max_tokens');
+    expect(events.at(-1)).toMatchObject({
+      type: 'failure',
+      message: expect.stringContaining('上限'),
+      fatal: false,
+    });
   });
 
   it('質問の答えを待つ間と、会話を開いている間にも中断できる', async () => {

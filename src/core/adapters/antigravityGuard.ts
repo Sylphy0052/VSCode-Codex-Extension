@@ -18,7 +18,7 @@ const RUN_KEYS = new Set(['CommandLine', 'Cwd', 'WaitMsBeforeAsync', 'toolSummar
 const REASON = 'The plan is not approved yet. Do not change anything until the user approves it.';
 
 /** 計画などの成果物の置き場の中か。 */
-function isArtifact(path: string, folder: string): boolean {
+export function isArtifact(path: string, folder: string): boolean {
   if (path === '' || folder === '') return false;
   const inside = relative(resolve(folder), resolve(path));
   return inside !== '' && !inside.startsWith('..');
@@ -38,7 +38,7 @@ export function guardCall(
   if (/(?:write|edit|create|delete|move|rename|replace|patch)/.test(name)) {
     return isArtifact(text(args['Path'] ?? args['TargetFile']), artifacts) ? undefined : 'deny';
   }
-  // 下位のエージェントの道具は、ここへ届くか確かめられていない
+  // 下位のエージェントの道具にも見張りは効くが、許可の要求が画面へ届くかは確かめていない
   return name.includes('subagent') ? 'deny' : 'force_ask';
 }
 
