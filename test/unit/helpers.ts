@@ -87,17 +87,33 @@ export function itemsOf<K extends Item['kind']>(
 /** 本物ではない認証情報。検査に引っ掛からないよう、つないで作る。 */
 export const FAKE_KEY = ['sk', 'ant', 'fake0123456789abcdefghij'].join('-');
 
-/** 文の長さを8倍にしたとき、時間が何倍になるか。長さの2乗で延びると64倍になる。 */
+const GROWTH_ROUNDS = { min: 3, max: 15 };
+const GROWTH_BUDGET_MS = 1_000;
+
+/**
+ * 文の長さを8倍にしたとき、時間が何倍になるか。長さの2乗で延びると64倍になる。
+ *
+ * 短い文と長い文を交互に測り、それぞれの最短を比べる。別々にまとめて測ると、
+ * 片方の間だけ機械が混んだときに、長さに比例する処理でも比が何倍にも膨らむ。
+ * 遅い処理は混雑の影響が相対的に小さいので、少ない往復で打ち切る。
+ */
 export function growth(unit: string, run: (text: string) => unknown): number {
-  const measure = (count: number): number => {
-    const text = unit.repeat(count);
-    const times = [1, 2, 3].map(() => {
-      const started = performance.now();
-      run(text);
-      return performance.now() - started;
-    });
-    return Math.min(...times);
+  const time = (text: string): number => {
+    const started = performance.now();
+    run(text);
+    return performance.now() - started;
   };
-  measure(5_000);
-  return measure(40_000) / measure(5_000);
+  const short = unit.repeat(5_000);
+  const long = unit.repeat(40_000);
+  const startedAt = performance.now();
+  let best = { short: Infinity, long: Infinity };
+  for (let round = 1; round <= GROWTH_ROUNDS.max; round += 1) {
+    best = {
+      short: Math.min(best.short, time(short)),
+      long: Math.min(best.long, time(long)),
+    };
+    const isOverBudget = performance.now() - startedAt > GROWTH_BUDGET_MS;
+    if (isOverBudget && round >= GROWTH_ROUNDS.min) break;
+  }
+  return best.long / best.short;
 }
