@@ -82,10 +82,12 @@ class Scene {
     assert.ok(chat);
     this.chat = chat;
   }
-  /** 何も届かないまま、CLIを止めるまでの時間がたったことにする。 */
+  private passed = 0;
+  /** 何も届かないまま、CLIを止めるまでの時間がたったことにする。呼ぶたびに進む。 */
   passRest(): void {
     const { now } = Date;
-    Date.now = () => now() + REST_MS;
+    this.passed += REST_MS;
+    Date.now = () => now() + this.passed;
     try {
       this.chat.poll();
     } finally {

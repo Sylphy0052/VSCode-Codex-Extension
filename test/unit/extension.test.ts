@@ -269,6 +269,17 @@ describe('会話の寿命', () => {
     expect(shown.map((item) => item.label)).toEqual(['1つ目', '2つ目']);
   });
 
+  it('「前の会話を開く」は、ここで動いている会話を、フォルダーが違っても状態と一緒に出す', async () => {
+    start();
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/other') }];
+    send(openChat(), 'よその会話');
+    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
+    await run('agentSessions.openChat');
+    expect(vi.mocked(mock.window.showQuickPick).mock.calls.at(-1)?.[0]).toMatchObject([
+      { label: 'よその会話', description: 'Claude Code｜作業中' },
+    ]);
+  });
+
   it.each([
     ['選ぶと、CLIを止めて会話と計画のタブを閉じる', '止めて閉じる', 1, 0],
     ['やめると、何も止めない', undefined, 0, 2],

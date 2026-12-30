@@ -14,7 +14,7 @@ import {
 import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer } from './agent';
 import { PlanDelivery } from './plan/delivery';
 import { redact, redactAndCut } from './redact';
-import type { ConversationMeta, ConversationStore } from './store';
+import { OWNER_STALE_MS, type ConversationMeta, type ConversationStore } from './store';
 
 const MAX_OUTPUT = 20_000;
 const MAX_TITLE = 40;
@@ -64,6 +64,8 @@ export class Conversation {
   private savedAt = 0;
   /** 何かが動いているか、返事を待っていた最後の時刻。 */
   private busyAt = 0;
+  /** 持ち主だと最後に確かめた時刻。 */
+  private heldAt = Date.now();
   private interruptTimer: NodeJS.Timeout | undefined;
 
   private constructor(
@@ -218,7 +220,7 @@ export class Conversation {
     this.onEnd(true);
     // 許可と質問は、応答が終わった後に下位のエージェントから届くこともある
     this.expireRequests();
-    this.settle();
+    if (this.state === 'waiting') this.settle();
     this.updateMeta({ closed: true });
     this.dispose();
     return undefined;
@@ -237,7 +239,10 @@ export class Conversation {
   /** 動かしているのがこのウィンドウか。ほかが引き取っていれば手放す。CLIへ送る前に必ず確かめる。 */
   private holdOwner(): boolean {
     if (this.state === 'remote') return false;
-    if (this.options.store.touchOwner(this.meta.id, this.options.owner)) return true;
+    if (this.options.store.touchOwner(this.meta.id, this.options.owner)) {
+      this.heldAt = Date.now();
+      return true;
+    }
     // 長く止まっている間に引き取られた。記録は新しい持ち主の物なので、ここからは書かない
     this.state = 'remote';
     this.plans.abandon();
@@ -364,8 +369,9 @@ export class Conversation {
   }
 
   private handle(event: AgentEvent): void {
+    // これより長く確かめていないと、ほかのウィンドウが引き取っていることがある
+    if (Date.now() - this.heldAt > OWNER_STALE_MS && !this.holdOwner()) return;
     this.touch();
-    if (this.state === 'remote') return;
     if (event.type !== 'failure' && event.type !== 'withdrawn') this.plans.onReply();
     switch (event.type) {
       case 'text':
@@ -560,7 +566,7 @@ export class Conversation {
   /** 利用者かCLIが動いた。記録へは、ほかの変化と一緒か、間をあけて書く。 */
   private touch(): void {
     this.meta = { ...this.meta, lastActiveAt: new Date().toISOString(), closed: false };
-    if (Date.now() - this.savedAt >= SAVE_ACTIVE_MS && this.holdOwner()) this.updateMeta({});
+    if (Date.now() - this.savedAt >= SAVE_ACTIVE_MS) this.updateMeta({});
   }
 
   private updateMeta(change: Partial<ConversationMeta>): void {

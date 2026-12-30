@@ -472,6 +472,15 @@ describe('会話の寿命', () => {
     expect(saved(chat)).toMatchObject({ closed: true, status: 'idle', waiting: [] });
   });
 
+  it('失敗した会話を閉じて開き直しても、終わった会話に見せない', () => {
+    const chat = begin();
+    chat.send('作業', 'default');
+    cli.emit({ type: 'failure', message: '落ちた', fatal: false });
+    chat.close();
+    expect(saved(chat)).toMatchObject({ closed: true, status: 'failed' });
+    expect(Conversation.load(chat.info.id, options('window-b'))?.status).toBe('failed');
+  });
+
   it('別のウィンドウが動かしている会話は、理由を返して閉じない', () => {
     const chat = finished();
     const other = Conversation.load(chat.info.id, options('window-b'));
@@ -498,9 +507,10 @@ describe('会話の寿命', () => {
     const chat = begin();
     chat.send('作業', 'default');
     const other = reopenAfterCrash(chat);
-    vi.setSystemTime(Date.now() + 60_000);
-    cli.emit({ type: 'text', id: 'm', text: '古い', part: 'delta' });
+    vi.setSystemTime(Date.now() + 26_000);
+    cli.emit({ type: 'tool', id: 't', title: '古い', status: 'running' });
     expect(chat.status).toBe('remote');
+    expect(itemsOf(new ConversationStore(root).readItems(chat.info.id), 'tool')).toEqual([]);
     expect(saved(chat)?.status).toBe(other.status);
     expect(saved(chat)?.running).toBe(false);
   });
