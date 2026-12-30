@@ -44,25 +44,25 @@ class ReplaySession implements AgentSession {
       emit({ type: 'plan', requestId: 'plan-1', markdown: planText('測る') });
     } else if (text.includes('許可')) {
       const reason = { reason: '作業場所の外に書く', reasonType: 'workingDir' };
-      emit({
-        type: 'permission',
-        requestId: 'ask-1',
-        title: 'Bash',
-        detail: 'npm test',
-        ...reason,
-      });
+      const ask = (): void =>
+        emit({
+          type: 'permission',
+          requestId: 'ask-1',
+          title: 'Bash',
+          detail: 'npm test',
+          ...reason,
+        });
+      if (text.includes('後で')) this.whenFinished(ask);
+      else ask();
     } else if (text.includes('反応の無い作業')) {
       // 受け取ったが、何も返さないうちに落ちる場面を作る
     } else if (text.includes('長い作業')) {
       emit({ type: 'tool', id: 't', title: 'npm test', status: 'running' });
     } else if (text.includes('後で終わる作業')) {
-      // 試験がファイルを置くと終わる
-      const timer = setInterval(() => {
-        if (!existsSync(join(this.options.cwd, 'finish'))) return;
-        clearInterval(timer);
+      this.whenFinished(() => {
         emit({ type: 'text', id: 'm', text: '後から終わりました。', part: 'full' });
         emit({ type: 'end', interrupted: false });
-      }, 100);
+      });
     } else if (text.includes('への指摘')) {
       // 資料を直して、同じファイルへ書き直す
       const file = join(this.options.cwd, 'report.html');
@@ -76,6 +76,15 @@ class ReplaySession implements AgentSession {
       emit({ type: 'text', id: 'm', text: '始めます。**索引**を作ります。', part: 'full' });
       emit({ type: 'end', interrupted: false });
     }
+  }
+
+  /** 試験がファイルを置いたら動かす。 */
+  private whenFinished(act: () => void): void {
+    const timer = setInterval(() => {
+      if (!existsSync(join(this.options.cwd, 'finish'))) return;
+      clearInterval(timer);
+      act();
+    }, 100);
   }
 
   tell(id: string, text: string): boolean {

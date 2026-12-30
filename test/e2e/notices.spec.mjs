@@ -28,7 +28,9 @@ export default {
 
     const first = await begin(code, '後で終わる作業');
     await first.getByText('作業中').waitFor();
-    await begin(code, '許可が要る[作業](command:workbench.action.quit)');
+    // 見えている間に届いた許可は知らせないので、タブを閉じた後に届かせる
+    const second = await begin(code, '後で許可が要る[作業](command:workbench.action.quit)');
+    await second.getByText('作業中').waitFor();
     await code.command('View: Close All Editors');
     writeFileSync(join(code.work, 'finish'), '');
     const toast = toasts(code).first();
