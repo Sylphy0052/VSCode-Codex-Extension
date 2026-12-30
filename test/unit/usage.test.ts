@@ -31,11 +31,13 @@ describe('利用枠', () => {
     const secondary = { usedPercent: 20, windowDurationMins: 10_080, resetsAt: null };
     const main = { limitId: 'codex', limitName: null, primary, secondary };
     const other = { limitId: 'x', limitName: 'mini', primary, secondary: null };
-    const rateLimitsByLimitId = { codex: main, x: other };
+    const unnamed = { limitId: 'y', limitName: null, primary, secondary: null };
+    const rateLimitsByLimitId = { codex: main, x: other, y: unnamed };
     expect(toCodexUsage({ rateLimits: main, rateLimitsByLimitId }).windows).toEqual([
       { name: '5時間', usedPercent: 10, resetsAt: at },
       { name: '1週間', usedPercent: 20 },
       { name: 'mini 5時間', usedPercent: 10, resetsAt: at },
+      { name: 'y 5時間', usedPercent: 10, resetsAt: at },
     ]);
   });
 

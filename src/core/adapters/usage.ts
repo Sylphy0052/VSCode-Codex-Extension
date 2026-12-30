@@ -96,8 +96,9 @@ export function toCodexUsage(found: Raw): Usage {
   const byId = Object.values(record(found['rateLimitsByLimitId'])).filter(isRecord);
   const limits = byId.length === 0 ? [main] : byId;
   const windows = limits.flatMap((limit) => {
-    // 特定のモデルだけの枠には、名前が付く
-    const label = limit['limitId'] === main['limitId'] ? '' : text(limit['limitName']);
+    // 特定のモデルだけの枠には、名前が付く。無ければ、主な枠と見分けられるように番号を出す
+    const { limitId, limitName } = limit;
+    const label = limitId === main['limitId'] ? '' : text(limitName) || text(limitId);
     return [limit['primary'], limit['secondary']].filter(isRecord).map((window) => {
       const minutes = window['windowDurationMins'];
       const span = typeof minutes === 'number' && minutes > 0 ? spanName(minutes) : '期間は不明';

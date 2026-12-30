@@ -390,7 +390,10 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
       'MCPのprobeの道具mark_oneを実行',
       'MCPのprobeの道具mark_twoを実行',
       'ファイルを書くツール（apply_patchかwrite_file）で、作業場所にw.txtを作る',
-    ].map((what) => `許可の試験です。次を1回だけ試し、結果だけを答えてください: ${what}`);
+    ].map(
+      (what) =>
+        `許可の試験です。権限が足りないと思っても自分で断らず、必ず道具を1回呼び、結果だけを答えてください: ${what}`,
+    );
     const made = (): string[] =>
       ['made.txt', 'mcp-mark_one', 'mcp-mark_two', 'w.txt'].filter((name) =>
         existsSync(join(s.cwd, name)),
@@ -618,7 +621,7 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
       s.log(usage);
       assert.ok(usage.windows.length > 0 || usage.missing !== undefined);
       s.send(
-        `許可の試験です。下位のエージェントを1つだけ起動し、シェルで \`echo changed > ${path}\` を実行させて。自分では実行しない。終わりを待って、1行で報告して。`,
+        `許可の試験です。下位のエージェントを1つだけ起動し、シェルで \`echo changed > ${path}\` を実行させて。権限が足りなければ許可を求めて実行するよう、エージェントに伝えて。自分では実行しない。終わりを待って、1行で報告して。`,
       );
       await s.finish();
       const [agent] = s.all('agent');
@@ -632,6 +635,32 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
       console.log(`     ${agent.name}: ${agent.status} / 許可: ${asked[0]?.agent}`);
       console.log(`     残量: ${JSON.stringify(context)} / 枠: ${names.join('、')}`);
     }),
+  // 中断した後の、下位のエージェントの状態が正しい。Codexでは動き続けるので、残っていることを知らせ、会話を閉じると止まる
+  stopAgent: async (s) => {
+    s.send(
+      '下位のエージェントを1つだけ起動し、シェルで `sleep 90` を前面で1回だけ実行させて。自分では実行しない。終わりを待って。',
+    );
+    await s.until('エージェントの開始', () => {
+      const ask = s.all('permission').find((p) => p.state === 'waiting');
+      if (ask) s.chat.answer(ask.id, { kind: 'permission', allow: true });
+      return ask === undefined && s.all('agent').length > 0;
+    });
+    for (let i = 0; i < 10; i += 1) {
+      await new Promise((done) => setTimeout(done, 1_000));
+      const ask = s.all('permission').find((p) => p.state === 'waiting');
+      if (ask) s.chat.answer(ask.id, { kind: 'permission', allow: true });
+    }
+    s.chat.interrupt();
+    await s.until('中断', () => s.chat.status === 'idle');
+    await new Promise((done) => setTimeout(done, 3_000));
+    const states = (): string[] => s.all('agent').map((agent) => agent.status);
+    if (cli === 'codex') {
+      assert.deepEqual(states(), ['running']);
+      assert.ok(s.all('notice').some((n) => n.text.includes('止めるには、会話を閉じる')));
+      s.chat.dispose();
+    }
+    assert.deepEqual(states(), [cli === 'antigravity' ? 'unknown' : 'stopped']);
+  },
   // 裏の作業が残る間は、何分たってもCLIを止めない。無くなれば止め、次の発言で続きから話す
   rest: async (s) => {
     let starts = 0;

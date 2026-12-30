@@ -125,6 +125,33 @@ export default {
     assert.deepEqual(code.received().at(-1)?.answer, { kind: 'permission', allow: false });
   },
 
+  '下位のエージェントの状態と許可の要求、会話の残量、利用枠が出る': async (open, shot) => {
+    const code = await open({ replay: true });
+    const chat = await startChat(code);
+    const usage = chat.locator('.usage');
+    await usage.getByText('5時間 残り62%').waitFor();
+    await usage.getByText('1週間 残り6%').waitFor();
+    await say(chat, 'エージェントを使う作業');
+
+    const agent = chat.locator('details', { hasText: '下位のエージェント: 索引の調査' });
+    await agent.getByText('作業中').waitFor();
+    await chat.getByText('下位のエージェント（索引の調査）からの要求').waitFor();
+    await chat.getByText('会話の残量: 次の応答が終わると出る').waitFor();
+    await shot('chat-agent-asks');
+    await chat.getByRole('button', { name: '許可する', exact: true }).click();
+    await agent.getByText('終わった').waitFor();
+    await agent.locator('summary').click();
+    await agent.getByText('索引に入れるファイルの数を数える').waitFor();
+    await agent.getByText('42件あった').waitFor();
+    await chat.getByText('会話の残量: 残り81%（3.1万 / 16.7万').waitFor();
+
+    // 作業が終わっても、読んだばかりの枠は使い回す。頼めば読み直す
+    await usage.getByText('1週間 残り6%').waitFor();
+    await usage.getByRole('button', { name: '利用枠を読み直す' }).click();
+    await usage.getByText('1週間 残り5%').waitFor();
+    await shot('chat-meters');
+  },
+
   '応答中に送った指示を待ち行列に入れ、直し、途中へ伝え、終わると続けて送る': async (
     open,
     shot,

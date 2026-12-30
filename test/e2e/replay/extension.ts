@@ -11,6 +11,8 @@ import { startApp } from '../../../src/host/app';
 const OUTSIDE = env['AS_OUTSIDE'] ?? 'http://127.0.0.1:9';
 /** 外へつながろうとする本文。 */
 const LEAK = `<img src="${OUTSIDE}/img"><script>fetch("${OUTSIDE}/script");parent.postMessage({type:"answer"},"*")</script><meta http-equiv="refresh" content="0;url=${OUTSIDE}/move">`;
+/** 下位のエージェントからの許可の要求の番号。 */
+const AGENT_ASK = 'ask-agent';
 const planText = (step: string): string => `# 検索を速くする
 
 ## 結論
@@ -58,6 +60,12 @@ class ReplaySession implements AgentSession {
         });
       if (text.includes('後で')) this.whenFinished(ask);
       else ask();
+    } else if (text.includes('エージェント')) {
+      const agent = '索引の調査';
+      const task = '索引に入れるファイルの数を数える';
+      emit({ type: 'agent', id: 'a', name: agent, status: 'running', task });
+      const detail = 'find . -type f';
+      emit({ type: 'permission', requestId: AGENT_ASK, title: 'Bash', detail, agent });
     } else if (text.includes('反応の無い作業')) {
       // 受け取ったが、何も返さないうちに落ちる場面を作る
     } else if (text.includes('長い作業')) {
@@ -100,6 +108,11 @@ class ReplaySession implements AgentSession {
   answer(requestId: string, answer: unknown): boolean {
     this.record({ requestId, answer });
     const { emit } = this.options;
+    if (requestId === AGENT_ASK) {
+      const result = '42件あった';
+      emit({ type: 'agent', id: 'a', name: '索引の調査', status: 'done', result });
+      emit({ type: 'context', used: 31_400, compactAt: 167_000, max: 200_000 });
+    }
     const approve = (answer as { approve?: boolean }).approve;
     if (approve === false) {
       emit({ type: 'plan', requestId: 'plan-2', markdown: planText('1万枚で測る') });
@@ -130,6 +143,7 @@ class ReplaySession implements AgentSession {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  let usageReads = 0;
   const provider: AgentProvider = {
     id: 'claude',
     start: (options) => new ReplaySession(options),
@@ -148,11 +162,12 @@ export function activate(context: vscode.ExtensionContext): void {
     usage: () => {
       const after = (hours: number): string =>
         new Date(Date.now() + hours * 3_600_000).toISOString();
+      usageReads += 1;
       return Promise.resolve({
         readAt: new Date().toISOString(),
         windows: [
           { name: '5時間', usedPercent: 38, resetsAt: after(3) },
-          { name: '1週間', usedPercent: 94, resetsAt: after(80) },
+          { name: '1週間', usedPercent: 93 + usageReads, resetsAt: after(80) },
         ],
       });
     },
