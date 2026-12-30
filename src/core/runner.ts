@@ -66,7 +66,7 @@ export class Runner {
     return count === 0 ? undefined : `裏の作業が${count}件残っている`;
   }
 
-  /** このCLIへ発言を渡せない理由。 */
+  /** このCLIへ発言を渡せない理由。計画への返事待ちは、呼ぶ側が先に見る。 */
   get refusal(): string | undefined {
     return this.host.provider === undefined
       ? `${CLI_NAMES[this.host.record.info.cli]}は、まだつながっていない`
