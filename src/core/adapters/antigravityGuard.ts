@@ -24,13 +24,20 @@ export function isArtifact(path: string, folder: string): boolean {
   return inside !== '' && !inside.startsWith('..');
 }
 
-/** 書き込み先になりうる引数の値を全部。1つだけ見ると、ほかの引数の行き先を見落とす。 */
-export const pathsOf = (args: Raw): string[] =>
-  Object.entries(args)
-    .filter(
-      ([name]) => /path|file|dir|folder|dest|source|target/i.test(name) && !/content/i.test(name),
-    )
-    .map(([, value]) => text(value));
+/** 書き込みの道具の、`Path`のほかに書き込み先を変えない引数。1.6.4の記録から取った。 */
+const WRITE_KEYS = new Set(
+  'Path Content Overwrite ArtifactMetadata Edits Target Replacement'.split(' '),
+);
+
+/** 成果物の置き場の中だけに書くか。知らない引数があれば、書き込み先を決められないので違うとみなす。 */
+export function isArtifactWrite(args: Raw, artifacts: string): boolean {
+  const edits = Array.isArray(args['Edits']) ? args['Edits'].map(record) : [];
+  const isKnown = [args, ...edits].every((it) =>
+    Object.keys(it).every((key) => WRITE_KEYS.has(key)),
+  );
+  const isMoved = edits.some((edit) => 'Path' in edit);
+  return isKnown && !isMoved && isArtifact(text(args['Path']), artifacts);
+}
 
 /** undefinedは、CLIの設定に従う。`force_ask`は、自動承認でも利用者に聞かせる。 */
 export function guardCall(
@@ -44,9 +51,7 @@ export function guardCall(
     return isPlain && isReadCommand(text(args['CommandLine'])) ? undefined : 'force_ask';
   }
   if (/(?:write|edit|create|delete|move|rename|replace|patch)/.test(name)) {
-    const paths = pathsOf(args);
-    const isInside = paths.length > 0 && paths.every((path) => isArtifact(path, artifacts));
-    return isInside ? undefined : 'deny';
+    return isArtifactWrite(args, artifacts) ? undefined : 'deny';
   }
   // 下位のエージェントの道具にも見張りは効くが、許可の要求が画面へ届くかは確かめていない
   return name.includes('subagent') ? 'deny' : 'force_ask';

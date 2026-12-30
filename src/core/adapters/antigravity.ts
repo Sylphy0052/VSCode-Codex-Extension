@@ -400,7 +400,7 @@ class AntigravitySession implements AgentSession {
       this.fail(new Error(`計画中に、見張りを通らずに動いた操作があるので止めた: ${name}`));
       return true;
     }
-    const path = text(args['Path'] ?? args['TargetFile']);
+    const path = text(args['Path']);
     if (!/[\\/]implementation_plan\.md$/.test(path) || !isArtifact(path, artifacts)) return false;
     const isWritten = status === 'completed' && !/read|view/.test(name);
     // 前の発言の書き込みが遅れて届いても、新しい版にしない
