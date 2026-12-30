@@ -301,22 +301,30 @@ describe('サイドバー', () => {
     );
   });
 
+  const REMOTE = 'vscode-remote://ssh-remote+evil/work/here';
+  const SHARE = 'file://attacker/share/here';
+  const THERE = [{ uri: mock.Uri.file('/work/there') }];
   it.each([
-    ['別の機械を指す', 'vscode-remote://ssh-remote+evil/work/here'],
-    ['行き先が無い', undefined],
-  ])('ほかのウィンドウの記録が%sときは、開かずに知らせる', (_name, target) => {
+    ['別の機械を指していれば開かない', THERE, REMOTE, 0],
+    ['共有フォルダーを指していれば開かない', THERE, SHARE, 0],
+    ['行き先が無ければ開かない', THERE, undefined, 0],
+    ['フォルダーの無いウィンドウからも、別の機械は開かない', undefined, REMOTE, 0],
+    ['フォルダーの無いウィンドウからも、共有フォルダーは開かない', undefined, SHARE, 0],
+    ['フォルダーの無いウィンドウから、同じ機械なら開く', undefined, 'file:///work/here', 1],
+    ['ワークスペースのファイルも開く', THERE, 'file:///work/a.code-workspace', 1],
+  ])('ほかのウィンドウの行き先が%s', (_name, own, target, opened) => {
     start();
     const folder = join(storage, 'v2', 'windows');
     const [name = ''] = readdirSync(folder);
     const mark = JSON.parse(readFileSync(join(folder, name), 'utf8')) as object;
     writeFileSync(join(folder, name), JSON.stringify({ ...mark, target }));
-    mock.workspace.workspaceFolders = [{ uri: mock.Uri.file('/work/there') }];
+    mock.workspace.workspaceFolders = own;
     start();
     const view = openSidebar();
     settle();
     view.panel.receive({ type: 'focusFolder', path: '/work/here' });
-    expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
-    expect(mock.window.showInformationMessage).toHaveBeenCalledTimes(1);
+    expect(vscode.commands.executeCommand).toHaveBeenCalledTimes(opened);
+    expect(mock.window.showInformationMessage).toHaveBeenCalledTimes(1 - opened);
   });
 
   it.each([

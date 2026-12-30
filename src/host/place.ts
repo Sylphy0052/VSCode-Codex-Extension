@@ -33,13 +33,10 @@ export function windowPlace(): WindowPlace {
 export function focusWindow(target: string | undefined): boolean {
   if (target === undefined) return false;
   const uri = vscode.Uri.parse(target);
-  // 行き先はファイルから読むので、このウィンドウと同じ機械の物だけを開く
-  const own = vscode.workspace.workspaceFolders?.[0]?.uri;
-  const isTrusted =
-    own === undefined
-      ? ['file', 'vscode-remote'].includes(uri.scheme)
-      : uri.scheme === own.scheme && uri.authority === own.authority;
-  if (!isTrusted) return false;
+  // 行き先はファイルから読むので、このウィンドウと同じ場所の物だけを開く。共有フォルダー（file://機械名/…）は、
+  // このウィンドウも同じ機械名で開いているときだけ通す。断っても、利用者が自分で切り替えれば済む
+  const own = vscode.workspace.workspaceFolders?.[0]?.uri ?? { scheme: 'file', authority: '' };
+  if (uri.scheme !== own.scheme || uri.authority !== own.authority) return false;
   void vscode.commands.executeCommand('vscode.openFolder', uri, { forceNewWindow: true });
   return true;
 }
