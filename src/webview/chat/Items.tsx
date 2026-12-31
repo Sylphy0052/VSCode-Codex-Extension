@@ -30,7 +30,14 @@ export function ItemView({ item, images, post, draft, onDraft }: ItemProps) {
               別の会話「{item.from.title}」（{CLI_NAMES[item.from.cli]}）のAIから届いた文
             </p>
           )}
-          <p class="said">{numberImages(item.text)}</p>
+          {item.isOpening === true ? (
+            <details>
+              <summary>前の会話から引き継いだ内容</summary>
+              <p class="said">{item.text}</p>
+            </details>
+          ) : (
+            <p class="said">{numberImages(item.text)}</p>
+          )}
           <Images {...{ text: item.text, images, post }} />
           {item.delivery !== undefined && item.delivery !== 'sent' && (
             <p class="small result" role={item.delivery === 'sending' ? undefined : 'alert'}>

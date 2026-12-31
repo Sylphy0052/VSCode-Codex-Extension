@@ -49,6 +49,11 @@ export class FakeProvider implements AgentProvider {
   /** 止めるよう頼まれたときの動き。 */
   onFreeze = (): void => undefined;
   failToStart: Error | undefined;
+  /** 起動しても、会話の番号をまだ知らせないか。 */
+  hidesSession = false;
+  canHandOff = true;
+  /** 動かしているCLIのプロセスの番号。 */
+  pid: number | undefined;
   /** 渡せない文と、その理由。 */
   refused: { text: string; reason: string } | undefined;
   whyNotSay(text: string): string | undefined {
@@ -63,7 +68,7 @@ export class FakeProvider implements AgentProvider {
   start(options: AgentStart): AgentSession {
     if (this.failToStart !== undefined) throw this.failToStart;
     this.starts.push(options);
-    options.onSession(`session-${this.starts.length}`);
+    if (!this.hidesSession) options.onSession(`session-${this.starts.length}`);
     return {
       send: (text, mode, choice, images = []) =>
         void this.sent.push({
@@ -94,6 +99,7 @@ export class FakeProvider implements AgentProvider {
         this.isWorking = false;
         this.open.clear();
       },
+      ...(this.pid === undefined ? {} : { pid: this.pid }),
       hasUnread: () => this.hasUnread,
       backgroundCount: () => this.background,
       isWorking: () => this.isWorking,

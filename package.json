@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Claude Code・Codex・Antigravityを同じ操作で使う会話の画面",
-  "version": "2.0.38",
+  "version": "2.0.39",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -50,6 +50,12 @@
         "title": "会話を閉じる",
         "category": "Agent Sessions",
         "icon": "$(circle-slash)",
+        "enablement": "activeWebviewPanelId == 'agentSessions.chat'"
+      },
+      {
+        "command": "agentSessions.handOffChat",
+        "title": "新しい会話へ引き継ぐ",
+        "category": "Agent Sessions",
         "enablement": "activeWebviewPanelId == 'agentSessions.chat'"
       },
       {

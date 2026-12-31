@@ -109,6 +109,8 @@ export interface AgentSession {
    */
   freeze(): void;
   stop(): void;
+  /** CLIのプロセスの番号。止めた後に、いなくなったことを確かめるのに使う。 */
+  readonly pid?: number | undefined;
   /** 応答が終わっても動いている、裏の作業と下位のエージェントの数。分からなければundefined。 */
   backgroundCount(): number | undefined;
   /** 応答か、数えられる裏の作業が残っているか。 */
@@ -154,6 +156,8 @@ export interface AgentStart {
 
 export interface AgentProvider {
   id: CliId;
+  /** 止めたCLIがいなくなったことを確かめて、会話を引き継げるか。 */
+  canHandOff?: boolean;
   /** 使えないときの理由。画面を開くたびに確かめる。 */
   blocked?(): string | undefined;
   /** 計画モードを使えないときの理由。 */

@@ -12,14 +12,16 @@ import type {
 } from '../shared/model';
 import { imageIds } from '../shared/images';
 import { isCommand } from './speech';
-import type { AgentEvent, AgentProvider, AgentSession, PlanAnswer, ToolLink } from './agent';
+import type { AgentEvent, AgentSession, PlanAnswer } from './agent';
 import { AskDelivery } from './askDelivery';
 import { Asks } from './asks';
 import { Courier, isReply, type Letter } from './courier';
 import { Inbox } from './inbox';
 import { Naming } from './naming';
+import type { ConversationOptions, NewConversation } from './options';
 import { Outbox, type Settled } from './outbox';
 import { OTHER_OWNER, Owner } from './owner';
+import { Handoff } from './handoff/handoff';
 import { Dispatch, type LetterItem } from './peers/dispatch';
 import type { Speaker } from './peers/tools';
 import { wrapQuestion } from './peers/words';
@@ -31,48 +33,19 @@ import { mergeProfile } from './profile';
 import { ConversationRecord, newMeta } from './record';
 import { redact, redactAndCut } from './redact';
 import { keep } from './redactItems';
-import type { RequestBody, Undelivered } from './requests';
+import * as refusals from './refusals';
+import type { Refusal } from './refusals';
+import type { RequestBody } from './requests';
 import { Runner } from './runner';
-import { isCutOff, nextMode, type ConversationMeta, type ConversationStore } from './store';
-import type { Base } from './snapshot';
+import { isCutOff, nextMode, type ConversationMeta } from './store';
 import { Talk } from './talk';
 import { Turn } from './turn';
 
+export type { ConversationOptions, NewConversation } from './options';
 export { REST_MS } from './runner';
 export { INTERRUPT_MS } from './turn';
 
 const MAX_OUTPUT = 20_000;
-const NEWER_PLAN = '新しい版が届いている。最新の版に答える';
-const NEWER_REQUEST = '計画が届いている。読んでから、計画への指摘として送る';
-const NO_PLAN_IMAGES = '計画への指摘に画像は付けられない。画像を外して送る';
-const NO_PLAN_COMMAND = '計画への返事を待っている間は、`/`コマンドを動かせない。先に計画へ答える';
-const ALREADY_STOPPING =
-  '計画への返事を待つため、もう止めている途中。返事の後に始まる作業は、始まってから中断する';
-
-export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd' | 'choice'>;
-
-export interface ConversationOptions {
-  store: ConversationStore;
-  provider: AgentProvider | undefined;
-  /** このウィンドウの印。 */
-  owner: string;
-  onChange(changed: Item[]): void;
-  /** 新しい計画が届いた。 */
-  onPlan(version: number): void;
-  /** ほかのウィンドウから、会話のタブを前に出すよう頼まれた。 */
-  onReveal?(): void;
-  /** ほかのウィンドウへ頼んだことが、できなかった。 */
-  onUndelivered?(failure: Undelivered): void;
-  /** 会話の始めの、作業場所の控えを取る。取れなくても投げない。無ければ取らない。 */
-  takeBase?(cwd: string, id: string, isLate: boolean): Promise<Base>;
-  /** 題を自動で付けるか。 */
-  canRename?(): boolean;
-  /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
-  makeTools?(speaker: Speaker): ToolLink;
-}
-
-/** できなかった理由。できたときはundefinedを返す。 */
-type Refusal = string | undefined;
 
 export class Conversation {
   private readonly talk: Talk;
@@ -94,6 +67,7 @@ export class Conversation {
   private readonly sendQueue: SendQueue;
   private readonly inbox: Inbox;
   private readonly outbox: Outbox;
+  readonly handoff: Handoff;
 
   private constructor(
     meta: ConversationMeta,
@@ -177,7 +151,8 @@ export class Conversation {
       info,
       find: findUser,
       put: (item) => this.putUser(item),
-      refusal: () => (this.plans.waiting() === undefined ? this.runner.refusal : NEWER_REQUEST),
+      refusal: () =>
+        this.plans.waiting() === undefined ? this.sendRefusal : refusals.NEWER_REQUEST,
       busyReason: () => this.turn.busyReason,
       isQueued: (id) => this.sendQueue.has(id),
       mustQueue: () => this.mustQueue(),
@@ -203,7 +178,7 @@ export class Conversation {
       info,
       find: findUser,
       put: (item) => this.putUser(item),
-      canSend: () => this.runner.refusal === undefined && this.turn.busyReason === undefined,
+      canSend: () => this.refusal === undefined && this.turn.busyReason === undefined,
       whyNotTell: () => this.turn.whyNotTell,
       transmit,
       tell: (id, text) => this.runner.tell(id, text),
@@ -247,6 +222,14 @@ export class Conversation {
       freeze: this.freeze,
       onPlan: (event) => this.onPlan(event),
     });
+    this.handoff = new Handoff({
+      ...{ store, record, talk, provider, holdOwner },
+      isAtBreak: () => !this.isBusy && !this.sendQueue.hasOpening,
+      backgroundCount: () => this.runner.backgroundCount,
+      stopCli: () => this.runner.stop(),
+      passOn: (heir, isLate) => options.passOn?.(heir, isLate) ?? false,
+      show: (heirId) => options.onPassed?.(heirId),
+    });
   }
 
   static create(start: NewConversation, options: ConversationOptions): Conversation {
@@ -265,6 +248,11 @@ export class Conversation {
     conversation.talk.load(options.store.readItems(id));
     conversation.owner.open();
     return conversation;
+  }
+
+  /** 前の会話から引き継いだ始めの文を、1回だけ送る。 */
+  takeOver(openingId: string): void {
+    this.sendQueue.begin(openingId);
   }
 
   get info(): Readonly<ConversationMeta> {
@@ -288,7 +276,9 @@ export class Conversation {
   get isKept(): boolean {
     // 頼んだことは、結果を見届ける
     if (this.outbox.isWaiting) return true;
-    return (this.runner.hasWorked || this.courier.isChecking) && !this.isRemote;
+    if (this.isRemote || this.handoff.isOver) return false;
+    const { hasWorked, isPreparing } = this.runner;
+    return hasWorked || isPreparing || this.courier.isChecking || this.handoff.isPending;
   }
   /** 今閉じると失われる作業。無ければundefined。 */
   get unfinished(): string | undefined {
@@ -305,12 +295,12 @@ export class Conversation {
     const isHere = this.owner.hold();
     const plan = this.plans.waiting();
     if (plan !== undefined && !this.courier.isChecking) {
-      if (imageIds(text).length > 0) return NO_PLAN_IMAGES;
-      if (isCommand(text)) return NO_PLAN_COMMAND;
+      if (imageIds(text).length > 0) return refusals.NO_PLAN_IMAGES;
+      if (isCommand(text)) return refusals.NO_PLAN_COMMAND;
       return this.answer(plan.id, { kind: 'plan', approve: false, comment: text });
     }
     // 計画への指摘は、待ち行列に入れると計画へ届かない
-    const refusal = this.runner.refusal ?? (plan === undefined ? undefined : this.turn.busyReason);
+    const refusal = this.sendRefusal ?? (plan === undefined ? undefined : this.turn.busyReason);
     if (refusal !== undefined) return refusal;
     const lacking = this.runner.claim(text);
     if (lacking !== undefined) return lacking;
@@ -382,7 +372,7 @@ export class Conversation {
     }
     if (item.state !== 'waiting') return 'この要求には、もう答えている';
     // 別のウィンドウで動いているときは、画面の版が古いことがある
-    if (item.kind === 'plan' && !this.plans.isLatest(item)) return NEWER_PLAN;
+    if (item.kind === 'plan' && !this.plans.isLatest(item)) return refusals.NEWER_PLAN;
     const { store } = this.options;
     const { isFirst } = store.decide(this.info.id, itemId, {
       answer: keep(answer),
@@ -409,13 +399,9 @@ export class Conversation {
     this.sendQueue.next();
     this.sendQueue.report();
     this.dispatch.poll();
-    this.runner.restIfIdle(
-      this.turn.isActive ||
-        this.talk.isWaiting ||
-        this.sendQueue.count > 0 ||
-        this.inbox.isAnswering,
-    );
+    this.runner.restIfIdle(this.isBusy);
     this.noteBackground();
+    this.handoff.advance();
   }
 
   /** 届いたか確かめられなかった物を、利用者の判断で送り直すか、届いた物として扱う。 */
@@ -426,8 +412,11 @@ export class Conversation {
     }
     const letter = this.letter(itemId);
     if (letter === undefined) return '送り直す相手が見つからない';
+    const item = this.talk.get(itemId);
+    const isOpening = item?.kind === 'user' && item.isOpening === true;
+    if (!shouldSend && isOpening && this.info.sessionRef === undefined) return refusals.NO_SESSION;
     // 作業の途中へ送ると、CLIが2つの作業を同時に受け取る
-    const refusal = shouldSend ? (this.runner.refusal ?? this.turn.busyReason) : undefined;
+    const refusal = shouldSend ? (this.refusal ?? this.turn.busyReason) : undefined;
     if (refusal === undefined) this.courier.redeliver(letter, shouldSend);
     return refusal;
   }
@@ -450,7 +439,7 @@ export class Conversation {
     }
     if (this.runner.session === undefined || !this.turn.isActive) return;
     if (this.freeze.isStopping) {
-      this.talk.notice('info', ALREADY_STOPPING);
+      this.talk.notice('info', refusals.ALREADY_STOPPING);
       return;
     }
     // 終わりがこの場で届くことがある。後からタイマーを張ると、次の作業を止めてしまう
@@ -471,6 +460,7 @@ export class Conversation {
     onHalted?.(undefined);
   }
   private stopAll(): void {
+    this.handoff.cancel('作業を止めたので、引き継ぎをやめた');
     this.freeze.end();
     this.runner.drop();
     this.onEnd(true);
@@ -496,6 +486,7 @@ export class Conversation {
 
   /** CLIを止めて手放す。残した記録から、また開ける。 */
   dispose(): void {
+    this.handoff.dispose();
     this.courier.stopChecking();
     this.turn.clearLimit();
     this.freeze.end();
@@ -516,6 +507,25 @@ export class Conversation {
     return this.plans.letter(id) ?? this.sendQueue.letter(id) ?? this.inbox.letter(id);
   }
 
+  /** 今、この会話へ発言を送れない理由。 */
+  private get refusal(): Refusal {
+    return this.handoff.refusal ?? this.runner.refusal;
+  }
+  /** 今、この会話へ、利用者の新しい発言を送れない理由。 */
+  private get sendRefusal(): Refusal {
+    return this.refusal ?? this.sendQueue.openingRefusal;
+  }
+  /** 応答か、返事待ちか、渡していない物が残っているか。 */
+  private get isBusy(): boolean {
+    return (
+      this.turn.isActive ||
+      this.talk.isWaiting ||
+      this.sendQueue.count > 0 ||
+      this.inbox.isAnswering ||
+      this.courier.isChecking ||
+      this.runner.isPreparing
+    );
+  }
   private mustQueue(): boolean {
     return this.turn.busyReason !== undefined || this.sendQueue.isMoving;
   }
@@ -525,7 +535,7 @@ export class Conversation {
 
   /** 別の会話から届いた文を、待ち行列に入れる。前の作業が途中で止まっていれば、利用者が続けるまで送らない。 */
   private receive(letter: Incoming): Refusal {
-    const refusal = this.runner.refusal;
+    const { refusal } = this;
     if (refusal !== undefined) return refusal;
     const how = this.turn.isActive ? undefined : this.info.ended?.how;
     const held = how === 'done' ? undefined : how === 'lost' ? 'reopened' : how;
@@ -568,9 +578,9 @@ export class Conversation {
     this.plans.repair();
     this.talk.finish('failed');
     this.talk.stopAgents();
-    if (wasCutOff && !wasFailed) {
-      this.talk.notice('info', '前回は作業の途中で閉じた。続けるときは「続けて」と送る');
-    }
+    // 引き継いだ始めの文が届いていなければ、「続けて」とは送れない。その文の表示か待ち行列が、次にすることを示す
+    const isCarried = this.info.origin === undefined || this.talk.isOpened;
+    if (wasCutOff && !wasFailed && isCarried) this.talk.notice('info', refusals.CUT_OFF);
     this.settle();
     if (wasCutOff) this.plans.finish('stopped');
     // 落ちた時刻で残す。引き取る前に知らせた物と、同じ1件とみなすため
@@ -584,6 +594,7 @@ export class Conversation {
     this.reloadQueue();
     this.sendQueue.recover();
     this.inbox.recover();
+    this.handoff.recover();
   }
 
   private reloadQueue(): void {
@@ -737,11 +748,15 @@ export class Conversation {
     else if (!isInterrupted) this.planRequest.catchForgotten();
     // 見張りが無くてCLIごと止めたら、失敗の記録を残す
     const isLost = hadSession && this.runner.session === undefined;
-    // 次の指示を続けて送るなら、まだ終わりとして知らせない
-    if (!this.sendQueue.isMoving && !isLost) this.record.markEnd(isCut ? 'interrupted' : 'done');
+    // 次の指示を続けて送るか、続きを引き継ぐなら、まだ終わりとして知らせない
+    const goesOn = this.sendQueue.isMoving || (this.handoff.isReserved && !isCut);
+    if (!goesOn && !isLost) this.record.markEnd(isCut ? 'interrupted' : 'done');
     this.settle();
+    // 止めたのは、向きを変えるため。続きを始めない
+    if (isCut) this.handoff.cancel('作業を中断したので、引き継ぎをやめた');
     if (!isCut) this.naming.start();
     this.sendQueue.next();
+    this.handoff.advance();
   }
 
   /** 発言を送った後の始まりなら、もう作業中にしてある。 */
@@ -765,6 +780,7 @@ export class Conversation {
     this.plans.finish('stopped');
     this.record.markEnd('failed');
     this.record.setStatus(this.plans.waiting() === undefined ? 'failed' : 'waiting');
+    this.handoff.cancel('作業が失敗したので、引き継ぎをやめた');
     if (this.freeze.isOn) void this.freeze.check();
   }
 

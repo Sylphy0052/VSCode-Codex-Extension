@@ -1,0 +1,34 @@
+/** 会話を作るときに渡す物。 */
+import type { Item } from '../shared/model';
+import type { AgentProvider, ToolLink } from './agent';
+import type { Heir } from './handoff/box';
+import type { Speaker } from './peers/tools';
+import type { Undelivered } from './requests';
+import type { Base } from './snapshot';
+import type { ConversationMeta, ConversationStore } from './store';
+
+export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd' | 'choice'>;
+
+export interface ConversationOptions {
+  store: ConversationStore;
+  provider: AgentProvider | undefined;
+  /** このウィンドウの印。 */
+  owner: string;
+  onChange(changed: Item[]): void;
+  /** 新しい計画が届いた。 */
+  onPlan(version: number): void;
+  /** ほかのウィンドウから、会話のタブを前に出すよう頼まれた。 */
+  onReveal?(): void;
+  /** ほかのウィンドウへ頼んだことが、できなかった。 */
+  onUndelivered?(failure: Undelivered): void;
+  /** 会話の始めの、作業場所の控えを取る。取れなくても投げない。無ければ取らない。 */
+  takeBase?(cwd: string, id: string, isLate: boolean): Promise<Base>;
+  /** 題を自動で付けるか。 */
+  canRename?(): boolean;
+  /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
+  makeTools?(speaker: Speaker): ToolLink;
+  /** 引き継ぎ先の会話を作り、始めの文を渡す（handoff/handoff.ts）。 */
+  passOn?(heir: Heir, isLate: boolean): boolean;
+  /** 引き継ぎ先へ渡し終えた。 */
+  onPassed?(heirId: string): void;
+}

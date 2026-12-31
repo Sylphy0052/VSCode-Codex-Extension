@@ -8,6 +8,7 @@ import {
   type CliId,
   type CliOption,
   type FromChat,
+  type HandoffOp,
   type Item,
   type Start,
   type ToChat,
@@ -67,10 +68,10 @@ export class ChatPanels {
   }
 
   /** 開いていればそのタブを前に出し、無ければ記録から`column`へ開く。 */
-  reveal(id: string, column = vscode.ViewColumn.Active): void {
+  reveal(id: string, column = vscode.ViewColumn.Active, preserveFocus = false): void {
     const current = this.open.get(id);
     if (current !== undefined) {
-      current.reveal();
+      current.reveal(undefined, preserveFocus);
       return;
     }
     const conversation = this.options.hub.open(id);
@@ -79,7 +80,7 @@ export class ChatPanels {
       vscode.window.createWebviewPanel(
         CHAT_VIEW_TYPE,
         conversation.info.title,
-        column,
+        preserveFocus ? { viewColumn: column, preserveFocus } : column,
         webviewOptions(this.options.extensionUri),
       ),
       conversation,
@@ -90,9 +91,31 @@ export class ChatPanels {
     return this.open.get(id)?.visible === true;
   }
 
+  /** 引き継ぎ先を、引き継ぎ元のタブと同じ場所に開く。引き継ぎ元のタブは、書きかけの文があるかもしれないので残す。 */
+  follow(from: string, to: string): void {
+    const panel = this.open.get(from);
+    // 引き継ぎ元のタブが無ければ、見ていない。続きは「いま」に出る
+    if (panel !== undefined) this.reveal(to, panel.viewColumn, !panel.active);
+  }
+
+  /** 前に出ている会話を、新しい会話へ引き継ぐ。作業中なら、区切りまで待つ。 */
+  handOffActive(): void {
+    const id = this.active()?.[1].id();
+    const conversation = id === undefined ? undefined : this.options.hub.open(id);
+    const refusal =
+      conversation === undefined
+        ? '先に、引き継ぐ会話のタブを開く'
+        : conversation.handoff.reserve();
+    if (refusal !== undefined) void vscode.window.showWarningMessage(refusal);
+  }
+
+  private active(): [vscode.WebviewPanel, Tab] | undefined {
+    return [...this.tabs].find(([panel]) => panel.active);
+  }
+
   /** 前に出ている会話を閉じる。 */
   async closeActive(): Promise<void> {
-    const [panel, tab] = [...this.tabs].find(([each]) => each.active) ?? [];
+    const [panel, tab] = this.active() ?? [];
     const id = tab?.id();
     if (id === undefined) {
       panel?.dispose();
@@ -185,6 +208,10 @@ export class ChatPanels {
       isRemote: conversation?.isRemote ?? false,
       folder: folderName(cwd()),
       ...(branch === undefined ? {} : { branch }),
+      ...(conversation?.info.handoff === undefined
+        ? {}
+        : { handoff: conversation.info.handoff.step }),
+      ...(conversation?.info.origin === undefined ? {} : { isInherited: true }),
     });
     const flush = (): void => {
       timer = undefined;
@@ -331,6 +358,16 @@ export class ChatPanels {
         post({ type: 'image', id, problem: reasonOf(error) });
       }
     };
+    const handoff = (op: HandoffOp): void => {
+      const { handoff: next, origin } = conversation?.info ?? {};
+      const id = op === 'openNext' ? next?.heir : origin?.conversationId;
+      if (op === 'cancel') {
+        const refusal = conversation?.handoff.cancel('引き継ぎをやめた');
+        if (refusal !== undefined) post({ type: 'refused', text: refusal });
+      } else if (id !== undefined && hub.open(id) !== undefined) {
+        this.reveal(id, panel.viewColumn);
+      } else post({ type: 'refused', text: 'その会話の記録が見つからない' });
+    };
     const receive = (message: FromChat): void => {
       switch (message.type) {
         case 'choose':
@@ -395,6 +432,9 @@ export class ChatPanels {
           if (refusal !== undefined) post({ type: 'refused', text: refusal });
           break;
         }
+        case 'handoff':
+          handoff(message.op);
+          break;
         case 'openPlan':
           if (conversation) this.options.openPlan(conversation.info.id, message.version);
           break;

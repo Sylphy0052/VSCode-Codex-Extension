@@ -34,6 +34,7 @@ const ANSWER_LIMIT_MS = 5 * 60_000;
 const LOOK_MS = 250;
 const MAX_REASON = 300;
 const MAX_TITLE = 80;
+const HEIR_OF_IT = 'その宛先の会話は、この会話が引き継いだ。自分の会話には送れない';
 
 /** ツールを使う会話の側。 */
 export interface Speaker {
@@ -335,7 +336,9 @@ class PeerTools implements ToolLink {
     if (to === this.speaker.info().id) throw new Refusal('自分の会話には送れない');
     const { conversations, unreadable } = this.opened();
     if (unreadable.includes(to)) throw new Refusal('その宛先の会話の記録を読めない');
-    const found = isId(to) ? conversations.find(({ id }) => id === to) : undefined;
+    const last = this.heirOf(to);
+    if (last === this.speaker.info().id) throw new Refusal(HEIR_OF_IT);
+    const found = conversations.find(({ id }) => id === last);
     if (found === undefined) {
       throw new Refusal('その宛先の会話は、開いていない。list_sessionsで、開いている会話を調べる');
     }
@@ -344,6 +347,19 @@ class PeerTools implements ToolLink {
       throw new Refusal(`相手の会話の${CLI_NAMES[found.cli]}を使えない: ${blocked}`);
     }
     return found;
+  }
+
+  /** 引き継いだ会話あてなら、続きをしている会話の番号。返事が、引き継ぎ元で止まらないようにする。 */
+  private heirOf(to: string): string | undefined {
+    const seen = new Set<string>();
+    let id = to;
+    while (isId(id) && !seen.has(id)) {
+      seen.add(id);
+      const handoff = this.office.store.readMeta(id)?.handoff;
+      if (handoff?.step !== 'moved' || handoff.heir === undefined) return id;
+      id = handoff.heir;
+    }
+    return undefined;
   }
 
   private examine(args: Raw): Examined {

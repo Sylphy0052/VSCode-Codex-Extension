@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { AgentProvider } from '../core/agent';
 import { Conversation, type ConversationOptions } from '../core/conversation';
 import type { SignalWatch } from '../core/changes';
+import type { Heir } from '../core/handoff/box';
+import { createHeir } from '../core/handoff/heir';
 import { copyPast, type PastList, type PastSession } from '../core/past';
 import { ToolServer } from '../core/peers/server';
 import type { OldRecords } from '../core/lineage/old';
@@ -53,6 +55,8 @@ export interface HubHooks {
   takeBase?: NonNullable<ConversationOptions['takeBase']>;
   /** AIが、HTMLの資料を会話の隣に開くよう頼んだ。 */
   openDocument(id: string, path: string): void;
+  /** 会話を、新しい会話へ引き継いだ。 */
+  onPassed?(from: string, to: string): void;
   /** 旧版が残した引き継ぎの記録。 */
   readonly old: OldRecords;
 }
@@ -232,6 +236,41 @@ export class ConversationHub {
     return id;
   }
 
+  /** 移すと決めた後に、渡す前に落ちた引き継ぎの続きをする。元のタブが無くても渡す。count: 渡した件数。 */
+  finishHandoffs(): { count: number; errors: unknown[] } {
+    const { handoffs } = this.store;
+    const left = this.store.list().conversations.filter(({ id, handoff }) => {
+      if (handoff === undefined || handoffs.mark(id, handoff.id) === 'sent') return false;
+      try {
+        return handoffs.read(id, handoff.id)?.kind === 'moved';
+      } catch {
+        // 壊れた記録は、その会話を開いた時に知らせる
+        return false;
+      }
+    });
+    const errors: unknown[] = [];
+    let count = 0;
+    for (const { id } of left) {
+      try {
+        if (this.open(id)?.handoff.isOver === true) count += 1;
+      } catch (error) {
+        // 1件の失敗で、残りの会話の続きを失わない
+        errors.push(error);
+      }
+    }
+    return { count, errors };
+  }
+
+  /** 引き継ぎ先の会話を作り、始めの文を渡す。やり直しても、2つは作らず、2度は渡さない。 */
+  private passOn(heir: Heir, isLate: boolean): boolean {
+    if (!createHeir(this.store, this.owner, heir)) return false;
+    const conversation = this.open(heir.id);
+    if (conversation === undefined) throw new Error('作った会話の記録が見つからない');
+    // ほかのウィンドウが先に開いていれば、始めの文は待ち行列に止めてある。利用者がそこで続ける
+    if (!conversation.isRemote && !isLate) conversation.takeOver(heir.openingId);
+    return true;
+  }
+
   private usable(cli: CliId): AgentProvider {
     const [provider, { blocked }] = [this.providers.get(cli), this.limits(cli)];
     if (provider === undefined || blocked !== undefined) {
@@ -335,6 +374,11 @@ export class ConversationHub {
         }),
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
+      passOn: (heir, isLate) => this.passOn(heir, isLate),
+      onPassed: (heirId) => {
+        const from = id();
+        if (from !== undefined) this.hooks.onPassed?.(from, heirId);
+      },
       onReveal: () => {
         const opened = id();
         if (opened !== undefined) this.hooks.onReveal(opened);

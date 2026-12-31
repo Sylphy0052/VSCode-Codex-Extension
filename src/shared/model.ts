@@ -159,6 +159,8 @@ export type Item =
       reason?: string;
       /** 別の会話のAIが書いた文なら、その会話。利用者の発言には無い。 */
       from?: Peer;
+      /** 前の会話から引き継いだ、始めの文か。拡張機能が書く。 */
+      isOpening?: boolean;
     }
   | { id: string; kind: 'text'; text: string; done: boolean }
   /** この会話のAIが、別の会話へ送った文。 */
@@ -257,6 +259,8 @@ export interface QueueEntry {
   isMasked?: boolean;
   /** 別の会話から届いた文なら、その会話。 */
   from?: Peer;
+  /** 前の会話から引き継いだ、始めの文か。消すことも直すこともできない。 */
+  isOpening?: boolean;
 }
 /**
  * 待ち行列を止めている理由。止めている間は、応答が終わっても送らない。
@@ -495,7 +499,14 @@ export interface ChatMeta {
   /** 送り先。 */
   folder: string;
   branch?: string;
+  /** 新しい会話へ引き継いでいる途中か、引き継いだか。 */
+  handoff?: HandoffStep;
+  /** 前の会話から引き継いだか。 */
+  isInherited?: boolean;
 }
+
+/** reserved: 作業の区切りを待っている。stopping: 前の作業を止めている。moved: 新しい会話へ移した。 */
+export type HandoffStep = 'reserved' | 'stopping' | 'moved';
 
 export type Answer =
   /** isForAll: 別の会話への送信を、この会話の間は聞かずに許す。 */
@@ -575,7 +586,12 @@ export type FromChat =
   | { type: 'changes' }
   /** 会話の変更を差分で見る。pathが無ければ全部。 */
   | { type: 'openChange'; path?: string }
-  | { type: 'openLink'; href: string };
+  | { type: 'openLink'; href: string }
+  /** 引き継ぎの予約をやめるか、引き継ぎ先か引き継ぎ元の会話を開く。 */
+  | { type: 'handoff'; op: HandoffOp };
+
+export const HANDOFF_OPS = ['cancel', 'openNext', 'openPrevious'] as const;
+export type HandoffOp = (typeof HANDOFF_OPS)[number];
 
 export interface PlanView {
   conversationId: string;

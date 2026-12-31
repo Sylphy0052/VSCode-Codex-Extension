@@ -1,5 +1,6 @@
 /** 画面から届いた値を確かめる。形が違う物は捨てる。 */
 import {
+  HANDOFF_OPS,
   isCliId,
   isMode,
   type Answer,
@@ -159,6 +160,10 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
     }
     case 'openLink':
       return isText(raw['href']) ? { type: 'openLink', href: raw['href'] } : undefined;
+    case 'handoff': {
+      const op = HANDOFF_OPS.find((each) => each === raw['op']);
+      return op === undefined ? undefined : { type: 'handoff', op };
+    }
     default:
       return undefined;
   }

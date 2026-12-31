@@ -438,6 +438,14 @@ describe('待ち行列', () => {
     expect(rows()[0]?.querySelector('.queued')?.textContent).toBe('見て ［画像 1］');
   });
 
+  it('前の会話から引き継いだ内容は、たたんで出し、消すことも直すこともできない', async () => {
+    const opening = { id: 'o', text: '長い記録', mode: 'edit', isOpening: true } as const;
+    await open({ status: 'idle', queue: { entries: [opening], held: 'reopened' } });
+    expect(rows()[0]?.querySelector('details')?.hasAttribute('open')).toBe(false);
+    expect(rows()[0]?.textContent).toContain('長い記録');
+    expect(rows()[0]?.querySelectorAll('button')).toHaveLength(0);
+  });
+
   it('待っている指示を順に出し、並べ替え・消す・今すぐ伝えるを頼める', async () => {
     await open();
     expect(document.querySelector('.queue')?.textContent).toContain('待ち行列 2件');
@@ -896,5 +904,33 @@ describe('会話の全変更', () => {
     await click('変更を閉じる');
     expect(document.querySelector('.changes')).toBeNull();
     expect(labels()).toContain('会話の全変更を見る');
+  });
+});
+
+describe('会話の引き継ぎ', () => {
+  const button = (name: string) =>
+    [...document.querySelectorAll('button')].find((each) => each.textContent?.trim() === name);
+
+  it.each([
+    [{ handoff: 'reserved' }, '引き継ぎをやめる', 'cancel'],
+    [{ handoff: 'moved' }, '続きを開く', 'openNext'],
+    [{ isInherited: true }, '前の会話を開く', 'openPrevious'],
+  ] as const)('%jのとき、「%s」を押せる', async (change, name, op) => {
+    await show([], change);
+    await act(() => button(name)?.click());
+    expect(posted).toContainEqual({ type: 'handoff', op });
+  });
+
+  it('止めている間は、押す物を出さない', async () => {
+    await show([], { handoff: 'stopping' });
+    expect(document.body.textContent).toContain('前の作業を止めている');
+    expect(button('引き継ぎをやめる')).toBeUndefined();
+  });
+
+  it('引き継いだ始めの文は、たたんで出す', async () => {
+    await show([{ id: 'o', kind: 'user', text: '長い記録', isOpening: true }]);
+    const details = document.querySelector('.msg.me details');
+    expect(details?.hasAttribute('open')).toBe(false);
+    expect(details?.textContent).toContain('長い記録');
   });
 });

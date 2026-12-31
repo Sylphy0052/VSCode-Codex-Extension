@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import type { AgentProvider } from '../core/agent';
 import { OldRecords } from '../core/lineage/old';
 import { withoutLinks } from '../core/notices';
+import { redact } from '../core/redact';
 import { ConversationStore } from '../core/store';
 import type { CliId } from '../shared/model';
 import { BoardWatch } from './boardWatch';
@@ -43,6 +44,7 @@ export function startApp(
     onUndelivered: (...notice) => void warnUndelivered(...notice),
     ...(takeBase === undefined ? {} : { takeBase }),
     openDocument: (id, path) => viewers.show(path, id, true),
+    onPassed: (from, to) => chats.follow(from, to),
     canRename: isAutoTitleOn,
     old: new OldRecords(globalStorageUri.fsPath),
   });
@@ -151,6 +153,7 @@ export function startApp(
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
     vscode.commands.registerCommand('agentSessions.openChat', pickChat),
     vscode.commands.registerCommand('agentSessions.closeChat', () => chats.closeActive()),
+    vscode.commands.registerCommand('agentSessions.handOffChat', () => chats.handOffActive()),
     vscode.commands.registerCommand('agentSessions.attachSelection', () => chats.attachSelection()),
     vscode.commands.registerCommand('agentSessions.openPlan', () => history.show()),
     vscode.commands.registerCommand('agentSessions.openNow', () => now.show()),
@@ -165,6 +168,25 @@ export function startApp(
     vscode.window.registerWebviewPanelSerializer(TIMELINE_VIEW_TYPE, restorer(timeline)),
     vscode.window.registerWebviewPanelSerializer(VIEWER_VIEW_TYPE, restorer(viewers)),
   );
+  finishHandoffs(hub);
+}
+
+/** 引き継ぎの途中で閉じた会話は、タブが残っていなくても、続きを失わないようにする。 */
+function finishHandoffs(hub: ConversationHub): void {
+  const warn = (error: unknown): void => {
+    const reason = redact(error instanceof Error ? error.message : String(error));
+    void vscode.window.showWarningMessage(`引き継ぎの途中で閉じた会話を確かめられない: ${reason}`);
+  };
+  try {
+    const { count, errors } = hub.finishHandoffs();
+    if (errors.length > 0) warn(errors[0]);
+    if (count === 0) return;
+    void vscode.window.showInformationMessage(
+      `引き継ぎの途中で閉じた会話${count}件の続きを、新しい会話に用意した。サイドバーから開き、待ち行列の「続けて送る」を押す`,
+    );
+  } catch (error) {
+    warn(error);
+  }
 }
 
 /** 片付けに失敗しても、会話には関わらない。次に開いたときにやり直す。 */

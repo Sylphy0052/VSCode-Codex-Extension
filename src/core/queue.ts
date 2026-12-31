@@ -34,6 +34,8 @@ interface Entry extends Omit<QueueEntry, 'isMasked'> {
   /** 別の会話から届いた文だけにある物。requestIdは、送り手が進み具合を見る番号。 */
   requestId?: string;
   expectReply?: boolean;
+  /** 前の会話から引き継いだ、始めの文か。 */
+  isOpening?: boolean;
 }
 /** 別の会話から届いた文。 */
 export interface Incoming {
@@ -103,9 +105,10 @@ export class SendQueue {
     const { entries, held } = this.saved;
     if (entries.length === 0) return undefined;
     return {
-      entries: entries.map(({ id, text, mode, hasSecret, from }) => ({
+      entries: entries.map(({ id, text, mode, hasSecret, from, isOpening }) => ({
         ...{ id, text, mode },
         ...(from === undefined ? {} : { from }),
+        ...(isOpening === true ? { isOpening } : {}),
         ...(hasSecret === true && !this.raw.has(id) ? { isMasked: true } : {}),
       })),
       ...(held === undefined ? {} : { held }),
@@ -119,12 +122,32 @@ export class SendQueue {
     return this.count > 0 && this.saved.held === undefined;
   }
 
+  /** 前の会話から引き継いだ始めの文を、まだ届けていないか。 */
+  get hasOpening(): boolean {
+    return [...this.saved.entries, ...this.saved.sending].some(isOpeningEntry);
+  }
+  /** 始めの文より先に、ほかの文を送れない理由。送ると、CLIは前の会話の内容を知らないまま動く。 */
+  get openingRefusal(): string | undefined {
+    if (this.isOpeningUnsure) return OPENING_UNSURE;
+    const isStopped = this.saved.held !== undefined;
+    return isStopped && this.saved.entries.some(isOpeningEntry) ? OPENING_HELD : undefined;
+  }
+  private get isOpeningUnsure(): boolean {
+    const opening = this.saved.sending.find(isOpeningEntry);
+    return opening !== undefined && this.host.find(opening.id)?.delivery === 'unknown';
+  }
+
   /** 末尾に積む。idを渡すと、同じ物を2度は積まない。 */
   add(text: string, mode: Mode, id: string = randomUUID()): void {
     if (this.has(id)) return;
     const { entries } = this.saved;
     const hold = this.hasOnlyLetters ? { held: undefined } : {};
     this.save({ entries: [...entries, this.entryOf(id, text, mode)], ...hold });
+  }
+
+  /** 会話を作った時に止めておいた、前の会話から引き継いだ始めの文を送る。 */
+  begin(id: string): void {
+    if (this.saved.entries.some((entry) => entry.id === id)) this.release();
   }
 
   /** 別の会話から届いた文を末尾に積む。held: 続けて送らずに止める理由。 */
@@ -163,8 +186,11 @@ export class SendQueue {
 
   /** 送ってよければ、先頭の1件を送る。応答の終わりと、定期的に呼ぶ。 */
   next(): void {
-    const [entry] = this.saved.entries;
-    if (entry === undefined || !this.isMoving || !this.host.canSend()) return;
+    const { entries } = this.saved;
+    // 並べ替えてあっても、引き継いだ内容を先に送る
+    const entry = entries.find(isOpeningEntry) ?? entries[0];
+    if (entry === undefined || !this.isMoving || this.isOpeningUnsure) return;
+    if (!this.host.canSend()) return;
     this.take(entry);
     this.host.courier.deliver(this.letterOf(entry));
   }
@@ -206,6 +232,7 @@ export class SendQueue {
   /** 利用者の操作。できなければ理由を返す。 */
   apply(op: QueueOp): string | undefined {
     if (op.op === 'resume') {
+      if (this.isOpeningUnsure) return OPENING_UNSURE;
       this.release();
       return undefined;
     }
@@ -220,6 +247,8 @@ export class SendQueue {
       if (op.op === 'save') this.endEdit();
       return GONE;
     }
+    // 無くなると、前の会話の内容を知らないまま続く
+    if (isOpeningEntry(entry)) return OPENING_FIXED;
     if (entry.from !== undefined && (op.op === 'edit' || op.op === 'save')) return NOT_YOURS;
     const others = entries.filter((other) => other !== entry);
     switch (op.op) {
@@ -447,8 +476,9 @@ export class SendQueue {
         this.save({ sending: this.saved.sending.filter((other) => other.id !== id) });
       },
       send: () => {
-        // 別の会話から届いた文は、今の権限で動く。文によって、止まった作業を続けたことにもしない
-        const mode = from === undefined ? entry.mode : this.host.info().mode;
+        // 利用者がここで書いた文のほかは、今の権限で動く。別の会話の文では、止まった作業を続けたことにもしない
+        const isOwn = from === undefined && !isOpeningEntry(entry);
+        const mode = isOwn ? entry.mode : this.host.info().mode;
         this.host.transmit(this.textOf(entry), mode, from === undefined && isResuming(text));
       },
     };
@@ -456,13 +486,31 @@ export class SendQueue {
 }
 
 const UNSURE = 'CLIに届いたかを確かめられなかった';
+const OPENING_UNSURE =
+  '前の会話から引き継いだ内容が、届いたか分からない。先に、会話の中の「確かめて送り直す」を押す';
+const OPENING_HELD =
+  '前の会話から引き継いだ内容を、まだ送っていない。先に、待ち行列の「続けて送る」を押す';
+const OPENING_FIXED =
+  '前の会話から引き継いだ内容は、消したり直したりできない。続けないなら、この会話を閉じる';
+const isOpeningEntry = ({ isOpening }: Entry): boolean => isOpening === true;
+
+/** これから作る会話の待ち行列。前の会話から引き継いだ始めの文だけを、止めた形で入れておく。 */
+export function openingQueue(opening: { openingId: string; text: string; mode: Mode }): object {
+  const { openingId: id, text, mode } = opening;
+  const entry: Entry = { id, text, mode, createdAt: new Date().toISOString(), isOpening: true };
+  return { held: 'reopened', entries: [entry], sending: [] } satisfies Saved;
+}
 
 /** CLIへ渡す文。別の会話から届いた文は、利用者の発言と見分けられる囲いに入れる。 */
 function wordsOf({ id, text, from, expectReply = false }: Entry): string {
   return from === undefined ? text : wrapLetter(id, { from, text, expectReply });
 }
-function shownOf({ id, text, from }: Entry): UserItem {
-  return { id, kind: 'user', text, ...(from === undefined ? {} : { from }) };
+function shownOf({ id, text, from, isOpening }: Entry): UserItem {
+  return {
+    ...{ id, kind: 'user', text },
+    ...(from === undefined ? {} : { from }),
+    ...(isOpening === true ? { isOpening } : {}),
+  };
 }
 
 /** 待ち行列が無ければ空を返す。形が違えば投げる。 */

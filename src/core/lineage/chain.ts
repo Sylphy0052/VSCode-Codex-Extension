@@ -1,5 +1,6 @@
 /** 会話が引き継いだ前の会話を、始めの会話までたどる。旧版で続けた分も、旧版の記録から拾う。 */
 import type { CliId, Item, PlanState } from '../../shared/model';
+import { toLabel } from '../label';
 import { toPast } from '../peers/words';
 import type { ConversationMeta, ConversationStore } from '../store';
 import type { OldLink, OldRecords } from './old';
@@ -75,6 +76,16 @@ export async function readLineage(
       generation = withProblem(generation, `引き継ぎ元を読めない（${reasonOf(error)}）`);
     }
     let next: Step | undefined = link === undefined ? undefined : { link };
+    const origin = 'meta' in step ? step.meta.origin?.conversationId : undefined;
+    if (next === undefined && origin !== undefined) {
+      try {
+        const meta = store.readMeta(origin);
+        if (meta === undefined) throw new Error('記録が無い');
+        next = { meta };
+      } catch (error) {
+        generation = withProblem(generation, `引き継ぎ元を読めない（${reasonOf(error)}）`);
+      }
+    }
     if (next === undefined) {
       const parent = parentIn(generation);
       next = parent === undefined ? undefined : await byText(store, old, parent, caller.cwd);
@@ -168,10 +179,15 @@ const PLAN_STATES: Record<PlanState, string> = {
   superseded: '新しい版に替わった',
 };
 
-function voicesOf(store: ConversationStore, id: string, item: Item): Voice[] {
+const MAX_QUOTED = 200;
+const quoted = (text: string): string => `「${toLabel(text.replace(/[「」]/g, ''), MAX_QUOTED)}」`;
+
+/** 会話の1項目にある発言。認証情報と、紛らわしい印は除く。 */
+export function voicesOf(store: ConversationStore, id: string, item: Item): Voice[] {
   switch (item.kind) {
     case 'user': {
       if (item.delivery === 'lost' || item.delivery === 'queued') return [];
+      if (item.isOpening === true) return voice('note', item.text);
       return item.from === undefined ? userVoice(item.text) : voice('peer', item.text);
     }
     case 'text':
@@ -179,9 +195,13 @@ function voicesOf(store: ConversationStore, id: string, item: Item): Voice[] {
     case 'letter':
       return voice('letter', item.text, item.at);
     case 'question': {
-      const answers = item.questions.flatMap(({ id, text }) => {
-        const chosen = item.answers?.[id] ?? [];
-        return chosen.length === 0 ? [] : [`質問「${text}」への答え: ${chosen.join('、')}`];
+      const answers = item.questions.flatMap(({ id, text, options }) => {
+        const labels = new Set(options.map(({ label }) => label));
+        // 質問と選択肢はAIが書いた文。行や括弧で、利用者の別の発言に見せられないようにする
+        const chosen = (item.answers?.[id] ?? []).map((each) =>
+          labels.has(each) ? quoted(each) : each,
+        );
+        return chosen.length === 0 ? [] : [`AIの質問${quoted(text)}への答え: ${chosen.join('、')}`];
       });
       return voice('user', answers.join('\n'));
     }
