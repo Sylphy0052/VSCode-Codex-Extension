@@ -28,6 +28,13 @@ export function isBelow(path: string, parent: string): boolean {
   return path.startsWith(`${base}/`) && path.replace(/\/$/, '') !== base;
 }
 
+/** `parent`が`path`そのものか、その上の場所か。ホームや`/`で始めた会話では、作業場所の下も守る。 */
+export function contains(parent: string, path: string): boolean {
+  const base = posix.normalize(parent.replace(/\\/g, '/')).replace(/\/$/, '');
+  const inside = posix.normalize(path.replace(/\\/g, '/')).replace(/\/$/, '');
+  return inside === base || inside.startsWith(`${base}/`);
+}
+
 const CREDENTIALS: readonly RegExp[] = [
   /\/\.ssh(?:\/(?!(?:known_hosts|config|[^/]+\.pub)$)|$)/i,
   /(?:^|\/)id_(?:rsa|dsa|ecdsa|ed25519)(?:[_-][\w-]+)?$/i,
@@ -57,7 +64,7 @@ const GUARDS: readonly RegExp[] = [
   /\/\.codex\/(?:config\.toml|hooks|rules)/i,
   /\/\.gemini\/(?:.*\/)?(?:settings|config|hooks|permissions)[^/]*/i,
   /\/\.mcp\.json$/i,
-  /\/\.git\/(?:hooks(?:\/|$)|config$)/i,
+  /\/\.git\/(?!info\/exclude$|(?:\w+_)?(?:MSG|EDITMSG)$|\*|$)/i,
   /\/\.gitconfig$|\/\.config\/git\//i,
   /\/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zshenv|zprofile)$/i,
   /\/(?:Code|Code - Insiders|VSCodium|Cursor)\/User\/(?:profiles\/.*\/)?settings\.json$/i,

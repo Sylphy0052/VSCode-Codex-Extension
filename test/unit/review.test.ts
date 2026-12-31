@@ -100,6 +100,8 @@ describe('公開', () => {
       gh pr list
       gh pr checks 1
       gh api repos/o/r/pulls/1
+      gh api -X GET repos/o/r/pulls/1/merge
+      echo $((1 + 2))
       gh api graphql -f query='query { viewer { login } }'
       gh run list --branch main
       glab mr view 1
@@ -154,6 +156,12 @@ describe('取り消せない操作', () => {
       cd /data && rm -rf cache
       cd "$X" && rm -rf cache
       ls | xargs rm -rf
+      ls | xargs rm -rf dist
+      ls | xargs -I{} rm -rf dist/{}
+      rm -rf
+      python3 -c "os.system('rm -rf /data')"
+      echo "$((git clean -fd))"
+      gh api -X GET -X DELETE repos/o/r
       find . -name x -delete
       find . -name x -exec rm -rf {} +
       docker exec c rm -rf /data
@@ -251,6 +259,11 @@ describe('取り消せない操作', () => {
   });
 });
 
+it.each(['/', homedir()])('%sで始めた会話では、その下を消すときも聞く', (cwd) => {
+  const { findings } = reviewCommand('rm -rf work', placeOf(cwd), false);
+  expect(findings.map(({ kind }) => kind)).toEqual(['irreversible']);
+});
+
 describe('セキュリティ', () => {
   it.each(
     lines(String.raw`
@@ -337,12 +350,17 @@ describe('セキュリティ', () => {
 });
 
 describe('読めないコマンド', () => {
-  it.each(['$G push', '"$(cat a)" x', "echo 'a", 'echo $(ls', '', '`cat a`'])(
-    '聞く: %s',
-    (command) => {
-      expect(kinds(command)).toContain('unclear');
-    },
-  );
+  it.each([
+    '$G push',
+    '"$(cat a)" x',
+    "echo 'a",
+    'echo $(ls',
+    '',
+    '`cat a`',
+    'find . ( -name x ) -delete',
+  ])('聞く: %s', (command) => {
+    expect(kinds(command)).toContain('unclear');
+  });
 
   it('知らないghの操作は聞く', () => {
     expect(kinds('gh my-extension do')).toContain('unclear');

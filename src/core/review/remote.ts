@@ -76,8 +76,8 @@ function reviewContainer(name: string, args: readonly string[]): Finding[] {
   const all = operands(args, ['-f', '--file', '-p', '--project-name', '-c', '--context', '-H']);
   const [first = '', second = ''] = name === 'docker-compose' ? ['compose', ...all] : all;
   const found: Finding[] = [];
-  const isPushing =
-    first === 'push' || (/^(?:image|compose|manifest|plugin)$/.test(first) && second === 'push');
+  // `image push`のほか、知らない指定の値が前に残ることがある
+  const isPushing = all.slice(0, 3).includes('push');
   // `docker build --push`と`docker buildx build --push`
   const isBuilt = /^(?:build|buildx)$/.test(first) && args.includes('--push');
   if (isPushing || isBuilt) found.push(publish('コンテナのイメージを送る'));
@@ -102,7 +102,10 @@ function plainWords(args: readonly string[]): string {
   while (words.length > 0) {
     const [first = ''] = words;
     if (first === 'workspace') words.splice(0, 2);
-    else if (/^(?:workspaces|foreach|recursive|npm|\+.*)$/.test(first)) words.shift();
+    else if (
+      /^(?:workspaces|foreach|recursive|npm|image|compose|manifest|plugin|\+.*)$/.test(first)
+    )
+      words.shift();
     else break;
   }
   return words.join(' ');

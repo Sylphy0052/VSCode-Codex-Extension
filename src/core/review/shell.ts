@@ -92,6 +92,13 @@ class Reader {
     return { steps: this.steps, isBroken: this.isBroken };
   }
 
+  /** 今の位置から始まる物だけを照らす。残りを切り出すと、長い文で時間がかかる。 */
+  private match(pattern: RegExp, from = this.at): RegExpExecArray | null {
+    const here = new RegExp(pattern.source, 'y');
+    here.lastIndex = from;
+    return here.exec(this.text);
+  }
+
   private add(text: string, how: { isOpen?: boolean; isGuarded?: boolean } = {}): void {
     const { isOpen = false, isGuarded = !isOpen } = how;
     const before = this.word ?? { text: '', isOpen: false, isGuarded: true };
@@ -188,7 +195,10 @@ class Reader {
     const { text, at } = this;
     if (text.startsWith('((', at)) {
       const end = closing(text, at + 1, '(', ')');
-      this.take(end < 0 ? -1 : end + 1);
+      const inside = text.slice(at + 2, end - 1);
+      // 計算ではなく、`$( (…) )`を詰めて書いた物のことがある
+      if (end >= 0 && /^\s*[a-z][\w-]*\s+\S/.test(inside)) this.nested(inside);
+      this.take(end);
     } else if (text.charAt(at) === '(') {
       const end = closing(text, at + 1, '(', ')');
       if (end >= 0) this.nested(text.slice(at + 1, end));
@@ -200,14 +210,14 @@ class Reader {
       this.take(end, /^\w+:?\?/.test(inside));
     } else if (text.charAt(at) === "'" && this.word?.isOpen !== true) {
       // `$'\x67it'`のような書き方は、中身を読み取らない
-      const end = /^(?:[^'\\]|\\[\s\S])*'/.exec(text.slice(at + 1));
+      const end = this.match(/(?:[^'\\]|\\[\s\S])*'/, at + 1);
       if (end === null) this.isBroken = true;
       else {
         this.add(end[0].slice(0, -1), { isOpen: end[0].includes('\\') });
         this.at = at + 1 + end[0].length;
       }
     } else {
-      const name = /^(?:\w+|[@*#?$!-])/.exec(text.slice(at))?.[0] ?? '';
+      const name = this.match(/\w+|[@*#?$!-]/)?.[0] ?? '';
       this.add(`$${name}`, { isOpen: name !== '' });
       this.at = at + name.length;
     }
@@ -224,7 +234,7 @@ class Reader {
   }
 
   private backtick(): void {
-    const end = /^(?:[^`\\]|\\[\s\S])*`/.exec(this.text.slice(this.at));
+    const end = this.match(/(?:[^`\\]|\\[\s\S])*`/);
     if (end === null) {
       this.isBroken = true;
       return;
@@ -254,7 +264,7 @@ class Reader {
       this.hereString();
     } else if (char === '<' && text.charAt(this.at) === '<') this.heredoc();
     else {
-      const more = /^(?:&(?:\d+|-)|[>|&]?)/.exec(text.slice(this.at))?.[0] ?? '';
+      const more = this.match(/&(?:\d+|-)|[>|&]?/)?.[0] ?? '';
       this.at += more.length;
       if (!/^&[\d-]/.test(more)) this.into = char === '<' ? this.step.reads : this.step.writes;
     }
@@ -275,9 +285,7 @@ class Reader {
   }
 
   private heredoc(): void {
-    const found = /^<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?[^\s;|&()<>]+))/.exec(
-      this.text.slice(this.at),
-    );
+    const found = this.match(/<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?[^\s;|&()<>]+))/);
     if (found === null) {
       this.isBroken = true;
       return;

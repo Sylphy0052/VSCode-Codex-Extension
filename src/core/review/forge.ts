@@ -73,8 +73,10 @@ function sendingOf(args: readonly string[], isApi: boolean): ForgeText {
 function reviewApi(args: readonly string[]): ForgeReview {
   const [path = ''] = operands(args, [...TAKING, ...FIELDS]);
   const isSending = values(args, ...FIELDS).length > 0;
-  const asked = values(args, '-X', '--method').at(-1);
-  const method = (asked ?? (isSending ? 'POST' : 'GET')).toUpperCase();
+  // 2回書くと後の方が効くが、読み違えないよう、1つでも書き換える物があれば書き換えとみなす
+  const asked = values(args, '-X', '--method').map((method) => method.toUpperCase());
+  const writing = asked.filter((method) => method !== 'GET' && method !== 'HEAD');
+  const method = writing.find((m) => m === 'DELETE') ?? writing[0] ?? asked[0];
   if (/^\/?graphql$/.test(path)) {
     const queries = values(args, ...FIELDS).filter((field) => field.startsWith('query='));
     const isRead =
@@ -84,10 +86,10 @@ function reviewApi(args: readonly string[]): ForgeReview {
       );
     return isRead ? ask() : ask(publish('GitHubかGitLabを書き換える（GraphQL）'));
   }
-  if (method === 'GET' || method === 'HEAD') return ask();
+  if (writing.length === 0 && (method !== undefined || !isSending)) return ask();
   if (method === 'DELETE') return ask(irreversible('GitHubかGitLabの物を消す（api）'));
   if (TEXT_PATH.test(path)) return { findings: [], sending: sendingOf(args, true) };
-  return ask(publish(`GitHubかGitLabを書き換える（api ${method}）`));
+  return ask(publish(`GitHubかGitLabを書き換える（api ${method ?? 'POST'}）`));
 }
 
 function reviewAction(topic: string, action: string, said: string, rest: string[]): ForgeReview {

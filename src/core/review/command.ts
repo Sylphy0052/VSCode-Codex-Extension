@@ -8,7 +8,7 @@ import { hasLong, hasShort, irreversible, operands, security, unclear, values } 
 import type { Finding } from './finding';
 import { reviewForge, type ForgeText } from './forge';
 import { launchedByGit, readGit, reviewGit } from './git';
-import { isBelow, isCredential, isGuard, locate, type Place } from './paths';
+import { contains, isBelow, isCredential, isGuard, locate, type Place } from './paths';
 import { erasesData, isRemote, isSqlClient, reviewRemote } from './remote';
 import { flatten, parse, type Step, type Word } from './shell';
 
@@ -74,7 +74,8 @@ function staysInside(target: Word, place: Place): boolean {
   const fixed = wild < 0 ? path : parts.slice(0, wild).join('/');
   if (/\/\.git(?:\/|$)/i.test(fixed)) return false;
   if (/\/\.?worktrees?(?:\/[^/]+)?\/?$/.test(fixed)) return false;
-  return isBelow(fixed, place.root) || place.temps.some((temp) => isBelow(fixed, temp));
+  const isOwn = !contains(place.root, place.home) && isBelow(fixed, place.root);
+  return isOwn || place.temps.some((temp) => isBelow(fixed, temp));
 }
 
 /** `$X/…`のように、変数が空だと根元からの場所になるか。 */
@@ -146,6 +147,8 @@ class Walk {
     if (head === undefined) return;
     const main = programOf(head.text);
     if (main === 'for' || main === 'case' || main === 'function') return;
+    // 括弧で切れた続き。動かすと誤りになるはずだが、`-delete`などを見落とさないように聞く
+    if (head.text.startsWith('-')) this.findings.push(unclear('区切りの位置が読めない'));
     if (/^[$`]/.test(head.text) && !this.isContained) {
       this.findings.push(unclear('動かすコマンドの名前が、動かすまで決まらない'));
     }
@@ -239,9 +242,13 @@ class Walk {
     const names = new Set(operands(texts));
     const targets = args.filter(({ text }) => names.has(text));
     if (targets.some(isBlindTarget)) this.isBlind = true;
-    const isFed =
-      targets.length === 0 && step.words.some(({ text }) => programOf(text) === 'xargs');
-    if (isFed || targets.some((target) => !staysInside(target, this.place))) {
+    // 対象が無いか、xargsなどが後ろへ足すなら、何を消すかが分からない
+    const isFed = step.words.some(({ text }) => /^(?:xargs|parallel)$/.test(programOf(text)));
+    if (
+      isFed ||
+      targets.length === 0 ||
+      targets.some((target) => !staysInside(target, this.place))
+    ) {
       this.findings.push(irreversible('作業場所と一時フォルダーの外か、決まらない場所を消す'));
     }
   }
@@ -323,7 +330,7 @@ class Walk {
       for (const line of code.split(/[;\n]/)) {
         const words = line.split(/[\s[\](),'"`]+/).filter((w) => w !== '');
         words.forEach((w, i) => {
-          if (/^(?:git|gh|glab|npm|docker|twine|kubectl|terraform)$/.test(w)) {
+          if (/^(?:rm|git|gh|glab|npm|docker|twine|kubectl|terraform)$/.test(w)) {
             this.program(w, words.slice(i + 1).map(word), { ...step, inputs: [] }, MAX_DEPTH);
           }
         });
