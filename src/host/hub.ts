@@ -236,8 +236,8 @@ export class ConversationHub {
     return id;
   }
 
-  /** 移すと決めた後に、渡す前に落ちた引き継ぎの続きをする。元のタブが無くても渡す。渡した件数を返す。 */
-  finishHandoffs(): number {
+  /** 移すと決めた後に、渡す前に落ちた引き継ぎの続きをする。元のタブが無くても渡す。count: 渡した件数。 */
+  finishHandoffs(): { count: number; errors: unknown[] } {
     const { handoffs } = this.store;
     const left = this.store.list().conversations.filter(({ id, handoff }) => {
       if (handoff === undefined || handoffs.mark(id, handoff.id) === 'sent') return false;
@@ -248,7 +248,17 @@ export class ConversationHub {
         return false;
       }
     });
-    return left.filter(({ id }) => this.open(id)?.handoff.isOver === true).length;
+    const errors: unknown[] = [];
+    let count = 0;
+    for (const { id } of left) {
+      try {
+        if (this.open(id)?.handoff.isOver === true) count += 1;
+      } catch (error) {
+        // 1件の失敗で、残りの会話の続きを失わない
+        errors.push(error);
+      }
+    }
+    return { count, errors };
   }
 
   /** 引き継ぎ先の会話を作り、始めの文を渡す。やり直しても、2つは作らず、2度は渡さない。 */

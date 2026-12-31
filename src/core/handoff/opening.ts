@@ -93,7 +93,7 @@ export function makeOpening(from: Inheritance): { text: string; purpose: string;
   ];
   const rest = [
     ...part('前の会話の題', line(from.title)),
-    ...part('AIの最後の応答', tail(answer, MAX_ANSWER)),
+    ...part('AIの最後の応答', toPast(tail(answer, MAX_ANSWER))),
     ...part('最後の作業の終わり方', from.isCut ? '途中で止まった。どこまで済んだかを確かめる' : ''),
     ...(isApproved ? [] : planned),
     ...part(

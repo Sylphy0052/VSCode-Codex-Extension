@@ -529,6 +529,11 @@ describe('引き継いだ会話あての文', () => {
     next.chat.poll();
     expect(told(next).at(-1)).toContain('終わった');
     expect(told(you).join()).not.toContain('終わった');
+    // 引き継ぎ元あては自分あてになる。送ると、自分の文が別の会話の文として戻る
+    expect(await speak({ to: id, body: '自分へ', expectReply: false }, next)).toMatchObject({
+      isError: true,
+      text: expect.stringContaining('自分の会話には送れない') as string,
+    });
   });
 });
 

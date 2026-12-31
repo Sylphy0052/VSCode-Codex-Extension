@@ -173,15 +173,19 @@ export function startApp(
 
 /** 引き継ぎの途中で閉じた会話は、タブが残っていなくても、続きを失わないようにする。 */
 function finishHandoffs(hub: ConversationHub): void {
+  const warn = (error: unknown): void => {
+    const reason = redact(error instanceof Error ? error.message : String(error));
+    void vscode.window.showWarningMessage(`引き継ぎの途中で閉じた会話を確かめられない: ${reason}`);
+  };
   try {
-    const count = hub.finishHandoffs();
+    const { count, errors } = hub.finishHandoffs();
+    if (errors.length > 0) warn(errors[0]);
     if (count === 0) return;
     void vscode.window.showInformationMessage(
       `引き継ぎの途中で閉じた会話${count}件の続きを、新しい会話に用意した。サイドバーから開き、待ち行列の「続けて送る」を押す`,
     );
   } catch (error) {
-    const reason = redact(error instanceof Error ? error.message : String(error));
-    void vscode.window.showWarningMessage(`引き継ぎの途中で閉じた会話を確かめられない: ${reason}`);
+    warn(error);
   }
 }
 

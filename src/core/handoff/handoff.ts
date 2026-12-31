@@ -109,7 +109,10 @@ export class Handoff {
     if (this.isReserved && !this.host.holdOwner()) return OTHER_OWNER;
     const { current } = this;
     if (current?.step === 'reserved') this.drop(current.id, reason);
-    else if (this.isMoving) this.canceled = reason;
+    else if (this.isMoving) {
+      this.canceled = reason;
+      return undefined;
+    }
     return this.refusal;
   }
 

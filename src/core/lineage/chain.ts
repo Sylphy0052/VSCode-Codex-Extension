@@ -1,6 +1,6 @@
 /** 会話が引き継いだ前の会話を、始めの会話までたどる。旧版で続けた分も、旧版の記録から拾う。 */
 import type { CliId, Item, PlanState } from '../../shared/model';
-import { toLine } from '../label';
+import { toLabel } from '../label';
 import { toPast } from '../peers/words';
 import type { ConversationMeta, ConversationStore } from '../store';
 import type { OldLink, OldRecords } from './old';
@@ -179,6 +179,9 @@ const PLAN_STATES: Record<PlanState, string> = {
   superseded: '新しい版に替わった',
 };
 
+const MAX_QUOTED = 200;
+const quoted = (text: string): string => `「${toLabel(text.replace(/[「」]/g, ''), MAX_QUOTED)}」`;
+
 /** 会話の1項目にある発言。認証情報と、紛らわしい印は除く。 */
 export function voicesOf(store: ConversationStore, id: string, item: Item): Voice[] {
   switch (item.kind) {
@@ -192,11 +195,13 @@ export function voicesOf(store: ConversationStore, id: string, item: Item): Voic
     case 'letter':
       return voice('letter', item.text, item.at);
     case 'question': {
-      const answers = item.questions.flatMap(({ id, text }) => {
-        const chosen = item.answers?.[id] ?? [];
-        // 質問はAIが書いた文。行や括弧で、利用者の別の発言に見せられないようにする
-        const asked = toLine(text).replace(/[「」]/g, '');
-        return chosen.length === 0 ? [] : [`AIの質問「${asked}」への答え: ${chosen.join('、')}`];
+      const answers = item.questions.flatMap(({ id, text, options }) => {
+        const labels = new Set(options.map(({ label }) => label));
+        // 質問と選択肢はAIが書いた文。行や括弧で、利用者の別の発言に見せられないようにする
+        const chosen = (item.answers?.[id] ?? []).map((each) =>
+          labels.has(each) ? quoted(each) : each,
+        );
+        return chosen.length === 0 ? [] : [`AIの質問${quoted(text)}への答え: ${chosen.join('、')}`];
       });
       return voice('user', answers.join('\n'));
     }

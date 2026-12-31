@@ -34,6 +34,7 @@ const ANSWER_LIMIT_MS = 5 * 60_000;
 const LOOK_MS = 250;
 const MAX_REASON = 300;
 const MAX_TITLE = 80;
+const HEIR_OF_IT = 'その宛先の会話は、この会話が引き継いだ。自分の会話には送れない';
 
 /** ツールを使う会話の側。 */
 export interface Speaker {
@@ -336,6 +337,7 @@ class PeerTools implements ToolLink {
     const { conversations, unreadable } = this.opened();
     if (unreadable.includes(to)) throw new Refusal('その宛先の会話の記録を読めない');
     const last = this.heirOf(to);
+    if (last === this.speaker.info().id) throw new Refusal(HEIR_OF_IT);
     const found = conversations.find(({ id }) => id === last);
     if (found === undefined) {
       throw new Refusal('その宛先の会話は、開いていない。list_sessionsで、開いている会話を調べる');

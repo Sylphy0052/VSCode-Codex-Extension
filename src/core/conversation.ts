@@ -578,6 +578,9 @@ export class Conversation {
     this.plans.repair();
     this.talk.finish('failed');
     this.talk.stopAgents();
+    // 引き継いだ始めの文が届いていなければ、「続けて」とは送れない。その文の表示か待ち行列が、次にすることを示す
+    const isCarried = this.info.origin === undefined || this.talk.isOpened;
+    if (wasCutOff && !wasFailed && isCarried) this.talk.notice('info', refusals.CUT_OFF);
     this.settle();
     if (wasCutOff) this.plans.finish('stopped');
     // 落ちた時刻で残す。引き取る前に知らせた物と、同じ1件とみなすため
@@ -589,9 +592,6 @@ export class Conversation {
     if (wasCutOff && this.status === 'idle') this.record.setStatus('failed');
     this.plans.recover();
     this.reloadQueue();
-    // 始めの文が残っていれば、「続けて」とは送れない。確かめた結果か待ち行列が、次にすることを示す
-    if (wasCutOff && !wasFailed && !this.sendQueue.hasOpening)
-      this.talk.notice('info', refusals.CUT_OFF);
     this.sendQueue.recover();
     this.inbox.recover();
     this.handoff.recover();

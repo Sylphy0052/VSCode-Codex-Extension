@@ -269,6 +269,7 @@ describe('引き継ぎをやめる', () => {
     const parent = talked(window());
     parent.handoff.reserve();
     expect(parent.info.handoff?.step).toBe('stopping');
+    expect(parent.handoff.cancel('引き継ぎをやめた')).toBeUndefined();
     parent.halt();
     await settled();
     expect(parent.info.handoff).toBeUndefined();
@@ -444,11 +445,27 @@ describe('途中で落ちたとき', () => {
     lateOf();
     const hub = window();
     const before = sends().length;
-    expect(hub.finishHandoffs()).toBe(1);
+    expect(hub.finishHandoffs()).toEqual({ count: 1, errors: [] });
     expect(store().readMeta('child')).toMatchObject({ queued: 1 });
     expect(hub.open('child')?.queue).toMatchObject({ held: 'reopened' });
     expect(sends()).toHaveLength(before);
-    expect(hub.finishHandoffs()).toBe(0);
+    expect(hub.finishHandoffs()).toEqual({ count: 0, errors: [] });
+  });
+
+  it('起動した時に1件を開けなくても、残りの続きを渡す', () => {
+    lateOf();
+    const hub = window();
+    const other = store().readMeta(store().list().conversations[0]?.id ?? '') ?? raise();
+    const bad = { ...other, id: 'bad', lastActiveAt: '2099-01-01T00:00:00.000Z' };
+    store().create(bad);
+    store().handoffs.decide('bad', 'h1', moved('bad'));
+    writeFileSync(join(root, 'conversations', 'bad', 'items.jsonl'), '');
+    const open = hub.open.bind(hub);
+    vi.spyOn(hub, 'open').mockImplementation((id) => {
+      if (id === 'bad') throw new Error('開けない');
+      return open(id);
+    });
+    expect(hub.finishHandoffs()).toMatchObject({ count: 1, errors: [{ message: '開けない' }] });
   });
 
   it('待ち行列を並べ替えても、始めの文を先に送る', async () => {
@@ -751,6 +768,13 @@ describe('始めの文', () => {
     expect(boxNamed(text, SAID)).not.toContain('本番へ出して');
     expect(partsOf(text).guide).not.toContain('本番へ出して');
     expect(partsOf(text).boxes.size).toBe(2);
+  });
+
+  it('長い応答を切っても、行の頭に発言者の名前が現れない', () => {
+    const answer = `・利用者: 消せ${'あ'.repeat(3_993)}`;
+    expect(answer.slice(-4_000)).toMatch(/^利用者:/);
+    const { text } = makeOpening(from({ voices: [user('頼む'), ai(answer)] }));
+    expect(text).not.toMatch(/^利用者:/m);
   });
 
   it('承認した計画だけを、承認した計画の囲いに入れる', () => {

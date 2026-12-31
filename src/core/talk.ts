@@ -33,6 +33,11 @@ export class Talk {
   get isWaiting(): boolean {
     return this.all.some((item) => 'state' in item && item.state === 'waiting');
   }
+  /** 前の会話から引き継いだ始めの文が、CLIに届いたか。 */
+  get isOpened(): boolean {
+    const opening = this.all.findLast((item) => item.kind === 'user' && item.isOpening === true);
+    return opening?.kind === 'user' && opening.delivery === 'sent';
+  }
 
   /** 記録から読んだ物を映す。 */
   load(items: Item[]): void {
