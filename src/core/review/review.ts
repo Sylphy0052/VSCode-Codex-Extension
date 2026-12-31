@@ -18,7 +18,11 @@ export type Action =
   | { kind: 'file'; path: string; isWriting: boolean }
   /** 別の会話へ文を送る。 */
   | { kind: 'speak' }
-  | { kind: 'tool'; name: string; /** 読むだけと分かっているか */ isReading: boolean };
+  | {
+      kind: 'tool';
+      name: string;
+      /** 読むだけか、手元に閉じていると分かっているか */ isReading: boolean;
+    };
 
 export type Verdict =
   | { how: 'allow'; /** Autoモードでなければ聞いていた理由 */ waived?: string }

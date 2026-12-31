@@ -491,6 +491,8 @@ export interface CliOption {
   planBlocked?: string;
   /** 「確認を省く」権限を使えないときの理由。 */
   trustBlocked?: string;
+  /** Autoモードで、「確認を省く」権限の会話が何も聞かないか。 */
+  isAuto?: boolean;
   start: Start;
 }
 

@@ -335,6 +335,7 @@ export function App({ saved, post, save }: AppProps) {
         </div>
         <Settings
           {...{ cli: chosen, mode: sendMode, choice: sendChoice, planBlocked, trustBlocked }}
+          isAuto={option?.isAuto === true}
           catalog={view.catalogs[chosen]}
           isPlanWaiting={waitingPlan}
           isRunning={isRunning}

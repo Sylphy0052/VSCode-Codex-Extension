@@ -1,5 +1,6 @@
 import {
   MODE_NAMES,
+  AUTO_SCOPE,
   MODE_SCOPES,
   type Choice,
   type CliId,
@@ -31,6 +32,7 @@ interface SettingsProps extends Start {
   /** 計画モードを使えない理由。 */
   planBlocked: string | undefined;
   trustBlocked: string | undefined;
+  isAuto: boolean;
   /** 計画への返事を待っているか。その間の発言は、計画への指摘になる。 */
   isPlanWaiting: boolean;
   /** 応答の途中か。今の応答は、前の権限のまま続く。 */
@@ -49,6 +51,7 @@ export function Settings(props: SettingsProps) {
     catalog,
     planBlocked,
     trustBlocked,
+    isAuto,
     isPlanWaiting,
     isRunning,
     onChoose,
@@ -145,7 +148,7 @@ export function Settings(props: SettingsProps) {
       )}
       <p class="small muted">
         {isRunning && `${FROM_NEXT}。`}
-        {MODE_NAMES[mode]}: {MODE_SCOPES[cli][mode]}
+        {MODE_NAMES[mode]}: {mode === 'trust' && isAuto ? AUTO_SCOPE : MODE_SCOPES[cli][mode]}
       </p>
       {planBlocked !== undefined && <p class="small muted">計画モードは使えない: {planBlocked}</p>}
     </>

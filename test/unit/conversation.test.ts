@@ -1068,3 +1068,50 @@ describe('下位のエージェントと残量', () => {
     expect(reopenAfterCrash(chat).info.context).toEqual({ used: 10, max: 100 });
   });
 });
+
+describe('確認を省く権限', () => {
+  const PUSH = { kind: 'command', command: 'git push', isContained: false } as const;
+
+  it('審査へは、操作のたびに今のAutoモードを渡す', () => {
+    let isAuto = false;
+    const conversation = Conversation.create(
+      { cli: 'claude', cwd: '/work' },
+      { ...options(), isAuto: () => isAuto },
+    );
+    conversation.send('頼む', 'trust');
+    expect(cli.starts[0]?.mode).toBe('trust');
+    expect(cli.starts[0]?.review?.(PUSH).how).toBe('ask');
+    isAuto = true;
+    expect(cli.starts[0]?.review?.(PUSH)).toMatchObject({
+      how: 'allow',
+      waived: expect.any(String) as string,
+    });
+  });
+
+  it('Autoモードを渡さなければ、いつも聞く', () => {
+    begin().send('頼む', 'trust');
+    expect(cli.starts[0]?.review?.(PUSH).how).toBe('ask');
+    expect(cli.starts[0]?.review?.({ ...PUSH, command: 'npm test' }, '怪しい').how).toBe('ask');
+  });
+
+  it('聞かずに通した操作を、認証情報を伏せて会話に残す', () => {
+    const conversation = begin();
+    conversation.send('頼む', 'trust');
+    cli.starts[0]?.emit({
+      ...{ type: 'waived', title: 'Bash', reason: 'リポジトリへ送る' },
+      detail: `git push ${FAKE_KEY}`,
+    });
+    const [item] = itemsOf(conversation.allItems, 'permission');
+    expect(item).toMatchObject({ state: 'allowed', isWaived: true, reason: 'リポジトリへ送る' });
+    expect(item?.detail).not.toContain(FAKE_KEY);
+  });
+
+  it('後で送る文も、選んだ権限のまま渡す', () => {
+    const conversation = begin();
+    conversation.send('1つ目', 'trust');
+    conversation.send('2つ目', 'trust');
+    expect(cli.sent).toHaveLength(1);
+    cli.starts[0]?.emit({ type: 'end', interrupted: false });
+    expect(cli.sent.at(-1)).toMatchObject({ mode: 'trust' });
+  });
+});

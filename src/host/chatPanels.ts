@@ -44,6 +44,8 @@ interface Tab {
   folder(): string | undefined;
   /** 入力欄に入れる。 */
   insert(part: Insert): void;
+  /** 今の状態を、全部送り直す。 */
+  refresh(): void;
 }
 
 /** 会話のタブ。1つの会話につき1枚。 */
@@ -107,6 +109,11 @@ export class ChatPanels {
         ? '先に、引き継ぐ会話のタブを開く'
         : conversation.handoff.reserve();
     if (refusal !== undefined) void vscode.window.showWarningMessage(refusal);
+  }
+
+  /** 設定が変わった。開いているタブの表示を合わせる。 */
+  refreshAll(): void {
+    for (const tab of this.tabs.values()) tab.refresh();
   }
 
   private active(): [vscode.WebviewPanel, Tab] | undefined {
@@ -230,6 +237,9 @@ export class ChatPanels {
       const clis = this.clis((text) => problems.push(text));
       post({ type: 'reset', meta: meta(), items: conversation?.allItems ?? [], clis });
       for (const text of problems) post({ type: 'refused', text });
+    };
+    const refresh = (): void => {
+      if (isReady) reset();
     };
     const bind = (next: Conversation): void => {
       const { id } = next.info;
@@ -478,7 +488,7 @@ export class ChatPanels {
       if (conversation !== undefined) this.open.delete(conversation.info.id);
       stopListening?.();
     });
-    this.tabs.set(panel, { id: () => conversation?.info.id, folder: cwd, insert });
+    this.tabs.set(panel, { id: () => conversation?.info.id, folder: cwd, insert, refresh });
     if (panel.active) this.lastActive = panel;
     panel.onDidChangeViewState(() => {
       if (panel.active) this.lastActive = panel;

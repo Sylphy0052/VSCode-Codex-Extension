@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
-import { configuredPath, firstChoice, isAutoTitleOn } from '../../src/host/settings';
+import { configuredPath, firstChoice, isAutoOn, isAutoTitleOn } from '../../src/host/settings';
 import type { CliId, ToChat } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
 import { temporaryDir } from './helpers';
@@ -74,6 +74,40 @@ describe('旧版の設定', () => {
     expect(configuredPath('codex')).toBeUndefined();
     expect(firstChoice('claude')).toEqual({});
     expect(isAutoTitleOn()).toBe(true);
+  });
+
+  it('Autoモードは、開いたリポジトリの設定ではオンにならない', () => {
+    const settings = vi.spyOn(mock.workspace, 'getConfiguration').mockReturnValue({
+      get: () => true,
+      inspect: () => ({ workspaceValue: true, workspaceFolderValue: true }),
+    } as never);
+    expect(isAutoOn()).toBe(false);
+    settings.mockRestore();
+    mock.settings.set('autoMode', 'true');
+    expect(isAutoOn()).toBe(false);
+    mock.settings.set('autoMode', true);
+    expect(isAutoOn()).toBe(true);
+  });
+
+  it('Autoモードを切り替えると、開いているタブの表示が変わる', () => {
+    const panel = openChat();
+    const claude = () =>
+      (panel.posted as ToChat[])
+        .flatMap((message) => ('clis' in message ? message.clis : []))
+        .findLast(({ id }) => id === 'claude');
+    expect(claude()?.isAuto).toBeUndefined();
+    mock.settings.set('autoMode', true);
+    const listener = vi.mocked(vscode.workspace.onDidChangeConfiguration).mock.calls.at(-1)?.[0];
+    listener?.({ affectsConfiguration: (name) => name === 'agentSessions.autoMode' });
+    expect(claude()?.isAuto).toBe(true);
+  });
+
+  it('まだ作っていないCLIでは、確認を省く権限を選べない理由を出す', () => {
+    const panel = openChat();
+    const clis = (panel.posted as ToChat[]).flatMap((m) => ('clis' in m ? m.clis : []));
+    for (const id of ['codex', 'antigravity']) {
+      expect(clis.findLast((cli) => cli.id === id)?.trustBlocked).toBeTruthy();
+    }
   });
 
   it('旧版の場所が相対なら使わない。名前だけなら使う', () => {

@@ -146,6 +146,9 @@ export function startApp(
       announce();
       hub.refreshAll();
     }),
+    vscode.workspace.onDidChangeConfiguration((change) => {
+      if (change.affectsConfiguration('agentSessions.autoMode')) chats.refreshAll();
+    }),
     vscode.window.onDidChangeWindowState(({ focused }) => {
       if (!focused) return;
       focusedAt = Date.now();

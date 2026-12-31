@@ -18,6 +18,13 @@ import { isReadTool } from './readOnly';
  * 中で動かすと、`git add -A`が失敗する（2.1.358で確かめた）。
  */
 const OUTSIDE = 'git push *,git fetch *,git pull *,git status *,git add *,gh *,glab *'.split(',');
+/** CLIの本体の道具のうち、手元に閉じていて、後から戻せる物。計画中は聞くので、HARMLESSには入れない。 */
+const LOCAL = new Set(
+  (
+    'EnterWorktree ExitWorktree CronCreate CronDelete CronList ScheduleWakeup PushNotification ' +
+    'SendMessage'
+  ).split(' '),
+);
 /** 囲いの中から届く相手。依存の取得だけに絞る。 */
 const REACHABLE = [
   'registry.npmjs.org',
@@ -116,6 +123,9 @@ export function toAction(
     return { kind: 'file', path, isWriting: false };
   }
   const [, server = '', ...tool] = name.startsWith('mcp__') ? name.split('__') : [];
-  const isReading = isHarmless(name) || (server !== '' && isReadTool(server, tool.join('__')));
+  // worktreeを消すとき、commitしていない変更ごと捨てる指定
+  const isLocal = LOCAL.has(name) && input['discard_changes'] !== true;
+  const isReading =
+    isHarmless(name) || isLocal || (server !== '' && isReadTool(server, tool.join('__')));
   return { kind: 'tool', name, isReading };
 }

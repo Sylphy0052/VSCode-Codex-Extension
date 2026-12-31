@@ -18,6 +18,7 @@ import {
   type Catalog,
   type Choice,
   type CliId,
+  type CliOption,
   type Item,
   type Usage,
 } from '../shared/model';
@@ -148,8 +149,8 @@ export class ConversationHub {
     return owner === this.owner;
   }
 
-  /** CLIを使えない理由と、計画モードを使えない理由。 */
-  limits(cli: CliId): { blocked?: string; planBlocked?: string; trustBlocked?: string } {
+  /** CLIと、その権限の選択肢を使えない理由。Autoモードかも添える。 */
+  limits(cli: CliId): Pick<CliOption, 'blocked' | 'planBlocked' | 'trustBlocked' | 'isAuto'> {
     const provider = this.providers.get(cli);
     if (provider === undefined) return { blocked: 'まだつながっていない' };
     const [blocked, planBlocked] = [provider.blocked?.(), provider.planBlocked?.()];
@@ -157,6 +158,7 @@ export class ConversationHub {
       provider.trustBlocked === undefined ? 'このCLIではまだ選べない' : provider.trustBlocked();
     return {
       ...(trustBlocked === undefined ? {} : { trustBlocked }),
+      ...(this.hooks.isAuto?.() === true ? { isAuto: true } : {}),
       ...(blocked === undefined ? {} : { blocked }),
       ...(planBlocked === undefined ? {} : { planBlocked }),
     };

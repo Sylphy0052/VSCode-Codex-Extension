@@ -79,6 +79,17 @@ function post(to: string): void {
 }
 
 describe('区切りでの引き継ぎ', () => {
+  it('確認を省く権限も、引き継ぎ先へ渡る', async () => {
+    const hub = window();
+    const parent = talked(hub);
+    parent.send('続けて', 'trust');
+    cli.emit({ type: 'end', interrupted: false });
+    expect(parent.handoff.reserve()).toBeUndefined();
+    await settled();
+    expect(heirOf(hub, parent).info.mode).toBe('trust');
+    expect(sends().at(-1)).toMatchObject({ mode: 'trust' });
+  });
+
   it('区切りなら、親を止めてから新しい会話を作り、同じ設定で始めの文を1回だけ送る', async () => {
     const hub = window();
     const parent = talked(hub);

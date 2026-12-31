@@ -28,8 +28,13 @@ const REASON_TYPES = new Map([
 
 function Reason({ item }: { item: ItemOf<'permission'> }) {
   const type = item.reasonType ?? '';
+  const label = item.isWaived === true ? 'ふだんなら聞く理由' : '確認の理由';
   const parts = [REASON_TYPES.get(type) ?? type, item.reason ?? ''].filter((part) => part !== '');
-  return parts.length === 0 ? null : <p class="reason">確認の理由: {parts.join('。')}</p>;
+  return parts.length === 0 ? null : (
+    <p class="reason">
+      {label}: {parts.join('。')}
+    </p>
+  );
 }
 
 interface BodyProps<K extends 'permission' | 'question'> {
@@ -102,7 +107,11 @@ export function PermissionBody({ item, isBusy = false, onAnswer, onDiff }: Permi
       {item.state === 'waiting' ? (
         <div class="row">{isPlanning ? [deny, allow] : choices}</div>
       ) : (
-        <p class="result">{PERMISSION_RESULT[item.state]}</p>
+        <p class="result">
+          {item.isWaived === true
+            ? 'Autoモードなので、聞かずに通した'
+            : PERMISSION_RESULT[item.state]}
+        </p>
       )}
     </>
   );
