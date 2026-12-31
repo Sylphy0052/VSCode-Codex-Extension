@@ -198,7 +198,7 @@ export class Runner {
       cwd: record.info.cwd,
       mode,
       ...(record.info.sessionRef === undefined ? {} : { resume: record.info.sessionRef }),
-      review: (action) => review(action, record.info.cwd, this.host.isAuto()),
+      review: (action, doubt) => review(action, record.info.cwd, this.host.isAuto(), doubt),
       onSession: (ref) => {
         if (!isCurrent() || ref === record.info.sessionRef || !this.host.holdOwner()) return;
         record.update({ sessionRef: ref });

@@ -14,7 +14,7 @@ import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { ClaudeOutput } from './claudeOutput';
 import { ClaudeRequests, GUARD, peerTool } from './claudeRequests';
 import { CLI_MODES, type Input } from './claudeTools';
-import { TRUST_OFF, TRUST_ON, whyNoBox, whyNotTrust } from './claudeTrust';
+import { outsideOf, TRUST_OFF, TRUST_ON, whyNoBox, whyNotTrust } from './claudeTrust';
 import { claudeEnv, findCommand, missingReason } from './command';
 import { isRecord, list, record, text, type Raw } from './raw';
 import { APPROVE, REPLY_WAIT_MS, STILL_WORKING, STOP_WAIT_MS } from './speaking';
@@ -30,6 +30,8 @@ export interface ClaudeOptions {
 
 /** 裏の作業を止める指示。 */
 const STOP_TASK = 'stop_task';
+/** 見張りの返事を待つ秒数。利用者が答えるまで待たせるので、CLIの既定の10分より長くする。 */
+const GUARD_WAIT_S = 14 * 24 * 60 * 60;
 /** 会話が使っている量を聞く指示。 */
 const CONTEXT = 'get_context_usage';
 const NOT_CHOSEN: Choice = {};
@@ -120,6 +122,8 @@ class ClaudeSession implements AgentSession {
   private cliMode: string;
   /** 囲いが効いたと確かめたか。確かめるまでは、審査で通さずに利用者へ聞く。 */
   private isBoxed = false;
+  /** 囲いの外で動かす決まりの、コマンドの始まり。 */
+  private outside: readonly string[] = [];
   /** 囲いが効いたかを確かめるために、設定を聞いた指示。 */
   private boxCheck: string | undefined;
   /** 権限・モデル・深さを変える指示のうち、結果がまだの物。 */
@@ -148,6 +152,7 @@ class ClaudeSession implements AgentSession {
       isFrozen: () => this.isFrozen,
       mode: () => this.mode,
       isTrusting: () => this.mode === 'trust' && this.isBoxed,
+      outside: () => this.outside,
       approvePlan: (mode, choice) => this.approvePlan(mode, choice),
     });
     const connect = options.connect ?? ((o) => new LineProcess(o));
@@ -166,7 +171,7 @@ class ClaudeSession implements AgentSession {
     });
     this.control({
       subtype: 'initialize',
-      hooks: { PreToolUse: [{ hookCallbackIds: [GUARD] }] },
+      hooks: { PreToolUse: [{ hookCallbackIds: [GUARD], timeout: GUARD_WAIT_S }] },
       ...(start.tools === undefined ? {} : { sdkMcpServers: [start.tools.name] }),
     });
     this.firstSettings = this.control({ subtype: 'get_settings' });
@@ -202,10 +207,10 @@ class ClaudeSession implements AgentSession {
 
   private onBoxChecked(response: Raw): void {
     this.boxCheck = undefined;
+    const effective = record(record(response['response'])['effective']);
+    this.outside = outsideOf(effective);
     const reason =
-      response['subtype'] === 'error'
-        ? text(response['error'])
-        : whyNotTrust(record(record(response['response'])['effective']));
+      response['subtype'] === 'error' ? text(response['error']) : whyNotTrust(effective);
     if (reason === undefined) this.isBoxed = true;
     else this.fail(`「確認を省く」権限で動かせないので止めた: ${reason}`);
   }

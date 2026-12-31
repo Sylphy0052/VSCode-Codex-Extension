@@ -11,8 +11,13 @@ import { isHarmless, isWriter, type Input } from './claudeTools';
 import { record, text, type Raw } from './raw';
 import { isReadTool } from './readOnly';
 
-/** 囲いの外で動かし、必ず聞かせるコマンド。 */
-const OUTSIDE = ['git push *', 'git fetch *', 'git pull *', 'gh *', 'glab *'];
+/**
+ * 囲いの外で動かし、必ず聞かせるコマンド。
+ *
+ * `git status`と`git add`を入れるのは、囲いが作業場所に空の`.bashrc`などを置いて見せるため。
+ * 中で動かすと、`git add -A`が失敗する（2.1.358で確かめた）。
+ */
+const OUTSIDE = 'git push *,git fetch *,git pull *,git status *,git add *,gh *,glab *'.split(',');
 /** 囲いの中から届く相手。依存の取得だけに絞る。 */
 const REACHABLE = [
   'registry.npmjs.org',
@@ -82,17 +87,27 @@ export function whyNotTrust(effective: Raw): string | undefined {
     return '囲いを入れられなかった';
   }
   if (!Array.isArray(ask) || !ask.includes('Bash')) return '囲いの外のコマンドを聞かせられなかった';
-  if (Object.hasOwn(record(effective['hooks']), 'PermissionRequest')) {
-    return '設定に、許可を代わりに答えるフック（PermissionRequest）がある。審査より先に許すことがある';
-  }
   return undefined;
 }
 
+/** 囲いの外で動かす決まりの、コマンドの始まり。利用者の設定にある物も含む。 */
+export function outsideOf(effective: Raw): string[] {
+  const excluded = record(effective['sandbox'])['excludedCommands'];
+  if (!Array.isArray(excluded)) return [];
+  return excluded.map((pattern) => text(pattern).replace(/[\s:]*\*[^]*$/, '')).filter(Boolean);
+}
+
 /** 道具の呼び出しを、審査に掛ける操作に読み替える。 */
-export function toAction(name: string, input: Input, isBoxed: boolean): Action {
+export function toAction(
+  name: string,
+  input: Input,
+  isBoxed: boolean,
+  outside: readonly string[] = [],
+): Action {
   const command = input['command'];
   if ((name === 'Bash' || name === 'Monitor') && typeof command === 'string') {
-    const isContained = isBoxed && input['dangerouslyDisableSandbox'] !== true;
+    const isExcluded = outside.some((head) => command.trimStart().startsWith(head));
+    const isContained = isBoxed && !isExcluded && input['dangerouslyDisableSandbox'] !== true;
     return { kind: 'command', command, isContained };
   }
   const path = text(input['file_path'] ?? input['notebook_path'] ?? input['path']);

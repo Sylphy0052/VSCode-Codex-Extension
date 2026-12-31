@@ -153,8 +153,11 @@ export interface AgentStart {
   resume?: string;
   /** AIが使う、会話間のツール。無ければ渡さない。 */
   tools?: ToolLink;
-  /** 「確認を省く」権限で、この操作を聞かずに通してよいか。無ければ全部聞く。 */
-  review?(action: Action): Verdict;
+  /**
+   * 「確認を省く」権限で、この操作を聞かずに通してよいか。無ければ全部聞く。
+   * doubtは、CLIの安全確認が止めた理由。審査で気づかなくても聞く。
+   */
+  review?(action: Action, doubt?: string): Verdict;
   onSession(ref: string): void;
   emit(event: AgentEvent): void;
 }

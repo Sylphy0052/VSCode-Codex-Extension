@@ -78,8 +78,10 @@ function reasonsOf(action: Action, place: Place): { reasons: string[]; isBlind: 
   }
 }
 
-export function review(action: Action, cwd: string, isAuto: boolean): Verdict {
-  const { reasons, isBlind } = reasonsOf(action, placeOf(cwd));
+/** doubtは、CLIの安全確認が止めた理由。 */
+export function review(action: Action, cwd: string, isAuto: boolean, doubt?: string): Verdict {
+  const { reasons: found, isBlind } = reasonsOf(action, placeOf(cwd));
+  const reasons = found.length === 0 && doubt !== undefined ? [doubt] : found;
   if (isAuto && isBlind) return { how: 'deny', reason: BLIND_REASON };
   const [first] = reasons;
   if (first === undefined) return { how: 'allow' };
