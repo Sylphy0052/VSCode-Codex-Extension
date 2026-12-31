@@ -164,11 +164,15 @@ export class ConversationStore {
   readonly starts: StartBox;
   private readonly marks = new Marks();
 
-  constructor(private readonly root: string) {
+  /** `firstChoice` は、まだ1度も選んでいないCLIの、初めのモデルと深さ。 */
+  constructor(
+    private readonly root: string,
+    firstChoice?: (cli: CliId) => Choice,
+  ) {
     this.images = new ImageBox(join(root, 'images'), (id) => this.path(id, 'images'));
     this.windows = new WindowList(join(root, 'windows'), this.marks);
     this.changes = new ChangeSignal(join(root, 'signal'));
-    this.starts = new StartBox(join(root, 'starts'));
+    this.starts = new StartBox(join(root, 'starts'), firstChoice);
   }
 
   create(meta: ConversationMeta): void {

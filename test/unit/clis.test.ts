@@ -556,7 +556,9 @@ describe('「CLIの管理」の入口', () => {
       ),
     };
     const get = (key: string) => paths[key.replace('.path', '') as CliId];
-    const settings = vi.spyOn(mock.workspace, 'getConfiguration').mockReturnValue({ get } as never);
+    const settings = vi
+      .spyOn(mock.workspace, 'getConfiguration')
+      .mockReturnValue({ get, inspect: () => undefined } as never);
     const subscriptions: { dispose(): unknown }[] = [];
     onTestFinished(() => {
       subscriptions.forEach((each) => void each.dispose());

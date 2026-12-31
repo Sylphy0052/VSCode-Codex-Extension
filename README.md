@@ -24,6 +24,8 @@ CLIコーディングエージェント（Codex / Claude Code / Antigravity）�
 
 CLIは、入れてログインを済ませた物を使う。見つからないときは、設定`agentSessions.claude.path`・`agentSessions.codex.path`・`agentSessions.antigravity.path`に実行ファイルのパスを書く。
 
+旧版の設定のうち、実行ファイルの場所（`claude.executablePath`・`codex.executablePath`）、モデルと考える深さ、会話の自動命名のオンとオフは、新しい設定を書くか画面で選ぶまで、そのまま使う。利用者の設定に書いた値だけを読み、リポジトリの設定に書いた値は使わない。権限は引き継がず、「毎回聞く」から始まる。
+
 計画が承認されるまでは、CLIの設定で許してある変更も通さない。Codexでは、計画の間だけ、プラグインと外部アプリ（connectors）と、許可を代わりに返すフックを使わない。Antigravityでは、計画の間だけ下位のエージェントを使わせない。Antigravityの計画は、LinuxとmacOSの形の見張りを使うので、Windowsでは始められない。
 
 ## 旧版の入手

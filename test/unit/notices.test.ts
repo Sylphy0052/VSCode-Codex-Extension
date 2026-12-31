@@ -354,6 +354,21 @@ describe('題の設定', () => {
     await settle();
     expect(panel.title).toBe(title);
   });
+
+  it.each([
+    [undefined, '作業'],
+    [true, '短い題'],
+  ])('旧版の自動命名がオフで、autoTitleが%sなら「%s」になる', async (value, title) => {
+    mock.settings.set('agent.sessionAutoName.enabled', false);
+    if (value !== undefined) mock.settings.set('autoTitle', value);
+    onTestFinished(() => mock.settings.clear());
+    cli.title = () => Promise.resolve('短い題');
+    start();
+    const panel = begin('作業', true);
+    end();
+    await settle();
+    expect(panel.title).toBe(title);
+  });
 });
 
 describe('まとめ方と押した先', () => {

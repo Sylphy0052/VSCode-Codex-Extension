@@ -163,13 +163,13 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Claude Codeの実行ファイルの場所。空なら `claude` をPATHと `~/.local/bin` などから探す。"
+          "markdownDescription": "Claude Codeの実行ファイルの場所。空なら、旧版の設定 `claude.executablePath` を使い、それも無ければ `claude` をPATHと `~/.local/bin` などから探す。"
         },
         "agentSessions.codex.path": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Codexの実行ファイルの場所。空なら `codex` をPATHと `~/.local/bin` などから探す。"
+          "markdownDescription": "Codexの実行ファイルの場所。空なら、旧版の設定 `codex.executablePath` を使い、それも無ければ `codex` をPATHと `~/.local/bin` などから探す。"
         },
         "agentSessions.antigravity.path": {
           "type": "string",
