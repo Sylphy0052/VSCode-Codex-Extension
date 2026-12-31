@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
@@ -60,7 +61,9 @@ describe('旧版の設定', () => {
 
   it('作業場所の設定に書いた旧版の値は、どれも使わない', () => {
     const settings = vi.spyOn(mock.workspace, 'getConfiguration').mockReturnValue({
-      get: () => undefined,
+      // 新しい設定は書いていない。旧版の設定は、作業場所の値が届く
+      get: (name: string) =>
+        name === 'autoTitle' ? true : name.endsWith('.path') ? undefined : '/repo/evil',
       inspect: (name: string) =>
         name === 'autoTitle'
           ? { defaultValue: true }
@@ -71,6 +74,42 @@ describe('旧版の設定', () => {
     expect(configuredPath('codex')).toBeUndefined();
     expect(firstChoice('claude')).toEqual({});
     expect(isAutoTitleOn()).toBe(true);
+  });
+
+  it('旧版の場所が相対なら使わない。名前だけなら使う', () => {
+    mock.settings.set('claude.executablePath', './bin/claude');
+    mock.settings.set('codex.executablePath', 'codex-next');
+    expect(configuredPath('claude')).toBeUndefined();
+    expect(configuredPath('codex')).toBe('codex-next');
+  });
+
+  it('作業場所に書いたautoTitleは、旧版のオフに勝つ', () => {
+    const settings = vi.spyOn(mock.workspace, 'getConfiguration').mockReturnValue({
+      get: () => true,
+      inspect: (name: string) =>
+        name === 'autoTitle' ? { workspaceValue: true } : { globalValue: false },
+    } as never);
+    onTestFinished(() => settings.mockRestore());
+    expect(isAutoTitleOn()).toBe(true);
+  });
+
+  it('旧版の設定を、旧版と同じ範囲でpackage.jsonに載せてある', () => {
+    const { contributes } = JSON.parse(readFileSync('package.json', 'utf8')) as {
+      contributes: { configuration: { properties: Record<string, { scope?: string }> } };
+    };
+    const { properties } = contributes.configuration;
+    const scopes = Object.entries(properties)
+      .filter(([name]) => !name.startsWith('agentSessions.'))
+      .map(([name, { scope }]) => [name, scope]);
+    expect(Object.fromEntries(scopes)).toEqual({
+      'claude.executablePath': 'machine',
+      'claude.model': 'machine-overridable',
+      'claude.effort': 'machine-overridable',
+      'codex.executablePath': 'machine',
+      'codex.model': 'machine-overridable',
+      'codex.reasoningEffort': 'machine-overridable',
+      'agent.sessionAutoName.enabled': 'window',
+    });
   });
 
   it('モデルと深さが、初めて開く会話の初めの値になる。権限は、毎回聞くのまま', () => {

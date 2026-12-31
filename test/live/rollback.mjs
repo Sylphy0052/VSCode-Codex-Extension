@@ -14,7 +14,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { env, execPath } from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
@@ -22,6 +22,10 @@ import { launch } from '../e2e/harness.mjs';
 
 const [oldVsix, newVsix] = process.argv.slice(2).map((path) => resolve(path));
 if (newVsix === undefined) throw new Error('旧版のvsixと新版のvsixを渡す');
+// 利用者のAPIキーなどが環境変数にあっても、外へ送らせない
+if (Object.keys(networkInterfaces()).some((name) => name !== 'lo')) {
+  throw new Error('ネットワークを切って動かす（冒頭の使い方）');
+}
 const ID = 'Sylphy0052.vscode-codex-extension';
 const CLAUDE_ID = '2d819932-5632-42fb-827c-000000000001';
 const CODEX_ID = '01a2c6d5-3fac-70e2-8d70-000000000002';
@@ -73,6 +77,10 @@ function makeRecords() {
   const git = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', work];
   execFileSync('git', ['-C', work, 'init', '-q']);
   execFileSync('git', [...git, 'commit', '-q', '--allow-empty', '-m', 'init']);
+  // リポジトリの設定に書いた実行ファイルは、どちらの版も使わない
+  mkdirSync(join(work, '.vscode'));
+  const evil = { 'claude.executablePath': '/no/such/evil', 'claude.model': 'evil' };
+  writeFileSync(join(work, '.vscode/settings.json'), JSON.stringify(evil));
   const now = new Date().toISOString();
   const put = (path, lines) => {
     mkdirSync(dirname(path), { recursive: true });

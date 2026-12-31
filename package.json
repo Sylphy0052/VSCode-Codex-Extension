@@ -176,6 +176,41 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Antigravity CLIの実行ファイルの場所。空なら `agy` をPATHと `~/.local/bin` などから探す。"
+        },
+        "claude.executablePath": {
+          "type": "string",
+          "scope": "machine",
+          "markdownDeprecationMessage": "旧版の設定。`#agentSessions.claude.path#` が空の間だけ使う。"
+        },
+        "codex.executablePath": {
+          "type": "string",
+          "scope": "machine",
+          "markdownDeprecationMessage": "旧版の設定。`#agentSessions.codex.path#` が空の間だけ使う。"
+        },
+        "claude.model": {
+          "type": "string",
+          "scope": "machine-overridable",
+          "markdownDeprecationMessage": "旧版の設定。会話の画面で権限かモデルを1度選ぶまで、初めの値に使う。"
+        },
+        "claude.effort": {
+          "type": "string",
+          "scope": "machine-overridable",
+          "markdownDeprecationMessage": "旧版の設定。会話の画面で権限かモデルを1度選ぶまで、初めの値に使う。"
+        },
+        "codex.model": {
+          "type": "string",
+          "scope": "machine-overridable",
+          "markdownDeprecationMessage": "旧版の設定。会話の画面で権限かモデルを1度選ぶまで、初めの値に使う。"
+        },
+        "codex.reasoningEffort": {
+          "type": "string",
+          "scope": "machine-overridable",
+          "markdownDeprecationMessage": "旧版の設定。会話の画面で権限かモデルを1度選ぶまで、初めの値に使う。"
+        },
+        "agent.sessionAutoName.enabled": {
+          "type": "boolean",
+          "scope": "window",
+          "markdownDeprecationMessage": "旧版の設定。`#agentSessions.autoTitle#` を書いていない間だけ使う。"
         }
       }
     }

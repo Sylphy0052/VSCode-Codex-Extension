@@ -2,9 +2,11 @@
  * 利用者の設定を読む。新しい設定を書いていない間は、旧版（2026.*）の設定の値を使う。
  *
  * 旧版の設定は書き換えず、写しもしない。旧版へ戻しても、戻る前の設定のまま動く。
- * 旧版の設定は、この版では登録していないので、VS Codeが範囲を絞らない。作業場所の設定まで読むと、
- * 開いたリポジトリが実行ファイルを指定できてしまうため、利用者の設定に書いた値だけを読む。
+ * 開いたリポジトリが実行ファイルを指定できないよう、利用者の設定に書いた値だけを読む。旧版の設定も、
+ * 旧版と同じ範囲で package.json に載せる。載せないと、VS Codeは範囲を絞らず、WSLなどへつないだときに
+ * 手元の側のパスまで届く。
  */
+import { isAbsolute } from 'node:path';
 import * as vscode from 'vscode';
 import type { Choice, CliId } from '../shared/model';
 
@@ -23,9 +25,15 @@ function oldText(name: string | undefined): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
 }
 
+/** 旧版の実行ファイルの場所。相対の場所は、作業場所の中のファイルを指しうるので使わない。 */
+function oldPath(cli: CliId): string | undefined {
+  const path = oldText(OLD[cli]?.path);
+  return path === undefined || isAbsolute(path) || !/[\\/]/.test(path) ? path : undefined;
+}
+
 /** CLIの実行ファイルの場所。書いていなければundefined。 */
 export function configuredPath(cli: CliId): string | undefined {
-  return own().get<string>(`${cli}.path`)?.trim() || oldText(OLD[cli]?.path);
+  return own().get<string>(`${cli}.path`)?.trim() || oldPath(cli);
 }
 
 /** まだ1度も選んでいないCLIで、初めに選んでおくモデルと深さ。 */
