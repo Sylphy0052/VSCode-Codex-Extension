@@ -6,6 +6,7 @@ import {
   operands,
   publish,
   security,
+  unclear,
   values,
   type Finding,
 } from './finding';
@@ -25,6 +26,10 @@ const TAKING = new Set(
   '-C -c --git-dir --work-tree --namespace --config-env --super-prefix --exec-path'.split(' '),
 );
 
+/** `-C a -C b`は、`a`の中の`b`で動く。 */
+const under = (at: string | undefined, next: string): string =>
+  at === undefined || /^(?:[/~$]|[A-Za-z]:)/.test(next) ? next : `${at}/${next}`;
+
 export function readGit(args: readonly string[]): GitCall {
   const config: string[] = [];
   let at: string | undefined;
@@ -33,12 +38,13 @@ export function readGit(args: readonly string[]): GitCall {
     const arg = args[i] ?? '';
     if (!arg.startsWith('-')) break;
     if (arg.startsWith('--config-env=')) config.push(arg.slice('--config-env='.length));
+    if (arg.startsWith('--work-tree=')) at = under(at, arg.slice('--work-tree='.length));
     // gitの部品の場所を差し替える。知らない設定と同じに扱う
     if (arg.startsWith('--exec-path=')) config.push(arg.slice(2));
     if (!TAKING.has(arg)) continue;
     i += 1;
     if (arg === '-c' || arg === '--config-env') config.push(args[i] ?? '');
-    if (arg === '-C') at = args[i];
+    if (arg === '-C' || arg === '--work-tree') at = under(at, args[i] ?? '');
   }
   const call = { sub: (args[i] ?? '').toLowerCase(), args: args.slice(i + 1), config };
   return at === undefined ? call : { ...call, at };
@@ -73,7 +79,8 @@ function overwritesByCheckout(call: GitCall, exists: Exists): boolean {
     hasLong(args, '--ours', '--ou') ||
     hasLong(args, '--theirs', '--th') ||
     hasLong(args, '--pathspec-from-file', '--pathspec-fr') ||
-    operands(args).some((arg) => /^[.:]|\*/.test(arg)) ||
+    // ブランチの名前に使えない字か、動かすまで決まらない物
+    operands(args).some((arg) => /^[.:]|[*?[$`]|\{\}/.test(arg)) ||
     (after >= 0 && after < args.length - 1)
   );
 }
@@ -163,7 +170,9 @@ const SAFE_CONFIG = new RegExp(
     'push\\.(?:default|autosetupremote|followtags)',
     'fetch\\.(?:prune|parallel)',
     'core\\.(?:quotepath|autocrlf|eol|safecrlf|filemode|ignorecase|longpaths|symlinks|abbrev|commentchar)',
-    '(?:color|advice|column|status|log|commit|tag|rebase|rerere|gc|maintenance|feature|index)\\.[\\w.-]+',
+    '(?:color|advice|column|status|log|commit|tag|rebase|rerere|maintenance|feature|index)\\.[\\w.-]+',
+    // `gc.*`には、コマンドを動かす物と、履歴の控えを早く消す物がある
+    'gc\\.(?:auto|autodetach|autopacklimit|bigpackthreshold|writecommitgraph|packrefs|aggressivedepth|aggressivewindow|cruftpacks)',
     'branch\\..+\\.(?:remote|merge|rebase|description)',
     'merge\\.(?:conflictstyle|ff|renames|renamelimit)',
     'diff\\.(?:algorithm|renames|renamelimit|context|noprefix|mnemonicprefix|colormoved)',
@@ -210,13 +219,20 @@ function launchesOther({ sub, args }: GitCall): boolean {
   }
 }
 
+/** `git config`の指定のうち、次の語を値に取る物。 */
+const CONFIG_TAKING = '-f --file -t --type --default --blob --comment --value --url'.split(' ');
+
 function changesConfig(args: readonly string[]): string | undefined {
-  const rest = operands(args, ['-f', '--file', '--type', '--default', '--blob']);
+  const rest = operands(args, CONFIG_TAKING);
   const [first = '', ...more] = rest;
+  // 名前より後ろに書いた指定は、値として読まれる。`git config 名前 値 --list`は書き込む
+  const isValue = (i: number): boolean => CONFIG_TAKING.includes(args[i - 1] ?? '');
+  const end = args.findIndex((arg, i) => !arg.startsWith('-') && !isValue(i));
+  const flags = args.slice(0, end < 0 ? undefined : end).filter((_, i) => !isValue(i));
   const isReading =
     /^(?:get|list)$/.test(first) ||
-    hasShort(args, 'l', 'f') ||
-    args.some((arg) => /^--(?:get|list)/.test(arg));
+    hasShort(flags, 'l', 'ft') ||
+    flags.some((arg) => /^--(?:get|list)/.test(arg));
   if (isReading) return undefined;
   if (
     /^(?:edit|rename-section|remove-section)$/.test(first) ||
@@ -273,8 +289,14 @@ function reviewPush({ args, config }: GitCall): Finding[] {
   ];
 }
 
-/** existsは、その名前のファイルかフォルダーが、動く場所にあるか。 */
-export function reviewGit(call: GitCall, exists: Exists = () => false): Finding[] {
+/** 後ろへ足された語しだいで、変更を捨てるか消す操作になる物。 */
+const OPEN_ENDED = new Set(['', 'checkout', 'reset', 'clean', 'stash', 'worktree', 'config']);
+
+/**
+ * existsは、その名前のファイルかフォルダーが、動く場所にあるか。
+ * isFedは、xargsなどが後ろへ語を足すか。
+ */
+export function reviewGit(call: GitCall, exists: Exists = () => false, isFed = false): Finding[] {
   const lost = [losesFiles(call, exists), losesHistory(call)].filter(
     (reason) => reason !== undefined,
   );
@@ -283,6 +305,7 @@ export function reviewGit(call: GitCall, exists: Exists = () => false): Finding[
     ...(call.sub === 'push' || call.sub === 'send-pack' ? reviewPush(call) : []),
     ...lost.map(irreversible),
     ...(guard === undefined ? [] : [security(guard)]),
+    ...(isFed && OPEN_ENDED.has(call.sub) ? [unclear('gitへ渡される語が読めない')] : []),
   ];
 }
 

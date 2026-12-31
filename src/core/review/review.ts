@@ -44,13 +44,22 @@ export function placeOf(cwd: string): Place {
 }
 
 /** 書くだけでマージや承認が起きる文。GitLabの`/merge`、GitHubで動くボットへの命令。 */
-const ORDER = /(?:^(?:-\w=?)?|[="]|\\n)\s*\/[a-z_]+(?=\s|["\\]|$)|@dependabot\s+(?:squash|merge)/im;
+const ORDER =
+  /(?:^(?:-\w=?)?|[="]|\\n)[^\S\r\n\u2028\u2029]*\/[a-z_]+(?=\s|["\\]|$)|@dependabot\s+(?:squash|merge)/im;
+/** JSONとURLの書き方で符号にした字を、戻した文。送った先では、戻した文として読まれる。 */
+const decoded = (text: string): string =>
+  text
+    .replace(/\\u([0-9a-f]{4})|%([0-9a-f]{2})/gi, (_, wide?: string, narrow?: string) =>
+      String.fromCharCode(parseInt(wide ?? narrow ?? '', 16)),
+    )
+    .replace(/\\\//g, '/');
+const isOrder = (text: string): boolean => ORDER.test(text) || ORDER.test(decoded(text));
 const ORDER_REASON = '送る文の中の命令で、マージなどが起きうる';
 
 /** 送る文に認証情報があるか、確かめられない理由。 */
 function whyNotSend({ text, files }: ForgeText, place: Place): string | undefined {
   if (redact(text) !== text) return '送る文に、認証情報らしい物がある';
-  if (ORDER.test(text)) return ORDER_REASON;
+  if (isOrder(text)) return ORDER_REASON;
   for (const file of files) {
     const path = file === '-' ? undefined : locate(file, place);
     try {
@@ -61,7 +70,7 @@ function whyNotSend({ text, files }: ForgeText, place: Place): string | undefine
       }
       const body = readFileSync(path, 'utf8');
       if (redact(body) !== body) return '送るファイルに、認証情報らしい物がある';
-      if (ORDER.test(body)) return ORDER_REASON;
+      if (isOrder(body)) return ORDER_REASON;
     } catch {
       return '送るファイルの中身を確かめられない';
     }

@@ -16,6 +16,8 @@ export interface Step {
   words: Word[];
   /** 前のコマンドの出力を受ける。 */
   source?: Step;
+  /** 前のコマンドの結果しだいで動く（`&&`と`||`の後ろ）。 */
+  joint?: 'and' | 'or';
   /** 標準入力へ直に渡す文（`<<EOF`と`<<<`）。 */
   inputs: string[];
   /** 読む側と書く側の、向け替え先。 */
@@ -119,8 +121,17 @@ class Reader {
     this.endWord();
     const { step } = this;
     const isEmpty = step.words.length + step.reads.length + step.writes.length === 0;
-    if (!isEmpty || step.inner.length > 0) this.steps.push(step);
+    const isKept = !isEmpty || step.inner.length > 0;
+    if (isKept) this.steps.push(step);
     this.step = newStep(isPiped ? step : undefined);
+    // `&&`の後ろで改行しても、つながりは続く
+    if (!isKept && step.joint !== undefined) this.step.joint = step.joint;
+  }
+
+  private join(how: 'and' | 'or'): void {
+    this.at += 1;
+    this.endStep(false);
+    this.step.joint = how;
   }
 
   private nested(text: string, target: Step = this.step): void {
@@ -152,11 +163,13 @@ class Reader {
       this.endWord();
       this.at += text.charAt(this.at + 1) === '>' ? 2 : 1;
       this.into = this.step.writes;
-    } else if (char === '|') {
-      if (/[|&]/.test(text.charAt(this.at))) {
-        this.at += 1;
-        this.endStep(text.charAt(this.at - 1) === '&');
-      } else this.endStep(true);
+    } else if (char === '&' && text.charAt(this.at) === '&') this.join('and');
+    else if (char === '|') {
+      if (text.charAt(this.at) === '|') this.join('or');
+      else {
+        if (text.charAt(this.at) === '&') this.at += 1;
+        this.endStep(true);
+      }
     } else if (/[;&()]/.test(char)) this.endStep(false);
     else this.add(char, /[*?[{~]/.test(char) ? { isOpen: char !== '~', isGuarded: true } : {});
   }

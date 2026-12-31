@@ -112,7 +112,8 @@ function reviewApi(given: readonly string[]): ForgeReview {
   }
   if (writing.length === 0 && (method !== undefined || !isSending)) return ask();
   if (method === 'DELETE') return ask(irreversible('GitHubかGitLabの物を消す（api）'));
-  if (TEXT_PATH.test(path) && !path.includes('..'))
+  // `?body=…`は本文として届くが、符号にした字を読み違えうるので、付いていれば聞く
+  if (TEXT_PATH.test(paths[0] ?? '') && !path.includes('..'))
     return { findings: [], sending: sendingOf(args, true) };
   return ask(publish(`GitHubかGitLabを書き換える（api ${method ?? 'POST'}）`));
 }
@@ -151,9 +152,11 @@ function reviewAction(topic: string, action: string, said: string, rest: string[
 
 const SAME: Record<string, string> = { mr: 'pr', project: 'repo', snippet: 'gist' };
 
-export function reviewForge(name: string, args: readonly string[]): ForgeReview {
+/** isFedは、xargsなどが後ろへ語を足すか。 */
+export function reviewForge(name: string, args: readonly string[], isFed = false): ForgeReview {
   const [first = '', action = ''] = operands(args, TAKING);
   const topic = Object.hasOwn(SAME, first) ? (SAME[first] ?? first) : first;
+  if (isFed && (action === '' || topic === 'api')) return ask(unclear('渡される語が読めない'));
   // 値としての`--help`（`--body --help`など）は、使い方を出さずに動く
   const isHelp = args.at(-1) === '--help' && args.slice(0, -1).every((arg) => !arg.startsWith('-'));
   if (topic === '' || READ_TOPICS.has(topic) || isHelp) return ask();

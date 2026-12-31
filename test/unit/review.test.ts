@@ -1,7 +1,7 @@
 /** 確認を省く権限の審査。何を聞き、何を聞かずに通すか。 */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { reviewCommand } from '../../src/core/review/command';
 import { BLIND_REASON, placeOf, review } from '../../src/core/review/review';
@@ -565,6 +565,9 @@ describe('レビューで見つけた抜け道', () => {
       folder = mkdtempSync(join(tmpdir(), 'review-'));
       writeFileSync(join(folder, 'a.ts'), 'x');
       writeFileSync(join(folder, 'order.md'), '確認した\n/merge\n');
+      writeFileSync(join(folder, 'order.json'), String.raw`{"body":"\u002fmerge"}`);
+      writeFileSync(join(folder, 'order.txt'), 'body=ok%0A%2Fmerge');
+      writeFileSync(join(folder, 'blank.md'), '\n'.repeat(900_000));
     });
     afterAll(() => rmSync(folder, { recursive: true }));
     const how = (command: string) =>
@@ -574,6 +577,10 @@ describe('レビューで見つけた抜け道', () => {
       expect(how('git checkout a.ts')).toBe('ask');
       expect(how(`git -C ${folder} checkout a.ts`)).toBe('ask');
       expect(how('git checkout topic')).toBe('allow');
+      const [up, name] = [join(folder, '..'), basename(folder)];
+      expect(how(`git -C ${up} -C ${name} checkout a.ts`)).toBe('ask');
+      expect(how(`git --work-tree=${folder} checkout a.ts`)).toBe('ask');
+      expect(how('git -C "$REPO" checkout src/a.ts')).toBe('ask');
     });
 
     it('書くだけでマージが起きる文は聞く。場所が行の始めにあるだけなら聞かない', () => {
@@ -582,14 +589,91 @@ describe('レビューで見つけた抜け道', () => {
       expect(how("glab api projects/1/merge_requests/2/notes -f 'body=/merge'")).toBe('ask');
       expect(how("gh pr comment 1 -b '@dependabot merge'")).toBe('ask');
       expect(how('gh pr comment 1 --body-file order.md')).toBe('ask');
+      expect(how('glab api projects/1/merge_requests/2/notes --input order.json')).toBe('ask');
+      expect(how('glab api projects/1/merge_requests/2/notes --input order.txt')).toBe('ask');
       expect(how("gh pr comment 1 -b '/home/a/x.ts を直した'")).toBe('allow');
       expect(how('gh pr comment 1 --body-file a.ts')).toBe('allow');
+    });
+
+    it('空の行だけの大きな文でも、すぐに終わる', () => {
+      const start = performance.now();
+      expect(how('gh pr comment 1 --body-file blank.md')).toBe('allow');
+      expect(performance.now() - start).toBeLessThan(2000);
     });
 
     it('普通のファイルでない物は、読まずに聞く', () => {
       expect(how('gh pr comment 1 --body-file /dev/zero')).toBe('ask');
       expect(how('gh pr comment 1 --body-file .')).toBe('ask');
     });
+  });
+
+  it.each(
+    lines(String.raw`
+      git config gc.recentObjectsHook ./x.sh
+      git -c gc.reflogExpire=now -c gc.pruneExpire=now gc
+      git config core.hooksPath /tmp/h --list
+      git config core.hooksPath /tmp/h -l
+      git config --comment -l core.hooksPath /tmp/h
+      cp /tmp/x ~/.local/bin/gh -f
+      rsync --exclude a x ~/bin/git --chmod=+x
+      curl -so ~/.local/bin/gh https://example.com/x
+      curl -o$HOME/.local/bin/gh https://example.com/x
+      cd ~/.local/bin && curl -O https://example.com/gh
+      wget -P ~/bin https://example.com/gh
+      tar -xzf x.tgz -C ~/.local/bin
+      unzip x.zip -d ~/bin
+      XDG_CONFIG_HOME=/tmp/c git commit -m x
+      HOME=/tmp/c git commit -m x
+      export EDITOR=./x; git commit
+      PAGER=./x git log
+    `),
+  )('2巡目: 「%s」はセキュリティとして聞く', (command) => {
+    expect(kinds(command)).toContain('security');
+  });
+
+  it.each([
+    ["glab api -X POST 'projects/1/merge_requests/2/notes?body=%2Fmerge'", 'publish'],
+    ["gh api -X POST 'repos/o/r/issues/1/comments?body=x'", 'publish'],
+    ['git checkout src/a?.ts', 'irreversible'],
+    ['git checkout "$FILE"', 'irreversible'],
+    ['git diff --name-only | xargs git checkout', 'unclear'],
+    ['git diff --name-only | xargs -I{} git checkout {}', 'irreversible'],
+    ['find . -name a.ts -exec git checkout {} +', 'irreversible'],
+    ['echo merge 5 | xargs gh pr', 'unclear'],
+    ["bash -c 'cd /tmp/a/b' && rm -rf ../other", 'irreversible'],
+    ['x=`cd /tmp/a/b` && rm -rf ../other', 'irreversible'],
+    ["D=/tmp/a; bash -c 'rm -rf $D/x'", 'irreversible'],
+    ["bash -c 'D=/tmp/a'; rm -rf $D/x", 'irreversible'],
+    ['test -n "$x" && D=/tmp/a; rm -rf $D/x', 'irreversible'],
+    ['test -n "$x" && D=/tmp/a && bash -c ls; rm -rf $D/x', 'irreversible'],
+    ['test -n "$x" ||\n D=/tmp/a; rm -rf $D/x', 'irreversible'],
+    ['if test -n "$x"; then D=/tmp/a; fi; rm -rf $D/x', 'irreversible'],
+  ])('2巡目: 「%s」は%sとして聞く', (command, kind) => {
+    expect(kinds(command)).toContain(kind);
+  });
+
+  it.each(
+    lines(String.raw`
+      git config gc.auto 0
+      git config --list
+      git config --file a.cfg --get user.name
+      cp ~/.local/bin/x /tmp/x
+      install -m 755 x build/x
+      curl -sS -o /tmp/x https://example.com
+      tar -czf /tmp/bin.tgz ~/.local/bin
+      HOME=/tmp/c npm test
+      EDITOR=true git commit --amend
+      git -C sub checkout topic
+      git branch | xargs git log
+      gh pr list --json number -q '.[].number' | xargs -I{} gh api repos/o/r/pulls/{}/comments
+      gh pr list --json number -q '.[].number' | xargs -n1 gh pr view
+      bash -c 'cd /usr && ls'; rm -rf dist
+      cd /tmp && D=/tmp/a && rm -rf "$D"/x
+      if true; then D=/tmp/a; rm -rf "$D"/x; fi
+      D=/tmp/a; if true; then rm -rf "$D"/x; fi
+    `),
+  )('2巡目: 「%s」は聞かない', (command) => {
+    expect(kinds(command)).toEqual([]);
   });
 
   it('認証情報を含むフォルダーを探す道具は聞く。1つのファイルを読むだけなら聞かない', () => {

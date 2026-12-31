@@ -43,18 +43,30 @@ const READERS = set(
 /** 引数の場所へ書き込む物。写す物は、最後の引数へ書く。 */
 const PLACERS = set('tee chmod touch dd');
 const COPIERS = set('cp mv ln install rsync');
+/** 取ってきた物か、まとめた物の中身を、指定した場所か今いる場所へ書く物。 */
+const DROPPERS = set('curl wget aria2c unzip');
 const KEYWORDS = set('if then elif else fi do done while until time { } ! ( coproc');
 const DOWNLOADERS = set('curl wget base64 xxd openssl aria2c http');
 const RAISERS = set('sudo su doas pkexec runuser gsudo');
 const BREAKERS = set('shred wipefs mkfs blkdiscard fdisk parted sgdisk srm');
 const SECRET_NAME =
   /\$\{?!?\w*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL)\w*/i;
+/** 別のコマンドを動かさない値。 */
+const QUIET = String.raw`(?!(?:|true|false|:|cat|less|\/bin\/true|\/dev\/null)$)`;
+/** gitの設定の場所か、開く道具を変える環境変数。ほかの道具にもよく使うので、gitを動かす文だけで見る。 */
+const GIT_HIJACK = new RegExp(
+  `^(?:HOME|XDG_CONFIG_HOME|GIT_DIR|GIT_COMMON_DIR|EDITOR|VISUAL|PAGER)=${QUIET}`,
+  's',
+);
 /** gitやシェルに、別のコマンドを動かさせる環境変数。 */
 const HIJACK =
   /^(?:GIT_(?:SSH|SSH_COMMAND|EXEC_PATH|PROXY_COMMAND|ASKPASS|EXTERNAL_DIFF|TEMPLATE_DIR|EDITOR|SEQUENCE_EDITOR|PAGER|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM)|SSH_ASKPASS|LD_PRELOAD|BASH_ENV|PROMPT_COMMAND)=(?!(?:|true|false|:|cat|less|\/bin\/true|\/dev\/null)$)|^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)=/s;
 const MAX_DEPTH = 6;
 /** 1つの並びの中で、コマンドの名前とみなして調べる語の数。 */
 const MAX_PROGRAMS = 100;
+/** 前の結果しだいで動く範囲の、始まりと終わり。 */
+const OPENERS = set('then do case');
+const CLOSERS = set('elif else fi done esac');
 const REMOVERS = set('rm rmdir unlink');
 /** この計算機そのものの状態を変えうる物。 */
 const MACHINE = set(
@@ -100,15 +112,29 @@ function isBlindTarget({ text, isGuarded }: Word): boolean {
   return /^(?:\$\w+|\$\{\w+(?::?-)?\}|\$\(.*\)|`[^`]*`)+\/+(?:$|[^/])/s.test(text);
 }
 
+/** 1つのシェルの中で決めた変数。 */
+interface Scope {
+  /** 中身の分かる変数。 */
+  known: Map<string, string>;
+  /** そのうち、`&&`でつながる間だけ確かな物と、`if`などの中だけで確かな物。 */
+  chained: Set<string>;
+  enclosed: Set<string>;
+  /** `if`や`for`の、入れ子の深さ。 */
+  blocks: number;
+}
+const newScope = (): Scope => ({
+  ...{ known: new Map(), chained: new Set(), enclosed: new Set() },
+  blocks: 0,
+});
+
 class Walk {
   readonly findings: Finding[] = [];
   readonly sending: ForgeText[] = [];
   isBlind = false;
-  /** この文の中で決めた、中身の分かる変数。 */
-  private readonly known = new Map<string, string>();
+  private scope = newScope();
   private place: Place;
   /** `cd`が効かなかったときに、まだいるかもしれない場所。 */
-  private readonly others: Place['cwd'][] = [];
+  private others: Place['cwd'][] = [];
   /** 今読んでいる文では、`cd`の後ろが、移った先で動くとは限らないか。 */
   private isUnsure = false;
 
@@ -116,6 +142,8 @@ class Walk {
     place: Place,
     /** 囲いの中で動くか。中で動くスクリプトの文までは読まない。 */
     private readonly isContained: boolean,
+    /** 文のどこかで、gitかghを動かすか。 */
+    private readonly isForGit: boolean,
   ) {
     this.place = place;
   }
@@ -129,9 +157,44 @@ class Walk {
     if (isBroken) this.findings.push(unclear('引用符か括弧が閉じていなくて読めない'));
     const { isUnsure } = this;
     // `(cd x); rm y`や`cd x; rm y`では、`cd`の前の場所で消すことがある。`&&`だけなら、移れなければ動かない
-    this.isUnsure = /[;\n(|]|(?<!&)&(?!&)/.test(command.trim());
-    for (const step of flatten(steps)) this.walk(step, depth);
+    this.isUnsure = /[;\n(|`]|(?<!&)&(?!&)/.test(command.trim());
+    for (const top of steps) {
+      if (top.joint !== 'and') this.forget(this.scope.chained);
+      for (const step of flatten([top])) this.walk(step, depth);
+    }
     this.isUnsure = isUnsure;
+  }
+
+  /** 別のシェルで動く物を読む。中の`cd`と変数は外へ、外の変数は中へ、伝わらない。 */
+  private apart(read: () => void): void {
+    const { place, scope, others } = this;
+    this.scope = newScope();
+    this.others = [...others];
+    read();
+    this.place = place;
+    this.scope = scope;
+    this.others = others;
+  }
+
+  /** 動いたとは限らない所で決めた変数は、その範囲を出たら、中身が分からない物に戻す。 */
+  private forget(names: Set<string>): void {
+    for (const name of names) this.scope.known.delete(name);
+    names.clear();
+  }
+
+  private learn(name: string, value: string, step: Step): void {
+    const { known, chained, enclosed, blocks } = this.scope;
+    known.set(name, value);
+    if (step.joint !== undefined) chained.add(name);
+    if (blocks > 0) enclosed.add(name);
+  }
+
+  /** `if`や`for`の中に入ったか、出たか。 */
+  private enter(first: string): void {
+    const { scope } = this;
+    if (CLOSERS.has(first)) this.forget(scope.enclosed);
+    if (/^(?:elif|fi|done|esac)$/.test(first)) scope.blocks = Math.max(0, scope.blocks - 1);
+    if (OPENERS.has(first)) scope.blocks += 1;
   }
 
   /** 前に決めた変数を、中身に置き換える。 */
@@ -139,35 +202,38 @@ class Walk {
     if (!given.isOpen || !given.text.includes('$')) return given;
     const text = given.text.replace(
       /\$(?:(\w+)|\{(\w+)\})/g,
-      (all, plain?: string, braced?: string) => this.known.get(plain ?? braced ?? '') ?? all,
+      (all, plain?: string, braced?: string) => this.scope.known.get(plain ?? braced ?? '') ?? all,
     );
     const isOpen = /[$`*?[{]/.test(text);
     return { text, isOpen, isGuarded: given.isGuarded || !/[$`]/.test(text) };
   }
 
   /** 先頭の`A=b`を読み、残りを返す。 */
-  private assign(words: Word[]): Word[] {
+  private assign(words: Word[], step: Step): Word[] {
     const at = words.findIndex(({ text }) => !/^\w+\+?=/.test(text));
     const isOnlyAssigning = at < 0;
     for (const { text } of words.slice(0, isOnlyAssigning ? undefined : at)) {
       const [, name = '', value = ''] = /^(\w+)\+?=(.*)$/s.exec(text) ?? [];
       const isPlain = isOnlyAssigning && value !== '' && !/[$`*?[]/.test(value);
-      if (isPlain && !text.startsWith(`${name}+=`)) this.known.set(name, value);
-      else if (isOnlyAssigning) this.known.delete(name);
+      if (isPlain && !text.startsWith(`${name}+=`)) this.learn(name, value, step);
+      else if (isOnlyAssigning) this.scope.known.delete(name);
     }
     return isOnlyAssigning ? [] : words.slice(at);
   }
 
   private walk(step: Step, depth: number): void {
     const filled = step.words.map((given) => this.fill(given));
-    if (!INERT.has(programOf(filled[0]?.text ?? '')) && filled.some((w) => HIJACK.test(w.text))) {
+    const isHijack = ({ text }: Word): boolean =>
+      HIJACK.test(text) || (this.isForGit && GIT_HIJACK.test(text));
+    if (!INERT.has(programOf(filled[0]?.text ?? '')) && filled.some(isHijack)) {
       this.findings.push(security('環境変数で、別のコマンドを動かさせる'));
     }
-    let words = this.assign(filled);
+    this.enter(filled[0]?.text ?? '');
+    let words = this.assign(filled, step);
     while (words[0] !== undefined && KEYWORDS.has(words[0].text))
-      words = this.assign(words.slice(1));
+      words = this.assign(words.slice(1), step);
     if (words[0]?.text === 'export' && !words[1]?.text.startsWith('-')) {
-      words = this.assign(words.slice(1));
+      words = this.assign(words.slice(1), step);
     }
     this.checkPlaces(step, words);
     const [head, ...rest] = words;
@@ -237,13 +303,21 @@ class Walk {
     if (isSecret || isSweeping) this.findings.push(security('認証情報のファイルに触る'));
     const written = READERS.has(name) || name === 'git' ? writes : [...mentioned, ...writes];
     const isPlacing = PLACERS.has(name) || (name === 'sed' && hasShort(texts, 'i', 'ef'));
-    // 写す先を先に書く指定（`-t`）なら、どれが先かを決めずに全部見る
-    const isLast = COPIERS.has(name) && !hasShort(texts, 't') && !hasLong(texts, '--target', '--t');
-    const copied = COPIERS.has(name) ? (isLast ? args.slice(-1) : args) : [];
-    const placed = [...(isPlacing ? mentioned : copied), ...writes];
+    // 場所を書かなければ、今いる場所へ書く
+    const isDropping =
+      DROPPERS.has(name) ||
+      (name === 'tar' && (/^-?\w*x/.test(texts[0] ?? '') || hasLong(texts, '--extract', '--ext')));
+    const dropped = isDropping ? [...mentioned, word('.')] : [];
+    const copied = COPIERS.has(name) ? destinations(args) : [];
+    const placed = [...(isPlacing ? mentioned : copied), ...dropped, ...writes];
+    // `-o$HOME/…`のように、1文字の指定に続けて書いた場所も見る
+    const placedAt = (given: Word): string[] => [
+      ...parts(given),
+      given.text.replace(/^-[A-Za-z]+(?=[~/$])/, ''),
+    ];
     const isTouchingGuard =
       written.flatMap(parts).some((path) => path !== '' && isGuard(path, this.place)) ||
-      placed.flatMap(parts).some((path) => path !== '' && isLauncher(path, this.place));
+      placed.flatMap(placedAt).some((path) => path !== '' && isLauncher(path, this.place));
     if (isTouchingGuard) this.findings.push(security('確認や起動の設定を書き換えうる'));
   }
 
@@ -264,10 +338,10 @@ class Walk {
     const texts = args.map(({ text }) => text);
     if (name === 'git') {
       const call = readGit(texts);
-      this.findings.push(...reviewGit(call, (path) => this.isThere(path, call.at)));
-      for (const inside of launchedByGit(call)) this.run(inside, depth + 1);
+      this.findings.push(...reviewGit(call, (path) => this.isThere(path, call.at), appends(step)));
+      for (const inside of launchedByGit(call)) this.apart(() => this.run(inside, depth + 1));
     } else if (name === 'gh' || name === 'glab') {
-      const { findings, sending } = reviewForge(name, texts);
+      const { findings, sending } = reviewForge(name, texts, appends(step));
       this.findings.push(...findings);
       if (sending !== undefined) this.sending.push(sending);
     } else if (REMOVERS.has(name)) this.remove(args, step);
@@ -281,7 +355,8 @@ class Walk {
 
   /** gitが動く場所に、その名前の物があるか。場所が分からなければ、拡張子で見分ける。 */
   private isThere(path: string, at: string | undefined): boolean {
-    const cwd = at === undefined ? this.place.cwd : locate(at, this.place);
+    const isOpen = at !== undefined && /[$`]/.test(at.replace(/^\$(?:HOME|\{HOME\})(?=\/|$)/, ''));
+    const cwd = isOpen ? undefined : at === undefined ? this.place.cwd : locate(at, this.place);
     const found = locate(path, { ...this.place, cwd });
     return found === undefined ? /\.[a-z]\w*$/i.test(path) : existsSync(found);
   }
@@ -332,15 +407,15 @@ class Walk {
           ? []
           : [args[at + 1] ?? '']
         : args.filter((a) => /\s/.test(a));
-      for (const text of inside) this.run(text, depth + 1);
+      for (const text of inside) this.apart(() => this.run(text, depth + 1));
     }
     if (!isShell && name !== 'eval' && name !== 'ssh') return;
-    for (const text of step.inputs) this.run(text, depth + 1);
+    for (const text of step.inputs) this.apart(() => this.run(text, depth + 1));
     if (this.isFromOutside(step)) {
       this.findings.push(security('取ってきたか復号した中身を、そのまま動かす'));
     }
     const said = spokenBy(step.source);
-    if (said !== undefined) this.run(said, depth + 1);
+    if (said !== undefined) this.apart(() => this.run(said, depth + 1));
   }
 
   /** 相手の計算機で動くコマンド。場所は、こちらの作業場所とは別の物。 */
@@ -348,10 +423,10 @@ class Walk {
     const taking = '-b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w'.split(' ');
     const [host, ...rest] = operandsUntilHost(args, taking);
     if (host === undefined || rest.length === 0) return;
-    const { place } = this;
-    this.place = { ...place, cwd: undefined, root: '/nonexistent' };
-    this.run(rest.join(' '), depth + 1);
-    this.place = place;
+    this.apart(() => {
+      this.place = { ...this.place, cwd: undefined, root: '/nonexistent' };
+      this.run(rest.join(' '), depth + 1);
+    });
   }
 
   /** 流し込む元か、中で先に動く物に、外から取ってくる物があるか。 */
@@ -426,6 +501,29 @@ class Walk {
   }
 }
 
+/** 写す物の、写し先でありうる語。 */
+function destinations(args: readonly Word[]): readonly Word[] {
+  const texts = args.map(({ text }) => text);
+  // 写す先を先に書く指定（`-t`）なら、どれが先かを決めずに全部見る
+  if (hasShort(texts, 't') || hasLong(texts, '--target-directory', '--t')) return args;
+  const isFlag = ({ text }: Word): boolean => text.startsWith('-') && text !== '-';
+  const plain = args.filter((arg) => !isFlag(arg));
+  const from = args.findIndex((arg) => !isFlag(arg));
+  // 場所より後ろに指定があると、最後の語は指定の値かもしれない
+  return args.slice(from).some(isFlag) ? plain.slice(1) : plain.slice(-1);
+}
+
+/** xargsなどが、書いてある語の後ろへ、読めない語を足すか。`-I`なら、足さずに置き換える。 */
+function appends({ words }: Step): boolean {
+  const texts = words.map(({ text }) => text);
+  const at = texts.findIndex((text) => /^(?:xargs|parallel)$/.test(programOf(text)));
+  if (at < 0) return false;
+  const own = texts.slice(at + 1);
+  const end = own.findIndex((text) => /^(?:git|gh|glab)$/.test(programOf(text)));
+  const flags = own.slice(0, end < 0 ? undefined : end);
+  return !hasShort(flags, 'Ii', 'nPLsdEa') && !hasLong(flags, '--replace', '--rep');
+}
+
 /** `echo`や`cat <<EOF`のように、書き出す文が読める物の、その文。 */
 function spokenBy(step: Step | undefined): string | undefined {
   if (step === undefined) return undefined;
@@ -452,7 +550,7 @@ function operandsUntilHost(args: readonly string[], taking: readonly string[]): 
 }
 
 export function reviewCommand(command: string, place: Place, isContained: boolean): CommandReview {
-  const walk = new Walk(place, isContained);
+  const walk = new Walk(place, isContained, /\b(?:git|gh|glab)\b/.test(command));
   if (command.trim() === '') walk.findings.push(unclear('コマンドが空'));
   else walk.run(command);
   const seen = new Set<string>();
