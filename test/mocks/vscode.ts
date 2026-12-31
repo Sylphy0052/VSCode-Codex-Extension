@@ -239,7 +239,10 @@ export const workspace = {
   findFiles: vi.fn((_include: unknown, _exclude?: unknown, _max?: number) =>
     Promise.resolve([] as Uri[]),
   ),
-  getConfiguration: () => ({ get: (name: string) => settings.get(name) }),
+  getConfiguration: () => ({
+    get: (name: string) => settings.get(name),
+    inspect: (name: string) => ({ globalValue: settings.get(name) }),
+  }),
 };
 export const openExternal = vi.fn((_uri: Uri) => Promise.resolve(true));
 export const env = {

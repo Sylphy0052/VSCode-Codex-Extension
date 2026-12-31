@@ -14,6 +14,7 @@ import { Notifier } from './notifier';
 import { NOW_VIEW_TYPE, NowPanel } from './nowPanel';
 import { PLANS_VIEW_TYPE, PlanHistoryPanel } from './planHistoryPanel';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
+import { firstChoice, isAutoTitleOn } from './settings';
 import { Sidebar, SIDEBAR_VIEW_ID } from './sidebar';
 import { commandOf } from './providers';
 import { createStatusBar } from './statusBar';
@@ -32,13 +33,16 @@ export function startApp(
   command: (cli: CliId) => string = (cli) => commandOf(() => undefined, cli),
 ): void {
   const { extensionUri, globalStorageUri, subscriptions } = context;
-  const store = new ConversationStore(vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath);
+  const store = new ConversationStore(
+    vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath,
+    firstChoice,
+  );
   const hub = new ConversationHub(store, providers, {
     onReveal: (id) => chats.reveal(id),
     onUndelivered: (...notice) => void warnUndelivered(...notice),
     ...(takeBase === undefined ? {} : { takeBase }),
     openDocument: (id, path) => viewers.show(path, id, true),
-    canRename: () => vscode.workspace.getConfiguration('agentSessions').get('autoTitle') !== false,
+    canRename: isAutoTitleOn,
   });
   sweepImages(store);
   let focusedAt = vscode.window.state.focused ? Date.now() : undefined;

@@ -1,0 +1,53 @@
+/**
+ * 利用者の設定を読む。新しい設定を書いていない間は、旧版（2026.*）の設定の値を使う。
+ *
+ * 旧版の設定は書き換えず、写しもしない。旧版へ戻しても、戻る前の設定のまま動く。
+ * 開いたリポジトリが実行ファイルを指定できないよう、利用者の設定に書いた値だけを読む。旧版の設定も、
+ * 旧版と同じ範囲で package.json に載せる。載せないと、VS Codeは範囲を絞らず、WSLなどへつないだときに
+ * 手元の側のパスまで届く。
+ */
+import { isAbsolute } from 'node:path';
+import * as vscode from 'vscode';
+import type { Choice, CliId } from '../shared/model';
+
+/** 旧版の設定の名前。旧版は、Antigravityの場所もモデルも設定に持たない。 */
+const OLD: Partial<Record<CliId, { path: string; model: string; effort: string }>> = {
+  claude: { path: 'claude.executablePath', model: 'claude.model', effort: 'claude.effort' },
+  codex: { path: 'codex.executablePath', model: 'codex.model', effort: 'codex.reasoningEffort' },
+};
+const OLD_AUTO_TITLE = 'agent.sessionAutoName.enabled';
+
+const own = (): vscode.WorkspaceConfiguration => vscode.workspace.getConfiguration('agentSessions');
+const oldValue = (name: string): unknown =>
+  vscode.workspace.getConfiguration().inspect(name)?.globalValue;
+function oldText(name: string | undefined): string | undefined {
+  const value = name === undefined ? undefined : oldValue(name);
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
+}
+
+/** 旧版の実行ファイルの場所。相対の場所は、作業場所の中のファイルを指しうるので使わない。 */
+function oldPath(cli: CliId): string | undefined {
+  const path = oldText(OLD[cli]?.path);
+  return path === undefined || isAbsolute(path) || !/[\\/]/.test(path) ? path : undefined;
+}
+
+/** CLIの実行ファイルの場所。書いていなければundefined。 */
+export function configuredPath(cli: CliId): string | undefined {
+  return own().get<string>(`${cli}.path`)?.trim() || oldPath(cli);
+}
+
+/** まだ1度も選んでいないCLIで、初めに選んでおくモデルと深さ。 */
+export function firstChoice(cli: CliId): Choice {
+  const model = oldText(OLD[cli]?.model);
+  const effort = oldText(OLD[cli]?.effort);
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+}
+
+/** 会話の題を、最初の応答の後に短い題へ替えるか。 */
+export function isAutoTitleOn(): boolean {
+  const set = own().inspect<boolean>('autoTitle');
+  const isSet = [set?.workspaceFolderValue, set?.workspaceValue, set?.globalValue].some(
+    (value) => value !== undefined,
+  );
+  return (isSet ? own().get('autoTitle') : oldValue(OLD_AUTO_TITLE)) !== false;
+}

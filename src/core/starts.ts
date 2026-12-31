@@ -4,15 +4,16 @@ import { join } from 'node:path';
 import { isMode, type Choice, type CliId, type Mode, type Start } from '../shared/model';
 import { readJson, replace } from './files';
 
-const FIRST: Start = { mode: 'default', choice: {} };
-
 export class StartBox {
-  constructor(private readonly folder: string) {}
+  constructor(
+    private readonly folder: string,
+    private readonly firstChoice: (cli: CliId) => Choice = () => ({}),
+  ) {}
 
-  /** 1度も選んでいなければ、毎回聞く権限と、CLIの設定のモデル。壊れていて読めないときは投げる。 */
+  /** 1度も選んでいなければ、毎回聞く権限と、`firstChoice`のモデル（無ければCLIの設定の物）。壊れていて読めないときは投げる。 */
   read(cli: CliId): Start {
     const saved = readJson<Partial<Start> | null>(this.path(cli));
-    if (saved === undefined) return FIRST;
+    if (saved === undefined) return { mode: 'default', choice: this.firstChoice(cli) };
     if (!isMode(saved?.mode) || !isChoice(saved.choice)) {
       throw new Error(`前に選んだ設定の記録が壊れている: ${this.path(cli)}`);
     }

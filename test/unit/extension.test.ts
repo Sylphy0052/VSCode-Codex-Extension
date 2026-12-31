@@ -99,7 +99,9 @@ describe('拡張機能の起動', () => {
 
   it('設定に書いた場所にCLIが無ければ、送らずに理由を返す', () => {
     const get = (key: string) => (key === 'claude.path' ? '/no/such/claude' : undefined);
-    const settings = vi.spyOn(mock.workspace, 'getConfiguration').mockReturnValue({ get } as never);
+    const settings = vi
+      .spyOn(mock.workspace, 'getConfiguration')
+      .mockReturnValue({ get, inspect: () => undefined } as never);
     onTestFinished(() => settings.mockRestore());
     activate(context());
     const panel = openChat();
