@@ -11,6 +11,7 @@ import {
 } from '../../src/core/cliInfo';
 import { Conversation } from '../../src/core/conversation';
 import { KILL_AFTER_MS } from '../../src/core/lineProcess';
+import { OldRecords } from '../../src/core/lineage/old';
 import type { SeenConversation } from '../../src/core/overview';
 import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
@@ -169,7 +170,12 @@ describe('「CLIの管理」のタブ', () => {
         ['claude', cli],
         ['codex', codex],
       ]),
-      { onReveal: vi.fn(), onUndelivered: vi.fn(), openDocument: vi.fn() },
+      {
+        onReveal: vi.fn(),
+        onUndelivered: vi.fn(),
+        openDocument: vi.fn(),
+        old: new OldRecords(root),
+      },
     );
     path = script('exit 0');
     status = { code: 0, output: '{"loggedIn":true,"authMethod":"claude.ai"}' };
@@ -332,7 +338,12 @@ describe('「CLIの管理」のタブ', () => {
   it('別のウィンドウの会話は、そのウィンドウが止めるまで待つ', async () => {
     const id = begin('claude', '向こうの作業');
     const here = new ConversationHub(new ConversationStore(root), new Map([['claude', cli]]), {
-      ...{ onReveal: vi.fn(), onUndelivered: vi.fn(), openDocument: vi.fn() },
+      ...{
+        onReveal: vi.fn(),
+        onUndelivered: vi.fn(),
+        openDocument: vi.fn(),
+        old: new OldRecords(root),
+      },
     });
     onTestFinished(() => here.dispose());
     clis.dispose();

@@ -3,6 +3,7 @@ import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Conversation, REST_MS } from '../../src/core/conversation';
+import { OldRecords } from '../../src/core/lineage/old';
 import { ToolServer } from '../../src/core/peers/server';
 import { createTools } from '../../src/core/peers/tools';
 import { REQUEST_LIMIT_MS, RequestBox } from '../../src/core/requests';
@@ -18,6 +19,7 @@ interface Side {
 }
 
 let root: string;
+let oldRoot: string;
 let server: ToolServer;
 let blocked: Partial<Record<CliId, string>>;
 let documents: { id: string; path: string }[];
@@ -31,7 +33,7 @@ const options = (cli: FakeProvider, owner: string) => {
     ...{ store, provider: cli, owner, onChange: () => undefined, onPlan: () => undefined },
     makeTools: (speaker: Parameters<typeof createTools>[0]) =>
       createTools(speaker, {
-        ...{ store, server },
+        ...{ store, server, old: new OldRecords(oldRoot) },
         catalog: () => Promise.resolve(catalog),
         blocked: (each) => blocked[each],
         openDocument: (id, path) => void documents.push({ id, path }),
@@ -50,6 +52,7 @@ function open(id: CliId, owner: string, text: string): Side {
 
 beforeEach(() => {
   root = temporaryDir();
+  oldRoot = temporaryDir();
   server = new ToolServer();
   onTestFinished(() => server.dispose());
   blocked = {};
