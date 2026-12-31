@@ -414,9 +414,10 @@ describe('途中で落ちたとき', () => {
     });
     const hub = window();
     hub.open(parentId);
+    // 見ている画面が無くても、渡し終えるまで続ける。やり直しでも、利用者が続けるまで送らない
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(countOfConversations()).toBe(1);
     write.mockRestore();
-    // 見ている画面が無くても、渡し終えるまで続ける。やり直しでも、利用者が続けるまで送らない
     const before = sends().length;
     await vi.advanceTimersByTimeAsync(3_000);
     expect(countOfConversations()).toBe(2);
