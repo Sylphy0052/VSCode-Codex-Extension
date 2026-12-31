@@ -67,12 +67,30 @@ const GUARDS: readonly RegExp[] = [
   /\/\.git\/(?!info\/exclude$|(?:\w+_)?(?:MSG|EDITMSG)$|\*|$)/i,
   /\/\.gitconfig$|\/\.config\/git\//i,
   /\/\.(?:bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zshenv|zprofile)$/i,
-  /\/(?:Code|Code - Insiders|VSCodium|Cursor)\/User\/(?:profiles\/.*\/)?settings\.json$/i,
-  /\/\.vscode-server(?:-insiders)?\/data\/(?:Machine|User)\/settings\.json$/i,
+  // VS Codeとその仲間の、利用者の設定。フォルダーの名前は、作り手ごとに違う
+  /\/(?:User|Machine)\/(?:profiles\/[^/]+\/)?(?:settings|tasks|mcp)\.json$/i,
+  // sshとgitが、つなぐ途中で動かす物
+  /\/\.ssh\/config$/i,
+  /\/\.(?:husky|githooks)(?:\/|$)/i,
   /\/sylphy0052\.vscode-codex-extension(?:\/|$)/i,
   /\/(?:systemd\/user|autostart|LaunchAgents)\//i,
   /^\/etc\//,
 ];
+
+/** 名前が、ほかのコマンドの代わりに動く場所。 */
+const HOME_GUARDS = ['.local/bin', 'bin', '.claude/bin', '.claude/plugins'];
+/** 認証情報があるフォルダー。中を探すと、名前を書かなくても読める。 */
+const HOME_SECRETS = (
+  '.ssh .aws .azure .kube .docker .gnupg .password-store .config/gh .config/glab-cli ' +
+  '.config/gcloud .codex/auth.json .claude/.credentials.json .gemini .git-credentials .netrc .npmrc'
+).split(' ');
+
+/** この下をまとめて探すと、認証情報が読めるか。 */
+export function holdsCredentials(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {
+  const at = locate(path, place);
+  if (at === undefined) return false;
+  return HOME_SECRETS.some((each) => contains(at, `${place.home}/${each}`));
+}
 
 const matches = (path: string | undefined, patterns: readonly RegExp[]): boolean =>
   path !== undefined && patterns.some((pattern) => pattern.test(path));
@@ -80,6 +98,12 @@ const matches = (path: string | undefined, patterns: readonly RegExp[]): boolean
 export function isCredential(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {
   // 今いる場所が分からなくても、名前だけで分かる物がある
   return matches(locate(path, place) ?? `/${path}`, CREDENTIALS);
+}
+
+/** 書き込むと、ほかのコマンドの代わりに動くか。動かすだけなら聞かないので、守りの設定とは分ける。 */
+export function isLauncher(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {
+  const at = locate(path, place);
+  return at !== undefined && HOME_GUARDS.some((each) => contains(`${place.home}/${each}`, at));
 }
 
 export function isGuard(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {

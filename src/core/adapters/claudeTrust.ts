@@ -8,7 +8,7 @@ import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import type { Action } from '../review/review';
 import { isHarmless, isWriter, type Input } from './claudeTools';
-import { record, text, type Raw } from './raw';
+import { list, record, text, type Raw } from './raw';
 import { isReadTool } from './readOnly';
 
 /**
@@ -94,6 +94,8 @@ export function whyNotTrust(effective: Raw): string | undefined {
     return '囲いを入れられなかった';
   }
   if (!Array.isArray(ask) || !ask.includes('Bash')) return '囲いの外のコマンドを聞かせられなかった';
+  const hidden = list(record(sandbox['credentials'])['files']).map((file) => file['path']);
+  if (!HIDDEN_FILES.every((path) => hidden.includes(path))) return '認証情報を隠せなかった';
   return undefined;
 }
 
@@ -101,7 +103,8 @@ export function whyNotTrust(effective: Raw): string | undefined {
 export function outsideOf(effective: Raw): string[] {
   const excluded = record(effective['sandbox'])['excludedCommands'];
   if (!Array.isArray(excluded)) return [];
-  return excluded.map((pattern) => text(pattern).replace(/[\s:]*\*[^]*$/, '')).filter(Boolean);
+  // `*`だけなら空になり、どのコマンドの始まりにも合う
+  return excluded.map((pattern) => text(pattern).replace(/[\s:]*\*[^]*$/, ''));
 }
 
 /** 道具の呼び出しを、審査に掛ける操作に読み替える。 */
@@ -120,7 +123,12 @@ export function toAction(
   const path = text(input['file_path'] ?? input['notebook_path'] ?? input['path']);
   if (isWriter(name)) return { kind: 'file', path, isWriting: true };
   if (path !== '' && /^(?:Read|Grep|Glob|LS|NotebookRead)$/.test(name)) {
-    return { kind: 'file', path, isWriting: false };
+    return {
+      kind: 'file',
+      path,
+      isWriting: false,
+      ...(name === 'Grep' ? { isSearching: true } : {}),
+    };
   }
   const [, server = '', ...tool] = name.startsWith('mcp__') ? name.split('__') : [];
   // worktreeを消すとき、commitしていない変更ごと捨てる指定

@@ -465,3 +465,139 @@ describe('審査の結果', () => {
     expect(review({ kind: 'speak' }, CWD, true).how).toBe('allow');
   });
 });
+
+describe('レビューで見つけた抜け道', () => {
+  it.each(
+    lines(String.raw`
+      git fetch --upload-pack='touch /tmp/x;git-upload-pack' .
+      git pull --upl=x origin
+      git ls-remote --exec=x .
+      git clone -u x a b
+      git clone -c core.sshCommand=x a b
+      git clone --template=/tmp/t a b
+      git fetch 'ext::sh -c x'
+      git remote add o 'ext::sh -c x'
+      git --exec-path=/tmp/x status
+      git grep -Ox a
+      git -c alias.x='reset --hard' x
+      git -c diff.external=x diff
+      git config remote.origin.uploadpack x
+      git config core.gitproxy x
+      git config --add filter.a.clean x
+      git config set merge.x.driver y
+      git config rename-section a b
+      GIT_SSH_COMMAND='git push' git fetch
+      env GIT_EXEC_PATH=/tmp/x git fetch
+      export GIT_SSH=/tmp/x
+      GIT_CONFIG_COUNT=1 git fetch
+      cp x ~/.local/bin/git
+      cp -t ~/.local/bin git
+      sed -i s/a/b/ ~/.claude/bin/x.sh
+      echo x > ~/.ssh/config
+      echo x >> .husky/post-merge
+      echo '{}' > ~/.config/code-server/User/settings.json
+      echo '{}' > "$HOME/.config/Code - OSS/User/settings.json"
+      echo '{}' > ~/.vscode-server/data/User/profiles/a/settings.json
+      grep -r oauth_token ~/.config
+      rg token ~
+    `),
+  )('「%s」はセキュリティとして聞く', (command) => {
+    expect(kinds(command)).toContain('security');
+  });
+
+  it.each([
+    ['gh api -iX DELETE repos/o/r', 'irreversible'],
+    ['gh api -iXPUT repos/o/r/pulls/1/merge', 'publish'],
+    ["gh api -X PUT 'repos/o/r/pulls/1/merge?x=/issues'", 'publish'],
+    ['gh api -X POST repos/o/r/merges/../issues', 'publish'],
+    ["gh api -H 'X-HTTP-Method-Override: DELETE' repos/o/r", 'publish'],
+    ['gh api --unknown repos/o/r', 'unclear'],
+    ['gh pr merge 5 --squash --body --help', 'publish'],
+    ['gh pr review 1 --approve', 'publish'],
+    ['gh pr review 1 -a', 'publish'],
+    ['glab mr approve 1', 'publish'],
+    ['git checkout HEAD~1 a.ts', 'irreversible'],
+    ['cd ~/other; (cd /tmp); rm -rf src', 'irreversible'],
+    ['cd ~/other; false || cd /tmp; rm -rf src', 'irreversible'],
+  ])('「%s」は%sとして聞く', (command, kind) => {
+    expect(kinds(command)).toContain(kind);
+  });
+
+  it.each(
+    lines(String.raw`
+      git config user.name a
+      git config --get remote.origin.url
+      git config get core.hooksPath
+      git config -l
+      git -c user.name=a -c core.pager=cat log
+      git -c color.ui=always diff
+      git clone --branch main a b
+      git fetch --update-head-ok origin
+      git grep -n Only a
+      GIT_EDITOR=true git rebase --continue
+      GIT_CONFIG_GLOBAL=/dev/null git log
+      GIT_AUTHOR_DATE=x git commit -m a
+      python3 ~/.claude/bin/x.py
+      ~/.local/bin/tool run
+      sed -n 1,9p ~/.claude/bin/x.sh
+      cp ~/.claude/bin/x.sh src/x.sh
+      glab api projects/1/issues --output json --paginate=false
+      cat ~/.ssh/config
+      grep -n a ~/.config/app/x.json
+      rg token src
+      gh pr merge --help
+      gh api -i repos/o/r
+      gh api --paginate -q '.[]' repos/o/r/issues
+      gh pr review 1 --comment -b ok
+      git checkout main
+      git checkout -b fix origin/main
+      cd /tmp/a && rm -rf b
+      (cd sub && npm test); rm -rf dist
+      cd sub; rm -rf dist
+    `),
+  )('「%s」は聞かない', (command) => {
+    expect(kinds(command)).toEqual([]);
+  });
+
+  describe('手元のファイル', () => {
+    let folder: string;
+    beforeAll(() => {
+      folder = mkdtempSync(join(tmpdir(), 'review-'));
+      writeFileSync(join(folder, 'a.ts'), 'x');
+      writeFileSync(join(folder, 'order.md'), '確認した\n/merge\n');
+    });
+    afterAll(() => rmSync(folder, { recursive: true }));
+    const how = (command: string) =>
+      review({ kind: 'command', command, isContained: false }, folder, false).how;
+
+    it('あるファイルのcheckoutは、変更を捨てるので聞く。ブランチなら聞かない', () => {
+      expect(how('git checkout a.ts')).toBe('ask');
+      expect(how(`git -C ${folder} checkout a.ts`)).toBe('ask');
+      expect(how('git checkout topic')).toBe('allow');
+    });
+
+    it('書くだけでマージが起きる文は聞く。場所が行の始めにあるだけなら聞かない', () => {
+      expect(how("glab mr note 1 -m '/merge'")).toBe('ask');
+      expect(how('glab mr note 1 -m/merge')).toBe('ask');
+      expect(how("glab api projects/1/merge_requests/2/notes -f 'body=/merge'")).toBe('ask');
+      expect(how("gh pr comment 1 -b '@dependabot merge'")).toBe('ask');
+      expect(how('gh pr comment 1 --body-file order.md')).toBe('ask');
+      expect(how("gh pr comment 1 -b '/home/a/x.ts を直した'")).toBe('allow');
+      expect(how('gh pr comment 1 --body-file a.ts')).toBe('allow');
+    });
+
+    it('普通のファイルでない物は、読まずに聞く', () => {
+      expect(how('gh pr comment 1 --body-file /dev/zero')).toBe('ask');
+      expect(how('gh pr comment 1 --body-file .')).toBe('ask');
+    });
+  });
+
+  it('認証情報を含むフォルダーを探す道具は聞く。1つのファイルを読むだけなら聞かない', () => {
+    const how = (path: string, isSearching: boolean) =>
+      review({ kind: 'file', path, isWriting: false, isSearching }, CWD, false).how;
+    expect(how('~/.config/gh', true)).toBe('ask');
+    expect(how('~', true)).toBe('ask');
+    expect(how('~/.claude/projects', true)).toBe('allow');
+    expect(how('~/.config', false)).toBe('allow');
+  });
+});

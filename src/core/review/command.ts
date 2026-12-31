@@ -3,12 +3,22 @@
  *
  * 見るのは、コマンドの文に書いてある物だけ。スクリプトの中と、sshの先で動くスクリプトの中は見えない。
  */
+import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import { hasLong, hasShort, irreversible, operands, security, unclear, values } from './finding';
 import type { Finding } from './finding';
 import { reviewForge, type ForgeText } from './forge';
 import { launchedByGit, readGit, reviewGit } from './git';
-import { contains, isBelow, isCredential, isGuard, locate, type Place } from './paths';
+import {
+  contains,
+  holdsCredentials,
+  isBelow,
+  isCredential,
+  isGuard,
+  isLauncher,
+  locate,
+  type Place,
+} from './paths';
 import { erasesData, isRemote, isSqlClient, reviewRemote } from './remote';
 import { flatten, parse, type Step, type Word } from './shell';
 
@@ -30,12 +40,18 @@ const INERT = set('echo printf grep egrep fgrep rg ag ack which type man test [ 
 const READERS = set(
   'cat head tail less more ls stat wc file diff cmp grep egrep fgrep rg jq yq test [ [[ du realpath readlink cd find',
 );
+/** 引数の場所へ書き込む物。写す物は、最後の引数へ書く。 */
+const PLACERS = set('tee chmod touch dd');
+const COPIERS = set('cp mv ln install rsync');
 const KEYWORDS = set('if then elif else fi do done while until time { } ! ( coproc');
 const DOWNLOADERS = set('curl wget base64 xxd openssl aria2c http');
 const RAISERS = set('sudo su doas pkexec runuser gsudo');
 const BREAKERS = set('shred wipefs mkfs blkdiscard fdisk parted sgdisk srm');
 const SECRET_NAME =
   /\$\{?!?\w*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL)\w*/i;
+/** gitやシェルに、別のコマンドを動かさせる環境変数。 */
+const HIJACK =
+  /^(?:GIT_(?:SSH|SSH_COMMAND|EXEC_PATH|PROXY_COMMAND|ASKPASS|EXTERNAL_DIFF|TEMPLATE_DIR|EDITOR|SEQUENCE_EDITOR|PAGER|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM)|SSH_ASKPASS|LD_PRELOAD|BASH_ENV|PROMPT_COMMAND)=(?!(?:|true|false|:|cat|less|\/bin\/true|\/dev\/null)$)|^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)=/s;
 const MAX_DEPTH = 6;
 /** 1つの並びの中で、コマンドの名前とみなして調べる語の数。 */
 const MAX_PROGRAMS = 100;
@@ -91,6 +107,10 @@ class Walk {
   /** この文の中で決めた、中身の分かる変数。 */
   private readonly known = new Map<string, string>();
   private place: Place;
+  /** `cd`が効かなかったときに、まだいるかもしれない場所。 */
+  private readonly others: Place['cwd'][] = [];
+  /** 今読んでいる文では、`cd`の後ろが、移った先で動くとは限らないか。 */
+  private isUnsure = false;
 
   constructor(
     place: Place,
@@ -107,7 +127,11 @@ class Walk {
     }
     const { steps, isBroken } = parse(command);
     if (isBroken) this.findings.push(unclear('引用符か括弧が閉じていなくて読めない'));
+    const { isUnsure } = this;
+    // `(cd x); rm y`や`cd x; rm y`では、`cd`の前の場所で消すことがある。`&&`だけなら、移れなければ動かない
+    this.isUnsure = /[;\n(|]|(?<!&)&(?!&)/.test(command.trim());
     for (const step of flatten(steps)) this.walk(step, depth);
+    this.isUnsure = isUnsure;
   }
 
   /** 前に決めた変数を、中身に置き換える。 */
@@ -136,6 +160,9 @@ class Walk {
 
   private walk(step: Step, depth: number): void {
     const filled = step.words.map((given) => this.fill(given));
+    if (!INERT.has(programOf(filled[0]?.text ?? '')) && filled.some((w) => HIJACK.test(w.text))) {
+      this.findings.push(security('環境変数で、別のコマンドを動かさせる'));
+    }
     let words = this.assign(filled);
     while (words[0] !== undefined && KEYWORDS.has(words[0].text))
       words = this.assign(words.slice(1));
@@ -175,6 +202,7 @@ class Walk {
     const [target] = args.filter(({ text }) => !text.startsWith('-') || text === '-');
     const isKnown = target !== undefined && !target.isOpen && target.text !== '-';
     const cwd = target === undefined ? this.place.home : isKnown ? target.text : undefined;
+    if (this.isUnsure) this.others.push(this.place.cwd);
     this.place = {
       ...this.place,
       cwd: cwd === undefined ? undefined : locate(cwd, this.place),
@@ -185,6 +213,7 @@ class Walk {
   private checkPlaces(step: Step, words: readonly Word[]): void {
     const name = programOf(words[0]?.text ?? '');
     const args = words.slice(1);
+    const texts = args.map(({ text }) => text);
     // 探す言葉は、場所ではない
     const isSearching = /^(?:e|f)?grep$|^rg$/.test(name);
     const skipped = isSearching ? args.find(({ text }) => !text.startsWith('-')) : undefined;
@@ -197,11 +226,24 @@ class Walk {
     const isSecret = [...mentioned, ...writes]
       .flatMap(parts)
       .some((path) => path !== '' && isCredential(path, this.place));
-    if (isSecret) this.findings.push(security('認証情報のファイルに触る'));
+    // 囲いの中では、認証情報のファイルは隠れている
+    const isSweeping =
+      !this.isContained &&
+      isSearching &&
+      (name === 'rg' ||
+        hasShort(texts, 'rR', 'efmABCd') ||
+        hasLong(texts, '--recursive', '--rec')) &&
+      mentioned.some(({ text }) => !text.startsWith('-') && holdsCredentials(text, this.place));
+    if (isSecret || isSweeping) this.findings.push(security('認証情報のファイルに触る'));
     const written = READERS.has(name) || name === 'git' ? writes : [...mentioned, ...writes];
-    const isTouchingGuard = written
-      .flatMap(parts)
-      .some((path) => path !== '' && isGuard(path, this.place));
+    const isPlacing = PLACERS.has(name) || (name === 'sed' && hasShort(texts, 'i', 'ef'));
+    // 写す先を先に書く指定（`-t`）なら、どれが先かを決めずに全部見る
+    const isLast = COPIERS.has(name) && !hasShort(texts, 't') && !hasLong(texts, '--target', '--t');
+    const copied = COPIERS.has(name) ? (isLast ? args.slice(-1) : args) : [];
+    const placed = [...(isPlacing ? mentioned : copied), ...writes];
+    const isTouchingGuard =
+      written.flatMap(parts).some((path) => path !== '' && isGuard(path, this.place)) ||
+      placed.flatMap(parts).some((path) => path !== '' && isLauncher(path, this.place));
     if (isTouchingGuard) this.findings.push(security('確認や起動の設定を書き換えうる'));
   }
 
@@ -222,7 +264,7 @@ class Walk {
     const texts = args.map(({ text }) => text);
     if (name === 'git') {
       const call = readGit(texts);
-      this.findings.push(...reviewGit(call));
+      this.findings.push(...reviewGit(call, (path) => this.isThere(path, call.at)));
       for (const inside of launchedByGit(call)) this.run(inside, depth + 1);
     } else if (name === 'gh' || name === 'glab') {
       const { findings, sending } = reviewForge(name, texts);
@@ -237,6 +279,13 @@ class Walk {
     if (isSqlClient(name)) this.sql(texts, step);
   }
 
+  /** gitが動く場所に、その名前の物があるか。場所が分からなければ、拡張子で見分ける。 */
+  private isThere(path: string, at: string | undefined): boolean {
+    const cwd = at === undefined ? this.place.cwd : locate(at, this.place);
+    const found = locate(path, { ...this.place, cwd });
+    return found === undefined ? /\.[a-z]\w*$/i.test(path) : existsSync(found);
+  }
+
   private remove(args: readonly Word[], step: Step): void {
     const texts = args.map(({ text }) => text);
     const names = new Set(operands(texts));
@@ -247,7 +296,9 @@ class Walk {
     if (
       isFed ||
       targets.length === 0 ||
-      targets.some((target) => !staysInside(target, this.place))
+      [this.place.cwd, ...this.others].some((cwd) =>
+        targets.some((target) => !staysInside(target, { ...this.place, cwd })),
+      )
     ) {
       this.findings.push(irreversible('作業場所と一時フォルダーの外か、決まらない場所を消す'));
     }

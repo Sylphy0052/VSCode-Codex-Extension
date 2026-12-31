@@ -10,12 +10,17 @@ import { redact } from '../redact';
 import { reviewCommand } from './command';
 import type { Finding } from './finding';
 import type { ForgeText } from './forge';
-import { isCredential, isGuard, locate, type Place } from './paths';
+import { holdsCredentials, isCredential, isGuard, isLauncher, locate, type Place } from './paths';
 
 /** CLIがしようとしている操作。 */
 export type Action =
   | { kind: 'command'; command: string; /** 囲いの中で動くか */ isContained: boolean }
-  | { kind: 'file'; path: string; isWriting: boolean }
+  | {
+      kind: 'file';
+      path: string;
+      isWriting: boolean;
+      /** 下をまとめて探すか */ isSearching?: boolean;
+    }
   /** 別の会話へ文を送る。 */
   | { kind: 'speak' }
   | {
@@ -38,15 +43,25 @@ export function placeOf(cwd: string): Place {
   return { cwd, root: cwd, home: homedir(), temps: TEMPS };
 }
 
+/** 書くだけでマージや承認が起きる文。GitLabの`/merge`、GitHubで動くボットへの命令。 */
+const ORDER = /(?:^(?:-\w=?)?|[="]|\\n)\s*\/[a-z_]+(?=\s|["\\]|$)|@dependabot\s+(?:squash|merge)/im;
+const ORDER_REASON = '送る文の中の命令で、マージなどが起きうる';
+
 /** 送る文に認証情報があるか、確かめられない理由。 */
 function whyNotSend({ text, files }: ForgeText, place: Place): string | undefined {
   if (redact(text) !== text) return '送る文に、認証情報らしい物がある';
+  if (ORDER.test(text)) return ORDER_REASON;
   for (const file of files) {
     const path = file === '-' ? undefined : locate(file, place);
     try {
-      if (path === undefined || statSync(path).size > MAX_FILE) throw new Error(file);
+      // パイプなどを読むと、相手が書き終わるまで拡張機能ごと止まる
+      const stat = path === undefined ? undefined : statSync(path);
+      if (path === undefined || stat?.isFile() !== true || stat.size > MAX_FILE) {
+        throw new Error(file);
+      }
       const body = readFileSync(path, 'utf8');
       if (redact(body) !== body) return '送るファイルに、認証情報らしい物がある';
+      if (ORDER.test(body)) return ORDER_REASON;
     } catch {
       return '送るファイルの中身を確かめられない';
     }
@@ -67,10 +82,13 @@ function reasonsOf(action: Action, place: Place): { reasons: string[]; isBlind: 
       return { reasons: [...findings.map((f: Finding) => f.reason), ...unsent], isBlind };
     }
     case 'file':
-      if (isCredential(action.path, place)) {
+      if (
+        isCredential(action.path, place) ||
+        (action.isSearching === true && holdsCredentials(action.path, place))
+      ) {
         return { ...none, reasons: ['認証情報のファイルに触る'] };
       }
-      return action.isWriting && isGuard(action.path, place)
+      return action.isWriting && (isGuard(action.path, place) || isLauncher(action.path, place))
         ? { ...none, reasons: ['確認や起動の設定を書き換える'] }
         : none;
     case 'speak':

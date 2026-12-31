@@ -44,7 +44,7 @@ const SETTINGS =
   /^(?:secret|variable|ssh-key|gpg-key|deploy-key|token|securefile|alias|extension|config|ruleset)$/;
 /** IssueとPRの、文だけを書くapiの場所。PRそのものは、行き先のブランチも変えられるので含めない。 */
 const TEXT_PATH =
-  /\/(?:issues(?:\/\d+)?|(?:issues|pulls|merge_requests)\/(?:\d+\/)?(?:comments|notes|labels|discussions)(?:\/\w+)?(?:\/(?:replies|notes))?)(?:\?.*)?$/;
+  /^(?:https:\/\/api\.github\.com)?\/?(?:repos\/[\w.-]+\/[\w.-]+|projects\/[\w.:%-]+)\/(?:issues(?:\/\d+)?|(?:issues|pulls|merge_requests)\/(?:\d+\/)?(?:comments|notes|labels|discussions)(?:\/\w+)?(?:\/(?:replies|notes))?)$/;
 
 export interface ForgeText {
   /** 送る文と、送るファイルの場所。 */
@@ -70,8 +70,32 @@ function sendingOf(args: readonly string[], isApi: boolean): ForgeText {
   return { text: args.join('\n'), files: files.filter((file) => file !== '') };
 }
 
-function reviewApi(args: readonly string[]): ForgeReview {
-  const [path = ''] = operands(args, [...TAKING, ...FIELDS]);
+/** apiの指定のうち、値を取らない物。 */
+const API_SWITCHES = new Set('-i --include --paginate --slurp --silent --verbose'.split(' '));
+const API_TAKING = [...TAKING, ...FIELDS, '-o', '--output'];
+const isApiFlag = (arg: string): boolean =>
+  API_TAKING.some((name) =>
+    name.startsWith('--') ? arg === name || arg.startsWith(`${name}=`) : arg.startsWith(name),
+  );
+
+function reviewApi(given: readonly string[]): ForgeReview {
+  // `-iX DELETE`のようなまとめ書きを、1つずつに分ける
+  const args = given.flatMap((arg) => {
+    const [, rest] = /^-i+([^i].*)$/s.exec(arg) ?? [];
+    return rest === undefined ? [arg] : ['-i', `-${rest}`];
+  });
+  const paths = operands(args, API_TAKING);
+  const isOdd = args.some((arg, i) => {
+    const isValue = API_TAKING.includes(args[i - 1] ?? '');
+    return (
+      !isValue && /^-./.test(arg) && !API_SWITCHES.has(arg.split('=')[0] ?? '') && !isApiFlag(arg)
+    );
+  });
+  if (isOdd || paths.length !== 1) return ask(unclear('apiの指定を読めない'));
+  if (values(args, '-H', '--header').some((header) => /method-override/i.test(header))) {
+    return ask(publish('GitHubかGitLabを書き換える（api）'));
+  }
+  const [path = ''] = paths.map((each) => each.replace(/[?#].*$/s, ''));
   const isSending = values(args, ...FIELDS).length > 0;
   // 2回書くと後の方が効くが、読み違えないよう、1つでも書き換える物があれば書き換えとみなす
   const asked = values(args, '-X', '--method').map((method) => method.toUpperCase());
@@ -88,7 +112,8 @@ function reviewApi(args: readonly string[]): ForgeReview {
   }
   if (writing.length === 0 && (method !== undefined || !isSending)) return ask();
   if (method === 'DELETE') return ask(irreversible('GitHubかGitLabの物を消す（api）'));
-  if (TEXT_PATH.test(path)) return { findings: [], sending: sendingOf(args, true) };
+  if (TEXT_PATH.test(path) && !path.includes('..'))
+    return { findings: [], sending: sendingOf(args, true) };
   return ask(publish(`GitHubかGitLabを書き換える（api ${method ?? 'POST'}）`));
 }
 
@@ -97,6 +122,12 @@ function reviewAction(topic: string, action: string, said: string, rest: string[
   if (/^(?:delete|remove|rm)$/.test(action)) {
     return ask(irreversible(`GitHubかGitLabの物を消す（${said}）`));
   }
+  // 承認は、マージの条件を外す
+  const isApproving =
+    action === 'approve' ||
+    (action === 'review' &&
+      (hasLong(rest, '--approve', '--approve') || hasShort(rest, 'a', 'bFR')));
+  if (topic === 'pr' && isApproving) return ask(publish('PRを承認する'));
   if (Object.hasOwn(TEXTS, topic) && TEXTS[topic]?.has(action) === true) {
     const isDeleting =
       hasLong(rest, '--delete-branch', '--delete') ||
@@ -123,7 +154,9 @@ const SAME: Record<string, string> = { mr: 'pr', project: 'repo', snippet: 'gist
 export function reviewForge(name: string, args: readonly string[]): ForgeReview {
   const [first = '', action = ''] = operands(args, TAKING);
   const topic = Object.hasOwn(SAME, first) ? (SAME[first] ?? first) : first;
-  if (topic === '' || READ_TOPICS.has(topic) || args.includes('--help')) return ask();
+  // 値としての`--help`（`--body --help`など）は、使い方を出さずに動く
+  const isHelp = args.at(-1) === '--help' && args.slice(0, -1).every((arg) => !arg.startsWith('-'));
+  if (topic === '' || READ_TOPICS.has(topic) || isHelp) return ask();
   const rest = args.slice(args.indexOf(first) + 1);
   if (topic === 'api') return reviewApi(rest);
   const said = [name, first, action].filter((word) => word !== '').join(' ');

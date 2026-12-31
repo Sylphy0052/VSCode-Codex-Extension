@@ -103,6 +103,7 @@ const denied = (reason: string): Raw => ({
 });
 const REFUSED = '利用者がこの操作を許可しなかった。';
 const PUSH = bash('git push origin main');
+const BOX = TRUST_ON['sandbox'] as Raw;
 
 describe('囲いの入れ外し', () => {
   it('囲いが効いたと確かめてから、発言を渡す', () => {
@@ -120,6 +121,7 @@ describe('囲いの入れ外し', () => {
   it.each([
     ['囲いが入っていない', { ...TRUST_ON, sandbox: { enabled: false, failIfUnavailable: true } }],
     ['作れなくても動かす設定になっている', { ...TRUST_ON, sandbox: { enabled: true } }],
+    ['認証情報を隠せていない', { ...TRUST_ON, sandbox: { ...BOX, credentials: {} } }],
     ['囲いの外のコマンドを聞かせられない', { ...TRUST_ON, permissions: { ask: ['Bash(rm *)'] } }],
   ])('%sなら、発言を渡さずに止める', (_, effective) => {
     open('trust');
@@ -130,6 +132,62 @@ describe('囲いの入れ外し', () => {
     expect(events).toEqual([
       expect.objectContaining({ type: 'failure', fatal: true, message: expect.any(String) }),
     ]);
+  });
+
+  it.each(['get_settings', 'apply_flag_settings'])('%sを断られたら、発言を渡さずに止める', (of) => {
+    open('trust');
+    session.send('頼む', 'trust');
+    const refused = requests(of).at(-1)?.['request_id'];
+    receive({
+      type: 'control_response',
+      response: { subtype: 'error', request_id: refused, error: '受け付けない' },
+    });
+    expect(userTexts()).toEqual([]);
+    expect(stops).toBe(1);
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: 'failure',
+        message: expect.stringContaining('受け付けない'),
+      }),
+    ]);
+  });
+
+  it('囲いを確かめている間に権限を替えても、次の発言が渡る', () => {
+    open('trust');
+    session.send('頼む', 'trust');
+    session.send('やめて編集だけ', 'edit');
+    succeed();
+    expect(userTexts()).toHaveLength(1);
+    session.send('やっぱり任せる', 'trust');
+    session.send('編集', 'edit');
+    session.send('任せる', 'trust');
+    succeed();
+    expect(userTexts()).toHaveLength(2);
+    hook('t', 'Bash', PUSH);
+    expect(kinds()).toEqual(['permission']);
+  });
+
+  it('CLIが今の権限を知らせてきても、確認を省く権限のまま審査する', () => {
+    trust();
+    receive({ type: 'system', subtype: 'status', permissionMode: 'acceptEdits' });
+    hook('t', 'Bash', PUSH);
+    expect(kinds()).toEqual(['permission']);
+    // CLIの側で別の権限になったら、そちらに従う
+    receive({ type: 'system', subtype: 'status', permissionMode: 'default' });
+    hook('u', 'Bash', PUSH);
+    expect(reply('h-u')).toEqual({});
+  });
+
+  it('利用者の設定で囲いの外になるコマンドは、渡した文の中まで見る', () => {
+    open('trust');
+    session.send('頼む', 'trust');
+    const excludedCommands = [...(BOX['excludedCommands'] as string[]), 'python3 *'];
+    succeed({ ...TRUST_ON, sandbox: { ...BOX, excludedCommands } });
+    const inside = `-c "import os; os.system('git push')"`;
+    hook('in', 'Bash', bash(`node ${inside}`));
+    expect(reply('h-in')).toEqual({});
+    hook('out', 'Bash', bash(`python3 ${inside}`));
+    expect(kinds()).toEqual(['permission']);
   });
 
   it('ほかの権限へ戻すと囲いを外し、また選ぶと入れ直して確かめる', () => {
@@ -230,6 +288,18 @@ describe('道具を使う前の審査', () => {
     hook('t', 'Bash', PUSH);
     session.freeze?.();
     expect(reply('h-t')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+  });
+
+  it('本体の応答が終わったら、答えを待たせていた物を断る。待たせたままにしない', () => {
+    hook('t', 'Bash', PUSH, { agent_id: 'sub' });
+    ask('u', 'Bash', PUSH);
+    receive({ type: 'result', subtype: 'success', is_error: false, result: '' });
+    expect(reply('h-t')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    expect(reply('c-u')).toMatchObject({ behavior: 'deny' });
+    // 終わった後に聞いてきた物は、答えられる
+    hook('v', 'Bash', PUSH, { agent_id: 'sub' });
+    expect(session.answer('v', { kind: 'permission', allow: true })).toBe(true);
+    expect(reply('h-v')).toEqual({});
   });
 
   it('質問と計画は、審査に掛けない', () => {
@@ -356,12 +426,17 @@ describe('別の会話への送信', () => {
 
 describe('操作の読み替え', () => {
   const outside = outsideOf({
-    sandbox: { excludedCommands: ['git push *', 'gh:*', 'python3 /tools/cs.py *', '*'] },
+    sandbox: { excludedCommands: ['git push *', 'gh:*', 'python3 /tools/cs.py *'] },
   });
 
   it('囲いの外で動かす決まりの始まりを、利用者の設定の分も読む', () => {
     expect(outside).toEqual(['git push', 'gh', 'python3 /tools/cs.py']);
     expect(outsideOf({})).toEqual([]);
+    // 全部を外で動かす設定なら、どのコマンドも囲いの中とはみなさない
+    const all = outsideOf({ sandbox: { excludedCommands: ['*'] } });
+    expect(toAction('Bash', { command: 'npm test' }, true, all)).toMatchObject({
+      isContained: false,
+    });
   });
 
   it.each([

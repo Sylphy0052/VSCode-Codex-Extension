@@ -64,8 +64,8 @@ export class ClaudeRequests {
   ) {}
 
   /** 待っている要求を全部断る。 */
-  denyAll(): void {
-    for (const waiting of this.pending.values()) this.refuse(waiting, FROZEN_REASON);
+  denyAll(reason: string = FROZEN_REASON): void {
+    for (const waiting of this.pending.values()) this.refuse(waiting, reason);
     this.clear();
   }
 
@@ -180,7 +180,7 @@ export class ClaudeRequests {
    */
   private hold(requestId: string, hook: Raw): void {
     const [name, input] = [text(hook['tool_name']), record(hook['tool_input'])];
-    const verdict = TALKING.has(name) ? undefined : this.judge(name, input, true);
+    const verdict = TALKING.has(name) ? undefined : this.judge(name, input, this.host.isTrusting());
     const id = text(hook['tool_use_id']) || requestId;
     const agent = this.agents.nameOf(text(hook['agent_id']));
     if (verdict?.how === 'deny') {

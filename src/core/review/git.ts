@@ -10,11 +10,15 @@ import {
   type Finding,
 } from './finding';
 
+type Exists = (path: string) => boolean;
+
 export interface GitCall {
   sub: string;
   args: string[];
   /** `-c 名前=値`。 */
   config: string[];
+  /** `-C`で指定した、動く場所。 */
+  at?: string;
 }
 
 const TAKING = new Set(
@@ -23,16 +27,21 @@ const TAKING = new Set(
 
 export function readGit(args: readonly string[]): GitCall {
   const config: string[] = [];
+  let at: string | undefined;
   let i = 0;
   for (; i < args.length; i += 1) {
     const arg = args[i] ?? '';
     if (!arg.startsWith('-')) break;
     if (arg.startsWith('--config-env=')) config.push(arg.slice('--config-env='.length));
+    // gitの部品の場所を差し替える。知らない設定と同じに扱う
+    if (arg.startsWith('--exec-path=')) config.push(arg.slice(2));
     if (!TAKING.has(arg)) continue;
     i += 1;
     if (arg === '-c' || arg === '--config-env') config.push(args[i] ?? '');
+    if (arg === '-C') at = args[i];
   }
-  return { sub: (args[i] ?? '').toLowerCase(), args: args.slice(i + 1), config };
+  const call = { sub: (args[i] ?? '').toLowerCase(), args: args.slice(i + 1), config };
+  return at === undefined ? call : { ...call, at };
 }
 
 const isOff = (value: string): boolean => /^(?:false|no|off|0|)$/i.test(value);
@@ -45,9 +54,19 @@ function cleans({ args, config }: GitCall): boolean {
   return isUnlocked || hasLong(args, '--force', '--f') || hasShort(args, 'f', 'e');
 }
 
-function overwritesByCheckout({ args }: GitCall): boolean {
+/** `git checkout 場所`は、`--`が無くても、その場所の変更を捨てる。 */
+function namesPath({ args }: GitCall, exists: Exists): boolean {
+  const isBranching =
+    hasShort(args, 'bBt') || hasLong(args, '--orphan', '--or') || hasLong(args, '--track', '--tr');
+  const [first, ...more] = operands(args);
+  return !isBranching && first !== undefined && (more.length > 0 || exists(first));
+}
+
+function overwritesByCheckout(call: GitCall, exists: Exists): boolean {
+  const { args } = call;
   const after = args.indexOf('--');
   return (
+    namesPath(call, exists) ||
     hasShort(args, 'fp', 'bB') ||
     hasLong(args, '--force', '--f') ||
     hasLong(args, '--patch', '--patc') ||
@@ -59,7 +78,7 @@ function overwritesByCheckout({ args }: GitCall): boolean {
   );
 }
 
-function losesFiles(call: GitCall): string | undefined {
+function losesFiles(call: GitCall, exists: Exists): string | undefined {
   const { sub, args } = call;
   const [first] = operands(args);
   const isForced = hasShort(args, 'f', 'cC') || hasLong(args, '--force', '--f');
@@ -71,7 +90,7 @@ function losesFiles(call: GitCall): string | undefined {
       return isHard ? 'commitしていない変更を捨てる（git reset）' : undefined;
     }
     case 'checkout':
-      return overwritesByCheckout(call)
+      return overwritesByCheckout(call, exists)
         ? 'commitしていない変更を捨てる（git checkout）'
         : undefined;
     case 'switch':
@@ -132,24 +151,96 @@ function losesHistory({ sub, args }: GitCall): string | undefined {
   }
 }
 
-/** 書き換えると、後のgitが別のコマンドを動かすか、別の相手へ送る設定。 */
-const GUARDED =
-  /^(?:core\.(?:hookspath|sshcommand|fsmonitor|editor|pager|askpass)|credential\.|alias\.|url\.|filter\.|remote\..+\.(?:push)?url|include)/i;
+/**
+ * 変えても、gitが別のコマンドを動かしたり、別の相手へ送ったりしない設定。
+ * 動かす側の設定は多く、版ごとに増えるので、安全な物だけを挙げて、ほかは聞く。
+ */
+const SAFE_CONFIG = new RegExp(
+  `^(?:${[
+    'user\\.(?:name|email)',
+    'init\\.defaultbranch',
+    'pull\\.(?:rebase|ff)',
+    'push\\.(?:default|autosetupremote|followtags)',
+    'fetch\\.(?:prune|parallel)',
+    'core\\.(?:quotepath|autocrlf|eol|safecrlf|filemode|ignorecase|longpaths|symlinks|abbrev|commentchar)',
+    '(?:color|advice|column|status|log|commit|tag|rebase|rerere|gc|maintenance|feature|index)\\.[\\w.-]+',
+    'branch\\..+\\.(?:remote|merge|rebase|description)',
+    'merge\\.(?:conflictstyle|ff|renames|renamelimit)',
+    'diff\\.(?:algorithm|renames|renamelimit|context|noprefix|mnemonicprefix|colormoved)',
+    'clean\\.requireforce',
+    'safe\\.directory',
+    'worktree\\.guessremote',
+    'submodule\\.recurse',
+  ].join('|')})$`,
+  'i',
+);
+/** 画面へ出す道具と編集の道具を、何もしない物に替えるだけの指定。 */
+const QUIET =
+  /^(?:core\.(?:pager|editor)|sequence\.editor|pager\.\w+)=(?:cat|less|true|false|:|)$/i;
+const nameOf = (entry: string): string => entry.split('=')[0] ?? '';
+const isSafeEntry = (entry: string): boolean =>
+  SAFE_CONFIG.test(nameOf(entry)) || QUIET.test(entry);
+
+/** 相手とのやり取りの間に、別のコマンドを動かす指定。 */
+function launchesOther({ sub, args }: GitCall): boolean {
+  if (args.some((arg) => /(?:^|=)ext::/i.test(arg))) return true;
+  switch (sub) {
+    case 'clone':
+    case 'init':
+      return (
+        hasLong(args, '--upload-pack', '--upl') ||
+        hasLong(args, '--template', '--te') ||
+        (sub === 'clone' && hasShort(args, 'u', 'bcjo'))
+      );
+    case 'fetch':
+    case 'pull':
+    case 'ls-remote':
+    case 'fetch-pack':
+      return hasLong(args, '--upload-pack', '--upl') || hasLong(args, '--exec', '--ex');
+    case 'push':
+    case 'send-pack':
+    case 'archive':
+      return hasLong(args, '--receive-pack', '--rece') || hasLong(args, '--exec', '--ex');
+    case 'grep':
+      return hasShort(args, 'O', 'efABCm') || hasLong(args, '--open-files-in-pager', '--op');
+    case 'difftool':
+      return hasShort(args, 'x', 't') || hasLong(args, '--extcmd', '--ext');
+    default:
+      return false;
+  }
+}
+
+function changesConfig(args: readonly string[]): string | undefined {
+  const rest = operands(args, ['-f', '--file', '--type', '--default', '--blob']);
+  const [first = '', ...more] = rest;
+  const isReading =
+    /^(?:get|list)$/.test(first) ||
+    hasShort(args, 'l', 'f') ||
+    args.some((arg) => /^--(?:get|list)/.test(arg));
+  if (isReading) return undefined;
+  if (
+    /^(?:edit|rename-section|remove-section)$/.test(first) ||
+    args.some((arg) => /^--(?:edit|rename-s|remove-s)/.test(arg)) ||
+    hasShort(args, 'e', 'f')
+  ) {
+    return 'gitの設定を書き換える';
+  }
+  const isCommand = first === 'set' || first === 'unset';
+  const name = isCommand ? (more[0] ?? '') : first;
+  const isWriting = isCommand || more.length > 0 || hasLong(args, '--unset-all', '--un');
+  return isWriting && !SAFE_CONFIG.test(name) ? `gitの設定を変える（${name}）` : undefined;
+}
 const HAS_CHECKS = new Set('commit merge push rebase am cherry-pick revert'.split(' '));
 
-function changesGuard({ sub, args, config }: GitCall): string | undefined {
-  if (config.some((entry) => /^(?:core\.(?:hookspath|ssh|fsm|ask)|credential\.)/i.test(entry))) {
-    return 'gitのフックか認証の設定を変えて動かす';
-  }
+function changesGuard(call: GitCall): string | undefined {
+  const { sub, args, config } = call;
+  const given = sub === 'clone' ? [...config, ...values(args, '-c', '--config')] : config;
+  const odd = given.find((entry) => !isSafeEntry(entry));
+  if (odd !== undefined) return `gitの設定を変えて動かす（${nameOf(odd)}）`;
+  if (launchesOther(call)) return 'gitに別のコマンドを動かさせる';
   if (sub.startsWith('credential')) return 'gitの認証情報を扱う';
-  if (sub === 'config') {
-    const rest = operands(args, ['-f', '--file', '--type', '--default', '--blob']);
-    const [name = '', ...more] = rest[0] === 'set' || rest[0] === 'unset' ? rest.slice(1) : rest;
-    const isWriting =
-      more.length > 0 || rest[0] === 'unset' || hasLong(args, '--unset-all', '--un');
-    if (isWriting && GUARDED.test(name)) return `gitの設定を変える（${name}）`;
-    if (hasShort(args, 'e', 'f') || hasLong(args, '--edit', '--e')) return 'gitの設定を書き換える';
-  }
+  const changed = sub === 'config' ? changesConfig(args) : undefined;
+  if (changed !== undefined) return changed;
   const isSkipping =
     hasLong(args, '--no-verify', '--no-veri') ||
     (sub === 'commit' && hasShort(args, 'n', 'mFCcSut'));
@@ -182,8 +273,11 @@ function reviewPush({ args, config }: GitCall): Finding[] {
   ];
 }
 
-export function reviewGit(call: GitCall): Finding[] {
-  const lost = [losesFiles(call), losesHistory(call)].filter((reason) => reason !== undefined);
+/** existsは、その名前のファイルかフォルダーが、動く場所にあるか。 */
+export function reviewGit(call: GitCall, exists: Exists = () => false): Finding[] {
+  const lost = [losesFiles(call, exists), losesHistory(call)].filter(
+    (reason) => reason !== undefined,
+  );
   const guard = changesGuard(call);
   return [
     ...(call.sub === 'push' || call.sub === 'send-pack' ? reviewPush(call) : []),

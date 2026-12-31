@@ -34,6 +34,7 @@ const STOP_TASK = 'stop_task';
 const GUARD_WAIT_S = 14 * 24 * 60 * 60;
 /** 会話が使っている量を聞く指示。 */
 const CONTEXT = 'get_context_usage';
+const ENDED_REASON = '利用者が答える前に、本体の応答が終わった。この操作は実行していない。';
 const NOT_CHOSEN: Choice = {};
 /** CLIが返した権限の名前から。知らない名前でも、計画中でないことだけは分かる。 */
 const modeOf = (name: string): Mode =>
@@ -198,6 +199,8 @@ class ClaudeSession implements AgentSession {
     const isWanted = this.mode === 'trust';
     if (isWanted === (this.isBoxed || this.boxCheck !== undefined)) return;
     this.isBoxed = false;
+    // 待つのをやめた確認の返事は、もう拾わない。残すと、次の発言がいつまでも渡らない
+    if (this.boxCheck !== undefined) this.changes.delete(this.boxCheck);
     this.boxCheck = undefined;
     this.change({ subtype: 'apply_flag_settings', settings: isWanted ? TRUST_ON : TRUST_OFF });
     if (!isWanted) return;
@@ -537,7 +540,8 @@ class ClaudeSession implements AgentSession {
 
   private onResult(message: Raw): void {
     this.isResponding = false;
-    this.requests.clear();
+    // 裏の下位のエージェントが、答えを待っていることがある。画面からは答えられなくなるので、断って先へ進ませる
+    this.requests.denyAll(ENDED_REASON);
     this.control({ subtype: CONTEXT });
     // 利用者のフックが断った発言は、読んだという知らせが無いまま、成功として終わる
     const isBlocked = record(message['prompt_ending'])['kind'] === 'blocked_by_hook';
