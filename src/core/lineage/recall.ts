@@ -66,7 +66,7 @@ function headOf(generation: Generation): string {
   return [
     `${stamp(from)}〜${stamp(to)}`,
     ...(cli === undefined ? [] : [CLI_NAMES[cli]]),
-    ...(problem === undefined ? [] : [`記録の一部を読めない: ${short(problem, MAX_HIT)}`]),
+    ...(problem === undefined ? [] : [`記録に欠けがある: ${short(problem, MAX_HIT)}`]),
   ].join(' / ');
 }
 
@@ -112,7 +112,10 @@ export function showGeneration({ generations }: Lineage, number: number): string
     `会話の番号: ${id}`,
     ...(folder === undefined ? [] : [`作業場所: ${short(folder, MAX_FOLDER)}`]),
   ];
-  if (shown.voices.length === 0) return [...head, '発言の記録が無い。'].join('\n');
+  if (shown.voices.length === 0) {
+    const why = shown.problem === undefined ? '発言の記録が無い。' : '発言を読めなかった。';
+    return [...head, why].join('\n');
+  }
   const isKept = ({ who }: Voice): boolean => ['user', 'note', 'plan'].includes(who);
   // 残すと決めた物が無ければ、ある物を出す
   const hasKept = shown.voices.some(isKept);
@@ -138,7 +141,7 @@ export function showGeneration({ generations }: Lineage, number: number): string
 }
 
 /** 中身の行のうち、誰の文かの見出しに見える物。 */
-const LABEL = new RegExp(`^\\[(?:${Object.values(WHO_NAMES).join('|')})`, 'gm');
+const LABEL = new RegExp(`^[^\\S\\n]*[[［](?:${Object.values(WHO_NAMES).join('|')})`, 'gm');
 const labelOf = ({ who, at }: Voice): string =>
   at === undefined ? WHO_NAMES[who] : `${WHO_NAMES[who]} ${stamp(at)}`;
 const plain = (text: string): string => text.normalize('NFKC').toLowerCase();
@@ -180,7 +183,9 @@ export function searchLineage({ generations }: Lineage, query: string, only?: nu
     problem === undefined ? [] : [`G${index + 1}`],
   );
   const unread =
-    problems.length === 0 ? [] : [`記録の一部を読めず、探せていない会話: ${problems.join('、')}`];
+    problems.length === 0
+      ? []
+      : [`記録に欠けがあり、全部は探せていない会話: ${problems.join('、')}`];
   if (hits.length === 0) {
     const where = only === undefined ? `${generations.length}個の会話` : `G${only}`;
     return [

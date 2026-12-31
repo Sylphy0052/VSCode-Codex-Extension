@@ -103,7 +103,8 @@ describe('拡張機能の起動', () => {
     send(openChat(), '続き');
     cli.starts[0]?.onSession('child');
     mkdirSync(join(storage, 'handoff', 'sessions'), { recursive: true });
-    const link = { kind: 'handoffIn', at: 1, parent: 'parent', provider: 'claude' };
+    const at = Date.UTC(2026, 11, 1, 1);
+    const link = { kind: 'handoffIn', at, parent: 'parent', provider: 'claude' };
     writeFileSync(join(storage, 'handoff', 'sessions', 'child.jsonl'), JSON.stringify(link));
     const note = join(storage, 'handoff', 'parent-2026-12-01T01-00-00-000.md');
     writeFileSync(note, '色は緑に決めた');

@@ -257,13 +257,19 @@ export class ConversationStore {
   }
 
   readItems(id: string): Item[] {
+    return this.readItemsWithGap(id).items;
+  }
+
+  /** isBroken: 壊れていて捨てた行があったか。 */
+  readItemsWithGap(id: string): { items: Item[]; isBroken: boolean } {
     let text: string;
     try {
       text = readFileSync(this.path(id, 'items.jsonl'), 'utf8');
     } catch (error) {
-      if (isMissing(error)) return [];
+      if (isMissing(error)) return { items: [], isBroken: false };
       throw error;
     }
+    let isBroken = false;
     const items = new Map<string, Item>();
     for (const line of text.split('\n')) {
       if (line === '') continue;
@@ -273,9 +279,10 @@ export class ConversationStore {
       } catch (error) {
         // 書いている途中で落ちた行。その1件だけを失い、残りの会話は開けるようにする
         if (!(error instanceof SyntaxError)) throw error;
+        isBroken = true;
       }
     }
-    return [...items.values()];
+    return { items: [...items.values()], isBroken };
   }
 
   /** 計画の新しい版を書く。版の番号は、今ある最後の次。 */

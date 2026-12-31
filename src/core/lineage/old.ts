@@ -49,9 +49,11 @@ async function readText(path: string): Promise<string | undefined> {
   }
 }
 
-/** 1行に1件の記録。読めた行と、壊れた行があったか。ファイルが無ければ、どちらも無い。 */
-async function readLines(path: string): Promise<{ rows: Raw[]; isBroken: boolean }> {
-  const lines = ((await readText(path)) ?? '').split('\n').filter((line) => line.trim() !== '');
+/** 1行に1件の記録。読めた行と、壊れた行があったか。ファイルが無ければundefined。 */
+async function readLines(path: string): Promise<{ rows: Raw[]; isBroken: boolean } | undefined> {
+  const whole = await readText(path);
+  if (whole === undefined) return undefined;
+  const lines = whole.split('\n').filter((line) => line.trim() !== '');
   const rows = lines.flatMap((line) => {
     try {
       const row: unknown = JSON.parse(line);
@@ -70,7 +72,7 @@ export class OldRecords {
   async linkOf(sessionId: string): Promise<OldLink | undefined> {
     if (!isId(sessionId)) return undefined;
     const path = join(this.folder, 'handoff', 'sessions', `${sessionId}.jsonl`);
-    const { rows, isBroken } = await readLines(path);
+    const { rows, isBroken } = (await readLines(path)) ?? { rows: [], isBroken: false };
     const row = rows.find(({ kind }) => kind === 'handoffIn');
     const parent = text(row?.['parent']);
     // 壊れた行が引き継ぎの行だったかもしれないので、始めの会話だとは言えない
@@ -90,7 +92,9 @@ export class OldRecords {
   async wordsOf({ lineage, snapshot }: OldLink): Promise<{ words: OldWord[]; isBroken: boolean }> {
     if (lineage === undefined || snapshot === undefined) return { words: [], isBroken: false };
     const path = join(this.folder, 'handoff', 'lineage', lineage, `${snapshot}.jsonl`);
-    const { rows, isBroken } = await readLines(path);
+    const read = await readLines(path);
+    if (read === undefined) throw new Error('控えのファイルが無い');
+    const { rows, isBroken } = read;
     const words = rows.map((row) => ({
       sessionId: text(row['sessionId']),
       isUser: row['kind'] === 'user',
