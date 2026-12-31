@@ -33,7 +33,7 @@ export class OldTalk {
     const isWhole = now === undefined ? !this.hasGap : !now.isPartial;
     return {
       words: now?.words ?? [],
-      ...(isWhole ? {} : { error: new Error('壊れた行がある') }),
+      ...(isWhole ? {} : { error: new Error('控えが壊れているか、無い') }),
     };
   }
 

@@ -113,7 +113,8 @@ export function showGeneration({ generations }: Lineage, number: number): string
     ...(folder === undefined ? [] : [`作業場所: ${short(folder, MAX_FOLDER)}`]),
   ];
   if (shown.voices.length === 0) {
-    const why = shown.problem === undefined ? '発言の記録が無い。' : '発言を読めなかった。';
+    const isMissing = shown.problem === undefined;
+    const why = isMissing ? '発言の記録が無い。' : '発言の記録が無いか、読めない。';
     return [...head, why].join('\n');
   }
   const isKept = ({ who }: Voice): boolean => ['user', 'note', 'plan'].includes(who);

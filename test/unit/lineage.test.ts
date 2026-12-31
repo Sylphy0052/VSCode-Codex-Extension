@@ -549,8 +549,15 @@ describe('読めない記録', () => {
     rmSync(join(oldRoot, 'handoff', `${FIRST}-2026-12-01T01-00-00-000-prompt.md`));
     const { text } = await now.recall({ generation: 1 });
     expect(text).toContain('控えのファイルが無い');
-    expect(text).toContain('発言を読めなかった');
-    expect(text).not.toContain('発言の記録が無い');
+    expect(text).toContain('発言の記録が無いか、読めない');
+  });
+
+  it('空の記録も、書きかけとみて知らせる', async () => {
+    const now = threeGenerations();
+    write(`handoff/lineage/line/${SECOND}-2026-12-02T01-00-00-000.jsonl`, '');
+    expect((await now.recall()).text).toMatch(/^G2 .*発言の一部を読めない/m);
+    write(`handoff/sessions/${THIRD}.jsonl`, '\n');
+    expect((await now.recall()).text).toMatch(/^G1（この会話） .*引き継ぎ元を読めない/m);
   });
 
   it('作り直し版の記録に壊れた行や計画があっても、読めた分を出して知らせる', async () => {

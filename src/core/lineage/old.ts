@@ -62,7 +62,8 @@ async function readLines(path: string): Promise<{ rows: Raw[]; isBroken: boolean
       return [];
     }
   });
-  return { rows, isBroken: rows.length < lines.length };
+  // 1行も無い記録は、書く途中で落ちた物とみる
+  return { rows, isBroken: rows.length === 0 || rows.length < lines.length };
 }
 
 export class OldRecords {
