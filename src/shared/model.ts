@@ -259,6 +259,8 @@ export interface QueueEntry {
   isMasked?: boolean;
   /** 別の会話から届いた文なら、その会話。 */
   from?: Peer;
+  /** 前の会話から引き継いだ、始めの文か。消すことも直すこともできない。 */
+  isOpening?: boolean;
 }
 /**
  * 待ち行列を止めている理由。止めている間は、応答が終わっても送らない。

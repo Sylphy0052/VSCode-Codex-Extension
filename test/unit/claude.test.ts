@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { claudeArgs, claudeProvider, isRecorded } from '../../src/core/adapters/claude';
 import { describeTool, guardPlan } from '../../src/core/adapters/claudeTools';
 import type { AgentEvent, AgentProvider, AgentSession } from '../../src/core/agent';
@@ -397,6 +397,13 @@ describe('起動と記録', () => {
   it('止めた後にいなくなったと確かめるため、プロセスの番号を渡し、引き継げると答える', () => {
     expect(session.pid).toBe(4321);
     expect(provider.canHandOff).toBe(true);
+  });
+
+  it('子まで止まったかを確かめられないWindowsでは、引き継げないと答える', () => {
+    const { platform } = process;
+    onTestFinished(() => void Object.defineProperty(process, 'platform', { value: platform }));
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    expect(claudeProvider({ command: () => 'claude' }).canHandOff).toBe(false);
   });
 
   it('再開するときも、モードを必ず指定する', () => {

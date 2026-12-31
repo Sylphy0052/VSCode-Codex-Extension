@@ -105,9 +105,10 @@ export class SendQueue {
     const { entries, held } = this.saved;
     if (entries.length === 0) return undefined;
     return {
-      entries: entries.map(({ id, text, mode, hasSecret, from }) => ({
+      entries: entries.map(({ id, text, mode, hasSecret, from, isOpening }) => ({
         ...{ id, text, mode },
         ...(from === undefined ? {} : { from }),
+        ...(isOpening === true ? { isOpening } : {}),
         ...(hasSecret === true && !this.raw.has(id) ? { isMasked: true } : {}),
       })),
       ...(held === undefined ? {} : { held }),
@@ -144,11 +145,9 @@ export class SendQueue {
     this.save({ entries: [...entries, this.entryOf(id, text, mode)], ...hold });
   }
 
-  /** 前の会話から引き継いだ始めの文を積む。held: 続けて送らずに止める理由。 */
-  begin(id: string, text: string, mode: Mode, held?: HoldReason): void {
-    if (this.has(id)) return;
-    const entry = { ...this.entryOf(id, text, mode), isOpening: true };
-    this.save({ entries: [entry, ...this.saved.entries], ...(held === undefined ? {} : { held }) });
+  /** 会話を作った時に止めておいた、前の会話から引き継いだ始めの文を送る。 */
+  begin(id: string): void {
+    if (this.saved.entries.some((entry) => entry.id === id)) this.release();
   }
 
   /** 別の会話から届いた文を末尾に積む。held: 続けて送らずに止める理由。 */
@@ -248,6 +247,8 @@ export class SendQueue {
       if (op.op === 'save') this.endEdit();
       return GONE;
     }
+    // 無くなると、前の会話の内容を知らないまま続く
+    if (isOpeningEntry(entry)) return OPENING_FIXED;
     if (entry.from !== undefined && (op.op === 'edit' || op.op === 'save')) return NOT_YOURS;
     const others = entries.filter((other) => other !== entry);
     switch (op.op) {
@@ -475,8 +476,9 @@ export class SendQueue {
         this.save({ sending: this.saved.sending.filter((other) => other.id !== id) });
       },
       send: () => {
-        // 別の会話から届いた文は、今の権限で動く。文によって、止まった作業を続けたことにもしない
-        const mode = from === undefined ? entry.mode : this.host.info().mode;
+        // 利用者がここで書いた文のほかは、今の権限で動く。別の会話の文では、止まった作業を続けたことにもしない
+        const isOwn = from === undefined && !isOpeningEntry(entry);
+        const mode = isOwn ? entry.mode : this.host.info().mode;
         this.host.transmit(this.textOf(entry), mode, from === undefined && isResuming(text));
       },
     };
@@ -488,7 +490,16 @@ const OPENING_UNSURE =
   '前の会話から引き継いだ内容が、届いたか分からない。先に、会話の中の「確かめて送り直す」を押す';
 const OPENING_HELD =
   '前の会話から引き継いだ内容を、まだ送っていない。先に、待ち行列の「続けて送る」を押す';
+const OPENING_FIXED =
+  '前の会話から引き継いだ内容は、消したり直したりできない。続けないなら、この会話を閉じる';
 const isOpeningEntry = ({ isOpening }: Entry): boolean => isOpening === true;
+
+/** これから作る会話の待ち行列。前の会話から引き継いだ始めの文だけを、止めた形で入れておく。 */
+export function openingQueue(opening: { openingId: string; text: string; mode: Mode }): object {
+  const { openingId: id, text, mode } = opening;
+  const entry: Entry = { id, text, mode, createdAt: new Date().toISOString(), isOpening: true };
+  return { held: 'reopened', entries: [entry], sending: [] } satisfies Saved;
+}
 
 /** CLIへ渡す文。別の会話から届いた文は、利用者の発言と見分けられる囲いに入れる。 */
 function wordsOf({ id, text, from, expectReply = false }: Entry): string {

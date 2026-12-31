@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  watch,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
@@ -997,8 +1005,8 @@ describe('HTMLの資料の画面', () => {
 describe('会話の引き継ぎ', () => {
   const metaOf = (panel: mock.FakePanel | undefined) =>
     (panel?.posted as ToChat[]).flatMap((m) => ('meta' in m ? [m.meta] : [])).at(-1);
-  async function handedOff(): Promise<{ parent: mock.FakePanel; child: mock.FakePanel }> {
-    start();
+  async function handedOff() {
+    const app = start();
     const parent = openChat();
     send(parent, '検索を速くして');
     cli.emit({ type: 'end', interrupted: false });
@@ -1008,7 +1016,7 @@ describe('会話の引き継ぎ', () => {
     const child = mock.panels.at(-1);
     if (child === undefined || child === parent) throw new Error('引き継ぎ先のタブが無い');
     child.receive({ type: 'ready' });
-    return { parent, child };
+    return { app, parent, child };
   }
 
   it('コマンドで引き継ぐと、新しい会話のタブを開き、元のタブも残す', async () => {
@@ -1033,6 +1041,19 @@ describe('会話の引き継ぎ', () => {
     cli.emit({ type: 'end', interrupted: false });
     expect(cli.stops).toBe(0);
     expect(mock.panels).toHaveLength(1);
+  });
+
+  it('渡し終える前に落ちた引き継ぎは、起動した時に続きを用意し、開き方を知らせる', async () => {
+    const { app, parent } = await handedOff();
+    app.subscriptions.splice(0).forEach((each) => void each.dispose());
+    const { conversationId = '' } = metaOf(parent) ?? {};
+    const box = join(storage, 'v2', 'conversations', conversationId, 'handoffs');
+    const mark = readdirSync(box).find((name) => name.endsWith('.sent')) ?? '';
+    rmSync(join(box, mark));
+    vi.mocked(vscode.window.showInformationMessage).mockClear();
+    start();
+    const said = vi.mocked(vscode.window.showInformationMessage).mock.calls[0]?.[0];
+    expect(said).toMatch(/1件の続きを、新しい会話に用意した/);
   });
 
   it('会話のタブが前に無ければ、引き継がずに知らせる', () => {

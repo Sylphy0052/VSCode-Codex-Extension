@@ -1,7 +1,8 @@
 /** 引き継ぎ先へ渡す始めの文。前の会話の記録だけから組み立て、AIには書かせない。 */
 import type { PlanState } from '../../shared/model';
 import type { Voice } from '../lineage/chain';
-import { wrapHandoff } from '../peers/words';
+import { toLine } from '../label';
+import { toPast, wrapHandoff } from '../peers/words';
 
 const MAX_PURPOSE = 1_000;
 /** 利用者の発言の、1件と合計の長さ。 */
@@ -11,7 +12,7 @@ const MAX_ANSWER = 4_000;
 const MAX_PLAN = 6_000;
 const MAX_FILES = 20;
 
-/** 前の会話から渡す物。文は、認証情報と紛らわしい印を除いてある。 */
+/** 前の会話から渡す物。発言は、認証情報と紛らわしい印を除いてある。題・計画・ファイル名は、まだ除いていない。 */
 export interface Inheritance {
   title: string;
   /** 前の会話が、その前から受け取った物。 */
@@ -26,6 +27,8 @@ export interface Inheritance {
   isCut: boolean;
 }
 
+/** 1行の文にする。題とファイル名で、囲いや見出しを偽れないようにする。 */
+const line = (text: string): string => toPast(toLine(text));
 /** 頭を残して切る。 */
 const head = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max)}\n…（残り${text.length - max}文字を省いた）`;
@@ -73,25 +76,35 @@ export function makeOpening(from: Inheritance): { text: string; purpose: string;
   const part = (name: string, text: string): string[] =>
     text === '' ? [] : [`## ${name}\n${text}`];
   const { plan } = from;
-  const parts = [
-    ...part('前の会話の題', from.title),
+  const planned =
+    plan === undefined
+      ? []
+      : part(
+          `計画 第${plan.version}版（${PLAN_NAMES[plan.state]}）`,
+          `${line(plan.title)}\n\n${head(toPast(plan.markdown), MAX_PLAN)}`,
+        );
+  const isApproved = plan?.state === 'approved';
+  const theirs = [
     ...part('いちばん始めの頼み', purpose),
     ...part(
       `利用者の発言（古い順${skipped === 0 ? '' : `。古い${skipped}件は省いた`}）`,
       said.map((text, index) => `${index + 1}. ${text}`).join('\n'),
     ),
+  ];
+  const rest = [
+    ...part('前の会話の題', line(from.title)),
     ...part('AIの最後の応答', tail(answer, MAX_ANSWER)),
     ...part('最後の作業の終わり方', from.isCut ? '途中で止まった。どこまで済んだかを確かめる' : ''),
-    ...(plan === undefined
-      ? []
-      : part(
-          `計画 第${plan.version}版「${plan.title}」（${PLAN_NAMES[plan.state]}）`,
-          head(plan.markdown, MAX_PLAN),
-        )),
+    ...(isApproved ? [] : planned),
     ...part(
       `道具で変えたファイル${files.length < from.files.length ? `（新しい${files.length}件）` : ''}`,
-      files.map((path) => `- ${path}`).join('\n'),
+      files.map((path) => `- ${line(path)}`).join('\n'),
     ),
   ];
-  return { text: wrapHandoff(parts.join('\n\n')), purpose, said };
+  const text = wrapHandoff({
+    said: theirs.join('\n\n'),
+    approved: isApproved ? planned.join('\n\n') : undefined,
+    rest: rest.join('\n\n'),
+  });
+  return { text, purpose, said };
 }

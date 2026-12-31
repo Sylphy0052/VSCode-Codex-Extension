@@ -236,13 +236,28 @@ export class ConversationHub {
     return id;
   }
 
+  /** 移すと決めた後に、渡す前に落ちた引き継ぎの続きをする。元のタブが無くても渡す。渡した件数を返す。 */
+  finishHandoffs(): number {
+    const { handoffs } = this.store;
+    const left = this.store.list().conversations.filter(({ id, handoff }) => {
+      if (handoff === undefined || handoffs.mark(id, handoff.id) === 'sent') return false;
+      try {
+        return handoffs.read(id, handoff.id)?.kind === 'moved';
+      } catch {
+        // 壊れた記録は、その会話を開いた時に知らせる
+        return false;
+      }
+    });
+    return left.filter(({ id }) => this.open(id)?.handoff.isOver === true).length;
+  }
+
   /** 引き継ぎ先の会話を作り、始めの文を渡す。やり直しても、2つは作らず、2度は渡さない。 */
   private passOn(heir: Heir, isLate: boolean): boolean {
     if (!createHeir(this.store, this.owner, heir)) return false;
     const conversation = this.open(heir.id);
     if (conversation === undefined) throw new Error('作った会話の記録が見つからない');
-    if (conversation.isRemote) return false;
-    conversation.takeOver(heir, isLate);
+    // ほかのウィンドウが先に開いていれば、始めの文は待ち行列に止めてある。利用者がそこで続ける
+    if (!conversation.isRemote && !isLate) conversation.takeOver(heir.openingId);
     return true;
   }
 

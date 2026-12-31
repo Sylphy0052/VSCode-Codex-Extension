@@ -41,7 +41,8 @@ const SCHEDULERS = new Set(['CronCreate', 'ScheduleWakeup']);
 export function claudeProvider(options: ClaudeOptions): AgentProvider {
   return {
     id: 'claude',
-    canHandOff: true,
+    // Windowsでは、CLIが起動した子まで止まったかを確かめられない
+    canHandOff: process.platform !== 'win32',
     blocked: () => missingReason(options.command()),
     start: (start) => new ClaudeSession(start, options),
     catalog: (cwd) => catalogClaude(options, cwd),

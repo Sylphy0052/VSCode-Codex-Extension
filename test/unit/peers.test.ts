@@ -517,6 +517,21 @@ describe('別の会話へ送る', () => {
   });
 });
 
+describe('引き継いだ会話あての文', () => {
+  it('引き継ぎ先が、続きをしている会話へ届く', async () => {
+    const next = open('codex', 'c', '続き');
+    const { id } = you.chat.info;
+    const heir = next.chat.info.id;
+    const { store } = options(you.cli, 'b');
+    store.writeMeta({ ...you.chat.info, closed: true, handoff: { id: 'h', step: 'moved', heir } });
+    const said = await speak({ to: id, body: '終わった', expectReply: false });
+    expect(said).toMatchObject({ isError: false });
+    next.chat.poll();
+    expect(told(next).at(-1)).toContain('終わった');
+    expect(told(you).join()).not.toContain('終わった');
+  });
+});
+
 describe('開いている会話の一覧', () => {
   it('記録を読めない会話は、黙って除かず、読めないと返す', async () => {
     writeFileSync(join(root, 'conversations', you.chat.info.id, 'meta.json'), '{');

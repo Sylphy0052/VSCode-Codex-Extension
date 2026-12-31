@@ -438,6 +438,14 @@ describe('待ち行列', () => {
     expect(rows()[0]?.querySelector('.queued')?.textContent).toBe('見て ［画像 1］');
   });
 
+  it('前の会話から引き継いだ内容は、たたんで出し、消すことも直すこともできない', async () => {
+    const opening = { id: 'o', text: '長い記録', mode: 'edit', isOpening: true } as const;
+    await open({ status: 'idle', queue: { entries: [opening], held: 'reopened' } });
+    expect(rows()[0]?.querySelector('details')?.hasAttribute('open')).toBe(false);
+    expect(rows()[0]?.textContent).toContain('長い記録');
+    expect(rows()[0]?.querySelectorAll('button')).toHaveLength(0);
+  });
+
   it('待っている指示を順に出し、並べ替え・消す・今すぐ伝えるを頼める', async () => {
     await open();
     expect(document.querySelector('.queue')?.textContent).toContain('待ち行列 2件');

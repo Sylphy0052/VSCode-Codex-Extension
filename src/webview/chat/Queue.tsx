@@ -110,9 +110,17 @@ interface WaitingProps {
 }
 
 function Waiting({ entry, canTell, isFirst, isLast, canEdit, onEdit, post }: WaitingProps) {
-  const { id, text, mode, isMasked, from } = entry;
+  const { id, text, mode, isMasked, from, isOpening } = entry;
   const ask = (op: 'remove' | 'up' | 'down' | 'tell'): void =>
     post({ type: 'queue', op: { op, id } });
+  if (isOpening === true) {
+    return (
+      <details>
+        <summary>前の会話から引き継いだ内容</summary>
+        <p class="said">{text}</p>
+      </details>
+    );
+  }
   return (
     <>
       <p class="queued" title={text}>

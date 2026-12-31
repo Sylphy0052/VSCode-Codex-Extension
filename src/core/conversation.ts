@@ -21,7 +21,6 @@ import { Naming } from './naming';
 import type { ConversationOptions, NewConversation } from './options';
 import { Outbox, type Settled } from './outbox';
 import { OTHER_OWNER, Owner } from './owner';
-import type { Heir } from './handoff/box';
 import { Handoff } from './handoff/handoff';
 import { Dispatch, type LetterItem } from './peers/dispatch';
 import type { Speaker } from './peers/tools';
@@ -225,8 +224,8 @@ export class Conversation {
     });
     this.handoff = new Handoff({
       ...{ store, record, talk, provider, holdOwner },
-      isAtBreak: () =>
-        !this.isBusy && !this.sendQueue.hasOpening && this.runner.backgroundCount === 0,
+      isAtBreak: () => !this.isBusy && !this.sendQueue.hasOpening,
+      backgroundCount: () => this.runner.backgroundCount,
       stopCli: () => this.runner.stop(),
       passOn: (heir, isLate) => options.passOn?.(heir, isLate) ?? false,
       show: (heirId) => options.onPassed?.(heirId),
@@ -251,10 +250,9 @@ export class Conversation {
     return conversation;
   }
 
-  /** 前の会話から引き継いだ始めの文を、1回だけ送る。isLate: 落ちた後のやり直しなら、利用者が続けるまで送らない。 */
-  takeOver({ openingId, text, mode }: Heir, isLate: boolean): void {
-    this.sendQueue.begin(openingId, text, mode, isLate ? 'reopened' : undefined);
-    this.sendQueue.next();
+  /** 前の会話から引き継いだ始めの文を、1回だけ送る。 */
+  takeOver(openingId: string): void {
+    this.sendQueue.begin(openingId);
   }
 
   get info(): Readonly<ConversationMeta> {
@@ -488,6 +486,7 @@ export class Conversation {
 
   /** CLIを止めて手放す。残した記録から、また開ける。 */
   dispose(): void {
+    this.handoff.dispose();
     this.courier.stopChecking();
     this.turn.clearLimit();
     this.freeze.end();
@@ -754,7 +753,7 @@ export class Conversation {
     if (!goesOn && !isLost) this.record.markEnd(isCut ? 'interrupted' : 'done');
     this.settle();
     // 止めたのは、向きを変えるため。続きを始めない
-    if (isInterrupted) this.handoff.cancel('作業を中断したので、引き継ぎをやめた');
+    if (isCut) this.handoff.cancel('作業を中断したので、引き継ぎをやめた');
     if (!isCut) this.naming.start();
     this.sendQueue.next();
     this.handoff.advance();

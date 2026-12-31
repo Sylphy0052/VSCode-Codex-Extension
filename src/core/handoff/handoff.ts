@@ -4,7 +4,7 @@
  *
  * 状態     見出し     結果の記録       親への発言    子             途中で落ちたとき
  * なし     無い       -                送る          無い           -
- * 予約     reserved   無い             待ち行列へ    無い           やめる
+ * 予約     reserved   無い             いつもどおり  無い           やめる
  * 停止中   stopping   無い             断る          無い           やめる
  * 移した   moved      moved            断る          作っている     続きを渡す
  * 渡した   moved      moved と .sent   断る          動かしてよい   何もしない
@@ -30,13 +30,15 @@ export interface HandoffHost {
   readonly provider: AgentProvider | undefined;
   /** 動かしているのがこのウィンドウか。 */
   holdOwner(): boolean;
-  /** 応答も、返事待ちも、待ち行列も、裏の作業も残っていないか。 */
+  /** 応答も、返事待ちも、待ち行列も残っていないか。 */
   isAtBreak(): boolean;
-  /** CLIを止めて、いなくなったかを確かめる。呼んだその場で止め始める。 */
-  stopCli(): Promise<boolean>;
+  /** 裏で動いている作業の数。分からなければundefined。 */
+  backgroundCount(): number | undefined;
+  /** CLIを止めて、いなくなるのを待つ。残ったプロセスの番号を返す。呼んだその場で止め始める。 */
+  stopCli(): Promise<readonly number[]>;
   /**
    * 引き継ぎ先の会話を作り、始めの文を渡す。何度呼んでも、2つは作らず、2度は渡さない。
-   * isLate: 落ちた後のやり直しか。別のウィンドウが渡していればfalse。
+   * isLate: 落ちた後のやり直しか。利用者が続けるまで送らない。別のウィンドウが作っている途中ならfalse。
    */
   passOn(heir: Heir, isLate: boolean): boolean;
   /** 引き継ぎ先を、利用者に見せる。 */
@@ -46,13 +48,22 @@ export interface HandoffHost {
 const NOTHING = 'まだやり取りが無いので、引き継ぐ物が無い';
 const STOPPING = '引き継ぎのために、前の作業を止めている。終わったら、新しい会話へ送る';
 const MOVED = 'この会話は、新しい会話へ引き継いだ。続きは、新しい会話へ送る';
+const NO_PLAN_FILE = '（計画の本文が残っていない。上は要約だけ）';
 const REOPENED = '引き継ぎの途中で会話が閉じたので、引き継がなかった。この会話をそのまま使える';
-const STILL_ALIVE =
-  '前の作業を動かしていたCLIが、止まったと確かめられない。同じ作業が2つ動かないよう、引き継がなかった';
+const UNSURE =
+  '裏の作業が残っているかを確かめられないので、引き継がない。会話を閉じて開き直すと、裏の作業を止めて引き継げる';
+const stillAlive = (pids: readonly number[]): string =>
+  '前の作業を動かしていたCLIが、止まったと確かめられない。同じ作業が2つ動かないよう、引き継がなかった。' +
+  `残ったCLI（プロセスの番号 ${pids.join('、')}）を終わらせてから、この会話を続ける`;
 
 export class Handoff {
   /** 止めて渡している途中か。 */
   private isMoving = false;
+  /** 止めている間に、やめるよう頼まれた理由。 */
+  private canceled: string | undefined;
+  /** 落ちた後のやり直しか。渡し終えるまで変えない。 */
+  private isLate = false;
+  private isDisposed = false;
   /** 渡せなかった理由。同じ理由を、照合のたびに出さないため。 */
   private failure: string | undefined;
 
@@ -87,16 +98,18 @@ export class Handoff {
       return `${CLI_NAMES[record.info.cli]}の会話は、まだ引き継げない`;
     }
     if (!talk.all.some(({ kind }) => kind === 'user')) return NOTHING;
+    if (this.host.backgroundCount() === undefined) return UNSURE;
     record.update({ handoff: { id: randomUUID(), step: 'reserved' } });
     this.advance();
     return undefined;
   }
 
-  /** 予約をやめる。reason: 利用者に知らせる理由。 */
+  /** 予約をやめる。前の作業を止めている間なら、止め終えてからやめる。reason: 利用者に知らせる理由。 */
   cancel(reason: string): string | undefined {
     if (this.isReserved && !this.host.holdOwner()) return OTHER_OWNER;
     const { current } = this;
     if (current?.step === 'reserved') this.drop(current.id, reason);
+    else if (this.isMoving) this.canceled = reason;
     return this.refusal;
   }
 
@@ -104,17 +117,27 @@ export class Handoff {
   advance(): void {
     const { current } = this;
     if (current === undefined || this.isMoving || this.isOver) return;
-    if (current.step === 'moved') this.follow(current.id, false);
+    if (current.step === 'moved') this.follow(current.id);
     else if (current.step === 'stopping') this.drop(current.id, REOPENED);
-    else if (this.host.isAtBreak()) void this.move(current.id);
+    else if (this.host.isAtBreak()) {
+      const count = this.host.backgroundCount();
+      if (count === undefined) this.drop(current.id, UNSURE);
+      else if (count === 0) void this.move(current.id);
+    }
   }
 
   /** 会話を開き直した。まだ移していなければやめ、移していれば続きを渡す。 */
   recover(): void {
     const { current } = this;
     if (current === undefined || this.isOver) return;
-    if (current.step === 'moved') this.follow(current.id, true);
-    else this.drop(current.id, REOPENED, true);
+    this.isLate = true;
+    if (current.step === 'moved') this.follow(current.id);
+    else this.drop(current.id, REOPENED);
+  }
+
+  /** 会話を手放した。止め終えるのを待っていても、もう何も決めない。 */
+  dispose(): void {
+    this.isDisposed = true;
   }
 
   private get current() {
@@ -130,13 +153,16 @@ export class Handoff {
   private async move(id: string): Promise<void> {
     const { host } = this;
     this.isMoving = true;
+    this.isLate = false;
+    this.canceled = undefined;
     try {
       host.record.update({ handoff: { id, step: 'stopping' } });
-      const isGone = await host.stopCli();
+      const left = await host.stopCli();
       // 待つ間に、閉じたか、ほかのウィンドウが引き取った。引き取った側が決める
-      if (!host.holdOwner()) return;
-      if (isGone) this.settle(id, { kind: 'moved', at: now(), heir: this.makeHeir(id) }, false);
-      else this.drop(id, STILL_ALIVE);
+      if (this.isDisposed || !host.holdOwner()) return;
+      if (left.length > 0) this.drop(id, stillAlive(left));
+      else if (this.canceled !== undefined) this.drop(id, this.canceled);
+      else this.settle(id, { kind: 'moved', at: now(), heir: this.makeHeir(id) });
     } catch (error) {
       this.dropOnError(id, error);
     } finally {
@@ -155,12 +181,12 @@ export class Handoff {
     }
   }
 
-  private drop(id: string, reason: string, isLate = false): void {
-    this.settle(id, { kind: 'dropped', at: now(), reason }, isLate);
+  private drop(id: string, reason: string): void {
+    this.settle(id, { kind: 'dropped', at: now(), reason });
   }
 
   /** 結果を決める。先に決まっていれば、そちらに従う。 */
-  private settle(id: string, wanted: Outcome, isLate: boolean): void {
+  private settle(id: string, wanted: Outcome): void {
     const { record, talk } = this.host;
     const outcome = this.box.decide(this.parentId, id, wanted);
     // 予約の間に終わった作業は、終わったと知らせていない
@@ -171,15 +197,15 @@ export class Handoff {
       return;
     }
     record.update({ handoff: { id, step: 'moved', heir: outcome.heir.id } });
-    this.follow(id, isLate);
+    this.follow(id);
   }
 
   /** 移すと決めた物を渡す。できなければ、次の照合でやり直す。 */
-  private follow(id: string, isLate: boolean): void {
+  private follow(id: string): void {
     try {
       const outcome = this.box.read(this.parentId, id);
       if (outcome?.kind !== 'moved') throw new Error('移した記録が見つからない');
-      if (!this.host.passOn(outcome.heir, isLate)) return;
+      if (!this.host.passOn(outcome.heir, this.isLate)) return;
       this.box.markSent(this.parentId, id);
       this.failure = undefined;
       // 続きは引き継ぎ先にある。この会話を、返事や作業を待つ物に数えない
@@ -231,9 +257,9 @@ export class Handoff {
       title,
       before: received?.kind === 'moved' ? received.heir : undefined,
       voices: items.flatMap((item) => voicesOf(store, id, item)),
-      ...(plan === undefined || saved === undefined
+      ...(plan === undefined
         ? {}
-        : { plan: { ...saved, state: plan.state } }),
+        : { plan: { ...plan, markdown: saved?.markdown ?? `${plan.summary}\n${NO_PLAN_FILE}` } }),
       // 後で変えた物を、後ろに並べる
       files: [...new Set(paths.reverse())].reverse(),
       isCut: ended !== undefined && ended.how !== 'done',

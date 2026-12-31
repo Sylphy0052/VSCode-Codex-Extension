@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { imageIds } from '../shared/images';
 import { CLI_NAMES, type Mode } from '../shared/model';
 import type { AgentEvent, AgentProvider, AgentSession, ToolLink } from './agent';
-import { waitGone } from './processGroup';
+import { isGroupAlive, waitGone } from './processGroup';
 import type { ConversationRecord } from './record';
 import { redact } from './redact';
 import type { Base } from './snapshot';
@@ -135,10 +135,11 @@ export class Runner {
     this.host.onDropped();
   }
 
-  /** CLIを止め、前に手放した物も含めて、全部いなくなったかを確かめる。 */
-  async stop(): Promise<boolean> {
+  /** CLIを止め、いなくなるのを待つ。前に手放した物も含めて、残ったプロセスの番号を返す。 */
+  async stop(): Promise<number[]> {
     this.drop();
-    return waitGone([...this.leaving]);
+    const pids = [...this.leaving];
+    return (await waitGone(pids)) ? [] : pids.filter(isGroupAlive);
   }
   private watchLeaving(pid: number | undefined): void {
     if (pid === undefined) return;

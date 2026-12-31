@@ -1,5 +1,6 @@
 /** 会話が引き継いだ前の会話を、始めの会話までたどる。旧版で続けた分も、旧版の記録から拾う。 */
 import type { CliId, Item, PlanState } from '../../shared/model';
+import { toLine } from '../label';
 import { toPast } from '../peers/words';
 import type { ConversationMeta, ConversationStore } from '../store';
 import type { OldLink, OldRecords } from './old';
@@ -193,7 +194,9 @@ export function voicesOf(store: ConversationStore, id: string, item: Item): Voic
     case 'question': {
       const answers = item.questions.flatMap(({ id, text }) => {
         const chosen = item.answers?.[id] ?? [];
-        return chosen.length === 0 ? [] : [`質問「${text}」への答え: ${chosen.join('、')}`];
+        // 質問はAIが書いた文。行や括弧で、利用者の別の発言に見せられないようにする
+        const asked = toLine(text).replace(/[「」]/g, '');
+        return chosen.length === 0 ? [] : [`AIの質問「${asked}」への答え: ${chosen.join('、')}`];
       });
       return voice('user', answers.join('\n'));
     }
