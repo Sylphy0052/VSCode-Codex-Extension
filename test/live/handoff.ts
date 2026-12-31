@@ -74,7 +74,11 @@ class Kit {
         if (item.kind !== 'permission' || item.state !== 'waiting') continue;
         conversation.answer(item.id, { kind: 'permission', allow: true });
       }
-      return conversation.status === 'idle' || conversation.status === 'failed';
+      if (conversation.status === 'failed') return true;
+      // 待ち行列に残っていれば、この後に始まる。止めてある物は待たない
+      const { queue } = conversation;
+      const isMoving = queue !== undefined && queue.held === undefined;
+      return conversation.status === 'idle' && !isMoving;
     });
     for (const item of conversation.allItems) this.s.log(item);
   }
@@ -219,21 +223,23 @@ export function handoffScenes(
     // 障害2: 親のCLIが止まらない。新しい会話を作らず、親で続けられる
     handoffNoStop: scene(async (kit) => {
       const hub = kit.window();
-      kit.command = kit.script('stubborn.sh', `${original} "$@"\nexec sleep 60`);
+      const mark = join(kit.s.cwd, 'cli.pid');
+      kit.command = kit.script(
+        'stubborn.sh',
+        `echo $$ > '${mark}'\n${original} "$@"\nexec sleep 60`,
+      );
       const [parent, madeAt] = await halfway(kit, hub);
       const { kill } = process;
-      const held: number[] = [];
-      process.kill = (pid, signal) => {
-        if (signal === 0 || signal === undefined) return kill.call(process, pid, signal);
-        held.push(pid);
-        return true;
-      };
+      const group = -Number(readFileSync(mark, 'utf8'));
+      // ほかの場面のCLIは、いつもどおり止める
+      process.kill = (pid, signal) =>
+        pid === group && signal !== 0 ? true : kill.call(process, pid, signal);
       try {
         parent.handoff.reserve();
         await kit.until('取りやめ', () => parent.info.handoff === undefined);
       } finally {
         process.kill = kill;
-        for (const pid of new Set(held)) kill.call(process, pid, 'SIGKILL');
+        kill.call(process, group, 'SIGKILL');
       }
       assert.equal(kit.count(), 1);
       kit.command = undefined;
@@ -294,7 +300,10 @@ export function handoffScenes(
       const child = await kit.heir(here, parent);
       await kit.rest(child);
       await new Promise((done) => setTimeout(done, 3_000));
-      assert.equal(parent.allItems.filter(({ kind }) => kind === 'user').length, 1);
+      const asked = parent.allItems.filter(
+        (item) => item.kind === 'user' && item.delivery !== 'lost' && item.delivery !== 'queued',
+      );
+      assert.equal(asked.length, 1, '引き継ぐ親へ、別のウィンドウの発言が届いた');
       assert.equal(running(parent.info.sessionRef), 0);
       kit.assertCarriedOn(madeAt);
     }),
