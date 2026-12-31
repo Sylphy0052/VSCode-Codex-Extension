@@ -3,7 +3,9 @@ import type { Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentStart } from '../agent';
 import type { ClaudeAgents } from './claudeAgents';
 import { CLI_MODES, describeTool, guardPlan, type Input } from './claudeTools';
+import { toAction } from './claudeTrust';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
+import type { Verdict } from '../review/review';
 import { FROZEN_REASON, SEND, toSpeaking } from './speaking';
 
 export const GUARD = 'plan-guard';
@@ -22,6 +24,8 @@ export interface RequestsHost {
   /** 計画への返事を待つ間、道具を全部断っているか。 */
   isFrozen(): boolean;
   mode(): Mode;
+  /** 「確認を省く」権限で動き、囲いが効いているか。 */
+  isTrusting(): boolean;
   /** 計画が承認された。権限と、選び直したモデルを切り替える。 */
   approvePlan(mode: Mode, choice: Choice | undefined): void;
 }
@@ -113,6 +117,33 @@ export class ClaudeRequests {
     }
   }
 
+  /** 「確認を省く」権限での審査。ほかの権限ならundefined。 */
+  private judge(name: string, input: Input, isBoxed: boolean): Verdict | undefined {
+    if (!this.host.isTrusting()) return undefined;
+    const isSpeaking = name === OWN_SEND && !this.agents.isHelper(text(input['to']));
+    if (isSpeaking && this.start.tools?.canSpeak() === true) return { how: 'allow' };
+    const action = isSpeaking ? ({ kind: 'speak' } as const) : toAction(name, input, isBoxed);
+    return this.start.review?.(action);
+  }
+
+  /** 審査で決まれば答え、trueを返す。 */
+  private settle(requestId: string, request: Raw, verdict: Verdict, agent?: string): boolean {
+    const [name, input] = [text(request['tool_name']), record(request['input'])];
+    if (verdict.how === 'ask') return false;
+    if (verdict.how === 'deny') {
+      this.respond(requestId, { behavior: 'deny', message: verdict.reason });
+      return true;
+    }
+    if (verdict.waived !== undefined) {
+      const { title, detail } = describeTool(name, input, this.start.cwd);
+      const by = agent === undefined ? {} : { agent };
+      const shown = { title, detail: detail ?? showInput(input), reason: verdict.waived };
+      this.start.emit({ type: 'waived', ...shown, ...by });
+    }
+    this.respond(requestId, { behavior: 'allow', updatedInput: input });
+    return true;
+  }
+
   onRequest(requestId: string, request: Raw): void {
     if (request['subtype'] === 'hook_callback') {
       this.respond(requestId, this.guard(record(request['input'])));
@@ -149,9 +180,21 @@ export class ClaudeRequests {
         this.respond(requestId, { behavior: 'allow', updatedInput: input });
         return;
       }
+      const spoken = this.host.isTrusting() ? this.start.review?.({ kind: 'speak' }) : undefined;
+      if (spoken?.how === 'allow') tools.permit(input);
+      if (spoken !== undefined && this.settle(requestId, request, spoken, agent)) return;
       this.pending.set(id, { requestId, input, isPeer: true });
       this.start.emit({ ...{ type: 'permission', requestId: id }, ...speaking, ...by });
       return;
+    }
+    const isTalking = name === 'ExitPlanMode' || name === 'AskUserQuestion';
+    const verdict = isTalking ? undefined : this.judge(name, input, false);
+    // CLIの安全確認が止めた物は、審査で気づかなくても聞く。Autoモードなら聞かない
+    const type = text(request['decision_reason_type']);
+    const isDoubted =
+      type === 'safetyCheck' && this.start.review?.({ kind: 'speak' }).how === 'ask';
+    if (verdict !== undefined && !(verdict.how === 'allow' && isDoubted)) {
+      if (this.settle(requestId, request, verdict, agent)) return;
     }
     this.pending.set(id, { requestId, input });
     if (name === 'ExitPlanMode') {
@@ -172,7 +215,9 @@ export class ClaudeRequests {
         ...(name === OWN_SEND ? { isSpeaking: true } : {}),
         ...(edits === undefined ? {} : { edits }),
         ...(this.host.mode() === 'plan' ? { isPlanning: true } : {}),
-        ...toReason(text(request['decision_reason']), text(request['decision_reason_type'])),
+        ...(verdict?.how === 'ask'
+          ? { reason: verdict.reason }
+          : toReason(text(request['decision_reason']), type)),
       });
     }
   }
@@ -196,7 +241,13 @@ export class ClaudeRequests {
       return tools.canSpeak() ? {} : answer('ask', SPEAK_REASON);
     }
     const decision = isPlanning ? guardPlan(name, input) : undefined;
-    if (decision === undefined) return {};
+    if (decision === undefined) {
+      // 囲いの中や、利用者の設定で許してある物でも、聞くべき物はここで聞かせる
+      const verdict = this.judge(name, input, true);
+      if (verdict?.how === 'deny') return answer('deny', verdict.reason);
+      const waived = verdict?.how === 'allow' ? verdict.waived : verdict?.reason;
+      return waived === undefined ? {} : answer('ask', waived);
+    }
     return answer(
       decision,
       '計画が承認されるまで、変更はできない。ExitPlanModeで計画を出して承認を待つ。',

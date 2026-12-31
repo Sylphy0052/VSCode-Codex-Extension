@@ -12,17 +12,24 @@ export function isCliId(value: unknown): value is CliId {
 
 /**
  * 権限の選び方。default: 変更の前に毎回聞く。edit: 作業場所の編集は聞かずに任せる。
+ * trust: 公開・取り消せない操作・セキュリティに関わる操作だけを聞く（Autoモードなら聞かない）。
  * plan: 変更をせずに計画だけを出し、承認の後は、計画の前に選んでいた権限で進める。
  */
-export type Mode = 'default' | 'edit' | 'plan';
+export type Mode = 'default' | 'edit' | 'trust' | 'plan';
 export const MODE_NAMES: Record<Mode, string> = {
   default: '毎回聞く',
   edit: '編集は任せる',
+  trust: '確認を省く',
   plan: '先に計画を出す',
 };
 export function isMode(value: unknown): value is Mode {
   return typeof value === 'string' && Object.hasOwn(MODE_NAMES, value);
 }
+const TRUST_SCOPE =
+  '公開、取り消せない操作、セキュリティに関わる操作、中身を読めない操作の前だけ聞く。ほかの編集とコマンドは聞かない。スクリプトの中と、sshの先で動く物の中までは分からない';
+/** Autoモードの間の、「確認を省く」の範囲。 */
+export const AUTO_SCOPE =
+  'Autoモードなので、公開や取り消せない操作も含めて聞かない。止めるには、設定の「Agent Sessions: Auto Mode」をオフにする';
 const PLAN_SCOPE = '承認するまで変更しない。承認の後は、計画の前に選んでいた権限で進める';
 /** 選んだ権限で、実際に許す範囲。 */
 export const MODE_SCOPES: Record<CliId, Record<Mode, string>> = {
@@ -30,17 +37,20 @@ export const MODE_SCOPES: Record<CliId, Record<Mode, string>> = {
     default:
       '編集とコマンドの前に聞く。読むだけの操作と、Claude Codeの設定で許可した操作は聞かない',
     edit: '作業場所の編集と、mkdirなどのファイル操作は聞かない。ほかのコマンドの前には聞く',
+    trust: TRUST_SCOPE,
     plan: PLAN_SCOPE,
   },
   codex: {
     default: '編集と、書き込みや通信をするコマンドの前に聞く。読むだけのコマンドは聞かない',
     edit: '作業場所の中の編集とコマンドは聞かない。外への書き込みと通信の前には聞く。Codexの設定で許した場所と通信は聞かない',
+    trust: TRUST_SCOPE,
     plan: PLAN_SCOPE,
   },
   antigravity: {
     default:
       '編集とコマンドの前に聞く。一時フォルダーの中の編集と、Antigravityの設定で許可した操作は聞かない',
     edit: '作業場所と一時フォルダーの編集は聞かない。コマンドの前には聞く',
+    trust: TRUST_SCOPE,
     plan: PLAN_SCOPE,
   },
 };
@@ -211,6 +221,8 @@ export type Item =
       files?: { name: string; problem?: string }[];
       /** 別の会話への送信か。「この会話の間は許可」を選べる。 */
       isSpeaking?: boolean;
+      /** Autoモードで、聞かずに通したか。 */
+      isWaived?: boolean;
       state: 'waiting' | 'allowed' | 'denied' | 'expired';
     }
   | {
@@ -477,6 +489,8 @@ export interface CliOption {
   blocked?: string;
   /** 計画モードを使えないときの理由。 */
   planBlocked?: string;
+  /** 「確認を省く」権限を使えないときの理由。 */
+  trustBlocked?: string;
   start: Start;
 }
 

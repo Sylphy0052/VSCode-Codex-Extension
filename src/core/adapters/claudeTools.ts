@@ -9,6 +9,8 @@ export type Input = Record<string, unknown>;
 export const CLI_MODES: Record<Mode, string> = {
   default: 'default',
   edit: 'acceptEdits',
+  // 編集は聞かない。コマンドは、囲いと審査（claudeTrust.ts）で分ける
+  trust: 'acceptEdits',
   plan: 'plan',
 };
 /** editsは、ファイルを変える道具だけにある。 */
@@ -89,6 +91,9 @@ const HARMLESS = new Set(
     'AskUserQuestion EnterPlanMode ExitPlanMode ListMcpResourcesTool ReadMcpResourceTool'
   ).split(' '),
 );
+
+export const isWriter = (name: string): boolean => WRITERS.has(name);
+export const isHarmless = (name: string): boolean => HARMLESS.has(name);
 
 export function isPlanFile(path: string): boolean {
   return /[\\/]\.claude[\\/]plans[\\/][^\\/]+\.md$/.test(path);

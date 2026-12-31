@@ -107,6 +107,7 @@ export class Conversation {
     });
     this.runner = new Runner({
       ...{ provider, store, record, talk, holdOwner },
+      isAuto: () => options.isAuto?.() === true,
       takeBase: options.takeBase,
       makeTools: () => options.makeTools?.(this.speaker),
       handle: (event) => this.handle(event),
@@ -692,6 +693,9 @@ export class Conversation {
       case 'permission':
         this.asks.addPermission(event);
         this.settle();
+        break;
+      case 'waived':
+        this.asks.addWaived(event);
         break;
       case 'question':
         this.asks.addQuestion(event);

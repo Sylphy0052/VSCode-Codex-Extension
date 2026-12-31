@@ -14,6 +14,7 @@ import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { ClaudeOutput } from './claudeOutput';
 import { ClaudeRequests, GUARD, peerTool } from './claudeRequests';
 import { CLI_MODES, type Input } from './claudeTools';
+import { TRUST_OFF, TRUST_ON, whyNoBox, whyNotTrust } from './claudeTrust';
 import { claudeEnv, findCommand, missingReason } from './command';
 import { isRecord, list, record, text, type Raw } from './raw';
 import { APPROVE, REPLY_WAIT_MS, STILL_WORKING, STOP_WAIT_MS } from './speaking';
@@ -44,6 +45,7 @@ export function claudeProvider(options: ClaudeOptions): AgentProvider {
     // Windowsでは、CLIが起動した子まで止まったかを確かめられない
     canHandOff: process.platform !== 'win32',
     blocked: () => missingReason(options.command()),
+    trustBlocked: () => whyNoBox(),
     start: (start) => new ClaudeSession(start, options),
     catalog: (cwd) => catalogClaude(options, cwd),
     usage: (cwd) => usageClaude(options, cwd),
@@ -116,6 +118,10 @@ class ClaudeSession implements AgentSession {
   private settingsError: string | undefined;
   /** CLIが今使っている権限の名前。 */
   private cliMode: string;
+  /** 囲いが効いたと確かめたか。確かめるまでは、審査で通さずに利用者へ聞く。 */
+  private isBoxed = false;
+  /** 囲いが効いたかを確かめるために、設定を聞いた指示。 */
+  private boxCheck: string | undefined;
   /** 権限・モデル・深さを変える指示のうち、結果がまだの物。 */
   private readonly changes = new Set<string>();
   /** 切替が通るのを待っている発言。 */
@@ -141,6 +147,7 @@ class ClaudeSession implements AgentSession {
       send: (message) => this.process.send(message),
       isFrozen: () => this.isFrozen,
       mode: () => this.mode,
+      isTrusting: () => this.mode === 'trust' && this.isBoxed,
       approvePlan: (mode, choice) => this.approvePlan(mode, choice),
     });
     const connect = options.connect ?? ((o) => new LineProcess(o));
@@ -174,10 +181,33 @@ class ClaudeSession implements AgentSession {
       this.cliMode = CLI_MODES[mode];
       this.change({ subtype: 'set_permission_mode', mode: this.cliMode });
     }
+    this.box();
     const id = randomUUID();
     this.unread.set(id, 'send');
     this.postponed = { id, message, choice, images };
     this.advance();
+  }
+
+  /** 「確認を省く」権限なら囲いを入れ、ほかの権限なら外す。効いたと確かめるまで、発言は渡さない。 */
+  private box(): void {
+    const isWanted = this.mode === 'trust';
+    if (isWanted === (this.isBoxed || this.boxCheck !== undefined)) return;
+    this.isBoxed = false;
+    this.boxCheck = undefined;
+    this.change({ subtype: 'apply_flag_settings', settings: isWanted ? TRUST_ON : TRUST_OFF });
+    if (!isWanted) return;
+    this.boxCheck = this.control({ subtype: 'get_settings' });
+    this.changes.add(this.boxCheck);
+  }
+
+  private onBoxChecked(response: Raw): void {
+    this.boxCheck = undefined;
+    const reason =
+      response['subtype'] === 'error'
+        ? text(response['error'])
+        : whyNotTrust(record(record(response['response'])['effective']));
+    if (reason === undefined) this.isBoxed = true;
+    else this.fail(`「確認を省く」権限で動かせないので止めた: ${reason}`);
   }
 
   /** 切替が全部通ってから、発言を渡す。先に渡すと、断られたときに前の権限やモデルで動き始める。 */
@@ -238,6 +268,7 @@ class ClaudeSession implements AgentSession {
   private approvePlan(mode: Mode, choice: Choice | undefined): void {
     this.mode = mode;
     this.cliMode = CLI_MODES[mode];
+    this.box();
     // 計画を読んでいる間に選び直していれば、作業はそのモデルで始める
     if (!this.needsOwnModel(choice)) this.choose(choice);
   }
@@ -397,6 +428,11 @@ class ClaudeSession implements AgentSession {
       if (record(response['response'])['cancelled'] === true) this.onCancelled(cancelled);
       return;
     }
+    if (id === this.boxCheck) {
+      this.changes.delete(id);
+      this.onBoxChecked(response);
+      if (!this.isBoxed) return;
+    }
     if (subtype === 'get_settings') {
       if (response['subtype'] === 'error') {
         // 設定のモデルへ戻すとき以外は、読めなくても作業には関わらない
@@ -482,9 +518,11 @@ class ClaudeSession implements AgentSession {
     const mode = message['permissionMode'];
     const model = message['subtype'] === 'init' ? text(message['model']) : '';
     if (typeof mode !== 'string') return;
-    this.mode = modeOf(mode);
+    // 「確認を省く」は、CLIの言い方では編集を任せるのと同じ名前になる
+    const isTrust = this.mode === 'trust' && mode === CLI_MODES.trust;
+    this.mode = isTrust ? 'trust' : modeOf(mode);
     this.cliMode = mode;
-    this.start.emit({ type: 'profile', permission: mode });
+    this.start.emit({ type: 'profile', permission: isTrust ? `${mode}・sandbox` : mode });
     this.output.onModel(model);
   }
 

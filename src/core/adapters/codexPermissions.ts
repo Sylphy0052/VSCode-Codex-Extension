@@ -78,6 +78,8 @@ const SANDBOXES: Record<string, string> = {
 const RANGES: Record<Exclude<Mode, 'plan'>, string> = {
   default: 'read-only',
   edit: 'workspace-write',
+  // まだ作っていない（選べない）。選ばれても、聞く側の範囲で動かす
+  trust: 'workspace-write',
 };
 const ASK = 'on-request';
 /** 開いた会話の権限の、画面に出す名前。選んだ権限になっていなければ投げる。 */

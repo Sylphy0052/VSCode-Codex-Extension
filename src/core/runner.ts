@@ -6,6 +6,7 @@ import type { AgentEvent, AgentProvider, AgentSession, ToolLink } from './agent'
 import { isGroupAlive, waitGone } from './processGroup';
 import type { ConversationRecord } from './record';
 import { redact } from './redact';
+import { review } from './review/review';
 import type { Base } from './snapshot';
 import type { ConversationStore } from './store';
 import type { Talk } from './talk';
@@ -19,6 +20,8 @@ export interface RunnerHost {
   readonly store: ConversationStore;
   readonly record: ConversationRecord;
   readonly talk: Talk;
+  /** Autoモードか。途中で切り替えられるので、操作のたびに読む。 */
+  isAuto(): boolean;
   /** 会話の始めの、作業場所の控えを取る。取れなくても投げない。無ければ取らない。 */
   readonly takeBase: ((cwd: string, id: string, isLate: boolean) => Promise<Base>) | undefined;
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
@@ -195,6 +198,7 @@ export class Runner {
       cwd: record.info.cwd,
       mode,
       ...(record.info.sessionRef === undefined ? {} : { resume: record.info.sessionRef }),
+      review: (action) => review(action, record.info.cwd, this.host.isAuto()),
       onSession: (ref) => {
         if (!isCurrent() || ref === record.info.sessionRef || !this.host.holdOwner()) return;
         record.update({ sessionRef: ref });

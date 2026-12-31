@@ -6,7 +6,13 @@ import { list, record, text, type Raw } from './raw';
 import type { Rpc } from './rpc';
 
 /** 権限の選び方の、CLIの言い方。 */
-const CLI_MODES: Record<Mode, string> = { default: 'default', edit: 'accept-edits', plan: 'plan' };
+const CLI_MODES: Record<Mode, string> = {
+  default: 'default',
+  edit: 'accept-edits',
+  // まだ作っていない（選べない）。選ばれても、聞く側の範囲で動かす
+  trust: 'accept-edits',
+  plan: 'plan',
+};
 
 interface Wanted {
   sessionId: string | undefined;

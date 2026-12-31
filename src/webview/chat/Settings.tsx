@@ -30,6 +30,7 @@ interface SettingsProps extends Start {
   catalog: CatalogState | undefined;
   /** 計画モードを使えない理由。 */
   planBlocked: string | undefined;
+  trustBlocked: string | undefined;
   /** 計画への返事を待っているか。その間の発言は、計画への指摘になる。 */
   isPlanWaiting: boolean;
   /** 応答の途中か。今の応答は、前の権限のまま続く。 */
@@ -41,8 +42,18 @@ interface SettingsProps extends Start {
 
 /** 権限・モデル・深さを選ぶ欄。今効いている値は、別にCLIが返した物を出す。 */
 export function Settings(props: SettingsProps) {
-  const { cli, mode, choice, catalog, planBlocked, isPlanWaiting, isRunning, onChoose, onReload } =
-    props;
+  const {
+    cli,
+    mode,
+    choice,
+    catalog,
+    planBlocked,
+    trustBlocked,
+    isPlanWaiting,
+    isRunning,
+    onChoose,
+    onReload,
+  } = props;
   const { models = [], unset } = catalog?.catalog ?? {};
   const effortsOf = (id: string | undefined): string[] =>
     (id === undefined ? unset : models.find((model) => model.id === id))?.efforts ?? [];
@@ -74,7 +85,12 @@ export function Settings(props: SettingsProps) {
           onChange={(e) => onChoose(e.currentTarget.value as Mode)}
         >
           {(Object.keys(MODE_NAMES) as Mode[]).map((id) => {
-            const reason = id === 'plan' ? planBlocked : undefined;
+            const reason = {
+              plan: planBlocked,
+              trust: trustBlocked,
+              default: undefined,
+              edit: undefined,
+            }[id];
             return (
               <option key={id} value={id} disabled={reason !== undefined}>
                 {MODE_NAMES[id]}
