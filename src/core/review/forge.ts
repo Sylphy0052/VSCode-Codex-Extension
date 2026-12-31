@@ -1,0 +1,135 @@
+/** GitHubとGitLabのコマンド（gh・glab）のうち、利用者に聞く物。知らない操作は聞く。 */
+import {
+  hasLong,
+  hasShort,
+  irreversible,
+  operands,
+  publish,
+  security,
+  unclear,
+  values,
+  type Finding,
+} from './finding';
+
+const FIELDS = ['-F', '-f', '--field', '--raw-field', '--form', '--input'];
+const TAKING =
+  '-R --repo --hostname -X --method -H --header -q --jq -t --template --cache -p --preview'.split(
+    ' ',
+  );
+/** 読むだけの操作。どの対象でも同じ意味になる物だけを挙げる。 */
+const READS = new Set(
+  (
+    'list ls view show status diff checks download watch verify trace get lint search browse ' +
+    'clone checkout co set-default'
+  ).split(' '),
+);
+const READ_TOPICS = new Set('search status browse help version completion'.split(' '));
+/** IssueとPRへ文を書く操作。書き直せるので、中の認証情報だけを確かめて通す。 */
+const TEXTS: Record<string, ReadonlySet<string>> = {
+  issue: new Set(
+    (
+      'create new comment note edit update close reopen pin unpin lock unlock develop ' +
+      'subscribe unsubscribe'
+    ).split(' '),
+  ),
+  pr: new Set(
+    (
+      'comment note edit update close reopen ready review lock unlock approve revoke rebase ' +
+      'subscribe unsubscribe'
+    ).split(' '),
+  ),
+  label: new Set('create edit clone'.split(' ')),
+};
+const SETTINGS =
+  /^(?:secret|variable|ssh-key|gpg-key|deploy-key|token|securefile|alias|extension|config|ruleset)$/;
+/** IssueとPRの、文だけを書くapiの場所。PRそのものは、行き先のブランチも変えられるので含めない。 */
+const TEXT_PATH =
+  /\/(?:issues(?:\/\d+)?|(?:issues|pulls|merge_requests)\/(?:\d+\/)?(?:comments|notes|labels|discussions)(?:\/\w+)?(?:\/(?:replies|notes))?)(?:\?.*)?$/;
+
+export interface ForgeText {
+  /** 送る文と、送るファイルの場所。 */
+  text: string;
+  files: string[];
+}
+export interface ForgeReview {
+  findings: Finding[];
+  /** 送る前に、認証情報が無いかを確かめる文。 */
+  sending?: ForgeText;
+}
+const ask = (...findings: Finding[]): ForgeReview => ({ findings });
+
+function sendingOf(args: readonly string[], isApi: boolean): ForgeText {
+  const files = values(args, '--body-file', '--description-file', '--notes-file', '--input');
+  // 文を書く操作の`-F`は本文のファイル、apiの`-F`は項目の指定
+  if (!isApi) files.push(...values(args, '-F'));
+  else {
+    files.push(
+      ...values(args, ...FIELDS).flatMap((field) => /^[^=]*=@(.+)$/s.exec(field)?.[1] ?? []),
+    );
+  }
+  return { text: args.join('\n'), files: files.filter((file) => file !== '') };
+}
+
+function reviewApi(args: readonly string[]): ForgeReview {
+  const [path = ''] = operands(args, [...TAKING, ...FIELDS]);
+  const isSending = values(args, ...FIELDS).length > 0;
+  const asked = values(args, '-X', '--method').at(-1);
+  const method = (asked ?? (isSending ? 'POST' : 'GET')).toUpperCase();
+  if (/^\/?graphql$/.test(path)) {
+    const queries = values(args, ...FIELDS).filter((field) => field.startsWith('query='));
+    const isRead =
+      queries.length > 0 &&
+      queries.every(
+        (query) => /^query=\s*(?:query\b|\{)/.test(query) && !/\bmutation\b/.test(query),
+      );
+    return isRead ? ask() : ask(publish('GitHubかGitLabを書き換える（GraphQL）'));
+  }
+  if (method === 'GET' || method === 'HEAD') return ask();
+  if (method === 'DELETE') return ask(irreversible('GitHubかGitLabの物を消す（api）'));
+  if (TEXT_PATH.test(path)) return { findings: [], sending: sendingOf(args, true) };
+  return ask(publish(`GitHubかGitLabを書き換える（api ${method}）`));
+}
+
+function reviewAction(topic: string, action: string, said: string, rest: string[]): ForgeReview {
+  if (SETTINGS.test(topic)) return ask(security(`秘密か設定を変える（${said}）`));
+  if (/^(?:delete|remove|rm)$/.test(action)) {
+    return ask(irreversible(`GitHubかGitLabの物を消す（${said}）`));
+  }
+  if (Object.hasOwn(TEXTS, topic) && TEXTS[topic]?.has(action) === true) {
+    const isDeleting =
+      hasLong(rest, '--delete-branch', '--delete') ||
+      hasLong(rest, '--remove-source-branch', '--remove-s') ||
+      (action === 'close' && hasShort(rest, 'd', 'cR'));
+    return {
+      findings: isDeleting ? [irreversible('リモートのブランチを消す')] : [],
+      sending: sendingOf(rest, false),
+    };
+  }
+  if (topic === 'pr' && /^(?:create|new|for)$/.test(action)) return ask(publish('PRを作る'));
+  if (topic === 'pr' && /^(?:merge|accept)$/.test(action)) return ask(publish('マージする'));
+  if (/^(?:run|workflow|ci|pipeline|job|schedule)$/.test(topic)) {
+    return ask(publish(`リモートの処理を動かすか止める（${said}）`));
+  }
+  if (/^(?:release|repo|gist)$/.test(topic)) {
+    return ask(publish(`公開している物を変える（${said}）`));
+  }
+  return ask(unclear(`知らない操作（${said}）`));
+}
+
+const SAME: Record<string, string> = { mr: 'pr', project: 'repo', snippet: 'gist' };
+
+export function reviewForge(name: string, args: readonly string[]): ForgeReview {
+  const [first = '', action = ''] = operands(args, TAKING);
+  const topic = Object.hasOwn(SAME, first) ? (SAME[first] ?? first) : first;
+  if (topic === '' || READ_TOPICS.has(topic) || args.includes('--help')) return ask();
+  const rest = args.slice(args.indexOf(first) + 1);
+  if (topic === 'api') return reviewApi(rest);
+  const said = [name, first, action].filter((word) => word !== '').join(' ');
+  if (topic === 'auth') {
+    const isSafe =
+      action === 'status' && !hasShort(rest, 't', 'h') && !hasLong(rest, '--show-token', '--sh');
+    return isSafe ? ask() : ask(security(`ログインの情報を扱う（${said}）`));
+  }
+  if (action === '' || READS.has(action)) return ask();
+  return reviewAction(topic, action, said, rest);
+}
