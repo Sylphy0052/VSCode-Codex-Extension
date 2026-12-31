@@ -121,6 +121,21 @@ export class SendQueue {
     return this.count > 0 && this.saved.held === undefined;
   }
 
+  /** 前の会話から引き継いだ始めの文を、まだ届けていないか。 */
+  get hasOpening(): boolean {
+    return [...this.saved.entries, ...this.saved.sending].some(isOpeningEntry);
+  }
+  /** 始めの文より先に、ほかの文を送れない理由。送ると、CLIは前の会話の内容を知らないまま動く。 */
+  get openingRefusal(): string | undefined {
+    if (this.isOpeningUnsure) return OPENING_UNSURE;
+    const isStopped = this.saved.held !== undefined;
+    return isStopped && this.saved.entries.some(isOpeningEntry) ? OPENING_HELD : undefined;
+  }
+  private get isOpeningUnsure(): boolean {
+    const opening = this.saved.sending.find(isOpeningEntry);
+    return opening !== undefined && this.host.find(opening.id)?.delivery === 'unknown';
+  }
+
   /** 末尾に積む。idを渡すと、同じ物を2度は積まない。 */
   add(text: string, mode: Mode, id: string = randomUUID()): void {
     if (this.has(id)) return;
@@ -172,8 +187,11 @@ export class SendQueue {
 
   /** 送ってよければ、先頭の1件を送る。応答の終わりと、定期的に呼ぶ。 */
   next(): void {
-    const [entry] = this.saved.entries;
-    if (entry === undefined || !this.isMoving || !this.host.canSend()) return;
+    const { entries } = this.saved;
+    // 並べ替えてあっても、引き継いだ内容を先に送る
+    const entry = entries.find(isOpeningEntry) ?? entries[0];
+    if (entry === undefined || !this.isMoving || this.isOpeningUnsure) return;
+    if (!this.host.canSend()) return;
     this.take(entry);
     this.host.courier.deliver(this.letterOf(entry));
   }
@@ -215,6 +233,7 @@ export class SendQueue {
   /** 利用者の操作。できなければ理由を返す。 */
   apply(op: QueueOp): string | undefined {
     if (op.op === 'resume') {
+      if (this.isOpeningUnsure) return OPENING_UNSURE;
       this.release();
       return undefined;
     }
@@ -465,6 +484,11 @@ export class SendQueue {
 }
 
 const UNSURE = 'CLIに届いたかを確かめられなかった';
+const OPENING_UNSURE =
+  '前の会話から引き継いだ内容が、届いたか分からない。先に、会話の中の「確かめて送り直す」を押す';
+const OPENING_HELD =
+  '前の会話から引き継いだ内容を、まだ送っていない。先に、待ち行列の「続けて送る」を押す';
+const isOpeningEntry = ({ isOpening }: Entry): boolean => isOpening === true;
 
 /** CLIへ渡す文。別の会話から届いた文は、利用者の発言と見分けられる囲いに入れる。 */
 function wordsOf({ id, text, from, expectReply = false }: Entry): string {

@@ -280,9 +280,32 @@ describe('途中で落ちたとき', () => {
     expect(child?.queue).toMatchObject({ held: 'reopened', entries: [{ id: 'opening' }] });
     expect(sends()).toHaveLength(before);
     expect(reopened?.send('続けて', 'edit')).toMatch(/引き継いだ/);
+    expect(child?.send('続けて', 'edit')).toContain('続けて送る');
+    expect(sends()).toHaveLength(before);
     child?.editQueue({ op: 'resume' });
     expect(sends()).toHaveLength(before + 1);
     expect(countOfConversations()).toBe(2);
+  });
+
+  it('待ち行列を並べ替えても、始めの文を先に送る', async () => {
+    const parent = talked(window());
+    cut(parent, 'stopping', moved(parent.info.id));
+    const hub = window();
+    hub.open(parent.info.id);
+    const child = hub.open('child');
+    hub.listen('child', { onChange: () => undefined, onClose: () => undefined });
+    await settled();
+    const from = { id: 'other', title: '別の会話', cli: 'claude' } as const;
+    store().requests.post('child', {
+      ...{ id: 'r1', createdAt: new Date().toISOString() },
+      ...{ kind: 'message', text: '別の頼み', from, expectReply: false },
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(child?.queue?.entries).toHaveLength(2);
+    child?.editQueue({ op: 'down', id: 'opening' });
+    expect(child?.queue?.entries.at(-1)?.id).toBe('opening');
+    child?.editQueue({ op: 'resume' });
+    expect(sends().at(-1)?.text).toContain('前の会話の続き');
   });
 
   it('始めの文を送った後に落ちて、渡した印だけが無くても、2度は送らない', async () => {
@@ -363,6 +386,118 @@ describe('途中で落ちたとき', () => {
     mkdirSync(join(root, 'conversations', parent.info.id, 'handoffs'));
     writeFileSync(join(root, 'conversations', parent.info.id, 'handoffs', 'h1.json'), '{}');
     expect(() => store().handoffs.read(parent.info.id, 'h1')).toThrow(/壊れている/);
+  });
+});
+
+describe('始めの文が届いたか分からないとき', () => {
+  /** タブで開いて、見ている会話。見ていないと、動いていない会話は手放される。 */
+  function viewed(hub: ConversationHub, id: string | undefined): Conversation {
+    const conversation = hub.open(id ?? '');
+    if (conversation === undefined) throw new Error('会話が無い');
+    hub.listen(conversation.info.id, { onChange: () => undefined, onClose: () => undefined });
+    return conversation;
+  }
+  /** 引き継ぎ先のCLIが番号を知らせる前に、VS Codeを閉じて開き直した。 */
+  async function cutEarly(inQueue?: string): Promise<[Conversation, string]> {
+    const first = window();
+    const parent = talked(first);
+    cli.hidesSession = true;
+    parent.handoff.reserve();
+    await settled();
+    const child = heirOf(first, parent);
+    if (inQueue !== undefined) child.send(inQueue, 'edit');
+    first.dispose();
+    const hub = window();
+    const reopened = viewed(hub, parent.info.handoff?.heir);
+    await settled();
+    cli.hidesSession = false;
+    const [opening] = itemsOf(reopened.allItems, 'user');
+    expect(opening).toMatchObject({ isOpening: true, delivery: 'unknown' });
+    return [reopened, opening?.id ?? ''];
+  }
+
+  it('ふつうの発言を断って送り直しへ導き、送り直した後は続けられる', async () => {
+    const [child, openingId] = await cutEarly();
+    const before = sends().length;
+    expect(notices(child).join()).not.toContain('「続けて」');
+    expect(child.send('続けて', 'edit')).toContain('確かめて送り直す');
+    expect(child.tell('続けて', 'edit')).toContain('確かめて送り直す');
+    expect(sends()).toHaveLength(before);
+    expect(child.redeliver(openingId, true)).toBeUndefined();
+    await settled();
+    expect(sends()).toHaveLength(before + 1);
+    expect(sends().at(-1)?.text).toContain('検索を速くして');
+    cli.emit({ type: 'text', id: 'c1', text: '続きをした', part: 'full' });
+    cli.emit({ type: 'end', interrupted: false });
+    expect(child.send('次へ', 'edit')).toBeUndefined();
+    expect(sends().at(-1)?.text).toBe('次へ');
+  });
+
+  it('別のウィンドウからの発言も断る', async () => {
+    const [child] = await cutEarly();
+    const before = sends().length;
+    const other = window().open(child.info.id);
+    expect(other?.isRemote).toBe(true);
+    // 画面がまだ追いついていないウィンドウからは、頼みとして届く
+    const said = { kind: 'send', text: '続けて', mode: 'edit' } as const;
+    store().requests.post(child.info.id, {
+      ...said,
+      id: 'r1',
+      createdAt: new Date().toISOString(),
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(store().requests.state(child.info.id, 'r1')).toMatchObject({ state: 'refused' });
+    expect(sends()).toHaveLength(before);
+  });
+
+  it('待ち行列に残った指示も、始めの文より先には送らない', async () => {
+    const [child, openingId] = await cutEarly('次へ');
+    const before = sends().length;
+    expect(child.editQueue({ op: 'resume' })).toContain('確かめて送り直す');
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(sends()).toHaveLength(before);
+    child.redeliver(openingId, true);
+    await settled();
+    cli.emit({ type: 'text', id: 'c1', text: '続きをした', part: 'full' });
+    cli.emit({ type: 'end', interrupted: false });
+    expect(child.editQueue({ op: 'resume' })).toBeUndefined();
+    expect(
+      sends()
+        .slice(before)
+        .map(({ text }) => text.includes('次へ')),
+    ).toEqual([false, true]);
+  });
+
+  it('CLIの会話の番号が無ければ、届いたことにできない', async () => {
+    const [child, openingId] = await cutEarly();
+    expect(child.redeliver(openingId, false)).toContain('届いたことにできない');
+    expect(child.send('続けて', 'edit')).toContain('確かめて送り直す');
+  });
+
+  it('CLIの会話の番号があれば、届いたことにして続けられる', async () => {
+    const first = window();
+    const parent = talked(first);
+    parent.handoff.reserve();
+    await settled();
+    first.dispose();
+    const child = viewed(window(), parent.info.handoff?.heir);
+    await settled();
+    const [opening] = itemsOf(child.allItems, 'user');
+    expect(opening).toMatchObject({ delivery: 'unknown' });
+    expect(child.send('続けて', 'edit')).toContain('確かめて送り直す');
+    const { sessionRef } = child.info;
+    expect(sessionRef).toBeDefined();
+    expect(child.redeliver(opening?.id ?? '', false)).toBeUndefined();
+    expect(child.send('続けて', 'edit')).toBeUndefined();
+    expect(cli.starts.at(-1)?.resume).toBe(sessionRef);
+  });
+
+  it('次の引き継ぎは、始めの文が届くまで始めない', async () => {
+    const [child] = await cutEarly();
+    child.handoff.reserve();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(child.info.handoff).toMatchObject({ step: 'reserved' });
+    expect(countOfConversations()).toBe(2);
   });
 });
 

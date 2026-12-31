@@ -8,7 +8,7 @@ import type { Conversation } from '../../src/core/conversation';
 import { OldRecords } from '../../src/core/lineage/old';
 import { ConversationStore } from '../../src/core/store';
 import { ConversationHub } from '../../src/host/hub';
-import type { CliId } from '../../src/shared/model';
+import type { CliId, ItemOf } from '../../src/shared/model';
 
 const LIMIT_MS = 170_000;
 /** 1つの頼みが、2つの応答にまたがるようにする。 */
@@ -81,6 +81,24 @@ class Kit {
       return conversation.status === 'idle' && !isMoving;
     });
     for (const item of conversation.allItems) this.s.log(item);
+  }
+  /** 閉じた時の進み具合に合わせて、画面の案内のとおりに続ける。 */
+  async resume(child: Conversation): Promise<void> {
+    const opening = (): ItemOf<'user'> | undefined =>
+      child.allItems
+        .flatMap((item) => (item.kind === 'user' ? [item] : []))
+        .find(({ isOpening }) => isOpening === true);
+    await this.until('届いたかの確認', () => opening()?.delivery !== 'sending');
+    const said = opening();
+    this.s.log({ resume: said?.delivery, held: child.queue?.held, ref: child.info.sessionRef });
+    if (said?.delivery === 'unknown') {
+      assert.notEqual(child.send('続けて', 'edit'), undefined, '内容を渡さずに続けた');
+      assert.equal(child.redeliver(said.id, true), undefined);
+    } else if (child.queue !== undefined) {
+      assert.notEqual(child.send('続けて', 'edit'), undefined, '内容を渡さずに続けた');
+      assert.equal(child.editQueue({ op: 'resume' }), undefined);
+    } else assert.equal(child.send('続けて', 'edit'), undefined);
+    await this.until('作業の再開', () => child.status !== 'failed');
   }
   async heir(hub: ConversationHub, parent: Conversation): Promise<Conversation> {
     const id = await this.until(
@@ -282,9 +300,10 @@ export function handoffScenes(
       const third = kit.window();
       const reopened = third.open(child.info.id);
       assert.ok(reopened);
+      // 見ている画面が無いと、動いていない会話は手放される
+      third.listen(child.info.id, { onChange: () => undefined, onClose: () => undefined });
       assert.equal(third.open(parent.info.id)?.send('続けて', 'edit') === undefined, false);
-      if (reopened.queue === undefined) assert.equal(reopened.send('続けて', 'edit'), undefined);
-      else reopened.editQueue({ op: 'resume' });
+      await kit.resume(reopened);
       await kit.rest(reopened);
       kit.assertCarriedOn(madeAt);
     }),
