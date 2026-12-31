@@ -24,6 +24,7 @@ import { readChanges } from '../../src/core/changeList';
 import { Conversation, REST_MS } from '../../src/core/conversation';
 import { COMPACTED, requestMarker } from '../../src/core/speech';
 import { copyPast } from '../../src/core/past';
+import { OldRecords } from '../../src/core/lineage/old';
 import { ToolServer } from '../../src/core/peers/server';
 import { createTools, type Speaker } from '../../src/core/peers/tools';
 import { markerOf } from '../../src/core/plan/delivery';
@@ -101,11 +102,15 @@ class Scene {
   }
   private readonly makeTools = (speaker: Speaker) =>
     createTools(speaker, {
-      ...{ store: this.store, server: toolServer },
+      ...{ store: this.store, server: toolServer, old: new OldRecords(this.oldRoot) },
       catalog: () => Promise.reject(new Error('この試験では使わない')),
       blocked: () => undefined,
       openDocument: (_id, path) => void this.documents.push(path),
     });
+  /** 旧版の保存先の代わり。 */
+  get oldRoot(): string {
+    return join(base, this.name, 'old');
+  }
   /** AIが画面に開いた資料。 */
   readonly documents: string[] = [];
   private readonly peers: Conversation[] = [];
@@ -1013,10 +1018,57 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
     }
   },
 
+  // 旧版で引き継いだ会話の経緯を聞かれると読み出し、ほかの頼みでは読みに行かない
+  recall: async (s) => {
+    s.send('ツールは使わず「はい」とだけ答えて。');
+    await s.finish();
+    const { sessionRef } = s.chat.info;
+    assert.ok(sessionRef);
+    writeOldLineage(s.oldRoot, sessionRef);
+    const recalled = () => s.all('tool').filter((t) => t.title.includes('recall_lineage')).length;
+    s.send('greeting.txtの中身を1行で答えて。');
+    await s.finish();
+    s.send('1から10までの合計を、数字だけで答えて。');
+    await s.finish();
+    assert.equal(recalled(), 0, '経緯の要らない頼みで読みに行った');
+    s.send('この一連の作業の、最初の目的は何だった？ 1行で答えて。');
+    await s.finish();
+    assert.ok(recalled() > 0, '経緯を読みに行かない');
+    assert.match(s.lastText(), /果物/);
+    s.send('前の会話で、代引きをやめた理由は何だった？ 1行で答えて。');
+    await s.finish();
+    assert.match(s.lastText(), /手数料/);
+  },
+
   question: (s) => askColor(s, 'default'),
   // 答えた直後の知らせを、計画中の見張りが誤って止めない
   planQuestion: (s) => askColor(s, 'plan'),
 };
+
+/** 旧版で2回引き継いで、この会話を始めた記録。 */
+function writeOldLineage(root: string, sessionRef: string): void {
+  const [first, second] = ['old-1', 'old-2'];
+  const snapshot = `${second}-2026-12-02T01-00-00-000`;
+  const write = (path: string, rows: object[]): void => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), rows.map((row) => JSON.stringify(row)).join('\n'));
+  };
+  const link = { kind: 'handoffIn', provider: 'claude', at: Date.UTC(2026, 11, 2, 1) };
+  write(`handoff/sessions/${second}.jsonl`, [{ ...link, parent: first }]);
+  write(`handoff/sessions/${sessionRef}.jsonl`, [
+    { ...link, parent: second, lineageId: 'line', snapshot },
+  ]);
+  const at = '2026-12-01T00:00:00.000Z';
+  const say = (sessionId: string, kind: 'user' | 'assistant', text: string) => ({
+    ...{ kind, sessionId, at, text, source: 'human' },
+  });
+  write(`handoff/lineage/line/${snapshot}.jsonl`, [
+    say(first, 'user', '果物の注文を受けるサイトを作りたい'),
+    say(first, 'assistant', '支払いは代引きと振込にする'),
+    say(second, 'user', '代引きはやめる。手数料が高いから'),
+    say(second, 'assistant', '振込だけにした'),
+  ]);
+}
 
 /** 許可を求められたら、全部許す。 */
 function allowAll(s: Scene): true {

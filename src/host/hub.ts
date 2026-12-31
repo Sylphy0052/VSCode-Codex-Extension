@@ -4,6 +4,7 @@ import { Conversation, type ConversationOptions } from '../core/conversation';
 import type { SignalWatch } from '../core/changes';
 import { copyPast, type PastList, type PastSession } from '../core/past';
 import { ToolServer } from '../core/peers/server';
+import type { OldRecords } from '../core/lineage/old';
 import { createTools } from '../core/peers/tools';
 import { OverviewWatch, readOverview, type Overview } from '../core/overview';
 import type { Undelivered } from '../core/requests';
@@ -52,6 +53,8 @@ export interface HubHooks {
   takeBase?: NonNullable<ConversationOptions['takeBase']>;
   /** AIが、HTMLの資料を会話の隣に開くよう頼んだ。 */
   openDocument(id: string, path: string): void;
+  /** 旧版が残した引き継ぎの記録。 */
+  readonly old: OldRecords;
 }
 
 /** このウィンドウで開いている会話。同じ会話を2つ作らない。画面を閉じても、動かした会話は続ける。 */
@@ -325,6 +328,7 @@ export class ConversationHub {
         createTools(speaker, {
           store: this.store,
           server: this.toolServer,
+          old: this.hooks.old,
           catalog: (each, cwd) => this.catalog(each, cwd),
           blocked: (each) => this.limits(each).blocked,
           openDocument: (from, path) => this.hooks.openDocument(from, path),

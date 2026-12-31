@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Conversation, INTERRUPT_MS } from '../../src/core/conversation';
+import { OldRecords } from '../../src/core/lineage/old';
 import { ToolServer } from '../../src/core/peers/server';
 import { createTools } from '../../src/core/peers/tools';
 import { forgottenPlan } from '../../src/core/plan/forgotten';
@@ -38,7 +39,7 @@ function start(isGit = false): void {
       ...(isGit ? { takeBase } : {}),
       makeTools: (speaker) =>
         createTools(speaker, {
-          ...{ store, server, blocked: () => undefined },
+          ...{ store, server, old: new OldRecords(temporaryDir()), blocked: () => undefined },
           catalog: () => Promise.resolve({ models: [] }),
           openDocument: (id, path) => void opened.push({ id, path }),
         }),

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { ChangeSignal } from '../../src/core/changes';
+import { OldRecords } from '../../src/core/lineage/old';
 import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
 import { startApp } from '../../src/host/app';
@@ -95,6 +96,23 @@ describe('拡張機能の起動', () => {
     );
     // この名前はVS Code本体が使っていて、使うとアイコンが出ない
     expect(Object.keys(manifest.contributes.views)).not.toContain('agentSessions');
+  });
+
+  it('会話に渡すツールは、旧版の保存先に残った引き継ぎの記録を読む', async () => {
+    start();
+    send(openChat(), '続き');
+    cli.starts[0]?.onSession('child');
+    mkdirSync(join(storage, 'handoff', 'sessions'), { recursive: true });
+    const at = Date.UTC(2026, 11, 1, 1);
+    const link = { kind: 'handoffIn', at, parent: 'parent', provider: 'claude' };
+    writeFileSync(join(storage, 'handoff', 'sessions', 'child.jsonl'), JSON.stringify(link));
+    const note = join(storage, 'handoff', 'parent-2026-12-01T01-00-00-000.md');
+    writeFileSync(note, '色は緑に決めた');
+    const said = await cli.starts[0]?.tools?.handle({
+      ...{ jsonrpc: '2.0', id: 1, method: 'tools/call' },
+      params: { name: 'recall_lineage', arguments: { query: '緑' } },
+    });
+    expect(JSON.stringify(said)).toContain('色は緑に決めた');
   });
 
   it('設定に書いた場所にCLIが無ければ、送らずに理由を返す', () => {
@@ -455,7 +473,12 @@ describe('会話の寿命', () => {
     const hub = new ConversationHub(
       new ConversationStore(join(storage, 'v2')),
       new Map([['claude', cli]]),
-      { onReveal: () => undefined, onUndelivered: () => undefined, openDocument: () => undefined },
+      {
+        onReveal: () => undefined,
+        onUndelivered: () => undefined,
+        openDocument: () => undefined,
+        old: new OldRecords(storage),
+      },
     );
     const [bad, good] = [hub.create('claude', storage), hub.create('claude', storage)];
     onTestFinished(() => hub.dispose());
@@ -650,6 +673,7 @@ describe('複数のウィンドウ', () => {
       onReveal: () => undefined,
       onUndelivered: () => undefined,
       openDocument: () => undefined,
+      old: new OldRecords(storage),
     };
     const store = new ConversationStore(join(storage, 'v2'));
     const hub = new ConversationHub(store, new Map([['claude', cli]]), none);
@@ -678,6 +702,7 @@ describe('変化の知らせ', () => {
       onReveal: () => undefined,
       onUndelivered: () => undefined,
       openDocument: () => undefined,
+      old: new OldRecords(storage),
     };
     const store = new ConversationStore(join(storage, 'v2'));
     const hub = new ConversationHub(store, new Map([['claude', cli]]), none);
@@ -702,6 +727,7 @@ describe('変化の知らせ', () => {
       onReveal: () => undefined,
       onUndelivered: () => undefined,
       openDocument: () => undefined,
+      old: new OldRecords(storage),
     };
     const hubOf = () => {
       const hub = new ConversationHub(

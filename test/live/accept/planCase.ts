@@ -13,6 +13,7 @@ import {
 import { join } from 'node:path';
 import type { AgentProvider } from '../../../src/core/agent';
 import { Conversation } from '../../../src/core/conversation';
+import { OldRecords } from '../../../src/core/lineage/old';
 import { ToolServer } from '../../../src/core/peers/server';
 import { createTools, type Speaker } from '../../../src/core/peers/tools';
 import { takeBase } from '../../../src/core/snapshot';
@@ -148,7 +149,7 @@ export class PlanCase {
   }
   private readonly makeTools = (speaker: Speaker) =>
     createTools(speaker, {
-      ...{ store: this.store, server: toolServer },
+      ...{ store: this.store, server: toolServer, old: new OldRecords(this.cwd) },
       catalog: () => Promise.reject(new Error('この試験では使わない')),
       blocked: () => undefined,
       openDocument: () => undefined,

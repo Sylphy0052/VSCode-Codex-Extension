@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { AgentProvider } from '../core/agent';
+import { OldRecords } from '../core/lineage/old';
 import { withoutLinks } from '../core/notices';
 import { ConversationStore } from '../core/store';
 import type { CliId } from '../shared/model';
@@ -43,6 +44,7 @@ export function startApp(
     ...(takeBase === undefined ? {} : { takeBase }),
     openDocument: (id, path) => viewers.show(path, id, true),
     canRename: isAutoTitleOn,
+    old: new OldRecords(globalStorageUri.fsPath),
   });
   sweepImages(store);
   let focusedAt = vscode.window.state.focused ? Date.now() : undefined;
