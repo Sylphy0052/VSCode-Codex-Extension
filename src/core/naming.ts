@@ -18,7 +18,7 @@ export interface NamingHost {
 }
 
 const isFromUser = (item: Item): item is ItemOf<'user'> =>
-  item.kind === 'user' && item.from === undefined;
+  item.kind === 'user' && item.from === undefined && item.isOpening !== true;
 
 export class Naming {
   constructor(private readonly host: NamingHost) {}

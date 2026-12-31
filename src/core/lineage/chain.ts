@@ -75,6 +75,16 @@ export async function readLineage(
       generation = withProblem(generation, `引き継ぎ元を読めない（${reasonOf(error)}）`);
     }
     let next: Step | undefined = link === undefined ? undefined : { link };
+    const origin = 'meta' in step ? step.meta.origin?.conversationId : undefined;
+    if (next === undefined && origin !== undefined) {
+      try {
+        const meta = store.readMeta(origin);
+        if (meta === undefined) throw new Error('記録が無い');
+        next = { meta };
+      } catch (error) {
+        generation = withProblem(generation, `引き継ぎ元を読めない（${reasonOf(error)}）`);
+      }
+    }
     if (next === undefined) {
       const parent = parentIn(generation);
       next = parent === undefined ? undefined : await byText(store, old, parent, caller.cwd);
@@ -168,10 +178,12 @@ const PLAN_STATES: Record<PlanState, string> = {
   superseded: '新しい版に替わった',
 };
 
-function voicesOf(store: ConversationStore, id: string, item: Item): Voice[] {
+/** 会話の1項目にある発言。認証情報と、紛らわしい印は除く。 */
+export function voicesOf(store: ConversationStore, id: string, item: Item): Voice[] {
   switch (item.kind) {
     case 'user': {
       if (item.delivery === 'lost' || item.delivery === 'queued') return [];
+      if (item.isOpening === true) return voice('note', item.text);
       return item.from === undefined ? userVoice(item.text) : voice('peer', item.text);
     }
     case 'text':

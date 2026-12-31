@@ -43,6 +43,7 @@ export function startApp(
     onUndelivered: (...notice) => void warnUndelivered(...notice),
     ...(takeBase === undefined ? {} : { takeBase }),
     openDocument: (id, path) => viewers.show(path, id, true),
+    onPassed: (from, to) => chats.follow(from, to),
     canRename: isAutoTitleOn,
     old: new OldRecords(globalStorageUri.fsPath),
   });
@@ -151,6 +152,7 @@ export function startApp(
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
     vscode.commands.registerCommand('agentSessions.openChat', pickChat),
     vscode.commands.registerCommand('agentSessions.closeChat', () => chats.closeActive()),
+    vscode.commands.registerCommand('agentSessions.handOffChat', () => chats.handOffActive()),
     vscode.commands.registerCommand('agentSessions.attachSelection', () => chats.attachSelection()),
     vscode.commands.registerCommand('agentSessions.openPlan', () => history.show()),
     vscode.commands.registerCommand('agentSessions.openNow', () => now.show()),

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { LineProcess, type ProcessExit } from '../../src/core/lineProcess';
+import { isGroupAlive, waitGone } from '../../src/core/processGroup';
 import { FAKE_KEY, temporaryDir } from './helpers';
 
 function run(script: string, command = process.execPath) {
@@ -80,6 +81,23 @@ describe('CLIのプロセス', () => {
     expect(messages).toHaveLength(count);
     expect(exits).toEqual([]);
     expect(existsSync(alive)).toBe(false);
+  });
+
+  it('止めた後、終わりの合図を無視する子も含めて、全部いなくなったと確かめられる', async () => {
+    const { child, messages, until } = run(`
+      const { spawn } = require('node:child_process');
+      const deaf = 'process.on("SIGTERM", () => {}); console.log("{}"); setInterval(() => {}, 1000)';
+      spawn(process.execPath, ['-e', deaf], { stdio: 'inherit' });
+      setInterval(() => {}, 1000);`);
+    await until(() => messages.length > 0);
+    const { pid = 0 } = child;
+    child.stop();
+    const gone = waitGone([pid]);
+    await pause(500);
+    // 親が先に終わっても、子が残っている間は、いなくなったとしない
+    expect(isGroupAlive(pid)).toBe(true);
+    expect(await gone).toBe(true);
+    expect(isGroupAlive(pid)).toBe(false);
   });
 
   it('コマンドが無いと、導入を確かめるよう伝える', async () => {

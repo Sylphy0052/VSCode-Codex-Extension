@@ -19,7 +19,7 @@ import { isRecord, list, record, text, type Raw } from './raw';
 import { APPROVE, REPLY_WAIT_MS, STILL_WORKING, STOP_WAIT_MS } from './speaking';
 import { usageClaude } from './usage';
 
-type Transport = Pick<LineProcess, 'send' | 'stop'>;
+type Transport = Pick<LineProcess, 'send' | 'stop'> & Partial<Pick<LineProcess, 'pid'>>;
 
 export interface ClaudeOptions {
   /** 起動するコマンド。設定を変えたら次の起動から効くよう、その都度読む。 */
@@ -41,6 +41,7 @@ const SCHEDULERS = new Set(['CronCreate', 'ScheduleWakeup']);
 export function claudeProvider(options: ClaudeOptions): AgentProvider {
   return {
     id: 'claude',
+    canHandOff: true,
     blocked: () => missingReason(options.command()),
     start: (start) => new ClaudeSession(start, options),
     catalog: (cwd) => catalogClaude(options, cwd),
@@ -318,6 +319,10 @@ class ClaudeSession implements AgentSession {
     clearTimeout(this.freezeTimer);
     this.asides.drop('Claude Codeを止めた');
     this.process.stop();
+  }
+
+  get pid(): number | undefined {
+    return this.process.pid;
   }
 
   isWorking(): boolean {

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { AgentProvider } from '../core/agent';
 import { Conversation, type ConversationOptions } from '../core/conversation';
 import type { SignalWatch } from '../core/changes';
+import type { Heir } from '../core/handoff/box';
+import { createHeir } from '../core/handoff/heir';
 import { copyPast, type PastList, type PastSession } from '../core/past';
 import { ToolServer } from '../core/peers/server';
 import type { OldRecords } from '../core/lineage/old';
@@ -53,6 +55,8 @@ export interface HubHooks {
   takeBase?: NonNullable<ConversationOptions['takeBase']>;
   /** AIが、HTMLの資料を会話の隣に開くよう頼んだ。 */
   openDocument(id: string, path: string): void;
+  /** 会話を、新しい会話へ引き継いだ。 */
+  onPassed?(from: string, to: string): void;
   /** 旧版が残した引き継ぎの記録。 */
   readonly old: OldRecords;
 }
@@ -232,6 +236,16 @@ export class ConversationHub {
     return id;
   }
 
+  /** 引き継ぎ先の会話を作り、始めの文を渡す。やり直しても、2つは作らず、2度は渡さない。 */
+  private passOn(heir: Heir, isLate: boolean): boolean {
+    if (!createHeir(this.store, this.owner, heir)) return false;
+    const conversation = this.open(heir.id);
+    if (conversation === undefined) throw new Error('作った会話の記録が見つからない');
+    if (conversation.isRemote) return false;
+    conversation.takeOver(heir, isLate);
+    return true;
+  }
+
   private usable(cli: CliId): AgentProvider {
     const [provider, { blocked }] = [this.providers.get(cli), this.limits(cli)];
     if (provider === undefined || blocked !== undefined) {
@@ -335,6 +349,11 @@ export class ConversationHub {
         }),
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
+      passOn: (heir, isLate) => this.passOn(heir, isLate),
+      onPassed: (heirId) => {
+        const from = id();
+        if (from !== undefined) this.hooks.onPassed?.(from, heirId);
+      },
       onReveal: () => {
         const opened = id();
         if (opened !== undefined) this.hooks.onReveal(opened);

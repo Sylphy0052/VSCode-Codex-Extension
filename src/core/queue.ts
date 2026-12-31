@@ -34,6 +34,8 @@ interface Entry extends Omit<QueueEntry, 'isMasked'> {
   /** 別の会話から届いた文だけにある物。requestIdは、送り手が進み具合を見る番号。 */
   requestId?: string;
   expectReply?: boolean;
+  /** 前の会話から引き継いだ、始めの文か。 */
+  isOpening?: boolean;
 }
 /** 別の会話から届いた文。 */
 export interface Incoming {
@@ -125,6 +127,13 @@ export class SendQueue {
     const { entries } = this.saved;
     const hold = this.hasOnlyLetters ? { held: undefined } : {};
     this.save({ entries: [...entries, this.entryOf(id, text, mode)], ...hold });
+  }
+
+  /** 前の会話から引き継いだ始めの文を積む。held: 続けて送らずに止める理由。 */
+  begin(id: string, text: string, mode: Mode, held?: HoldReason): void {
+    if (this.has(id)) return;
+    const entry = { ...this.entryOf(id, text, mode), isOpening: true };
+    this.save({ entries: [entry, ...this.saved.entries], ...(held === undefined ? {} : { held }) });
   }
 
   /** 別の会話から届いた文を末尾に積む。held: 続けて送らずに止める理由。 */
@@ -461,8 +470,12 @@ const UNSURE = 'CLIに届いたかを確かめられなかった';
 function wordsOf({ id, text, from, expectReply = false }: Entry): string {
   return from === undefined ? text : wrapLetter(id, { from, text, expectReply });
 }
-function shownOf({ id, text, from }: Entry): UserItem {
-  return { id, kind: 'user', text, ...(from === undefined ? {} : { from }) };
+function shownOf({ id, text, from, isOpening }: Entry): UserItem {
+  return {
+    ...{ id, kind: 'user', text },
+    ...(from === undefined ? {} : { from }),
+    ...(isOpening === true ? { isOpening } : {}),
+  };
 }
 
 /** 待ち行列が無ければ空を返す。形が違えば投げる。 */

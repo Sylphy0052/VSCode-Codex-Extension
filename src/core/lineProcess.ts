@@ -72,6 +72,11 @@ export class LineProcess {
     });
   }
 
+  /** 起動できなかったときはundefined。 */
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   /** 送れたらtrue。止まった後は何もせずfalse。 */
   send(message: unknown): boolean {
     if (this.ended || !this.child.stdin.writable) return false;

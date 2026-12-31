@@ -57,8 +57,9 @@ function given<K extends string>(key: K, value: string | undefined): { [P in K]?
 }
 
 function textOf(items: Item[], kind: 'user' | 'text'): string | undefined {
-  // 待ち行列に戻した指示は、まだ頼んでいない
-  const isAsked = (i: Item): boolean => i.kind !== 'user' || i.delivery !== 'queued';
+  // 待ち行列に戻した指示は、まだ頼んでいない。引き継いだ文は、利用者の言葉ではない
+  const isAsked = (i: Item): boolean =>
+    i.kind !== 'user' || (i.delivery !== 'queued' && i.isOpening !== true);
   const item = items.findLast((i) => i.kind === kind && isAsked(i));
   return item !== undefined && 'text' in item ? numberImages(item.text) : undefined;
 }

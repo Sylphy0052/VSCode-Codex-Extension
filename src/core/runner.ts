@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { imageIds } from '../shared/images';
 import { CLI_NAMES, type Mode } from '../shared/model';
 import type { AgentEvent, AgentProvider, AgentSession, ToolLink } from './agent';
+import { waitGone } from './processGroup';
 import type { ConversationRecord } from './record';
 import { redact } from './redact';
 import type { Base } from './snapshot';
@@ -39,6 +40,8 @@ export class Runner {
   private run = '';
   private preparing = false;
   private worked = false;
+  /** 手放したCLIのうち、いなくなったとまだ確かめていない物。 */
+  private readonly leaving = new Set<number>();
   /** 何かが動いているか、返事を待っていた最後の時刻。 */
   private busyAt = 0;
 
@@ -125,10 +128,25 @@ export class Runner {
     if (this.running !== undefined && this.host.holdOwner()) this.host.talk.stopAgents();
     this.run = '';
     this.running?.stop();
+    this.watchLeaving(this.running?.pid);
     this.running = undefined;
     this.tools?.close();
     this.tools = undefined;
     this.host.onDropped();
+  }
+
+  /** CLIを止め、前に手放した物も含めて、全部いなくなったかを確かめる。 */
+  async stop(): Promise<boolean> {
+    this.drop();
+    return waitGone([...this.leaving]);
+  }
+  private watchLeaving(pid: number | undefined): void {
+    if (pid === undefined) return;
+    this.leaving.add(pid);
+    void waitGone([pid]).then((isGone) => {
+      // 残しておくと、後で同じ番号を使う別の物と取り違える
+      if (isGone) this.leaving.delete(pid);
+    });
   }
 
   /** 応答も返事待ちも裏の作業も無いまま時間がたったら、CLIだけを止める。 */

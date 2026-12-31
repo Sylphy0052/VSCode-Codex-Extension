@@ -993,3 +993,51 @@ describe('HTMLの資料の画面', () => {
     expect(csp).not.toMatch(/connect-src|frame-src|https?:\/\/(?!webview\.test)/);
   });
 });
+
+describe('会話の引き継ぎ', () => {
+  const metaOf = (panel: mock.FakePanel | undefined) =>
+    (panel?.posted as ToChat[]).flatMap((m) => ('meta' in m ? [m.meta] : [])).at(-1);
+  async function handedOff(): Promise<{ parent: mock.FakePanel; child: mock.FakePanel }> {
+    start();
+    const parent = openChat();
+    send(parent, '検索を速くして');
+    cli.emit({ type: 'end', interrupted: false });
+    parent.active = true;
+    run('agentSessions.handOffChat');
+    await new Promise((done) => setTimeout(done, 100));
+    const child = mock.panels.at(-1);
+    if (child === undefined || child === parent) throw new Error('引き継ぎ先のタブが無い');
+    child.receive({ type: 'ready' });
+    return { parent, child };
+  }
+
+  it('コマンドで引き継ぐと、新しい会話のタブを開き、元のタブも残す', async () => {
+    const { parent, child } = await handedOff();
+    expect(metaOf(parent)).toMatchObject({ handoff: 'moved' });
+    expect(metaOf(child)).toMatchObject({ isInherited: true, title: metaOf(parent)?.title });
+    expect(parent.isDisposed).toBe(false);
+    child.receive({ type: 'handoff', op: 'openPrevious' });
+    expect(parent.reveal).toHaveBeenCalledTimes(1);
+    parent.receive({ type: 'handoff', op: 'openNext' });
+    expect(child.reveal).toHaveBeenCalledTimes(1);
+    expect(mock.panels).toHaveLength(2);
+  });
+
+  it('作業中に予約し、画面から取りやめられる', () => {
+    start();
+    const panel = openChat();
+    send(panel, '検索を速くして');
+    panel.active = true;
+    run('agentSessions.handOffChat');
+    panel.receive({ type: 'handoff', op: 'cancel' });
+    cli.emit({ type: 'end', interrupted: false });
+    expect(cli.stops).toBe(0);
+    expect(mock.panels).toHaveLength(1);
+  });
+
+  it('会話のタブが前に無ければ、引き継がずに知らせる', () => {
+    start();
+    run('agentSessions.handOffChat');
+    expect(vi.mocked(vscode.window.showWarningMessage).mock.calls[0]?.[0]).toMatch(/会話のタブ/);
+  });
+});

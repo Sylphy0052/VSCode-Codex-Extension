@@ -10,6 +10,7 @@ import {
 import { insertAt } from '../../shared/typing';
 import { Changes } from './Changes';
 import { Compose } from './Compose';
+import { Handoff } from './Handoff';
 import { ItemView } from './Items';
 import type { AnswerDraft } from '../common/requests';
 import { Queue, type Editing } from './Queue';
@@ -242,6 +243,7 @@ export function App({ saved, post, save }: AppProps) {
         <p class="small status" role="status">
           {STATUS_NAMES[meta.status]}
         </p>
+        <Handoff {...{ meta, post }} />
         {meta.isRemote && (
           <p class="row small muted">
             <span>

@@ -898,3 +898,31 @@ describe('会話の全変更', () => {
     expect(labels()).toContain('会話の全変更を見る');
   });
 });
+
+describe('会話の引き継ぎ', () => {
+  const button = (name: string) =>
+    [...document.querySelectorAll('button')].find((each) => each.textContent?.trim() === name);
+
+  it.each([
+    [{ handoff: 'reserved' }, '引き継ぎをやめる', 'cancel'],
+    [{ handoff: 'moved' }, '続きを開く', 'openNext'],
+    [{ isInherited: true }, '前の会話を開く', 'openPrevious'],
+  ] as const)('%jのとき、「%s」を押せる', async (change, name, op) => {
+    await show([], change);
+    await act(() => button(name)?.click());
+    expect(posted).toContainEqual({ type: 'handoff', op });
+  });
+
+  it('止めている間は、押す物を出さない', async () => {
+    await show([], { handoff: 'stopping' });
+    expect(document.body.textContent).toContain('前の作業を止めている');
+    expect(button('引き継ぎをやめる')).toBeUndefined();
+  });
+
+  it('引き継いだ始めの文は、たたんで出す', async () => {
+    await show([{ id: 'o', kind: 'user', text: '長い記録', isOpening: true }]);
+    const details = document.querySelector('.msg.me details');
+    expect(details?.hasAttribute('open')).toBe(false);
+    expect(details?.textContent).toContain('長い記録');
+  });
+});

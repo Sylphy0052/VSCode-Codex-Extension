@@ -53,6 +53,12 @@
         "enablement": "activeWebviewPanelId == 'agentSessions.chat'"
       },
       {
+        "command": "agentSessions.handOffChat",
+        "title": "新しい会話へ引き継ぐ",
+        "category": "Agent Sessions",
+        "enablement": "activeWebviewPanelId == 'agentSessions.chat'"
+      },
+      {
         "command": "agentSessions.attachSelection",
         "title": "選択範囲を会話に付ける",
         "category": "Agent Sessions"

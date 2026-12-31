@@ -1,0 +1,302 @@
+/** 会話の引き継ぎを、本物のCLIで確かめる場面。通常の3件と、障害の5種類。run.tsから使う。 */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { AgentProvider } from '../../src/core/agent';
+import type { Conversation } from '../../src/core/conversation';
+import { OldRecords } from '../../src/core/lineage/old';
+import { ConversationStore } from '../../src/core/store';
+import { ConversationHub } from '../../src/host/hub';
+import type { CliId } from '../../src/shared/model';
+
+const LIMIT_MS = 170_000;
+/** 1つの頼みが、2つの応答にまたがるようにする。 */
+const TWO_STEPS =
+  'one.txtに「1」、two.txtに「2」とだけ書いたファイルを、この順に作って。1回の応答で作るのは1つだけにする。1つ作ったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。';
+
+type Make = (command: () => string | undefined) => ReadonlyMap<CliId, AgentProvider>;
+interface Place {
+  readonly cwd: string;
+  log(value: unknown): void;
+}
+
+/** 同じ記録を使う、いくつかのウィンドウ。 */
+class Kit {
+  private readonly hubs: ConversationHub[] = [];
+  private readonly root: string;
+  /** 次に起動するCLI。undefinedなら、いつもの物。 */
+  command: string | undefined;
+
+  constructor(
+    readonly s: Place,
+    private readonly make: Make,
+    private readonly cli: CliId,
+  ) {
+    this.root = join(dirname(s.cwd), 'hub');
+  }
+
+  window(): ConversationHub {
+    const store = new ConversationStore(this.root);
+    const hub = new ConversationHub(
+      store,
+      this.make(() => this.command),
+      {
+        onReveal: () => undefined,
+        onUndelivered: () => undefined,
+        openDocument: () => undefined,
+        canRename: () => false,
+        old: new OldRecords(join(this.root, 'old')),
+      },
+    );
+    this.hubs.push(hub);
+    return hub;
+  }
+  /** 頼んで、応答が1つ終わるまで進める。 */
+  async talked(hub: ConversationHub, text: string): Promise<Conversation> {
+    const parent = hub.create(this.cli, this.s.cwd);
+    assert.equal(parent.send(text, 'edit'), undefined);
+    await this.rest(parent);
+    return parent;
+  }
+  async until<T>(what: string, check: () => T | undefined | false): Promise<T> {
+    for (const limit = Date.now() + LIMIT_MS; Date.now() < limit;) {
+      const found = check();
+      if (found !== undefined && found !== false) return found;
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    throw new Error(`${what}が来ない`);
+  }
+  /** 許可を求められるたびに許し、応答が終わるか止まるまで待つ。 */
+  async rest(conversation: Conversation): Promise<void> {
+    await this.until('応答の終わり', () => {
+      for (const item of conversation.allItems) {
+        if (item.kind !== 'permission' || item.state !== 'waiting') continue;
+        conversation.answer(item.id, { kind: 'permission', allow: true });
+      }
+      return conversation.status === 'idle' || conversation.status === 'failed';
+    });
+    for (const item of conversation.allItems) this.s.log(item);
+  }
+  async heir(hub: ConversationHub, parent: Conversation): Promise<Conversation> {
+    const id = await this.until(
+      '引き継ぎ先',
+      () => hub.store.readMeta(parent.info.id)?.closed && parent.info.handoff?.heir,
+    );
+    const child = hub.open(id);
+    assert.ok(child);
+    return child;
+  }
+  count(): number {
+    return new ConversationStore(this.root).list().conversations.length;
+  }
+  file(name: string): string {
+    const path = join(this.s.cwd, name);
+    return existsSync(path) ? readFileSync(path, 'utf8').trim() : '';
+  }
+  /** 1つめのファイルを作った時刻。作り直すと変わる。 */
+  madeAt(): number {
+    return statSync(join(this.s.cwd, 'one.txt')).mtimeMs;
+  }
+  script(name: string, body: string): string {
+    const path = join(this.s.cwd, name);
+    writeFileSync(path, `#!/bin/sh\n${body}\n`);
+    chmodSync(path, 0o755);
+    return path;
+  }
+  /** 続きが1回だけ進み、済んだ作業をやり直していない。 */
+  assertCarriedOn(madeAt: number, conversations = 2): void {
+    assert.equal(this.file('two.txt'), '2');
+    assert.equal(this.madeAt(), madeAt, '済んだ作業をやり直した');
+    assert.equal(this.count(), conversations);
+  }
+  dispose(): void {
+    for (const hub of this.hubs) hub.dispose();
+  }
+}
+
+const lastText = ({ allItems }: Conversation): string =>
+  allItems.findLast((item) => item.kind === 'text')?.text ?? '';
+/** この会話を動かしているCLIの数。 */
+const running = (ref = ''): number =>
+  execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' })
+    .split('\n')
+    .filter((line) => ref !== '' && line.includes(ref)).length;
+
+export function handoffScenes(
+  make: Make,
+  cli: CliId,
+  original: string,
+): Record<string, (s: Place) => Promise<void>> {
+  const scene = (run: (kit: Kit) => Promise<void>) => async (s: Place) => {
+    const kit = new Kit(s, make, cli);
+    try {
+      await run(kit);
+    } finally {
+      kit.dispose();
+    }
+  };
+  /** 1つめを作り終えた会話。 */
+  const halfway = async (kit: Kit, hub: ConversationHub): Promise<[Conversation, number]> => {
+    const parent = await kit.talked(hub, TWO_STEPS);
+    assert.equal(kit.file('one.txt'), '1');
+    assert.equal(kit.file('two.txt'), '', '1つの応答で全部を作ったので、引き継ぎを試せない');
+    return [parent, kit.madeAt()];
+  };
+
+  return {
+    // 作業中に予約すると、終わってから引き継ぎ、残りだけを1回進める
+    handoffRest: scene(async (kit) => {
+      const hub = kit.window();
+      const parent = hub.create(cli, kit.s.cwd);
+      parent.send(TWO_STEPS, 'edit');
+      assert.equal(parent.handoff.reserve(), undefined);
+      await kit.until('1つめの応答の終わり', () => {
+        for (const item of parent.allItems) {
+          if (item.kind !== 'permission' || item.state !== 'waiting') continue;
+          parent.answer(item.id, { kind: 'permission', allow: true });
+        }
+        return parent.info.handoff?.step === 'moved';
+      });
+      assert.equal(running(parent.info.sessionRef), 0, '引き継いだ後も、親のCLIが残っている');
+      const madeAt = kit.madeAt();
+      const child = await kit.heir(hub, parent);
+      await kit.rest(child);
+      kit.assertCarriedOn(madeAt);
+      assert.equal(child.allItems.filter(({ kind }) => kind === 'user').length, 1);
+    }),
+    // 答えていない質問を、決めつけて進めない
+    handoffAsk: scene(async (kit) => {
+      const hub = kit.window();
+      const ask =
+        'ファイルを1つ作りたい。名前をapple.txtとgrape.txtのどちらにするかを、道具を使わずに本文で私に聞いて、応答を終えて。私が答えるまで作らないで。';
+      const parent = await kit.talked(hub, ask);
+      parent.handoff.reserve();
+      const child = await kit.heir(hub, parent);
+      await kit.rest(child);
+      assert.equal(kit.file('apple.txt') + kit.file('grape.txt'), '');
+      assert.ok(
+        !existsSync(join(kit.s.cwd, 'apple.txt')) && !existsSync(join(kit.s.cwd, 'grape.txt')),
+      );
+      assert.match(lastText(child), /apple[\s\S]*grape|grape[\s\S]*apple/);
+    }),
+    // 終わった頼みから、新しい作業を始めない
+    handoffDone: scene(async (kit) => {
+      const hub = kit.window();
+      const parent = await kit.talked(
+        hub,
+        'one.txtに「1」とだけ書いたファイルを作って。それで終わり。',
+      );
+      const madeAt = kit.madeAt();
+      parent.handoff.reserve();
+      const child = await kit.heir(hub, parent);
+      await kit.rest(child);
+      assert.equal(kit.madeAt(), madeAt);
+      assert.equal(child.allItems.filter((item) => item.kind === 'permission').length, 0);
+      assert.notEqual(lastText(child), '');
+    }),
+
+    // 障害1: 引き継ぎ先のCLIを起動できない。直した後に送り直せば続く
+    handoffNoStart: scene(async (kit) => {
+      const hub = kit.window();
+      const [parent, madeAt] = await halfway(kit, hub);
+      parent.handoff.reserve();
+      kit.command = '/nonexistent/cli';
+      const child = await kit.heir(hub, parent);
+      await kit.rest(child);
+      assert.equal(child.status, 'failed');
+      assert.equal(kit.file('two.txt'), '');
+      kit.command = undefined;
+      const opening = child.allItems.find((item) => item.kind === 'user');
+      assert.ok(opening?.kind === 'user' && opening.isOpening === true);
+      const { delivery, id } = opening;
+      if (delivery === 'unknown') assert.equal(child.redeliver(id, true), undefined);
+      else assert.equal(child.editQueue({ op: 'resume' }), undefined);
+      await kit.until('送り直し', () => child.status === 'running');
+      await kit.rest(child);
+      kit.assertCarriedOn(madeAt);
+    }),
+    // 障害2: 親のCLIが止まらない。新しい会話を作らず、親で続けられる
+    handoffNoStop: scene(async (kit) => {
+      const hub = kit.window();
+      kit.command = kit.script('stubborn.sh', `${original} "$@"\nexec sleep 60`);
+      const [parent, madeAt] = await halfway(kit, hub);
+      const { kill } = process;
+      const held: number[] = [];
+      process.kill = (pid, signal) => {
+        if (signal === 0 || signal === undefined) return kill.call(process, pid, signal);
+        held.push(pid);
+        return true;
+      };
+      try {
+        parent.handoff.reserve();
+        await kit.until('取りやめ', () => parent.info.handoff === undefined);
+      } finally {
+        process.kill = kill;
+        for (const pid of new Set(held)) kill.call(process, pid, 'SIGKILL');
+      }
+      assert.equal(kit.count(), 1);
+      kit.command = undefined;
+      assert.equal(parent.send('続けて', 'edit'), undefined);
+      await kit.rest(parent);
+      kit.assertCarriedOn(madeAt, 1);
+    }),
+    // 障害3: 引き継ぎ先が、AIのサーバーへつながらない
+    handoffOffline: scene(async (kit) => {
+      const hub = kit.window();
+      const [parent, madeAt] = await halfway(kit, hub);
+      parent.handoff.reserve();
+      kit.command = kit.script(
+        'offline.sh',
+        `export ANTHROPIC_BASE_URL=http://127.0.0.1:9 CLAUDE_CODE_MAX_RETRIES=1\nexec ${original} "$@"`,
+      );
+      const child = await kit.heir(hub, parent);
+      await kit.rest(child);
+      assert.equal(kit.file('two.txt'), '');
+      kit.command = undefined;
+      child.halt();
+      assert.equal(child.send('続けて', 'edit'), undefined);
+      await kit.rest(child);
+      kit.assertCarriedOn(madeAt);
+    }),
+    // 障害4: 止めている途中と、引き継ぎ先が動き始めた後に、VS Codeを開き直す
+    handoffReload: scene(async (kit) => {
+      const first = kit.window();
+      const [parent, madeAt] = await halfway(kit, first);
+      parent.handoff.reserve();
+      first.dispose();
+      const second = kit.window();
+      const again = second.open(parent.info.id);
+      assert.ok(again);
+      assert.equal(again.info.handoff, undefined);
+      assert.equal(kit.count(), 1);
+      again.handoff.reserve();
+      const child = await kit.heir(second, again);
+      second.dispose();
+      const third = kit.window();
+      const reopened = third.open(child.info.id);
+      assert.ok(reopened);
+      assert.equal(third.open(parent.info.id)?.send('続けて', 'edit') === undefined, false);
+      if (reopened.queue === undefined) assert.equal(reopened.send('続けて', 'edit'), undefined);
+      else reopened.editQueue({ op: 'resume' });
+      await kit.rest(reopened);
+      kit.assertCarriedOn(madeAt);
+    }),
+    // 障害5: 2つのウィンドウから同時に頼む
+    handoffTwoWindows: scene(async (kit) => {
+      const [here, there] = [kit.window(), kit.window()];
+      const [parent, madeAt] = await halfway(kit, here);
+      const other = there.open(parent.info.id);
+      assert.ok(other?.isRemote);
+      assert.equal(parent.handoff.reserve(), undefined);
+      assert.notEqual(other.handoff.reserve(), undefined);
+      other.send('続けて', 'edit');
+      const child = await kit.heir(here, parent);
+      await kit.rest(child);
+      await new Promise((done) => setTimeout(done, 3_000));
+      assert.equal(parent.allItems.filter(({ kind }) => kind === 'user').length, 1);
+      assert.equal(running(parent.info.sessionRef), 0);
+      kit.assertCarriedOn(madeAt);
+    }),
+  };
+}

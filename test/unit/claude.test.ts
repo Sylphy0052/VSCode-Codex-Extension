@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claudeArgs, claudeProvider, isRecorded } from '../../src/core/adapters/claude';
 import { describeTool, guardPlan } from '../../src/core/adapters/claudeTools';
-import type { AgentEvent, AgentSession } from '../../src/core/agent';
+import type { AgentEvent, AgentProvider, AgentSession } from '../../src/core/agent';
 import { findCommand } from '../../src/core/adapters/command';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { FAKE_KEY, FakeTools, temporaryDir } from './helpers';
@@ -19,6 +19,7 @@ let begins: number[];
 let refs: string[];
 let line: LineProcessOptions;
 let session: AgentSession;
+let provider: AgentProvider;
 let isAlive: boolean;
 let stops: number;
 afterEach(() => void vi.unstubAllEnvs());
@@ -27,7 +28,7 @@ beforeEach(() => {
   vi.stubEnv('CLAUDECODE', '1');
   begins = [];
   [sent, events, profiles, refs, isAlive, stops] = [[], [], [], [], true, 0];
-  const provider = claudeProvider({
+  provider = claudeProvider({
     command: () => 'claude',
     connect: (options) => {
       line = options;
@@ -35,7 +36,7 @@ beforeEach(() => {
         if (isAlive) sent.push(message as Raw);
         return isAlive;
       };
-      return { send, stop: () => void (stops += 1) };
+      return { send, stop: () => void (stops += 1), pid: 4321 };
     },
   });
   session = provider.start({
@@ -393,6 +394,11 @@ describe('計画中の制限', () => {
 });
 
 describe('起動と記録', () => {
+  it('止めた後にいなくなったと確かめるため、プロセスの番号を渡し、引き継げると答える', () => {
+    expect(session.pid).toBe(4321);
+    expect(provider.canHandOff).toBe(true);
+  });
+
   it('再開するときも、モードを必ず指定する', () => {
     const args = claudeArgs({ mode: 'default', resume: 's1' });
     expect(args.join(' ')).toContain('--resume s1 --permission-mode default');

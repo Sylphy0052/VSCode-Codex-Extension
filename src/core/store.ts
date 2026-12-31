@@ -10,6 +10,7 @@
  *                      queue.json    待ち行列（queue.ts）。読めなければ queue.unreadable-<時刻>.json に退ける
  *                      queue/        待ち行列から送った物と、応答の途中へ伝えた物の印（letters.ts）
  *                      notices/      利用者へ知らせた印（notices.ts）
+ *                      handoffs/     新しい会話へ引き継いだ結果（handoff/box.ts）
  *                      images/       発言に付けた画像（images.ts）
  *                      owner.json    会話を動かしているウィンドウ（marks.ts）
  * images/                              まだ送っていない画像（images.ts）
@@ -34,6 +35,7 @@ import {
   type CliId,
   type ContextUse,
   type EndKind,
+  type HandoffStep,
   type Item,
   type Mode,
   type PlanOutcome,
@@ -45,6 +47,7 @@ import { ChangeSignal } from './changes';
 import { EditBox } from './edits';
 import { createOnce, isMissing, readJson, replace } from './files';
 import { FlowBox } from './flow';
+import { HandoffBox } from './handoff/box';
 import { ImageBox } from './images';
 import { assertId, isId, LetterBox } from './letters';
 import { Marks } from './marks';
@@ -95,8 +98,12 @@ export interface ConversationMeta {
   ended?: { at: string; how: EndKind } | undefined;
   /** 利用者が、別の会話への送信を「この会話の間は許可」にしたか。閉じると消える。 */
   isSpeakAllowed?: boolean | undefined;
-  /** 利用者が閉じたか。その後に、利用者かCLIが動くと戻る。 */
+  /** 利用者が閉じたか、新しい会話へ引き継いだか。その後に、利用者かCLIが動くと戻る。 */
   closed: boolean;
+  /** 今の引き継ぎ。heirは、移した先の会話。 */
+  handoff?: { id: string; step: HandoffStep; heir?: string } | undefined;
+  /** 引き継いだ前の会話と、その引き継ぎの番号。 */
+  origin?: { conversationId: string; handoff: string } | undefined;
 }
 /** 計画を承認した後の権限。計画の途中でなければ、今の権限。 */
 export function nextMode({ mode, workMode }: Pick<ConversationMeta, 'mode' | 'workMode'>): Mode {
@@ -129,6 +136,17 @@ function isWaitingRequest(value: Partial<WaitingRequest> | null): boolean {
   );
 }
 
+type Linked = Partial<Record<string, unknown>> | null;
+const isLink = (value: unknown): boolean => typeof value === 'string' && isId(value);
+function isHandoff(value: Linked): boolean {
+  const { id, step, heir } = value ?? {};
+  if (!isLink(id)) return false;
+  return step === 'moved' ? isLink(heir) : step === 'reserved' || step === 'stopping';
+}
+function isOrigin(value: Linked): boolean {
+  return isLink(value?.['conversationId']) && isLink(value?.['handoff']);
+}
+
 export interface StoredPlan {
   version: number;
   itemId: string;
@@ -158,6 +176,7 @@ export class ConversationStore {
   readonly notices = new NoticeBox((id) => this.path(id, 'notices'));
   readonly edits = new EditBox((id) => this.path(id, 'edits'));
   readonly flow = new FlowBox((id) => this.path(id, 'flow.jsonl'));
+  readonly handoffs = new HandoffBox((id) => this.path(id, 'handoffs'));
   readonly images: ImageBox;
   readonly windows: WindowList;
   readonly changes: ChangeSignal;
@@ -240,6 +259,8 @@ export class ConversationStore {
       [undefined, 'some', 'unsure'].includes(full.background) &&
       (full.ended === undefined || isTime(full.ended?.at)) &&
       (full.copiedAt === undefined || isTime(full.copiedAt)) &&
+      (full.handoff === undefined || isHandoff(full.handoff)) &&
+      (full.origin === undefined || isOrigin(full.origin)) &&
       Array.isArray(full.waiting) &&
       full.waiting.every(isWaitingRequest);
     if (!isUsable) throw new Error(`会話の記録が壊れている: ${id}`);
@@ -372,6 +393,11 @@ export class ConversationStore {
   /** 会話を動かすウィンドウになる。ほかの生きているウィンドウが動かしていればfalse。 */
   claimOwner(id: string, owner: string): boolean {
     return this.marks.claim(this.path(id, 'owner.json'), owner);
+  }
+  /** これから作る会話を、動かすウィンドウになる。ほかの生きているウィンドウが作っていればfalse。 */
+  claimNew(id: string, owner: string): boolean {
+    mkdirSync(this.path(id), { recursive: true, mode: 0o700 });
+    return this.claimOwner(id, owner);
   }
   /** 動かしている印を新しくする。ほかのウィンドウが引き取っていればfalse。 */
   touchOwner(id: string, owner: string): boolean {
