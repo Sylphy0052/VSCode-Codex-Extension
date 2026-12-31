@@ -37,6 +37,8 @@ export interface OldWord {
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const NOTE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}$/;
 const PROMPT = '-prompt';
+/** 申し送りの時刻が、引き継ぎの記録より後になってもよい幅。 */
+const NOTE_GAP_MS = 60_000;
 
 async function readText(path: string): Promise<string | undefined> {
   try {
@@ -47,10 +49,10 @@ async function readText(path: string): Promise<string | undefined> {
   }
 }
 
-/** 1行に1件の記録。書きかけで壊れた行だけを飛ばす。無ければundefined。 */
-async function readLines(path: string): Promise<Raw[] | undefined> {
-  const lines = (await readText(path))?.split('\n').filter((line) => line.trim() !== '');
-  const rows = lines?.flatMap((line) => {
+/** 1行に1件の記録。読めた行と、壊れた行があったか。ファイルが無ければ、どちらも無い。 */
+async function readLines(path: string): Promise<{ rows: Raw[]; isBroken: boolean }> {
+  const lines = ((await readText(path)) ?? '').split('\n').filter((line) => line.trim() !== '');
+  const rows = lines.flatMap((line) => {
     try {
       const row: unknown = JSON.parse(line);
       return isRecord(row) ? [row] : [];
@@ -58,8 +60,7 @@ async function readLines(path: string): Promise<Raw[] | undefined> {
       return [];
     }
   });
-  if (rows?.length === 0 && lines?.length !== 0) throw new Error('引き継ぎの記録が壊れている');
-  return rows;
+  return { rows, isBroken: rows.length < lines.length };
 }
 
 export class OldRecords {
@@ -68,10 +69,13 @@ export class OldRecords {
   /** この会話の引き継ぎ元。引き継いで始めた会話でなければundefined。 */
   async linkOf(sessionId: string): Promise<OldLink | undefined> {
     if (!isId(sessionId)) return undefined;
-    const rows = await readLines(join(this.folder, 'handoff', 'sessions', `${sessionId}.jsonl`));
-    const row = rows?.find(({ kind }) => kind === 'handoffIn');
+    const path = join(this.folder, 'handoff', 'sessions', `${sessionId}.jsonl`);
+    const { rows, isBroken } = await readLines(path);
+    const row = rows.find(({ kind }) => kind === 'handoffIn');
     const parent = text(row?.['parent']);
-    if (row === undefined || !isId(parent)) return undefined;
+    // 壊れた行が引き継ぎの行だったかもしれないので、始めの会話だとは言えない
+    if (row === undefined ? isBroken : !isId(parent)) throw new Error('記録が壊れている');
+    if (row === undefined) return undefined;
     const [at, cli] = [row['at'], text(row['provider'])];
     const [lineage, snapshot] = [text(row['lineageId']), text(row['snapshot'])];
     return {
@@ -83,21 +87,23 @@ export class OldRecords {
   }
 
   /** 引き継ぎのときに残した、系列の始めからの発言。境目も、会話の番号だけの空の文で返す。 */
-  async wordsOf({ lineage, snapshot }: OldLink): Promise<OldWord[]> {
-    if (lineage === undefined || snapshot === undefined) return [];
+  async wordsOf({ lineage, snapshot }: OldLink): Promise<{ words: OldWord[]; isBroken: boolean }> {
+    if (lineage === undefined || snapshot === undefined) return { words: [], isBroken: false };
     const path = join(this.folder, 'handoff', 'lineage', lineage, `${snapshot}.jsonl`);
-    return ((await readLines(path)) ?? []).map((row) => ({
+    const { rows, isBroken } = await readLines(path);
+    const words = rows.map((row) => ({
       sessionId: text(row['sessionId']),
       isUser: row['kind'] === 'user',
       isAuto: row['source'] === 'auto',
       ...(typeof row['at'] === 'string' ? { at: row['at'] } : {}),
       text: text(row['text']),
     }));
+    return { words, isBroken };
   }
 
   /** 引き継ぎのときの申し送りと、次の会話へ渡した文。渡した文を先に返す。 */
-  async notesOf({ parent, snapshot }: OldLink): Promise<string[]> {
-    const name = snapshot ?? (await this.lastNote(parent));
+  async notesOf({ parent, at, snapshot }: OldLink): Promise<string[]> {
+    const name = snapshot ?? (await this.lastNote(parent, at));
     if (name === undefined) return [];
     const paths = [`${name}${PROMPT}.md`, `${name}.md`].map((file) =>
       join(this.folder, 'handoff', file),
@@ -106,19 +112,25 @@ export class OldRecords {
     return notes.filter((note) => note !== undefined);
   }
 
-  /** 手元のモデルで動かした会話が混じるか。中身を外のモデルへ渡さない約束だった。 */
-  async hasLocal(sessionIds: string[]): Promise<boolean> {
+  /** 旧版が、手元のモデルで動かした会話の番号。中身を外のモデルへ渡さない約束だった。 */
+  async localIds(): Promise<Set<string>> {
     const saved = await readText(join(this.folder, 'local-inference-sessions.json'));
-    if (saved === undefined) return false;
-    const file: unknown = JSON.parse(saved);
+    if (saved === undefined) return new Set();
+    let file: unknown;
+    try {
+      file = JSON.parse(saved);
+    } catch {
+      // 元の例外の文には、中身の切れ端が入る
+    }
     const entries = isRecord(file) ? file['entries'] : undefined;
     if (!isRecord(entries)) throw new Error('手元のモデルで動かした会話の記録が壊れている');
     // 名前は`<CLI>.<会話>`
-    const local = new Set(Object.keys(entries).map((key) => key.slice(key.indexOf('.') + 1)));
-    return sessionIds.some((id) => local.has(id));
+    return new Set(Object.keys(entries).map((key) => key.slice(key.indexOf('.') + 1)));
   }
 
-  private async lastNote(sessionId: string): Promise<string | undefined> {
+  /** 引き継いだ時の申し送り。同じ会話から何度も引き継いだときに、後の分と取り違えない。 */
+  private async lastNote(sessionId: string, at = Date.now()): Promise<string | undefined> {
+    const limit = new Date(at + NOTE_GAP_MS).toISOString().slice(0, -1).replace(/[:.]/g, '-');
     let files: string[];
     try {
       files = await readdir(join(this.folder, 'handoff'));
@@ -129,7 +141,10 @@ export class OldRecords {
     return files
       .filter((file) => file.startsWith(`${sessionId}-`) && file.endsWith('.md'))
       .map((file) => file.slice(0, -'.md'.length).replace(PROMPT, ''))
-      .filter((name) => NOTE_TIME.test(name.slice(sessionId.length + 1)))
+      .filter((name) => {
+        const time = name.slice(sessionId.length + 1);
+        return NOTE_TIME.test(time) && time <= limit;
+      })
       .sort()
       .at(-1);
   }

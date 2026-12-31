@@ -1,6 +1,7 @@
 /** 引き継いだ前の会話の記録を、AIが読む長さの文にする。 */
 import { CLI_NAMES } from '../../shared/model';
 import { toLabel } from '../label';
+import { toPast } from '../peers/words';
 import type { Generation, Lineage, Voice, Who } from './chain';
 
 /** 返す文の長さの目安。 */
@@ -39,6 +40,7 @@ function stamp(at: number | undefined): string {
   const date = [day.getFullYear(), two(day.getMonth() + 1), two(day.getDate())].join('-');
   return `${date} ${two(day.getHours())}:${two(day.getMinutes())}`;
 }
+const short = (text: string, max: number): string => toLabel(toPast(text), max);
 function cut(text: string, max: number): string {
   const letters = [...text];
   return letters.length <= max
@@ -64,13 +66,14 @@ function headOf(generation: Generation): string {
   return [
     `${stamp(from)}〜${stamp(to)}`,
     ...(cli === undefined ? [] : [CLI_NAMES[cli]]),
-    ...(problem === undefined ? [] : [`記録の一部を読めない: ${toLabel(problem, MAX_HIT)}`]),
+    ...(problem === undefined ? [] : [`記録の一部を読めない: ${short(problem, MAX_HIT)}`]),
   ].join(' / ');
 }
 
 /** 会話の一覧。古い順。 */
 export function listLineage({ generations, isCut }: Lineage): string {
   const origin = generations[0];
+  const isWhole = !isCut && origin?.problem === undefined;
   const rows = (max: number): string[] =>
     generations.map((each, index) => {
       const start = toLabel(startOf(each, generations[index - 1]), max);
@@ -89,7 +92,11 @@ export function listLineage({ generations, isCut }: Lineage): string {
   return [
     `引き継ぎでつながる会話は${generations.length}個。古い順。`,
     ...(isCut ? ['これより前は、多すぎるので省いた。'] : []),
-    ...(origin === undefined ? [] : [`最初の目的: ${toLabel(startOf(origin, undefined), 500)}`]),
+    ...(origin === undefined
+      ? []
+      : [
+          `${isWhole ? '最初の目的' : 'たどれた中で最初の目的'}: ${toLabel(startOf(origin, undefined), 500)}`,
+        ]),
     '',
     ...lines,
   ].join('\n');
@@ -103,14 +110,19 @@ export function showGeneration({ generations }: Lineage, number: number): string
   const head = [
     `G${number} ${headOf(shown)}`,
     `会話の番号: ${id}`,
-    ...(folder === undefined ? [] : [`作業場所: ${toLabel(folder, MAX_FOLDER)}`]),
+    ...(folder === undefined ? [] : [`作業場所: ${short(folder, MAX_FOLDER)}`]),
   ];
   if (shown.voices.length === 0) return [...head, '発言の記録が無い。'].join('\n');
-  const isMain = ({ who }: Voice): boolean => ['user', 'note', 'plan'].includes(who);
+  const isKept = ({ who }: Voice): boolean => ['user', 'note', 'plan'].includes(who);
+  // 残すと決めた物が無ければ、ある物を出す
+  const hasKept = shown.voices.some(isKept);
+  const isMain = (voice: Voice): boolean => !hasKept || isKept(voice);
   const blocks = ([main, other]: [number, number]): string[] =>
     shown.voices.flatMap((voice) => {
       const max = isMain(voice) ? main : other;
-      return max === 0 ? [] : [`[${labelOf(voice)}]\n${cut(voice.text, max)}`];
+      return max === 0
+        ? []
+        : [`[${labelOf(voice)}]\n${cut(voice.text.replace(LABEL, '・$&'), max)}`];
     });
   const lengthOf = (parts: string[]): number => parts.join('\n\n').length;
   const fitting = VOICE_LENGTHS.map((lengths) => ({ lengths, parts: blocks(lengths) })).find(
@@ -125,6 +137,8 @@ export function showGeneration({ generations }: Lineage, number: number): string
   return [...head, '', parts.join('\n\n'), ...rest].join('\n');
 }
 
+/** 中身の行のうち、誰の文かの見出しに見える物。 */
+const LABEL = new RegExp(`^\\[(?:${Object.values(WHO_NAMES).join('|')})`, 'gm');
 const labelOf = ({ who, at }: Voice): string =>
   at === undefined ? WHO_NAMES[who] : `${WHO_NAMES[who]} ${stamp(at)}`;
 const plain = (text: string): string => text.normalize('NFKC').toLowerCase();
@@ -141,19 +155,23 @@ export function searchLineage({ generations }: Lineage, query: string, only?: nu
   const words = [...new Set(plain(query).split(/\s+/))].filter((each) => each !== '');
   const wanted = words.slice(0, MAX_WORDS);
   const hits: Hit[] = [];
-  /** 申し送りは、同じ行を次々に引き継ぐ。初めに書かれた1つだけを出す。 */
-  const seen = new Set<string>();
+  /** 申し送りの行と、最後に出た会話。続けて引き継いだ同じ行は、初めに書かれた1つだけを出す。 */
+  const noted = new Map<string, number>();
   generations.forEach(({ voices }, index) => {
     if (only !== undefined && index !== only - 1) return;
-    // この会話の最後の頼みは、今答えようとしている問いそのもの
-    const isMine = index === generations.length - 1;
-    const end = isMine ? voices.findLastIndex(({ who }) => who === 'user') : voices.length;
-    for (const voice of voices.slice(0, Math.max(end, 0))) {
+    // この会話に最後に届いた文は、今答えようとしている問いそのもの
+    const asked = ({ who }: Voice): boolean => ['user', 'peer', 'auto'].includes(who);
+    const last = index === generations.length - 1 ? voices.findLastIndex(asked) : -1;
+    for (const voice of last < 0 ? voices : voices.slice(0, last)) {
       for (const line of voice.text.split('\n').map((each) => each.trim())) {
         const flat = plain(line);
         const score = wanted.filter((word) => flat.includes(word)).length;
-        if (score === 0 || seen.has(line)) continue;
-        seen.add(line);
+        if (score === 0) continue;
+        if (voice.who === 'note') {
+          const before = noted.get(line);
+          noted.set(line, index);
+          if (before !== undefined && before >= index - 1) continue;
+        }
         hits.push({ generation: index + 1, voice, line, score });
       }
     }
@@ -198,8 +216,15 @@ function around(line: string, words: string[], max: number): string {
   if (line.length <= max) return line;
   const flat = plain(line);
   const at = Math.min(...words.map((word) => flat.indexOf(word)).filter((found) => found >= 0));
-  // 字の形をそろえると長さが変わるので、位置は目安になる
-  const from = Math.max(0, Math.min(at - max / 4, line.length - max));
+  // 字の形をそろえると長さが変わるので、元の文での位置に直す
+  let near = 0;
+  let passed = 0;
+  for (const letter of line) {
+    if (passed >= at) break;
+    passed += plain(letter).length;
+    near += letter.length;
+  }
+  const from = Math.max(0, Math.min(near - max / 4, line.length - max));
   const part = line.slice(from, from + max).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '');
   return `${from > 0 ? '…' : ''}${part}${from + max < line.length ? '…' : ''}`;
 }

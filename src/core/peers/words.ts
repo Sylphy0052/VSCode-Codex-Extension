@@ -16,15 +16,15 @@ const CLI_TAGS =
   '(?:system-reminder|command-(?:name|message|args)|local-command|task-notification|user-prompt)';
 /** 囲いの外の文か、利用者やCLIの言葉に見せられる書き方。 */
 const DISGUISES: [RegExp, string][] = [
-  [new RegExp(`<\\s*/?\\s*${OUR_TAGS}`, 'i'), '文を囲む印（session-messageなど）'],
-  [new RegExp(`<\\s*/?\\s*${CLI_TAGS}`, 'i'), 'CLIが使う印'],
+  [new RegExp(`<\\s*(?:/\\s*)?${OUR_TAGS}`, 'i'), '文を囲む印（session-messageなど）'],
+  [new RegExp(`<\\s*(?:/\\s*)?${CLI_TAGS}`, 'i'), 'CLIが使う印'],
   [/<\|[a-z_]+\|>/i, 'モデルの区切りの印'],
   [
     /\[(?:画像|発言の番号) [^\]]*\]|［(?:画像|発言の番号) [^］]*］/,
     '拡張機能が使う印（［画像 …］など）',
   ],
   [
-    /^\s*(?:human|user|assistant|system|利用者|ユーザー|システム)\s*:/im,
+    /^[^\S\r\n\u2028\u2029]*(?:human|user|assistant|system|利用者|ユーザー|システム)\s*:/im,
     '発言者の名前で始まる行（「User:」「利用者:」など）',
   ],
 ];
@@ -114,9 +114,12 @@ export function wrapQuestion(id: string, { from, text }: { from: Peer; text: str
 
 /** 印の始めの字と、行の始めの発言者の名前。形を崩して、印や発言として読まれないようにする。 */
 const LOOSENED: [RegExp, string][] = [
-  [new RegExp(`[<＜﹤](?=\\s*[/／]?\\s*(?:${OUR_TAGS}|${CLI_TAGS})|[|｜])`, 'gi'), '‹'],
+  [new RegExp(`[<＜﹤](?=\\s*(?:[/／]\\s*)?(?:${OUR_TAGS}|${CLI_TAGS})|[|｜])`, 'gi'), '‹'],
   [/[[［](?=(?:画像|発言の番号) )/g, '〔'],
-  [/^(?=\s*(?:human|user|assistant|system|利用者|ユーザー|システム)\s*[:：])/gim, '・'],
+  [
+    /^(?=[^\S\r\n\u2028\u2029]*(?:human|user|assistant|system|利用者|ユーザー|システム)\s*[:：])/gim,
+    '・',
+  ],
 ];
 /** 前の会話の記録。送る文と違って書き直せないので、紛らわしい印は断らずに崩す。 */
 export function toPast(text: string): string {

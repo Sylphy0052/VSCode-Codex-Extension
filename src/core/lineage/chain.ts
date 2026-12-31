@@ -6,9 +6,10 @@ import type { OldLink, OldRecords, OldWord } from './old';
 
 /** たどる数の上限。 */
 const MAX_CHAIN = 300;
-const HANDOFF = /^schema: handoff\/v1$/m;
+/** 引き継ぎの文の始まり。途中に例として書いてある物は当てない。 */
+const HANDOFF = /^\s*(?:`{3,}\w*\n)?#[^\n]*\nschema: handoff\/v1\s*?(?:\n|$)/;
 /** 手で引き継いだ文の、引き継ぎ元の記録の場所。終わりが、CLIの側の会話の番号。 */
-const SOURCE = /--utterances\s+\S*?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl/;
+const SOURCE = /--utterances [^\n]*?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl/;
 /** 旧版の申し送りにある、作業場所の行。 */
 const NOTE_FOLDER = /^- 作業ディレクトリ: (.+)$/m;
 /** 旧版が、別の会話から届いた文に付けた始めの行。 */
@@ -45,6 +46,10 @@ export interface Lineage {
 /** 手元のモデルで動かした会話が混じる。 */
 export class LocalOnly extends Error {}
 
+/** 手で引き継いだ元の会話は、作業場所が同じときだけ読む。 */
+const NOT_FOLLOWED =
+  '引き継ぎの文にある前の会話は、記録が無いか、読めないか、作業場所が違うので、たどっていない';
+
 type Step = { meta: Readonly<ConversationMeta> } | { link: OldLink };
 
 export async function readLineage(
@@ -57,6 +62,8 @@ export async function readLineage(
   /** 旧版の控えは系列の始めから続くので、1度読めば、前の会話の分もそろう。 */
   const words = new Map<string, OldWord[]>();
   let step: Step | undefined = { meta: caller };
+  /** たどれない会話があり、手元のモデルの会話が混じらないとは言えない。 */
+  let isUnsure = false;
   while (step !== undefined && found.length < MAX_CHAIN) {
     const ref = 'meta' in step ? (step.meta.sessionRef ?? step.meta.id) : step.link.parent;
     if (seen.has(ref)) break;
@@ -67,29 +74,61 @@ export async function readLineage(
     try {
       link = await old.linkOf(ref);
     } catch (error) {
-      const problem = `引き継ぎ元を読めない（${reasonOf(error)}）`;
-      const before = generation.problem === undefined ? '' : `${generation.problem}。`;
-      generation = { ...generation, problem: `${before}${problem}` };
+      generation = withProblem(generation, `引き継ぎ元を読めない（${reasonOf(error)}）`);
+      isUnsure = true;
     }
-    const from = 'meta' in step ? undefined : link?.at;
-    found.push({ ...generation, ...(from === undefined ? {} : { from }) });
-    step = link === undefined ? byText(store, generation) : { link };
+    let next: Step | undefined = link === undefined ? undefined : { link };
+    if (next === undefined && !isUnsure) {
+      const parent = parentIn(generation);
+      next = parent === undefined ? undefined : await byText(store, old, parent, caller.cwd);
+      if (parent !== undefined && next === undefined) {
+        generation = withProblem(generation, NOT_FOLLOWED);
+        isUnsure = true;
+      }
+    }
+    // 写した会話の作った時刻は、写した時の物。引き継いだ時刻が分かれば、そちらが始まり
+    found.push({ ...generation, ...(link?.at === undefined ? {} : { from: link.at }) });
+    step = next;
   }
-  if (await old.hasLocal([...seen])) throw new LocalOnly();
-  return { generations: found.reverse(), isCut: step !== undefined && found.length >= MAX_CHAIN };
+  const isCut = step !== undefined && found.length >= MAX_CHAIN;
+  const local = await old.localIds();
+  const isMixed = [...seen, ...words.keys()].some((id) => local.has(id));
+  if (isMixed || (local.size > 0 && (isUnsure || isCut))) throw new LocalOnly();
+  return { generations: found.reverse(), isCut };
 }
 
-const reasonOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+function reasonOf(error: unknown): string {
+  // JSONの例外の文には、中身の切れ端が入る
+  if (error instanceof SyntaxError) return '記録が壊れている';
+  return error instanceof Error ? error.message : String(error);
+}
+const withProblem = (generation: Generation, problem: string): Generation => ({
+  ...generation,
+  problem: [generation.problem, problem].filter((each) => each !== undefined).join('。'),
+});
 
-/** 利用者が引き継ぎの文を貼って始めた会話の、引き継ぎ元。 */
-function byText(store: ConversationStore, { voices }: Generation): Step | undefined {
+/** 利用者が引き継ぎの文を貼って始めた会話の、引き継ぎ元の番号。 */
+function parentIn({ voices }: Generation): string | undefined {
   const first = voices.find(({ who }) => who === 'user')?.text ?? '';
-  const parent = HANDOFF.test(first) ? SOURCE.exec(first)?.[1] : undefined;
-  if (parent === undefined) return undefined;
-  const meta = store.list().conversations.find(({ sessionRef }) => sessionRef === parent);
-  return meta === undefined ? { link: { parent } } : { meta };
+  return HANDOFF.test(first) ? SOURCE.exec(first)?.[1] : undefined;
 }
+async function byText(
+  store: ConversationStore,
+  old: OldRecords,
+  parent: string,
+  cwd: string,
+): Promise<Step | undefined> {
+  const meta = store.list().conversations.find(({ sessionRef }) => sessionRef === parent);
+  if (meta !== undefined) return meta.cwd === cwd ? { meta } : undefined;
+  const link = { parent };
+  try {
+    return folderIn(await old.notesOf(link)) === cwd ? { link } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+const folderIn = (notes: string[]): string | undefined =>
+  notes.map((note) => NOTE_FOLDER.exec(note)?.[1]?.trim()).find((path) => path !== undefined);
 
 function voice(who: Who, text: string, time?: string | number): Voice[] {
   const safe = toPast(text);
@@ -166,7 +205,12 @@ async function oldOf(
   };
   if (!words.has(id)) {
     const fresh = new Set<string>();
-    for (const word of await attempt('発言', () => old.wordsOf(link))) {
+    const read = await attempt('発言', async () => {
+      const { words, isBroken } = await old.wordsOf(link);
+      if (isBroken) problems.push('発言の一部を読めない');
+      return words;
+    });
+    for (const word of read) {
       // 後の引き継ぎで残した控えを先に読んである。同じ会話の分を重ねない
       const isKnown = words.has(word.sessionId) && !fresh.has(word.sessionId);
       if (isKnown) continue;
@@ -179,9 +223,7 @@ async function oldOf(
     return isAuto ? voice('auto', text, at) : userVoice(text, at);
   });
   const notes = await attempt('申し送り', () => old.notesOf(link));
-  const folder = notes
-    .map((note) => NOTE_FOLDER.exec(note)?.[1])
-    .find((path) => path !== undefined);
+  const folder = folderIn(notes);
   return {
     id,
     ...(cli === undefined ? {} : { cli }),
