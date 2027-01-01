@@ -35,16 +35,23 @@ export function webGptTools(run: { start: Tool['run']; use: Tool['run'] }): read
     {
       name: 'webgpt_page',
       description:
-        'start_webgpt_discussionで始めた議論のタブを操作する。議論の間だけ使える。open: 会話を開く。read: 画面の文と、操作に使う番号（ref）を読む。click: 押す。type: 入力欄の中身を置き換えて入力する。press: キーを押す。wait: 待つ。end: 議論を終える（タブは残る）。',
+        'start_webgpt_discussionで始めた議論のタブを操作する。議論の間だけ使える。open: 会話を開く。read: 画面の文と、操作に使う番号（ref）を読む。click: リンクでない物を押す（送る回数に数える）。type: 入力欄の中身を置き換えて入力する。press: キーを押す。wait: 待つ。end: 議論を終える（タブは残る）。',
       inputSchema: {
         type: 'object',
         properties: {
           action: { type: 'string', enum: ACTIONS },
           url: words('open: 議論の会話のURL。会話が1つなら省ける'),
-          ref: words('click・type: readで読んだ番号。例: e12'),
-          text: words('type: 入力する文。1回ごとに、送る回数に数える'),
-          submit: { type: 'boolean', description: 'type: 入力した後に、Enterで送るか' },
-          key: { type: 'string', enum: KEYS, description: 'press: 押すキー' },
+          ref: words('click・type: 直前のreadで読んだ番号。例: e12'),
+          text: words('type: 入力する文。送る回数に数える'),
+          submit: {
+            type: 'boolean',
+            description: 'type: 入力した後に、Enterで送るか。ふつうはtrue',
+          },
+          key: {
+            type: 'string',
+            enum: KEYS,
+            description: 'press: 押すキー。Enterは、入力して送っていない文があるときだけ',
+          },
           seconds: {
             ...{ type: 'number', minimum: 1, maximum: MAX_WAIT_S },
             description: 'wait: 待つ秒数',

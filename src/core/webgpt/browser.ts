@@ -70,7 +70,7 @@ export async function connect(
     await browser.greet();
     // 一覧を頼むと、初めてChromeへつなぎに行く。中身は利用者のタブなので、読まずに捨てる
     const { text: said, isError } = await browser.call('browser_tabs', { action: 'list' });
-    if (isError) throw new Error(problemIn(said));
+    if (isError) throw new Error(toLabel(problemIn(said), MAX_REASON));
     return browser;
   } catch (error) {
     browser.stop();
@@ -91,7 +91,7 @@ export function section(said: string, title: string): string | undefined {
 }
 /** できなかった理由。ほかの区切りには、利用者のほかのタブの題とURLが載ることがある。 */
 export const problemIn = (said: string): string =>
-  toLabel(section(said, 'Error') ?? '', MAX_REASON) || '理由は分からない';
+  section(said, 'Error') || 'Playwrightが理由を返さなかった';
 
 interface Waiting {
   resolve(result: Raw): void;

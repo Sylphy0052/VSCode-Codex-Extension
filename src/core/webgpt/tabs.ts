@@ -47,7 +47,7 @@ const countOf = (urls: readonly string[], url: string): number =>
 
 /**
  * 今のタブが、議論で開いたタブのままか。違うか、言い切れなければfalse。
- * talk: 決まった会話の場所。hasSent: 新しい会話で、もう入力したか。
+ * talk: 決まった会話の場所。hasSent: 新しい会話で、もう送る操作をしたか。
  */
 export function isSameTab(
   before: Seen,

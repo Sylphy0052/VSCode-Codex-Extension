@@ -2,7 +2,7 @@
 import type { Raw } from '../adapters/raw';
 import { Refusal } from '../peers/mcp';
 import { openPlaywright, type Browser, type OpenBrowser } from './browser';
-import { Discussion } from './discussion';
+import { Discussion, Over, quoted } from './discussion';
 import { guideOf } from './guide';
 import { readEndpoint, readRequest, type DiscussionRequest } from './request';
 
@@ -94,6 +94,12 @@ export class WebGptDesk {
     clearTimeout(seat.timer);
     try {
       return await seat.talk.discussion.run(args, signal);
+    } catch (error) {
+      if (error instanceof Over) {
+        this.leave(id, seat);
+        this.endings.set(id, error.message);
+      }
+      throw error;
     } finally {
       if (this.seats.get(id) === seat) this.rest(id, seat);
     }
@@ -113,9 +119,11 @@ export class WebGptDesk {
     const mustConfirm = this.host.mustConfirm() || this.refused.has(id);
     let isAllowed: boolean;
     try {
-      isAllowed = mustConfirm
-        ? await this.host.confirm(proposal, signal)
-        : await this.host.announce(proposal, signal);
+      isAllowed =
+        !signal.aborted &&
+        (mustConfirm
+          ? await this.host.confirm(proposal, signal)
+          : await this.host.announce(proposal, signal));
     } catch (error) {
       throw new Refusal(`利用者に知らせられないので、始めていない: ${reasonOf(error)}`);
     }
@@ -137,7 +145,7 @@ export class WebGptDesk {
       browser = await this.openBrowser(endpoint, signal, (reason) => {
         if (this.seats.get(id) !== seat || seat.talk === undefined) return;
         this.leave(id, seat);
-        this.endings.set(id, `ブラウザーとの接続が切れて、議論は終わった: ${reason}`);
+        this.endings.set(id, `ブラウザーとの接続が切れて、議論は終わった: ${quoted(reason)}`);
       });
     } catch (error) {
       throw new Refusal(
