@@ -123,6 +123,28 @@ describe('Claude Codeの応答', () => {
     expect(session.backgroundCount()).toBeUndefined();
   });
 
+  it('裏の作業に、この会話のAIが動かした文を付け、下位のエージェントの物には付けない', () => {
+    const begin = (task_id: string, tool_use_id: string, isSub = false): Raw[] => [
+      {
+        ...assistant('m1', {
+          ...{ type: 'tool_use', id: tool_use_id, name: 'Bash' },
+          input: { command: `gh run watch ${task_id}` },
+        }),
+        ...(isSub ? { parent_tool_use_id: 'agent' } : {}),
+      },
+      {
+        ...{ type: 'system', subtype: 'background_tasks_changed' },
+        tasks: [{ task_id, task_type: 'local_bash', description: 'CIを待つ' }],
+      },
+      { type: 'system', subtype: 'task_started', task_type: 'local_bash', task_id, tool_use_id },
+    ];
+    const shown = { kind: 'local_bash', name: 'CIを待つ' };
+    receive(...begin('1', 't1'));
+    expect(session.background?.()).toEqual([{ ...shown, id: '1', command: 'gh run watch 1' }]);
+    receive(...begin('2', 't2', true));
+    expect(session.background?.()).toEqual([{ ...shown, id: '2' }]);
+  });
+
   it('裏の作業の種類と名前を答え、終わった後は、結果を読む応答が始まるか3秒たつまで落ち着かない', () => {
     vi.useFakeTimers();
     onTestFinished(() => void vi.useRealTimers());

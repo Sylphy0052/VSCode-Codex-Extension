@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Conversation } from '../../src/core/conversation';
@@ -642,6 +642,43 @@ describe('裏の作業を待つ', () => {
     await vi.advanceTimersByTimeAsync(TELL_WAIT_MS / 2);
     expect(notices(parent)).toHaveLength(1);
     expect(notices(parent)[0]).toContain(`「${next}」`);
+  });
+
+  const watching = { ...task('w1', 'CIを待つ'), command: 'gh run watch 123 -R octo/demo' };
+  it('外のジョブの見張りだけなら、終わりを待たずに引き継ぎ、見張り直させる', async () => {
+    [cli.background, cli.tasks] = [1, [watching]];
+    const parent = long();
+    await settled();
+    expect(isMoved(parent)).toBe(true);
+    expect(sends().at(-1)?.text).toContain('`gh run watch 123 -R octo/demo --exit-status`');
+    const records = join(root, 'conversations', parent.info.id, 'handoffs');
+    expect(readdirSync(records)).not.toContain('waits.jsonl');
+  });
+
+  it('見張りとほかの作業が残っていれば、ほかの作業だけを待つ', async () => {
+    [cli.background, cli.tasks] = [2, [watching, task('b1', 'npm test')]];
+    const parent = long();
+    await vi.advanceTimersByTimeAsync(TELL_WAIT_MS + 2_000);
+    expect(cli.asked).toHaveLength(0);
+    expect(notices(parent)[0]).toContain('「npm test」');
+    expect(notices(parent)[0]).not.toContain('CIを待つ');
+    [cli.background, cli.tasks] = [1, [watching]];
+    await patrolled();
+    expect(isMoved(parent)).toBe(true);
+    expect(waits(parent)).toMatchObject([{ how: 'gone', tasks: [{ name: 'npm test' }] }]);
+  });
+
+  it('判定を待つ間に見張りが終わったら、答えを捨てて聞き直す', async () => {
+    const reply = answerLater();
+    [cli.background, cli.tasks] = [1, [watching]];
+    const parent = long();
+    await settled();
+    [cli.background, cli.tasks] = [0, []];
+    reply('continue');
+    await settled();
+    expect(isMoved(parent)).toBe(false);
+    await patrolled();
+    expect(cli.asked).toHaveLength(2);
   });
 
   it('中断した後は、同じ作業が残っていても、待った長さを数え直す', async () => {

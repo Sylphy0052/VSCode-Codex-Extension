@@ -3,6 +3,7 @@
  *
  * 1. きっかけ: 応答が終わった後に届いた量が基準に達したか、応答が引き継ぎ文で終わった
  * 2. 拡張機能が止める: 返事待ち、問いかけで終わった応答、10回続いた自動の引き継ぎ、待つ必要のある裏の作業
+ *    （外のジョブの見張りは、引き継ぎ先が見張り直すので待たない。watch.ts）
  * 3. 会話のAIに聞く: 頼まれた作業の残りがあるか（judge.ts）
  * 4. 始める直前に、2をもう一度確かめる。待つ間に何かが変わっていれば、答えを捨てる
  *
@@ -16,6 +17,7 @@ import type { Talk } from '../talk';
 import type { Handoff } from './handoff';
 import { JUDGE_MS, JUDGE_QUESTION, readJudgement, type Judged, type Judgement } from './judge';
 import { countUserActs, endsWithHandoff, isAsking } from './signs';
+import { watchesIn, withoutWatches } from './watch';
 
 /** 自動の要約が始まる量の、この割合に達したら始める。要約より先に、区切りで引き継ぐため。 */
 const START_RATE = 0.85;
@@ -148,8 +150,8 @@ export class AutoHandoff {
       this.giveUp('unsure', '裏の作業や、時刻を決めた予約が残っているかを確かめられない');
       return;
     }
-    if (count > 0) {
-      if (this.host.isAtBreak()) this.waitFor(runner.background);
+    if (!this.isFree) {
+      if (this.host.isAtBreak()) this.waitFor(withoutWatches(runner.background));
       return;
     }
     this.endWait('gone');
@@ -164,6 +166,11 @@ export class AutoHandoff {
   private get isUnanswered(): boolean {
     const { askedAt } = this.host.record.info;
     return askedAt !== undefined && countUserActs(this.host.talk.all) <= askedAt;
+  }
+  /** 終わりを待つ必要のある、裏の作業が無いか。 */
+  private get isFree(): boolean {
+    const { backgroundCount, background } = this.host.runner;
+    return backgroundCount !== undefined && watchesIn(backgroundCount, background) !== undefined;
   }
   /** 設定・CLI・ウィンドウから見て、この会話を自動で引き継いでよいか。 */
   private get canStart(): boolean {
@@ -218,7 +225,7 @@ export class AutoHandoff {
     this.judging = undefined;
     // 待つ間に何かが変わった。応答が始まっていなければ、次の見回りで聞き直す
     if (this.stamp() !== stamp || !this.canStart || !this.host.isAtBreak()) return;
-    if (this.host.runner.backgroundCount !== 0) return;
+    if (!this.isFree) return;
     this.decide(found);
   }
 

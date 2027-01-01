@@ -100,6 +100,8 @@ export interface BackgroundTask {
   kind: string;
   /** コマンドか、頼んだことの説明。認証情報は伏せていない。 */
   name: string;
+  /** この会話のAIが、シェルで動かした文。分からなければ無い。認証情報は伏せていない。 */
+  command?: string;
 }
 
 export interface AgentSession {

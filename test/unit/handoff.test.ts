@@ -153,6 +153,41 @@ describe('区切りでの引き継ぎ', () => {
     expect(countOfConversations()).toBe(2);
   });
 
+  const watching = {
+    ...{ id: 'w1', kind: 'local_bash', name: 'CIを待つ' },
+    command: 'gh run watch 123; gh run view 123',
+  };
+  it('外のジョブの見張りだけが残るなら待たずに引き継ぎ、囲いの外で見張り直しを頼む', async () => {
+    const hub = window();
+    const parent = talked(hub);
+    [cli.background, cli.tasks] = [1, [watching]];
+    expect(parent.handoff.reserve()).toBeUndefined();
+    await settled();
+    expect(countOfConversations()).toBe(2);
+    const text = sends().at(-1)?.text ?? '';
+    const guide = text.slice(0, text.indexOf('<past-record'));
+    expect(guide).toContain('`gh run watch 123 --exit-status`');
+    expect(guide).toContain('ジョブは始め直さない');
+  });
+
+  it('見張りの無い引き継ぎでは、見張り直しを頼まない', async () => {
+    const parent = talked(window());
+    parent.handoff.reserve();
+    await settled();
+    expect(countOfConversations()).toBe(2);
+    expect(sends().at(-1)?.text).not.toContain('外のジョブ');
+  });
+
+  it('見張りも止めた後で引き継ぎをやめたら、見張りが止まったことを知らせる', async () => {
+    const parent = talked(window());
+    [cli.background, cli.tasks] = [1, [watching]];
+    parent.handoff.reserve();
+    parent.handoff.cancel('引き継ぎをやめた');
+    await settled();
+    expect(countOfConversations()).toBe(1);
+    expect(notices(parent).join()).toMatch(/引き継ぎをやめた.*見張りは止まった.*gh run watch 123/);
+  });
+
   it('裏の作業が残るかを確かめられなければ、待ち続けずに、理由を知らせて引き継がない', async () => {
     const hub = window();
     const parent = talked(hub, true);

@@ -110,6 +110,10 @@ class ClaudeSession implements AgentSession {
   private readonly controls = new Map<string, string>();
   /** 裏で動いている作業と、下位のエージェント。 */
   private tasks: BackgroundTask[] = [];
+  /** 結果がまだ届いていないシェルの道具と、その文。下位のエージェントの物は入らない。 */
+  private readonly shells = new Map<string, string>();
+  /** 裏で動いているシェルの作業と、その文。 */
+  private readonly commands = new Map<string, string>();
   /** 裏の作業が終わった時刻。その結果を読む応答が始まったら消す。応答の途中なら、応答の終わりから数える。 */
   private clearedAt: number | undefined;
   /** 計画への返事を待つ間、道具を全部断っているか。 */
@@ -294,12 +298,14 @@ class ClaudeSession implements AgentSession {
 
   private onToolUse(id: string, name: string, input: Input): void {
     if (SCHEDULERS.has(name)) this.schedules.add(id);
+    if (name === 'Bash') this.shells.set(id, text(input['command']));
     if (name === 'Agent') this.agents.expect(id, text(input['name']));
     if (peerTool(this.start.tools, name) === APPROVE) this.approval = id;
   }
 
   private onToolResult(id: string, isError: boolean): void {
     if (isError) this.schedules.delete(id);
+    this.shells.delete(id);
     if (this.isFrozen && id === this.approval) this.halt();
   }
 
@@ -383,7 +389,10 @@ class ClaudeSession implements AgentSession {
     return this.schedules.size > 0 ? undefined : this.tasks.length + (this.isResponding ? 1 : 0);
   }
   background(): readonly BackgroundTask[] {
-    return this.tasks;
+    return this.tasks.map((task) => {
+      const command = this.commands.get(task.id);
+      return command === undefined ? task : { ...task, command };
+    });
   }
   isSettling(): boolean {
     return this.clearedAt !== undefined && Date.now() - this.clearedAt < SETTLE_MS;
@@ -545,6 +554,10 @@ class ClaudeSession implements AgentSession {
       }));
       if (tasks.length < this.tasks.length) this.clearedAt = Date.now();
       this.tasks = tasks;
+    }
+    if (message['subtype'] === 'task_started') {
+      const command = this.shells.get(text(message['tool_use_id']));
+      if (command !== undefined) this.commands.set(text(message['task_id']), command);
     }
     this.agents.onTask(message);
     const mode = message['permissionMode'];
