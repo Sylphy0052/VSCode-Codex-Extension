@@ -67,6 +67,7 @@ describe('外のジョブの見張りを見分ける', () => {
     'gh run watch 123 --unknown',
     'gh run watch 123 --interval x',
     'gh pr checks --watch --fail-fast=1',
+    'gh pr checks --watch --required=1',
     'gh pr checks 45 --watch --required=false',
     'gh run watch 123 "',
     // 見張りではない
