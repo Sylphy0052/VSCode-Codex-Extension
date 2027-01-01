@@ -138,13 +138,15 @@ describe('Antigravityの「確認を省く」', () => {
   });
 
   it('ほかの権限との間で開き直し、見張りの制限を外す', async () => {
+    vi.stubEnv('GH_TOKEN', 'x');
     await begin('trust');
     await finish();
     session.send('次', 'edit');
     await settle();
     expect(lines).toHaveLength(2);
     expect(lines[1]?.args).not.toContain('--sandbox');
-    expect(lines[1]?.environment).toBeUndefined();
+    // 環境変数は、ほかの権限では隠さない
+    expect(lines.map(({ environment = {} }) => 'GH_TOKEN' in environment)).toEqual([false, true]);
     expect(existsSync(releasedFile(folder, 's1'))).toBe(true);
     expect(guard('run_command')).toBeUndefined();
     await finish();
