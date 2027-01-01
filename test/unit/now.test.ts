@@ -199,6 +199,89 @@ describe('「いま」に出す1件', () => {
   });
 });
 
+describe('要求の直前に、AIが書いた説明', () => {
+  const ask = () =>
+    cli.emit({
+      ...{ type: 'question', requestId: 'q' },
+      questions: [{ id: 'q', text: 'どこへ出すか', options: [], multiple: false }],
+    });
+  const say = (text: string, id = 'm') => cli.emit({ type: 'text', id, text, part: 'full' });
+  const tool = (status: 'running' | 'done', id = 't') =>
+    cli.emit({ type: 'tool', id, title: 'npm test', status });
+
+  it.each([
+    ['質問', ask],
+    ['許可', () => permission()],
+  ])('%sに、最後に書いた文を伏せ字のまま付ける', (_, request) => {
+    start();
+    begin('作業');
+    say('先に調べる', 'm1');
+    say(`3つの案を比べた ${FAKE_KEY}`, 'm2');
+    request();
+    openNow();
+    expect(card()?.before).toContain('3つの案を比べた');
+    expect(card()?.before).not.toContain(FAKE_KEY);
+  });
+
+  it('許可を求めている、まだ終わっていない道具は飛ばす', () => {
+    start();
+    begin('作業');
+    say('試験で確かめる');
+    tool('running');
+    permission();
+    openNow();
+    expect(card()?.before).toBe('試験で確かめる');
+  });
+
+  it.each<[string, () => void]>([
+    ['何も書いていない', () => undefined],
+    [
+      '終わった道具',
+      () => {
+        say('試験で確かめる');
+        tool('done');
+      },
+    ],
+    [
+      '答え終わった要求',
+      () => {
+        say('試験で確かめる');
+        permission('first');
+        openNow();
+        reply({ kind: 'permission', allow: true });
+      },
+    ],
+    [
+      '利用者の発言',
+      () => {
+        say('前の仕事は終わった');
+        cli.emit({ type: 'end', interrupted: false });
+        mock.panels[0]?.receive({
+          ...{ type: 'send', text: '次の仕事', cli: 'claude', mode: 'default', choice: {} },
+        });
+      },
+    ],
+    [
+      '頼まれずに始まった、次の応答の道具',
+      () => {
+        say('前の仕事は終わった');
+        cli.emit({ type: 'end', interrupted: false });
+        cli.emit({ type: 'begin' });
+        tool('running');
+      },
+    ],
+  ])('間に挟まる物があれば出さない（%s）', (_, between) => {
+    start();
+    begin('作業');
+    between();
+    ask();
+    openNow();
+    nowTab()?.receive({ type: 'show', key: view().next?.key ?? card()?.row.key });
+    expect(card()?.item?.kind).toBe('question');
+    expect(card()?.before).toBeUndefined();
+  });
+});
+
 describe('「いま」からの返事', () => {
   it('許可すると、届いた後に作業の再開までを出し、次へは勝手に移らない', () => {
     start();

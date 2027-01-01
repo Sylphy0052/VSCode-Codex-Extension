@@ -14,7 +14,10 @@ export function queueOf(attention: AttentionRow[], later: readonly string[]): At
 export interface Material {
   /** 会話の作業場。 */
   cwd?: string;
-  shown: Pick<NowCard, 'asked' | 'item' | 'html' | 'nextMode' | 'lastText' | 'error' | 'problem'>;
+  shown: Pick<
+    NowCard,
+    'asked' | 'before' | 'item' | 'html' | 'nextMode' | 'lastText' | 'error' | 'problem'
+  >;
 }
 
 export function materialOf(store: ConversationStore, row: AttentionRow): Material {
@@ -44,7 +47,9 @@ function shownOf(
   const at = items.findIndex(({ id }) => id === row.itemId);
   const item = items[at];
   const asked = given('asked', textOf(at < 0 ? items : items.slice(0, at), 'user'));
-  if (item?.kind === 'permission' || item?.kind === 'question') return { ...asked, item };
+  if (item?.kind === 'permission' || item?.kind === 'question') {
+    return { ...asked, ...given('before', beforeOf(items.slice(0, at))), item };
+  }
   const html = item?.kind === 'plan' ? planHtml(store, meta, item.version) : undefined;
   if (item?.kind !== 'plan' || html === undefined) {
     return { ...asked, problem: '求められた内容の記録が見つからない' };
@@ -62,6 +67,44 @@ function textOf(items: Item[], kind: 'user' | 'text'): string | undefined {
     i.kind !== 'user' || (i.delivery !== 'queued' && i.isOpening !== true);
   const item = items.findLast((i) => i.kind === kind && isAsked(i));
   return item !== undefined && 'text' in item ? numberImages(item.text) : undefined;
+}
+
+/**
+ * 要求のすぐ前に、AIが書いた文。itemsは、要求より前の項目。
+ * 利用者の発言や済んだ操作を挟んだ文は、その要求の説明とは限らないので出さない。
+ */
+function beforeOf(items: Item[]): string | undefined {
+  let turn: string | undefined;
+  for (const item of items.toReversed()) {
+    switch (item.kind) {
+      case 'text':
+        if (item.text.trim() === '') break;
+        return turn === undefined || turn === turnOf(item.id) ? numberImages(item.text) : undefined;
+      case 'user':
+        // 待ち行列に入れた指示は、まだ伝えていない
+        if (item.delivery !== 'queued') return undefined;
+        break;
+      case 'letter':
+        return undefined;
+      case 'tool':
+      case 'agent':
+        if (item.status !== 'running') return undefined;
+        turn ??= turnOf(item.id);
+        break;
+      case 'permission':
+      case 'question':
+      case 'plan':
+        if (item.state !== 'waiting') return undefined;
+        break;
+      case 'notice':
+        break;
+    }
+  }
+  return undefined;
+}
+/** 項目の番号（src/core/talk.tsの`起動:応答:番号`）のうち、どの応答の物かを示す部分。 */
+function turnOf(id: string): string {
+  return id.split(':', 2).join(':');
 }
 
 /** 見ている間に要対応から外れた1件について、外れた理由を言う。 */

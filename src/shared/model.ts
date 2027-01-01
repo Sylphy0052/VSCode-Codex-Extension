@@ -446,6 +446,8 @@ export interface NowCard {
   branch?: string;
   /** 頼んだこと。 */
   asked?: string;
+  /** 質問か許可を求めるすぐ前に、AIが書いた文。 */
+  before?: string;
   /** 答える相手。止まった物には無い。 */
   item?: ItemOf<'permission' | 'question' | 'plan'>;
   /** 計画の全文。 */
