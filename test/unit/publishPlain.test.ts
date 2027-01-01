@@ -1,5 +1,6 @@
 /** 聞かずに通してよい、決めた書き方。外れる物は、利用者に聞く。 */
 import { describe, expect, it } from 'vitest';
+import { isOnlyPublishing, readForm } from '../../src/core/publish/form';
 import { isPlain } from '../../src/core/publish/plain';
 
 const PUSH = 'git push origin feat/x';
@@ -10,7 +11,7 @@ describe('決めた書き方', () => {
     `cd ../app && ${PUSH} 2>&1 | tail -3; echo "exit=$?"`,
     `# 送る\n${PUSH} >/dev/null 2>&1 || echo \${PIPESTATUS[0]}`,
     `git -C "$HOME/app" push \\\n  -u origin 'feat/x'`,
-    'git log --oneline @{u}..HEAD~1; [ -f a.txt ] && echo あり',
+    'git log --oneline @{u}..HEAD~1 && echo あり',
     `gh pr create --title '題 (1)' --body "$(cat <<'EOF'\nit's \`code\` $(x) "a"\n\nEOF\n)"`,
     `gh pr create --title a#1 --body-file - <<'EOF' | cat\n本文 $(x) 'a\nEOF`,
     'gh pr merge 1 --merge --match-head-commit "$(git rev-parse HEAD)" --body "$(cat /tmp/a.md)"',
@@ -31,10 +32,30 @@ describe('決めた書き方', () => {
     ...["cat <<E'O'F\na\nEOF", 'cat <<EOF\n$(x)\nEOF', "cat <<'EOF'\nEOF)\nEOF"],
     ...["cat <<'EOF'\na", "cat <<-'EOF'\na\n\tEOF", 'cat <<<a'],
     ...[`"$(cat <<'EOF'\na\nEOF\nx)"`, `"$(cat <<EOF\n$(x)\nEOF\n)"`],
+    // 数字が引数か、向け替えの番号かが、シェルで変わる物
+    ...["x '7'>a", 'x 7>a', 'x 12>a', 'x a>b', 'x a<b', '[ a ]'],
+    // 対話のzshは、ふだんはコメントを読まない
+    ...['# a; x', '# a && x', '# $(x)'],
     // 閉じていない物
     ...["'a", '"a', '"$(cat a"', 'a\\'],
   ])('外れる: %j', (command) => {
     expect(isPlain(`${PUSH}; ${command}`)).toBe(false);
+  });
+
+  it.each([
+    [`${PUSH} 2>&1 | tail -3`, true],
+    [`gh pr view 7; ${PUSH}`, true],
+    ['echo a', false],
+    [`npm test && ${PUSH}`, false],
+    [`${PUSH}; ls *.txt`, false],
+    // リポジトリの設定を見ていないので、読むだけのgitも外へは出さない
+    [`git log -1; ${PUSH}`, false],
+  ])('利用者が許したとき、囲いの外へ出してよいか: %s', (command, isOut) => {
+    expect(isOnlyPublishing(command, process.cwd())).toBe(isOut);
+  });
+
+  it('bashと読み方がずれうる文は、形を読まない', () => {
+    expect(() => readForm(`${PUSH}\u00a0x`, process.cwd())).toThrow(/区切りを読めない/);
   });
 
   it('長い文でも、すぐに終わる', () => {

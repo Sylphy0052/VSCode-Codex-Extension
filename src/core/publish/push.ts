@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { TooBigError } from '../git';
 import { SAFE_CONFIG } from '../review/git';
-import { repositoryOf, type Facts } from './allowed';
+import { repositoryAt, type Facts } from './allowed';
 import { whyNotContents, whyNotNames } from './contents';
 import { MAX_OUTPUT, refuseMovers, Unsure, type Desk } from './desk';
 import type { Arg } from './form';
@@ -78,18 +78,28 @@ export async function refuseSettings(desk: Desk): Promise<void> {
       !/^(?:false|no|off|0|)$/i.test(value),
   );
   if (isSpreading) throw new Unsure('submoduleも一緒に送る設定になっている');
+  await refuseHooks(desk, settings);
 }
 
-/** リポジトリの設定で選んだ場所に`pre-push`があれば断る。作業場所の物なら、AIが書き換えられる。 */
-async function refuseHook(desk: Desk): Promise<void> {
-  const folder = (await settingsOf(desk))
+/** pushと、マージした後の手元の片付けで動くフック。 */
+const HOOKS = (
+  'pre-push reference-transaction post-index-change post-checkout post-merge post-rewrite ' +
+  'pre-merge-commit pre-rebase'
+).split(' ');
+
+/** リポジトリの設定で選んだ場所に、一緒に動くフックがあれば断る。作業場所の物なら、AIが書き換えられる。 */
+async function refuseHooks(desk: Desk, settings: readonly Setting[]): Promise<void> {
+  const folder = settings
     .filter(({ scope, name }) => scope !== 'command' && /^core\.hookspath$/i.test(name))
     .at(-1);
   if (folder === undefined || !/^(?:local|worktree)$/.test(folder.scope)) return;
   const path = folder.value.replace(/^~(?=\/)/, homedir());
   const top = (await desk.git(['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
-  if (path.startsWith('~') || existsSync(join(resolve(top, path), 'pre-push'))) {
-    throw new Unsure('リポジトリの設定で選んだ`pre-push`が、送るときに動く');
+  const found = HOOKS.find(
+    (name) => path.startsWith('~') || existsSync(join(resolve(top, path), name)),
+  );
+  if (found !== undefined) {
+    throw new Unsure(`リポジトリの設定で選んだ場所のフックが、一緒に動く（${found}）`);
   }
 }
 
@@ -115,7 +125,7 @@ export async function remoteOf(desk: Desk, args: readonly Arg[]): Promise<Remote
   const urls = lines(await desk.git(['remote', 'get-url', '--push', '--all', name]));
   const [url = ''] = urls;
   const from = (await desk.git(['ls-remote', '--get-url', name])).trim();
-  const repository = repositoryOf(url);
+  const repository = repositoryAt(url);
   if (urls.length !== 1 || url !== from || repository === undefined) {
     throw new Unsure('送り先のリポジトリを決められない');
   }
@@ -142,7 +152,7 @@ interface Row {
 
 function readRows(said: string, { repository }: Remote): Row[] {
   const [to = '', ...rest] = lines(said);
-  if (!to.startsWith('To ') || repositoryOf(to.slice(3)) !== repository) {
+  if (!to.startsWith('To ') || repositoryAt(to.slice(3)) !== repository) {
     throw new Unsure('予行の送り先が、設定と違う');
   }
   const rows = rest.filter((line) => line.includes('\t'));
@@ -234,7 +244,6 @@ export async function inspectPush(
 ): Promise<{ facts: Facts; isSame: boolean }> {
   refuseMovers('git');
   const args = toArgs(given);
-  await refuseHook(desk);
   const [said, listed] = await Promise.all([
     desk.git(['push', '--dry-run', '--porcelain', '--no-verify', ...args]),
     desk.git(['ls-remote', '--symref', remote.name, 'HEAD', 'refs/heads/*']),

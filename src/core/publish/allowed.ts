@@ -36,20 +36,28 @@ function tidy(host: string, path: string): string | undefined {
 }
 
 /**
- * リポジトリの場所を、`host/持ち主/名前`にそろえる。`https://`・`ssh://`・`git@host:`と、そろえた形を受ける。
- * ほかの形は、どこへ届くかを言えないのでundefined。
+ * gitの送り先を、`host/持ち主/名前`にそろえる。`https://`・`ssh://`・`git@host:`を受ける。
+ * ほかの形は、どこへ届くかを言えないのでundefined。`host/持ち主/名前`は、gitには手元の場所になる。
  */
-export function repositoryOf(url: string): string | undefined {
+export function repositoryAt(url: string): string | undefined {
+  // 利用者の名前に`#`や`?`があると、gitはその前までをホストと読む
   const [, scheme, host, port, path] =
-    /^(https|ssh):\/\/(?:[^@/\s]*@)?([\w.-]+)(?::(\d+))?\/(\S+)$/i.exec(url) ?? [];
+    /^(https|ssh):\/\/(?:[\w.~%+-]+(?::[\w.~%+-]*)?@)?([\w.-]+)(?::(\d+))?\/(\S+)$/i.exec(url) ??
+    [];
   if (scheme !== undefined && host !== undefined && path !== undefined) {
     const isUsual = port === undefined || port === DEFAULT_PORTS[scheme.toLowerCase()];
     return tidy(isUsual ? host : `${host}:${port}`, path);
   }
   // gitは、予行の結果では利用者の名前を省く。`host:番号/…`は、番号がポートかを言えない
   const [, near, far] = /^(?:[\w.-]+@)?([\w.-]+):(?!\/|\d+\/)(\S+)$/.exec(url) ?? [];
-  if (near !== undefined && far !== undefined) return tidy(near, far);
-  const [, first, rest] = /^([\w-]+(?:\.[\w-]+)+(?::\d+)?)\/(\S+)$/.exec(url) ?? [];
+  return near === undefined || far === undefined ? undefined : tidy(near, far);
+}
+
+/** 人が書いたリポジトリの名前を、`host/持ち主/名前`にそろえる。gitの送り先の形も受ける。 */
+export function repositoryOf(given: string): string | undefined {
+  const at = repositoryAt(given);
+  if (at !== undefined) return at;
+  const [, first, rest] = /^([\w-]+(?:\.[\w-]+)+(?::\d+)?)\/(\S+)$/.exec(given) ?? [];
   return first === undefined || rest === undefined ? undefined : tidy(first, rest);
 }
 

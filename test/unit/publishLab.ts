@@ -29,6 +29,16 @@ export const ALLOWED: Allowed = {
   ...{ mergeInto: ['main'], pushTo: [] },
 };
 
+/** そのプロセスが、まだ動いているか。 */
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class Lab {
   readonly root = temporaryDir();
   /** 作業場所。`feat/x`にいて、`main`は相手と同じ。 */
@@ -111,6 +121,18 @@ export class Lab {
   calls(tool: 'ssh' | 'gh' | 'glab'): string[] {
     const path = join(this.root, `${tool}.log`);
     return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n') : [];
+  }
+  /** 偽の道具を、答えずに眠る物にする。動いた数だけ、止まるべきプロセスの番号を残す。 */
+  stall(tool: 'ssh' | 'gh' | 'glab', who: '$$' | '$PPID', when = ''): void {
+    const path = join(this.root, 'bin', tool);
+    const rest = when === '' ? '' : readFileSync(path, 'utf8').replace(/^#!.*\n/, '');
+    const sleep = `echo ${who} >> "$LAB/stalled"; exec sleep 30`;
+    const body = when === '' ? sleep : `case "$1" in ${when}) ${sleep};; esac\n${rest}`;
+    this.write(path, `#!/bin/sh\n${body}\n`, 0o755);
+  }
+  stalled(): number[] {
+    const path = join(this.root, 'stalled');
+    return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(Number) : [];
   }
   forget(tool: 'ssh' | 'gh' | 'glab'): void {
     writeFileSync(join(this.root, `${tool}.log`), '');

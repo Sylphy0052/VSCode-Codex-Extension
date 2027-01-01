@@ -19,7 +19,7 @@ const LIMIT_MS = 10_000;
 const LATE = `${LIMIT_MS / 1000}秒では、行き先を確かめ終わらない`;
 const AGAIN = 'それでも同じコマンドをもう一度実行すると、利用者に聞く。';
 const SPLIT =
-  'pushとPRの作成とマージは、1つずつ、ほかの操作と分けて実行する（`cd`と、結果を読むだけのコマンドは付けてよい）。一緒に書いてある物: ';
+  'pushとPRの作成とマージは、1つずつ、ほかの操作と分けて実行する（`cd`・`echo`・`tail`・`grep`・`git log`などは付けてよい）。一緒に書いてある物: ';
 const NO_ADMIN = '`--admin`を付けずにマージする。';
 
 const show = ({ repository, branches }: Facts): string => `${repository}の${branches.join('、')}`;
@@ -71,29 +71,11 @@ export class Publishing {
     const done = new AbortController();
     const signal = AbortSignal.any([late, done.signal, gone]);
     try {
-      const { deals, others, looks } = readForm(command, at);
-      const plans: Plan[] = [];
-      for (const deal of deals) {
-        const plan = await this.plan(deal, signal);
-        // 許していないリポジトリなら、どこへもつながず、ふだんどおりに聞く
-        if (plan === undefined) return ask();
-        plans.push(plan);
-      }
-      const [plan, ...rest] = plans;
-      if (plan === undefined) return ask('公開の操作の形を読めない');
-      const isSplit = others.length + rest.length > 0;
-      const fix = isSplit
-        ? `${SPLIT}${[...others, ...rest.map(() => '別の公開')].join('、')}。`
-        : plan.fix;
-      if (fix !== undefined) return this.fixOrAsk(`${at}\n${command}`, fix, ask);
-      // 審査の読み方がシェルとずれていても、ここで止まる
-      if (!isPlain(command)) return ask('決めた書き方に収まらないので、確かめられない');
-      if (looks.includes(undefined)) return ask('一緒に動くgitの場所が分からない');
-      const places = [...deals.map((deal) => deal.at), ...looks].flatMap((place) => place ?? []);
-      const desks = [...new Set(places)].map((place) => new Desk(place, signal));
-      await Promise.all(desks.map(refuseSettings));
-      const facts = await plan.inspect();
+      const found = await this.inspect(command, at, signal);
       if (late.aborted) return ask(LATE);
+      if (found === undefined) return ask();
+      if ('fix' in found) return this.fixOrAsk(`${at}\n${command}`, found.fix, ask);
+      const { facts } = found;
       // 待つ間に設定が変わっていれば、新しい方で決める
       const why = facts.flatMap((each) => whyNotAllowed(this.allowed(), each) ?? [])[0];
       if (why !== undefined || facts.length === 0) return ask(why);
@@ -106,6 +88,33 @@ export class Publishing {
       // 1つが失敗したら、並べて動かしたほかの問い合わせも止める
       done.abort();
     }
+  }
+
+  /** 行き先を調べる。直させる物なら、その文。許していないリポジトリなら、どこへもつながずundefined。 */
+  private async inspect(
+    command: string,
+    at: string,
+    signal: AbortSignal,
+  ): Promise<{ facts: Facts[] } | { fix: string } | undefined> {
+    const { deals, others } = readForm(command, at);
+    const plans: Plan[] = [];
+    for (const deal of deals) {
+      const plan = await this.plan(deal, signal);
+      if (plan === undefined) return undefined;
+      plans.push(plan);
+    }
+    const [plan, ...rest] = plans;
+    const [deal] = deals;
+    if (plan === undefined || deal === undefined) throw new Unsure('公開の操作の形を読めない');
+    const isSplit = others.length + rest.length > 0;
+    const fix = isSplit
+      ? `${SPLIT}${[...others, ...rest.map(() => '別の公開')].join('、')}。`
+      : plan.fix;
+    if (fix !== undefined) return { fix };
+    // 審査の読み方がシェルとずれていても、ここで止まる
+    if (!isPlain(command)) throw new Unsure('決めた書き方に収まらないので、確かめられない');
+    await refuseSettings(new Desk(deal.at, signal));
+    return { facts: await plan.inspect() };
   }
 
   private fixOrAsk(key: string, fix: string, ask: (why: string) => Verdict): Verdict {

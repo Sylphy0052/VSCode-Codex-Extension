@@ -25,13 +25,14 @@ const PART = sticky(
 );
 const DOUBLE = sticky(String.raw`(?:${DOUBLE_PART})+`);
 const BLANK = sticky(String.raw`[ \t]+(?:\\\n[ \t]*)*|^\\\n`);
-const COMMENT = sticky(String.raw`#(?:${SEEN}[^\n])*`);
+/** コメントを読まない設定のシェルでも、別のコマンドが始まらない物だけ。 */
+const COMMENT = sticky(String.raw`#(?:${SEEN}[^\n;&|<>()$\x60])*(?=\n|$)`);
 const JOINT = sticky(String.raw`&&|\|\|?(?!&)|;(?!;)`);
-/** `[ -f a ]`の括弧。語として離れているときだけ。 */
-const BRACKET = sticky(String.raw`\[(?=[ \t])|\]${END}`);
-const COPY = sticky(String.raw`[12]?>&[12]${END}`);
+/** 向け替えは、語と離れているときだけ。`'7'>a`と`7>a`の`7`が引数かは、シェルで違う。 */
+const APART = String.raw`(?<![^\s;|&])`;
+const COPY = sticky(String.raw`${APART}[12]?>&[12]${END}`);
 /** 向け替え。後ろに、向け先の語が続く。 */
-const TOWARD = sticky(String.raw`(?:[12&]?>>?|<)(?![<>&|(])[ \t]*(?=[^\s;|&<>#])`);
+const TOWARD = sticky(String.raw`${APART}(?:[12&]?>>?|<)(?![<>&|(])[ \t]*(?=[^\s;|&<>#])`);
 const HEREDOC = sticky(String.raw`<<(?:(['"])(\w+)\1|\\(\w+)|(\w+))${END}`);
 const NESTED_HEREDOC = sticky(String.raw`\$\(cat <<(?:(['"])(\w+)\1|\\(\w+))\n`);
 const CLOSING = sticky(String.raw`[ \t\n]*\)`);
@@ -71,7 +72,6 @@ class Scanner {
       this.take(BLANK) ??
       this.take(COMMENT) ??
       this.take(JOINT) ??
-      this.take(BRACKET) ??
       this.take(COPY) ??
       this.take(TOWARD);
     return found !== undefined || this.heredoc() || this.word();

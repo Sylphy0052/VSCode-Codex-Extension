@@ -526,8 +526,10 @@ describe('事前に許した公開の確かめ', () => {
   });
 
   it.each([
-    ['git log -1 && git push origin main 2>&1 | tail -3', true],
-    // ほかの操作、上書き、リリース、読み方の決まらない書き方が混じれば、外へは出さない
+    ['echo 送る && git push origin main 2>&1 | tail -3', true],
+    // ほかの操作、上書き、リリース、読み方の決まらない書き方、設定で動きの変わるgitが混じれば、外へは出さない
+    ['git log -1 && git push origin main 2>&1 | tail -3', false],
+    ['printf -v PATH %s x; git push origin main', false],
     ['npm test && git push origin main', false],
     ['git push --force origin main 2>&1 | tail -3', false],
     ['gh release create v1 2>&1 | tail -3', false],

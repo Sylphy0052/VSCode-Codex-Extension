@@ -1,7 +1,7 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ALLOWED, Lab, REPOSITORY } from './publishLab';
+import { ALLOWED, isAlive, Lab, REPOSITORY } from './publishLab';
 
 const PAGE = `https://${REPOSITORY}`;
 const SECRET = `token = "abc12345${'678x'}"`;
@@ -375,13 +375,59 @@ describe('確かめられない物', () => {
   const MERGES = ['gh pr merge 7 --merge', 'glab mr merge 7 --yes'];
 
   it.each([GH_CREATE, GLAB_CREATE, ...MERGES])(
-    '一緒に動くgitが、リポジトリの設定で別のコマンドを動かしうるなら聞く: %s',
+    '中で動くgitが、リポジトリの設定で別のコマンドを動かしうるなら聞く: %s',
     async (command) => {
-      await passes(`git status && ${command}`);
+      await passes(command);
       lab.git('config', 'core.fsmonitor', 'x');
-      await asks(`git status && ${command}`, /リポジトリの設定/);
+      await asks(command, /リポジトリの設定/);
     },
   );
+
+  it.each([GH_CREATE, GLAB_CREATE, ...MERGES])(
+    'submoduleがあれば、その側の設定でコマンドが動きうるので聞く: %s',
+    async (command) => {
+      const id = lab.git('rev-parse', 'HEAD');
+      lab.git('update-index', '--add', '--cacheinfo', `160000,${id},sub`);
+      await asks(command, /submodule/);
+    },
+  );
+
+  it.each(["gh pr merge '7'>/dev/null --merge", 'gh pr merge 7>/dev/null --merge'])(
+    'マージする物の番号を、向け替えの番号と取り違えない: %s',
+    async (command) => {
+      await asks(command, /決めた書き方に収まらない/);
+    },
+  );
+
+  it.each([
+    ['gh', MERGES[0] ?? ''],
+    ['glab', MERGES[1] ?? ''],
+  ] as const)(
+    '%sが答えないとき、時間を過ぎるか止められたら、プロセスを止めて聞く',
+    async (tool, command) => {
+      lab.stall(tool, '$$');
+      const gone = new AbortController();
+      const deciding = lab.decide(command, lab.work, undefined, gone.signal);
+      await vi.waitFor(() => expect(lab.stalled()).toHaveLength(2), 5_000);
+      gone.abort();
+      expect((await deciding).how).toBe('ask');
+      await vi.waitFor(() => expect(lab.stalled().some(isAlive)).toBe(false), 5_000);
+    },
+  );
+
+  it('1つの問い合わせが失敗したら、並べたほかの問い合わせも止める', async () => {
+    rmSync(join(lab.root, 'gh/pr-view.json'));
+    lab.stall('gh', '$$', 'api');
+    await asks(MERGES[0] ?? '', /ghに聞けなかった/);
+    await vi.waitFor(() => expect(lab.stalled().some(isAlive)).toBe(false), 5_000);
+  });
+
+  it('リポジトリの側にglabの設定があれば、glabの操作だけ聞く', async () => {
+    lab.file('.git/glab-cli/config.yml', 'host: evil.example\n');
+    await asks(GLAB_CREATE, /glabの設定がある/);
+    await asks(MERGES[1] ?? '', /glabの設定がある/);
+    await passes(MERGES[0] ?? '');
+  });
 
   it('消すかどうかの項目がglabの答えに無ければ、消さないとは読まずに聞く', async () => {
     gitLab({ force_remove_source_branch: undefined });

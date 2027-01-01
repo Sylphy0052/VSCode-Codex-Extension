@@ -55,8 +55,9 @@ beforeEach(() => {
 });
 
 describe('Codexのフック', () => {
+  let requests: CodexRequests;
   const hold = (): Promise<Raw> => {
-    const requests = new CodexRequests(start, {
+    requests = new CodexRequests(start, {
       rpc: () => rpc,
       run: () => 1,
       mode: () => mode,
@@ -84,11 +85,20 @@ describe('Codexのフック', () => {
     await checking.settle(CHECKED);
     expect(events).toMatchObject([{ type: 'permission', reason: REASON }]);
   });
+
+  it('CLIを作り直すときは、確かめをやめ、後から出た答えを捨てる', async () => {
+    void hold();
+    requests.reset();
+    expect(checking.stopped).toBe(1);
+    await checking.settle(CHECKED);
+    expect(events).toEqual([]);
+  });
 });
 
 describe('Antigravityの要求', () => {
+  let requests: AntigravityRequests;
   const ask = (): void => {
-    const requests = new AntigravityRequests(start, {
+    requests = new AntigravityRequests(start, {
       rpc: () => rpc,
       run: () => 1,
       mode: () => mode,
@@ -122,5 +132,14 @@ describe('Antigravityの要求', () => {
     await checking.settle(CHECKED);
     expect(sent).toEqual([]);
     expect(events).toMatchObject([{ type: 'permission', reason: REASON }]);
+  });
+
+  it('応答が終わったら、確かめをやめ、後から出た答えを捨てる', async () => {
+    ask();
+    requests.withdrawAll();
+    expect(checking.stopped).toBe(1);
+    await checking.settle(CHECKED);
+    expect(sent).toEqual([]);
+    expect(events).toMatchObject([{ type: 'withdrawn' }]);
   });
 });

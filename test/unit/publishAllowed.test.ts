@@ -3,6 +3,7 @@ import {
   findAllowed,
   isWorkBranch,
   readAllowed,
+  repositoryAt,
   repositoryOf,
   whyNotAllowed,
   type Allowed,
@@ -47,6 +48,17 @@ describe('リポジトリの名前', () => {
 
   it('紛れた利用者の名前で、別のホストを許したホストに見せられない', () => {
     expect(repositoryOf('https://github.com@evil.example/me/app')).toBe('evil.example/me/app');
+    // gitは、`#`と`?`の前までをホストと読む
+    for (const mark of ['#', '?', '\\']) {
+      const url = `https://evil.example${mark}@github.com/me/app`;
+      expect(repositoryOf(url)).toBeUndefined();
+    }
+  });
+
+  it('gitの送り先としては、手元のフォルダーになる形を受けない', () => {
+    expect(repositoryOf('github.com/me/app')).toBe('github.com/me/app');
+    expect(repositoryAt('github.com/me/app')).toBeUndefined();
+    expect(repositoryAt('git@github.com:me/app.git')).toBe('github.com/me/app');
   });
 });
 

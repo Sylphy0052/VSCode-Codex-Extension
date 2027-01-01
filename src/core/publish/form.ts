@@ -10,7 +10,7 @@ import { locate } from '../review/paths';
 import { parse, type Step, type Word } from '../review/shell';
 import { Unsure } from './desk';
 import { isPlain } from './plain';
-import { isReading, writesNothing } from './reading';
+import { isReading, readsNothing, writesNothing } from './reading';
 
 /** 渡す語。 */
 export interface Arg {
@@ -37,8 +37,8 @@ export interface Form {
   deals: Deal[];
   /** 一緒に動く、読むだけとは言えない物の名前。 */
   others: string[];
-  /** 一緒に動く、読むだけのgitの場所。リポジトリの設定しだいで、別のコマンドが動く。分からなければundefined。 */
-  looks: (string | undefined)[];
+  /** 読むだけのgitが一緒に動くか。リポジトリの設定しだいで、別のコマンドが動く。 */
+  hasGit: boolean;
 }
 
 /** 動く場所。分からなければ、atが無い。 */
@@ -57,20 +57,36 @@ const isFolder = (path: string): boolean => {
   }
 };
 
-/** 場所を表す語。ホームのほかに、決まらない部分があればundefined。 */
+/**
+ * 場所を表す語。ホームのほかに、決まらない部分があればundefined。
+ * `~-`（前にいた場所）、`'$HOME/a'`（その名前のフォルダー）、`\`は、字のとおりに読むとシェルとずれる。
+ */
 function placeIn(word: Word | undefined, cwd: string): string | undefined {
-  if (word === undefined || word.text === '' || word.text.startsWith('-')) return undefined;
-  const isHome = /^\$(?:HOME|\{HOME\})(?:\/[^$`*?[{]*)?$/.test(word.text);
-  if (word.isOpen && !isHome) return undefined;
-  return locate(word.text, { cwd, home: homedir() });
+  if (word === undefined) return undefined;
+  const { text, isOpen } = word;
+  const home = isOpen ? /^\$(?:HOME|\{HOME\})(?=\/|$)/ : /^~(?=\/|$)/;
+  const rest = text.replace(home, '');
+  const isFixed = rest === text ? !isOpen && /^[^-~]/.test(text) : true;
+  if (!isFixed || /[$`*?[{\\]|^[A-Za-z]:/.test(rest)) return undefined;
+  return locate(text, { cwd, home: homedir() });
 }
+/** ホームに見える`~`が、引用符の中にあって、その名前のフォルダーになりうるか。 */
+const isHomeUnsure = (command: string, steps: readonly Step[]): boolean =>
+  /['"\\]~/.test(command) &&
+  steps.some(
+    ({ words: [head, ...rest] }) =>
+      /^(?:cd|git)$/.test(head?.text ?? '') && rest.some(({ text }) => text.startsWith('~')),
+  );
 
 /** `git -C`の場所。シェルの`cd`と違い、リンクの先へ移ってから`..`をたどる。 */
 function placeOfGit(word: Word | undefined, at: string): string | undefined {
   if (word === undefined || placeIn(word, at) === undefined) return undefined;
   const path = word.text.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
+  return realPlace(path.startsWith('/') ? path : `${at}/${path}`);
+}
+function realPlace(path: string): string | undefined {
   try {
-    return realpathSync.native(path.startsWith('/') ? path : `${at}/${path}`);
+    return realpathSync.native(path);
   } catch {
     return undefined;
   }
@@ -97,8 +113,8 @@ function filled({ text, isLoose }: Word): Arg | undefined {
   const [step, ...more] = steps;
   if (isBroken || step === undefined || more.length > 0) return undefined;
   const { words, inputs, reads, writes, inner, isInputOpen } = step;
-  const isPlain = writes.length + inner.length === 0 && ![...words, ...reads].some((w) => w.isOpen);
-  if (!isPlain || step.source !== undefined) return undefined;
+  const isFixed = writes.length + inner.length === 0 && ![...words, ...reads].some((w) => w.isOpen);
+  if (!isFixed || step.source !== undefined) return undefined;
   const said = words.map((word) => word.text);
   const [path, ...others] = [...words.slice(1), ...reads].map((word) => word.text);
   const isCat = said[0] === 'cat' || (said.length === 0 && reads.length === 1);
@@ -151,6 +167,7 @@ function readDeal(step: Step, at: string | undefined): Deal | undefined {
   const head = readHead(step.words, at);
   if (head === undefined) return undefined;
   const { from, ...rest } = head;
+  if (!readsNothing(step)) throw new Unsure('標準入力へ渡す物が分からない');
   const isInputKnown =
     step.inputs.length === 1 && step.isInputOpen !== true && step.source === undefined;
   return {
@@ -179,9 +196,11 @@ function moved(step: Step, next: Step | undefined, spot: Spot, isSplit: boolean)
 export function readForm(command: string, cwd: string): Form {
   const { steps, isBroken, isOdd } = parse(command);
   if (isBroken || isOdd) throw new Unsure('コマンドの区切りを読めない');
+  if (isHomeUnsure(command, steps)) throw new Unsure('動く場所が分からない');
   // `cd … &`は、別のシェルで移る
   const isSplit = /(?<!&)&(?!&)/.test(command.replace(/>&|&>/g, ''));
-  const form: Form = { deals: [], others: [], looks: [] };
+  const form: Form = { deals: [], others: [], hasGit: false };
+  const looks: { name: string; at: string | undefined }[] = [];
   let spot: Spot = { at: cwd, groups: [] };
   steps.forEach((step, i) => {
     const isStill =
@@ -197,17 +216,29 @@ export function readForm(command: string, cwd: string): Form {
       form.deals.push(deal);
       if (!writesNothing(step)) form.others.push('ファイルへの書き出し（`>`）');
     } else if (!isReading(step)) form.others.push(nameOf(step));
-    else if (step.words[0]?.text === 'git') form.looks.push(readGitHead(step.words, spot.at).at);
+    else if (/^(?:git|gh)$/.test(step.words[0]?.text ?? '')) {
+      const isGit = step.words[0]?.text === 'git';
+      const { at } = isGit ? readGitHead(step.words, spot.at) : spot;
+      looks.push({ name: nameOf(step), at: at === undefined ? undefined : realPlace(at) });
+      form.hasGit ||= isGit;
+    }
   });
+  // 設定を確かめるのは公開の場所だけなので、ほかの場所のリポジトリは一緒に読ませない
+  const places = new Set(form.deals.map(({ at }) => realPlace(at)));
+  const strays = looks.filter(({ at }) => at === undefined || !places.has(at));
+  form.others.push(...strays.map(({ name }) => `${name}（公開とは別の場所）`));
   return form;
 }
 
-/** 公開と、読むだけの操作から出来ていると言い切れるか。利用者が許したときに、囲いの外で動かしてよい。 */
+/**
+ * 公開と、読むだけの操作から出来ていると言い切れるか。利用者が許したときに、囲いの外で動かしてよい。
+ * ここではリポジトリの設定を見ないので、読むだけのgitが付く物は含めない。
+ */
 export function isOnlyPublishing(command: string, cwd: string): boolean {
   if (!isPlain(command)) return false;
   try {
-    const { deals, others } = readForm(command, cwd);
-    return deals.length > 0 && others.length === 0;
+    const { deals, others, hasGit } = readForm(command, cwd);
+    return deals.length > 0 && others.length === 0 && !hasGit;
   } catch {
     return false;
   }

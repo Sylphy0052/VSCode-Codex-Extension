@@ -1,7 +1,9 @@
 /** PR・MRの作成とマージの、行き先と送る文を確かめる。 */
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { record, text, type Raw } from '../adapters/raw';
 import { placeOf, whyNotSend } from '../review/review';
-import { isWorkBranch, repositoryOf, type Facts } from './allowed';
+import { isWorkBranch, repositoryAt, type Facts } from './allowed';
 import { refuseMovers, Unsure, type Desk } from './desk';
 import { isOn, one, readFlags, type Flags } from './flags';
 import type { Arg, Deal } from './form';
@@ -20,7 +22,7 @@ async function ownRepository(desk: Desk): Promise<string> {
   const urls = (await desk.git(['remote', '-v']))
     .split('\n')
     .flatMap((line) => /^[^\t]+\t(.+) \((?:fetch|push)\)$/.exec(line)?.[1] ?? []);
-  const [first, ...more] = new Set(urls.map(repositoryOf));
+  const [first, ...more] = new Set(urls.map(repositoryAt));
   if (first === undefined || more.length > 0) {
     throw new Unsure('手元のリモートから、リポジトリを1つに決められない');
   }
@@ -39,7 +41,7 @@ async function ownRepository(desk: Desk): Promise<string> {
 function inUrl(operand: string | undefined): string | undefined {
   if (operand === undefined || !/^\w+:\/\//.test(operand)) return undefined;
   const [, at = ''] = /^(.+?)(?:\/-)?\/(?:pull|merge_requests)\/\d+\/?$/.exec(operand) ?? [];
-  const found = repositoryOf(at);
+  const found = repositoryAt(at);
   if (found === undefined) throw new Unsure('マージする物のリポジトリが分からない');
   return found;
 }
@@ -79,7 +81,7 @@ function refuseTexts({ at, input }: Deal, { given }: Flags): void {
 
 /** 画面の場所から、そのリポジトリを読む。 */
 const repositoryIn = (url: unknown): string | undefined =>
-  repositoryOf(text(url).replace(/(?:\/-)?\/(?:pull|merge_requests)\/\d+$/, ''));
+  repositoryAt(text(url).replace(/(?:\/-)?\/(?:pull|merge_requests)\/\d+$/, ''));
 
 interface Project {
   isFork: boolean;
@@ -96,7 +98,7 @@ async function projectOf(
   const name = given ?? (isGitHub ? repository : `https://${repository}`);
   const fields = isGitHub ? ['--json', 'url,isFork,defaultBranchRef'] : ['-F', 'json'];
   const said = await desk.json(tool, ['repo', 'view', name, ...fields]);
-  if (repositoryOf(text(isGitHub ? said['url'] : said['web_url'])) !== repository) {
+  if (repositoryAt(text(isGitHub ? said['url'] : said['web_url'])) !== repository) {
     throw new Unsure('PRを作る先が、許したリポジトリと違う');
   }
   return isGitHub
@@ -223,8 +225,24 @@ async function inspectMerge(
   return [{ deed: 'merge', repository, branches: [request.base] }];
 }
 
+/** submoduleがあれば断る。ghとglabは中で`git status`を動かし、submoduleの側の設定まで使う。 */
+async function refuseNested(desk: Desk): Promise<void> {
+  if (/^160000 /m.test(await desk.git(['ls-files', '--stage']))) {
+    throw new Unsure('submoduleの設定で、別のコマンドが動きうる');
+  }
+}
+
+/** リポジトリの側にglabの設定があれば断る。版によっては、つなぐ相手を変えられる。 */
+async function refuseLocalGlab(desk: Desk): Promise<void> {
+  const said = await desk.git(['rev-parse', '--git-dir', '--git-common-dir']);
+  const folders = said.split('\n').filter((line) => line !== '');
+  if (folders.some((each) => existsSync(resolve(desk.at, each, 'glab-cli/config.yml')))) {
+    throw new Unsure('リポジトリの側に、glabの設定がある');
+  }
+}
+
 /** 行き先を返す。聞く理由があれば断る。 */
-export function inspectForge(
+export async function inspectForge(
   desk: Desk,
   deal: ForgeDeal,
   flags: Flags,
@@ -232,6 +250,8 @@ export function inspectForge(
 ): Promise<Facts[]> {
   refuseMovers(deal.tool, hostOf(repository));
   refuseTexts(deal, flags);
+  await refuseNested(desk);
+  if (deal.tool === 'glab') await refuseLocalGlab(desk);
   const inspect = deal.deed === 'create' ? inspectCreate : inspectMerge;
   return inspect(desk, deal, flags, repository);
 }
