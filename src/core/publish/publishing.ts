@@ -1,7 +1,8 @@
 /**
  * 利用者が事前に許した範囲の公開（push・PRの作成・マージ）を、聞かずに通してよいかを確かめる。
  *
- * 通すのは、行き先と送る中身の両方を確かめられたときだけ。時間切れ、失敗、読めない物は、全部利用者に聞く。
+ * 通すのは、コマンド全体が決めた書き方に収まり、行き先と送る中身の両方を確かめられたときだけ。
+ * 時間切れ、失敗、読めない物は、全部利用者に聞く。
  * 見えない物は、スクリプトや`ssh`の先の公開と、確かめてから動くまでの間の変更。
  */
 import type { Action, Verdict } from '../review/review';
@@ -9,11 +10,13 @@ import { findAllowed, whyNotAllowed, type Allowed, type Facts } from './allowed'
 import { Desk, Unsure } from './desk';
 import { flagsOf, inspectForge, isForgeDeal, namedRepository } from './forge';
 import { isOn } from './flags';
-import { readForm, type Deal } from './form';
-import { inspectPush, remoteOf } from './push';
+import { isOnlyPublishing, readForm, type Deal } from './form';
+import { isPlain } from './plain';
+import { inspectPush, refuseSettings, remoteOf } from './push';
 
 /** 確かめるのにかける時間の上限。 */
 const LIMIT_MS = 10_000;
+const LATE = `${LIMIT_MS / 1000}秒では、行き先を確かめ終わらない`;
 const AGAIN = 'それでも同じコマンドをもう一度実行すると、利用者に聞く。';
 const SPLIT =
   'pushとPRの作成とマージは、1つずつ、ほかの操作と分けて実行する（`cd`と、結果を読むだけのコマンドは付けてよい）。一緒に書いてある物: ';
@@ -35,32 +38,40 @@ export class Publishing {
 
   constructor(private readonly allowed: () => readonly Allowed[]) {}
 
-  /** 聞く理由が公開だけなら、許した範囲かを確かめる手を付ける。atは、操作に書いていないときの動く場所。 */
+  /**
+   * 聞く理由が公開だけなら、許した範囲かを確かめる手を付ける。atは、操作に書いていないときの動く場所。
+   * 利用者が許したときに囲いの外で動かしてよいかも、ここで決める。
+   */
   offer(action: Action, verdict: Verdict, at: string): Verdict {
     if (action.kind !== 'command' || verdict.how !== 'ask' || verdict.publishing !== 'only') {
       return verdict;
     }
-    if (this.allowed().length === 0) return verdict;
     const { command } = action;
-    return { ...verdict, confirm: () => this.confirm(command, action.at ?? at, verdict) };
+    const here = action.at ?? at;
+    const asked = isOnlyPublishing(command, here) ? { ...verdict, canLeave: true } : verdict;
+    if (this.allowed().length === 0) return asked;
+    return { ...asked, confirm: (signal) => this.confirm(command, here, asked, signal) };
   }
 
   private async confirm(
     command: string,
     at: string,
-    asked: Extract<Verdict, { how: 'ask' }>,
+    { reason, publishing, canLeave }: Extract<Verdict, { how: 'ask' }>,
+    gone: AbortSignal,
   ): Promise<Verdict> {
-    const { reason, publishing } = asked;
-    const more = publishing === undefined ? {} : { publishing };
+    const more = {
+      ...(publishing === undefined ? {} : { publishing }),
+      ...(canLeave === undefined ? {} : { canLeave }),
+    };
     const ask = (why?: string): Verdict => ({
       ...{ how: 'ask', reason: why === undefined ? reason : `${reason}、${why}` },
       ...more,
     });
     const late = AbortSignal.timeout(LIMIT_MS);
     const done = new AbortController();
-    const signal = AbortSignal.any([late, done.signal]);
+    const signal = AbortSignal.any([late, done.signal, gone]);
     try {
-      const { deals, others } = readForm(command, at);
+      const { deals, others, looks } = readForm(command, at);
       const plans: Plan[] = [];
       for (const deal of deals) {
         const plan = await this.plan(deal, signal);
@@ -75,13 +86,21 @@ export class Publishing {
         ? `${SPLIT}${[...others, ...rest.map(() => '別の公開')].join('、')}。`
         : plan.fix;
       if (fix !== undefined) return this.fixOrAsk(`${at}\n${command}`, fix, ask);
+      // 審査の読み方がシェルとずれていても、ここで止まる
+      if (!isPlain(command)) return ask('決めた書き方に収まらないので、確かめられない');
+      if (looks.includes(undefined)) return ask('一緒に動くgitの場所が分からない');
+      const places = [...deals.map((deal) => deal.at), ...looks].flatMap((place) => place ?? []);
+      const desks = [...new Set(places)].map((place) => new Desk(place, signal));
+      await Promise.all(desks.map(refuseSettings));
       const facts = await plan.inspect();
+      if (late.aborted) return ask(LATE);
       // 待つ間に設定が変わっていれば、新しい方で決める
       const why = facts.flatMap((each) => whyNotAllowed(this.allowed(), each) ?? [])[0];
       if (why !== undefined || facts.length === 0) return ask(why);
-      return { ...{ how: 'allow', waived: reason, to: facts.map(show).join('、') }, ...more };
+      const to = facts.map(show).join('、');
+      return { ...{ how: 'allow', waived: reason, to }, ...more, canLeave: true };
     } catch (error) {
-      if (late.aborted) return ask(`${LIMIT_MS / 1000}秒では、行き先を確かめ終わらない`);
+      if (late.aborted) return ask(LATE);
       return ask(error instanceof Unsure ? error.message : '行き先か中身を確かめられない');
     } finally {
       // 1つが失敗したら、並べて動かしたほかの問い合わせも止める

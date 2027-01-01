@@ -125,7 +125,11 @@ export function whyNotAllowed(
   const mine = allowed.filter(
     (each) => each.repository === repository && each.allow.includes(deed),
   );
-  if (mine.length === 0) return `${repository}への、この操作は許していない`;
+  if (mine.length === 0) {
+    return deed === 'push'
+      ? `${repository}への\`push\`は許していない（送り元を書かずにPRを作ると、今いるブランチも送りうる）`
+      : `${repository}への、この操作は許していない`;
+  }
   const isIn = (branch: string): boolean =>
     deed === 'push'
       ? isWorkBranch(branch) || mine.some(({ pushTo }) => pushTo.includes(branch))

@@ -3,6 +3,9 @@
  *
  * コマンドの字からは行き先を決めない。設定しだいで`main`やタグへ届くので、git自身に予行させて聞く。
  */
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { TooBigError } from '../git';
 import { SAFE_CONFIG } from '../review/git';
 import { repositoryOf, type Facts } from './allowed';
@@ -28,10 +31,9 @@ const SHOWING = new Set('-q --quiet -v --verbose --progress --no-progress --porc
 const SAFE_HERE = new RegExp(
   `^(?:${[
     'core\\.(?:repositoryformatversion|bare|logallrefupdates|hookspath|bigfilethreshold)',
-    'remote\\..+\\.(?:url|pushurl|fetch|push|gh-resolved)',
+    'remote\\..+\\.(?:url|pushurl|fetch|push|(?:gh|glab)-resolved[\\w-]*)',
     'url\\..+\\.(?:insteadof|pushinsteadof)',
-    'branch\\..+\\.vscode-merge-base',
-    '.+\\.glab-resolved.*',
+    'branch\\..+\\.(?:vscode|gh)-merge-base',
     'lfs\\.repositoryformatversion',
     'lfs\\..+\\.access',
     'pack\\.[\\w-]+',
@@ -58,8 +60,9 @@ export async function settingsOf(desk: Desk): Promise<Setting[]> {
   return settings;
 }
 
-/** こちらの問い合わせと、本番の動きをずらす設定があれば断る。 */
-function refuseSettings(settings: readonly Setting[]): void {
+/** こちらの問い合わせと本番の動きをずらすか、別のコマンドを動かす設定が、リポジトリの側にあれば断る。 */
+export async function refuseSettings(desk: Desk): Promise<void> {
+  const settings = await settingsOf(desk);
   const odd = settings.find(
     ({ scope, name }) =>
       // こちらが渡した`-c`のほかは、利用者の設定とこの計算機の設定を信じる
@@ -75,6 +78,19 @@ function refuseSettings(settings: readonly Setting[]): void {
       !/^(?:false|no|off|0|)$/i.test(value),
   );
   if (isSpreading) throw new Unsure('submoduleも一緒に送る設定になっている');
+}
+
+/** リポジトリの設定で選んだ場所に`pre-push`があれば断る。作業場所の物なら、AIが書き換えられる。 */
+async function refuseHook(desk: Desk): Promise<void> {
+  const folder = (await settingsOf(desk))
+    .filter(({ scope, name }) => scope !== 'command' && /^core\.hookspath$/i.test(name))
+    .at(-1);
+  if (folder === undefined || !/^(?:local|worktree)$/.test(folder.scope)) return;
+  const path = folder.value.replace(/^~(?=\/)/, homedir());
+  const top = (await desk.git(['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
+  if (path.startsWith('~') || existsSync(join(resolve(top, path), 'pre-push'))) {
+    throw new Unsure('リポジトリの設定で選んだ`pre-push`が、送るときに動く');
+  }
 }
 
 const lines = (text: string): string[] => text.split('\n').filter((line) => line !== '');
@@ -218,7 +234,7 @@ export async function inspectPush(
 ): Promise<{ facts: Facts; isSame: boolean }> {
   refuseMovers('git');
   const args = toArgs(given);
-  refuseSettings(await settingsOf(desk));
+  await refuseHook(desk);
   const [said, listed] = await Promise.all([
     desk.git(['push', '--dry-run', '--porcelain', '--no-verify', ...args]),
     desk.git(['ls-remote', '--symref', remote.name, 'HEAD', 'refs/heads/*']),

@@ -33,6 +33,8 @@ interface Waiting {
   isHeld?: boolean;
   /** 許すときに、CLIへ返す中身。無ければ、届いた中身のまま動かす。 */
   updated?: Input;
+  /** 許した範囲の公開かを確かめている途中なら、やめさせる手。 */
+  stop?: () => void;
 }
 
 /** 道具を使う前の見張りに届いた、1つの呼び出し。 */
@@ -54,13 +56,13 @@ const keysOf = (input: Input, updated: Input | undefined): string[] =>
   [input, updated ?? input].map(keyOf);
 
 /**
- * 公開の操作を通すときは、囲いの外で動かす。単独の`git push`のほかは、CLIが囲いの中で動かし、
- * 相手に届かずに失敗する（2.1.358で確かめた）。
+ * 確かめて通した公開と、利用者が許した公開だけの操作は、囲いの外で動かす。単独の`git push`のほかは、
+ * CLIが囲いの中で動かし、相手に届かずに失敗する（2.1.358で確かめた）。Autoモードで通した物は、外へ出さない。
  */
 const toOutside = (name: string, input: Input, verdict: Verdict): Input | undefined =>
   name === 'Bash' &&
   verdict.how !== 'deny' &&
-  verdict.publishing !== undefined &&
+  verdict.canLeave === true &&
   input['dangerouslyDisableSandbox'] !== true
     ? { ...input, dangerouslyDisableSandbox: true }
     : undefined;
@@ -121,6 +123,7 @@ export class ClaudeRequests {
   }
 
   clear(): void {
+    for (const { stop } of this.pending.values()) stop?.();
     this.pending.clear();
     this.passed.clear();
     this.places.clear();
@@ -136,8 +139,9 @@ export class ClaudeRequests {
   /** CLIが要求を取り下げた。 */
   cancel(cancelled: unknown): void {
     this.calls.get(text(cancelled))?.abort();
-    for (const [id, { requestId }] of this.pending) {
+    for (const [id, { requestId, stop }] of this.pending) {
       if (requestId !== cancelled) continue;
+      stop?.();
       this.pending.delete(id);
       this.start.emit({ type: 'withdrawn', requestId: id });
     }
@@ -213,7 +217,7 @@ export class ClaudeRequests {
     const placed = at === undefined ? action : { ...action, at };
     const verdict = this.start.review?.(placed, doubt);
     const isLeaving = verdict !== undefined && toOutside(name, input, verdict) !== undefined;
-    // 公開を含むなら囲いの外で動かすので、外で動く物として見直す
+    // 囲いの外で動かすなら、外で動く物として見直す
     return placed.isContained && isLeaving
       ? this.start.review?.({ ...placed, isContained: false }, doubt)
       : verdict;
@@ -263,10 +267,13 @@ export class ClaudeRequests {
   }
 
   /** 許した範囲の公開かを確かめてから答える。その間も、ほかの操作と同じに取り下げと拒否を受ける。 */
-  private async confirm(call: Held, asking: Asking, confirm: () => Promise<Verdict>) {
-    const waiting: Waiting = { requestId: call.requestId, input: call.input, isHeld: true };
+  private async confirm(call: Held, asking: Asking, confirm: NonNullable<Asking['confirm']>) {
+    const gone = new AbortController();
+    const stop = (): void => gone.abort();
+    const { requestId, input } = call;
+    const waiting: Waiting = { requestId, input, isHeld: true, stop };
     this.pending.set(call.id, waiting);
-    const verdict = await confirm();
+    const verdict = await confirm(gone.signal);
     if (this.pending.get(call.id) !== waiting) return;
     this.pending.delete(call.id);
     // 待つ間に権限を変えるか止めるかしたら、確かめた結果では通さない

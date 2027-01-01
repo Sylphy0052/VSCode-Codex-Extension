@@ -424,6 +424,7 @@ describe('Codexの、事前に許した公開の確かめ', () => {
     const held = bash('a', PUSH);
     await isAsked();
     stop();
+    expect(checking.stopped).toBe(1);
     await checking.settle(CHECKED);
     expect((await held).decision).toBe('deny');
     expect(events.map(({ type }) => type)).not.toContain('waived');
@@ -456,6 +457,7 @@ describe('Codexの、事前に許した公開の確かめ', () => {
     process.kill(-(child?.pid ?? 0), 'SIGKILL');
     await held;
     await waitFor('withdrawn');
+    expect(checking.stopped).toBe(1);
     await checking.settle(CHECKED);
     expect(events.map(({ type }) => type)).toEqual(['withdrawn']);
   });

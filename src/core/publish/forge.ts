@@ -211,6 +211,10 @@ async function inspectMerge(
   if (mine === '' || request.author.toLowerCase() !== mine.toLowerCase()) {
     throw new Unsure('ほかの人が作ったPRをマージする');
   }
+  // 消すかどうかの項目が無い答えは、「消さない」とは読まない
+  if (!isGitHub && typeof said['force_remove_source_branch'] !== 'boolean') {
+    throw new Unsure('マージした後に、送り元のブランチを消すかが分からない');
+  }
   const isRemoving =
     request.isRemoving || isOn(flags, 'delete-branch') || isOn(flags, 'remove-source-branch');
   if (isRemoving && !isWorkBranch(request.head)) {

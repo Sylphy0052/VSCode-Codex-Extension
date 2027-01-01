@@ -3,6 +3,7 @@ import { claudeProvider } from '../../src/core/adapters/claude';
 import { outsideOf, toAction, TRUST_ON, whyNoBox } from '../../src/core/adapters/claudeTrust';
 import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
+import { Publishing } from '../../src/core/publish/publishing';
 import { review, type Verdict } from '../../src/core/review/review';
 import type { Mode } from '../../src/shared/model';
 import { CHECKED, FakeCheck, FakeTools } from './helpers';
@@ -63,7 +64,9 @@ function open(mode: Mode, tools?: FakeTools): void {
     ...(tools === undefined ? {} : { tools }),
     review: (action, doubt) => {
       doubts.push(doubt);
-      const verdict = review(action, '/work', isAuto, doubt);
+      const found = review(action, '/work', isAuto, doubt);
+      // 何も許していない設定と同じ
+      const verdict = new Publishing(() => []).offer(action, found, '/work');
       return check?.offer(action, verdict) ?? verdict;
     },
     emit: (event) => {
@@ -370,9 +373,10 @@ describe('Autoモード', () => {
 
   it('聞かずに通し、通したことを1回だけ残す', () => {
     hook('t', 'Bash', PUSH);
-    expect(reply('h-t')).toEqual(passedOutside(PUSH));
-    ask('t', 'Bash', outside(PUSH));
-    expect(reply('c-t')).toEqual({ behavior: 'allow', updatedInput: outside(PUSH) });
+    // 行き先を確かめていないので、囲いの外へは出さない
+    expect(reply('h-t')).toEqual({});
+    ask('t', 'Bash', PUSH);
+    expect(reply('c-t')).toEqual({ behavior: 'allow', updatedInput: PUSH });
     expect(events).toEqual([
       expect.objectContaining({
         ...{ type: 'waived', detail: 'git push origin main' },
@@ -405,6 +409,7 @@ describe('Autoモード', () => {
 describe('事前に許した公開の確かめ', () => {
   const ASK: Verdict & { reason: string } = {
     ...{ how: 'ask', publishing: 'only', reason: '許した行き先ではない（main）' },
+    canLeave: true,
   };
   const isDenied = { hookSpecificOutput: { permissionDecision: 'deny' } };
   let checking: FakeCheck;
@@ -480,6 +485,7 @@ describe('事前に許した公開の確かめ', () => {
     hook('t', 'Bash', PUSH);
     stop();
     expect(reply('h-t')).toMatchObject(isDenied);
+    expect(checking.stopped).toBe(1);
     const count = sent.length;
     await checking.settle(CHECKED);
     expect(sent).toHaveLength(count);
@@ -489,6 +495,7 @@ describe('事前に許した公開の確かめ', () => {
   it('待つ間にCLIが取り下げたら、答えない', async () => {
     hook('t', 'Bash', PUSH);
     receive({ type: 'control_cancel_request', request_id: 'h-t' });
+    expect(checking.stopped).toBe(1);
     await checking.settle(CHECKED);
     expect(reply('h-t')).toBeUndefined();
     expect(kinds()).not.toContain('waived');
@@ -506,30 +513,45 @@ describe('事前に許した公開の確かめ', () => {
   });
 
   it('公開と一緒に囲いの外へ出る物は、外で動く物として審査し直す', () => {
-    // 名前の決まらないコマンドは、囲いの中なら聞かない
+    // ホームをまとめて探しても、囲いの中なら、認証情報のファイルは隠れている
     check = undefined;
-    hook('t', 'Bash', bash('$TOOL x'));
+    hook('t', 'Bash', bash('grep -r x ~'));
     expect(reply('h-t')).toEqual({});
     check = checking;
-    hook('u', 'Bash', bash('$TOOL x && git push origin main'));
+    hook('u', 'Bash', bash('grep -r x ~ && git push origin main'));
     expect(checking.asked).toEqual([]);
     expect(events).toMatchObject([
-      { type: 'permission', reason: expect.stringContaining('動かすコマンドの名前') as string },
+      { type: 'permission', reason: expect.stringContaining('認証情報のファイル') as string },
     ]);
   });
 
-  it('囲いの中で動く物に公開が混じれば、全体を外で動かすと書いて聞く', () => {
-    const mixed = bash('npm test && git push origin main');
-    hook('t', 'Bash', mixed);
-    hook('u', 'Bash', PUSH);
-    check = undefined;
-    hook('v', 'Bash', mixed);
-    hook('w', 'Bash', PUSH);
-    const reasons = events.map((event) => (event as { reason?: string }).reason ?? '');
-    expect(reasons.map((reason) => reason.includes('全体を囲いの外で動かす'))).toEqual([
-      true,
-      false,
-    ]);
+  it.each([
+    ['git log -1 && git push origin main 2>&1 | tail -3', true],
+    // ほかの操作、上書き、リリース、読み方の決まらない書き方が混じれば、外へは出さない
+    ['npm test && git push origin main', false],
+    ['git push --force origin main 2>&1 | tail -3', false],
+    ['gh release create v1 2>&1 | tail -3', false],
+    ['echo `date`; git push origin main', false],
+  ])(
+    '利用者が許したとき、公開と読むだけの物だけを、そう書いてから外で動かす: %s',
+    (command, isOut) => {
+      check = undefined;
+      hook('t', 'Bash', bash(command));
+      const [event] = events as { reason?: string }[];
+      expect(event?.reason?.includes('全体を囲いの外で動かす')).toBe(isOut);
+      session.answer('t', { kind: 'permission', allow: true });
+      expect(reply('h-t')).toEqual(isOut ? passedOutside(bash(command)) : {});
+    },
+  );
+
+  it('見張りの後に中身が変わった要求も、見張りに届いた場所で審査する', () => {
+    hook('t', 'Bash', bash('npm test'), { cwd: '/home/me/.ssh' });
+    session.answer('t', { kind: 'permission', allow: true });
+    ask('t', 'Bash', bash('npm run build'));
+    expect(reply('c-t')).toBeUndefined();
+    expect(events.at(-1)).toMatchObject({
+      reason: expect.stringContaining('認証情報のファイル') as string,
+    });
   });
 });
 

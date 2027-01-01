@@ -370,3 +370,27 @@ describe('どのリポジトリか', () => {
     await asks(GH_CREATE, /許したリポジトリと違う/);
   });
 });
+
+describe('確かめられない物', () => {
+  const MERGES = ['gh pr merge 7 --merge', 'glab mr merge 7 --yes'];
+
+  it.each([GH_CREATE, GLAB_CREATE, ...MERGES])(
+    '一緒に動くgitが、リポジトリの設定で別のコマンドを動かしうるなら聞く: %s',
+    async (command) => {
+      await passes(`git status && ${command}`);
+      lab.git('config', 'core.fsmonitor', 'x');
+      await asks(`git status && ${command}`, /リポジトリの設定/);
+    },
+  );
+
+  it('消すかどうかの項目がglabの答えに無ければ、消さないとは読まずに聞く', async () => {
+    gitLab({ force_remove_source_branch: undefined });
+    await asks('glab mr merge 7 --yes', /消すかが分からない/);
+  });
+
+  it('createだけを許した人には、今いるブランチを送るpushの許可も要ると伝える', async () => {
+    lab.allowed = [{ ...ALLOWED, allow: ['create'] }];
+    await passes(GH_CREATE);
+    await asks('gh pr create --title t --body b', /`push`は許していない/);
+  });
+});

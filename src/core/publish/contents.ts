@@ -26,6 +26,8 @@ export function whyNotNames(raw: string): string | undefined {
   const files = readRaw(raw);
   const ci = files.find(({ path }) => CI.test(path));
   if (ci !== undefined) return `送るとリモートで動く、CIの定義を変える（${ci.path}）`;
+  const named = files.find(({ path, isGone }) => !isGone && redact(path) !== path);
+  if (named !== undefined) return 'ファイルの名前に、認証情報らしい物がある';
   const secret = files.find(({ path, isGone }) => !isGone && isCredential(path, INSIDE));
   return secret === undefined ? undefined : `認証情報のファイルを送る（${secret.path}）`;
 }

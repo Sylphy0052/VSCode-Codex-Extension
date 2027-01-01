@@ -3,12 +3,13 @@
  *
  * 危険かどうかの審査とは別に、知っている形だけを受け取る。読めない所が1つでもあれば、利用者に聞く。
  */
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import type { Deed } from '../review/finding';
 import { locate } from '../review/paths';
 import { parse, type Step, type Word } from '../review/shell';
 import { Unsure } from './desk';
+import { isPlain } from './plain';
 import { isReading, writesNothing } from './reading';
 
 /** 渡す語。 */
@@ -36,6 +37,8 @@ export interface Form {
   deals: Deal[];
   /** 一緒に動く、読むだけとは言えない物の名前。 */
   others: string[];
+  /** 一緒に動く、読むだけのgitの場所。リポジトリの設定しだいで、別のコマンドが動く。分からなければundefined。 */
+  looks: (string | undefined)[];
 }
 
 /** 動く場所。分からなければ、atが無い。 */
@@ -60,6 +63,30 @@ function placeIn(word: Word | undefined, cwd: string): string | undefined {
   const isHome = /^\$(?:HOME|\{HOME\})(?:\/[^$`*?[{]*)?$/.test(word.text);
   if (word.isOpen && !isHome) return undefined;
   return locate(word.text, { cwd, home: homedir() });
+}
+
+/** `git -C`の場所。シェルの`cd`と違い、リンクの先へ移ってから`..`をたどる。 */
+function placeOfGit(word: Word | undefined, at: string): string | undefined {
+  if (word === undefined || placeIn(word, at) === undefined) return undefined;
+  const path = word.text.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
+  try {
+    return realpathSync.native(path.startsWith('/') ? path : `${at}/${path}`);
+  } catch {
+    return undefined;
+  }
+}
+
+/** gitの、`-C`で移った後の場所と、操作の名前の位置。 */
+function readGitHead(
+  words: readonly Word[],
+  at: string | undefined,
+): { at: string | undefined; from: number } {
+  let [here, from] = [at, 1];
+  while (words[from]?.text === '-C') {
+    here = here === undefined ? undefined : placeOfGit(words[from + 1], here);
+    from += 2;
+  }
+  return { at: here, from };
 }
 
 /** `"$(…)"`の中身が読める物なら、その語。シェルが分けうる、引用符の外の置換は読まない。 */
@@ -107,11 +134,7 @@ function readHead(
   const [tool, topic, action] = words.map(({ text }) => text);
   if (words.slice(0, 1).some((word) => word.isOpen)) return undefined;
   if (tool === 'git') {
-    let [here, from] = [at, 1];
-    while (words[from]?.text === '-C') {
-      here = here === undefined ? undefined : placeIn(words[from + 1], here);
-      from += 2;
-    }
+    const { at: here, from } = readGitHead(words, at);
     if (words[from]?.text !== 'push') return undefined;
     return { deed: 'push', tool, at: known(here), from: from + 1 };
   }
@@ -154,11 +177,11 @@ function moved(step: Step, next: Step | undefined, spot: Spot, isSplit: boolean)
 }
 
 export function readForm(command: string, cwd: string): Form {
-  const { steps, isBroken } = parse(command);
-  if (isBroken) throw new Unsure('コマンドの区切りを読めない');
+  const { steps, isBroken, isOdd } = parse(command);
+  if (isBroken || isOdd) throw new Unsure('コマンドの区切りを読めない');
   // `cd … &`は、別のシェルで移る
   const isSplit = /(?<!&)&(?!&)/.test(command.replace(/>&|&>/g, ''));
-  const form: Form = { deals: [], others: [] };
+  const form: Form = { deals: [], others: [], looks: [] };
   let spot: Spot = { at: cwd, groups: [] };
   steps.forEach((step, i) => {
     const isStill =
@@ -170,12 +193,24 @@ export function readForm(command: string, cwd: string): Form {
       return;
     }
     const deal = readDeal(step, spot.at);
-    if (deal !== undefined) form.deals.push(deal);
-    if (deal !== undefined ? !writesNothing(step) : !isReading(step)) {
-      form.others.push(nameOf(step));
-    }
+    if (deal !== undefined) {
+      form.deals.push(deal);
+      if (!writesNothing(step)) form.others.push('ファイルへの書き出し（`>`）');
+    } else if (!isReading(step)) form.others.push(nameOf(step));
+    else if (step.words[0]?.text === 'git') form.looks.push(readGitHead(step.words, spot.at).at);
   });
   return form;
+}
+
+/** 公開と、読むだけの操作から出来ていると言い切れるか。利用者が許したときに、囲いの外で動かしてよい。 */
+export function isOnlyPublishing(command: string, cwd: string): boolean {
+  if (!isPlain(command)) return false;
+  try {
+    const { deals, others } = readForm(command, cwd);
+    return deals.length > 0 && others.length === 0;
+  } catch {
+    return false;
+  }
 }
 
 const nameOf = ({ words }: Step): string => {

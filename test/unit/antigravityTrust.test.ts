@@ -301,6 +301,7 @@ describe('Antigravityの「確認を省く」', () => {
       stop();
       const counts = [sent.length, events.length];
       expect(chosen(1)).not.toBe('yes');
+      expect(checking.stopped).toBe(1);
       await checking.settle(CHECKED);
       // 止めた後に、通しも聞きもしない
       expect([sent.length, events.length]).toEqual(counts);

@@ -31,6 +31,8 @@ interface Waiting {
   id: RequestId;
   params: Raw;
   speech?: Raw;
+  /** 許した範囲の公開かを確かめている途中なら、やめさせる手。 */
+  stop?: () => void;
 }
 
 export class AntigravityRequests {
@@ -68,23 +70,24 @@ export class AntigravityRequests {
     for (const { id } of this.pending.values()) {
       this.host.rpc().respond(id, { outcome: { outcome: 'cancelled' } });
     }
-    this.pending.clear();
+    this.clear();
   }
 
   /** 待っている要求を全部断る。 */
   rejectAll(): void {
     for (const waiting of this.pending.values()) this.choose(waiting, false);
-    this.pending.clear();
+    this.clear();
   }
 
   clear(): void {
+    for (const { stop } of this.pending.values()) stop?.();
     this.pending.clear();
   }
 
   /** 応答が終わった。続けて発言を送るときも、答えられない許可を画面に残さない。 */
   withdrawAll(): void {
     for (const requestId of this.pending.keys()) this.start.emit({ type: 'withdrawn', requestId });
-    this.pending.clear();
+    this.clear();
   }
 
   onRequest(id: RequestId, method: string, params: Raw): void {
@@ -126,14 +129,15 @@ export class AntigravityRequests {
     }
     const helpers = new Set([...this.helpers, this.host.ref() ?? '']);
     const verdict = isTrusting ? reviewAll(this.start, toAsked(name, args, helpers)) : undefined;
-    const asked = { id, params };
+    const gone = new AbortController();
+    const asked: Waiting = { id, params, stop: () => gone.abort() };
     if (verdict?.how !== 'ask' || verdict.confirm === undefined) {
       this.conclude(key, asked, verdict, agent.agent);
       return;
     }
     // 許した範囲の公開かを確かめる間も、ほかの操作と同じに取り消しと拒否を受ける
     this.pending.set(key, asked);
-    void verdict.confirm().then((found) => {
+    void verdict.confirm(gone.signal).then((found) => {
       if (this.pending.get(key) !== asked) return;
       this.pending.delete(key);
       // 待つ間に権限を変えたら、確かめた結果では通さない

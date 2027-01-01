@@ -41,6 +41,11 @@ interface Publishing {
    * この3つは、利用者が許したリポジトリへなら、行き先と中身を確かめて通せる。
    */
   publishing?: 'only' | 'also';
+  /**
+   * 公開と、読むだけの操作から出来ているので、囲いの外で動かしてよいか。
+   * 聞かずに通す物では、行き先を確かめたときだけ付く。Autoモードで通した物には付かない。
+   */
+  canLeave?: boolean;
 }
 /** 聞かずに通す。 */
 export interface Pass extends Publishing {
@@ -54,7 +59,7 @@ export type Verdict =
       how: 'ask';
       reason: string;
       /** 許した範囲の公開かを確かめて、答えを決め直す。無ければ、そのまま聞く。 */
-      confirm?: () => Promise<Verdict>;
+      confirm?: (signal: AbortSignal) => Promise<Verdict>;
     } & Publishing)
   | { how: 'deny'; reason: string };
 

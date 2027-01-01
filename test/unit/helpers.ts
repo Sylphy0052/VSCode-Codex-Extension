@@ -215,12 +215,15 @@ export function itemsOf<K extends Item['kind']>(
 export class FakeCheck {
   /** 確かめに回した操作。 */
   readonly asked: Action[] = [];
+  /** やめるよう言われた数。 */
+  stopped = 0;
   private readonly waiting: ((verdict: Verdict) => void)[] = [];
 
   offer(action: Action, verdict: Verdict): Verdict {
     if (verdict.how !== 'ask' || verdict.publishing !== 'only') return verdict;
-    const confirm = (): Promise<Verdict> => {
+    const confirm = (signal: AbortSignal): Promise<Verdict> => {
       this.asked.push(action);
+      signal.addEventListener('abort', () => (this.stopped += 1));
       return new Promise((done) => this.waiting.push(done));
     };
     return { ...verdict, confirm };
@@ -233,7 +236,7 @@ export class FakeCheck {
 }
 export const CHECKED: Verdict = {
   ...{ how: 'allow', publishing: 'only', waived: 'リポジトリへ送る（git push）' },
-  to: 'lab.example/me/appのmain',
+  ...{ to: 'lab.example/me/appのmain', canLeave: true },
 };
 
 /** 本物ではない認証情報。検査に引っ掛からないよう、つないで作る。 */

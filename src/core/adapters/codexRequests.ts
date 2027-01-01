@@ -39,6 +39,8 @@ interface Waiting {
   threadId: string;
   reply(answer: Exclude<AgentAnswer, { kind: 'plan' }>): boolean;
   refuse(reason: string): void;
+  /** 許した範囲の公開かを確かめている途中なら、やめさせる手。 */
+  stop?: () => void;
 }
 
 export class CodexRequests {
@@ -56,7 +58,7 @@ export class CodexRequests {
 
   /** プロセスを作り直すときに忘れる。待っているフックは、受け口を閉じると自分で断る。 */
   reset(): void {
-    this.pending.clear();
+    this.forgetAll();
     this.changes.clear();
     this.review.reset();
   }
@@ -72,6 +74,10 @@ export class CodexRequests {
   /** 待っている要求を全部断る。 */
   refuseAll(): void {
     for (const waiting of this.pending.values()) waiting.refuse(FROZEN_REASON);
+    this.forgetAll();
+  }
+  private forgetAll(): void {
+    for (const { stop } of this.pending.values()) stop?.();
     this.pending.clear();
   }
 
@@ -80,7 +86,7 @@ export class CodexRequests {
     for (const waiting of this.pending.values()) {
       if (waiting.threadId !== ref) waiting.refuse('応答が終わった。');
     }
-    this.pending.clear();
+    this.forgetAll();
     this.changes.clear();
   }
 
@@ -89,6 +95,7 @@ export class CodexRequests {
     this.drop(this.keyOf(id));
   }
   private drop(key: string): void {
+    this.pending.get(key)?.stop?.();
     if (this.pending.delete(key)) this.start.emit({ type: 'withdrawn', requestId: key });
   }
 
@@ -151,9 +158,11 @@ export class CodexRequests {
         return;
       }
       // 確かめる間も、ほかの操作と同じに取り下げと拒否を受ける
-      const checking: Waiting = { threadId: '', refuse, reply: () => false };
+      const gone = new AbortController();
+      const stop = (): void => gone.abort();
+      const checking: Waiting = { threadId: '', refuse, reply: () => false, stop };
       this.pending.set(key, checking);
-      void verdict.confirm().then((found) => {
+      void verdict.confirm(gone.signal).then((found) => {
         if (this.pending.get(key) !== checking) return;
         this.pending.delete(key);
         // 待つ間に権限を変えるか止めるかしたら、確かめた結果では通さない

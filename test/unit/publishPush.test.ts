@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ALLOWED, Lab, REPOSITORY } from './publishLab';
@@ -136,12 +137,47 @@ describe('設定しだいで変わる行き先', () => {
     lab.git('config', 'url.git@lab.example:me/other.insteadOf', 'git@lab.example:me/app');
     expect(await lab.decide(PUSH)).toEqual({
       ...{ how: 'ask', reason: 'リポジトリへ送る（git push）', publishing: 'only' },
+      canLeave: true,
     });
   });
   it('送り先が2つあれば聞く', async () => {
     lab.git('remote', 'set-url', '--add', '--push', 'origin', 'git@lab.example:me/app.git');
     lab.git('remote', 'set-url', '--add', '--push', 'origin', 'git@lab.example:me/app2.git');
     await asks(PUSH, /送り先のリポジトリを決められない/);
+  });
+  it('リポジトリの設定で選んだ場所に`pre-push`があれば聞く。利用者の設定なら通す', async () => {
+    lab.file('hooks/pre-push', '#!/bin/sh');
+    lab.git('config', '--global', 'core.hooksPath', join(lab.work, 'hooks'));
+    await passes(PUSH);
+    lab.git('config', 'core.hooksPath', 'none');
+    await passes(PUSH);
+    for (const path of ['hooks', join(lab.work, 'hooks'), '~/work/hooks']) {
+      lab.git('config', 'core.hooksPath', path);
+      await asks(PUSH, /pre-push/);
+    }
+  });
+  it('名前の終わりが安全な設定に似ていても、別のコマンドを動かす設定なら聞く', async () => {
+    lab.git('config', 'remote.origin.glab-resolved', 'base');
+    await passes(PUSH);
+    lab.git('config', 'filter.glab-resolved.clean', 'cat');
+    await asks(PUSH, /リポジトリの設定/);
+  });
+  it('一緒に動く読むだけのgitが、別の場所の設定でコマンドを動かしうるなら聞く', async () => {
+    const other = join(lab.root, 'looked');
+    lab.gitIn(lab.root, 'init', '-q', other);
+    const command = `git -C ${other} status && ${PUSH}`;
+    await passes(command);
+    lab.gitIn(other, 'config', 'core.fsmonitor', 'x');
+    await asks(command, /リポジトリの設定/);
+    await asks(`git -C ${other}/none status; ${PUSH}`, /場所が分からない/);
+  });
+  it('`-C`は、gitと同じに、リンクの先へ移ってから`..`をたどる', async () => {
+    const other = join(lab.root, 'elsewhere');
+    mkdirSync(join(other, 'sub'), { recursive: true });
+    lab.gitIn(lab.root, 'init', '-q', other);
+    symlinkSync(join(other, 'sub'), join(lab.work, 'link'));
+    // 字のとおりなら今の場所、gitでは`elsewhere`になる
+    await asks('git -C link/.. push origin feat/x', /確かめられない/);
   });
   it('環境変数で場所か送り先が変わりうるなら聞く', async () => {
     vi.stubEnv('GIT_DIR', '/elsewhere');
@@ -388,5 +424,54 @@ describe('コマンドの形', () => {
     });
     await asks(PUSH, /確かめ終わらない/);
     vi.restoreAllMocks();
+  });
+});
+
+describe('コマンドの書き方', () => {
+  const HIDDEN = `python3 -c 'print(1)'`;
+  it.each([
+    `${PUSH} < <(${HIDDEN})`,
+    `${PUSH} <<EOF\n$(${HIDDEN})\nEOF`,
+    `cat <<E'O'F\nEOF\n${HIDDEN}\nE'O'F\n${PUSH}`,
+    `${PUSH}\u00a0#; ${HIDDEN}`,
+    `${PUSH}\r#; ${HIDDEN}`,
+    `test -v 'x[$(${HIDDEN})]'; ${PUSH}`,
+    `echo $((x[$(${HIDDEN})])); ${PUSH}`,
+    `((x # 1)); ${HIDDEN}\n${PUSH}`,
+    `echo \${x:-{}; ${HIDDEN}; echo }; ${PUSH}`,
+  ])('ほかのコマンドを隠せる書き方は、通さない: %j', async (command) => {
+    expect((await lab.decide(command)).how).not.toBe('allow');
+  });
+
+  it('害が無くても、決めた書き方に収まらなければ聞く', async () => {
+    await asks(`${PUSH}; ls *.txt`, /決めた書き方に収まらない/);
+  });
+
+  it('結果をファイルへ書くなら、書き出しを分けさせる', async () => {
+    const verdict = await lab.decide(`${PUSH} > log.txt`);
+    expect(verdict).toMatchObject({
+      how: 'deny',
+      reason: expect.stringContaining('書き出し') as string,
+    });
+  });
+});
+
+describe('確かめる間', () => {
+  it('やめるよう言われたら、問い合わせのプロセスも止め、通さない', async () => {
+    const pid = join(lab.root, 'pid');
+    writeFileSync(join(lab.root, 'bin/ssh'), `#!/bin/sh\necho $$ > ${pid}\nexec sleep 30\n`);
+    const gone = new AbortController();
+    const deciding = lab.decide(PUSH, lab.work, undefined, gone.signal);
+    await vi.waitFor(() => expect(existsSync(pid)).toBe(true), 5_000);
+    gone.abort();
+    expect((await deciding).how).toBe('ask');
+    expect(execFileSync('ps', ['-e', '-o', 'args='], { encoding: 'utf8' })).not.toContain(
+      `-C ${lab.work}`,
+    );
+  });
+
+  it('ファイルの名前に認証情報らしい物があれば聞く', async () => {
+    lab.commit(`ghp_${'a1'.repeat(18)}.txt`, 'x');
+    await asks(PUSH, /ファイルの名前/);
   });
 });

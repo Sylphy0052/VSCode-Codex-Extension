@@ -117,11 +117,16 @@ export class Lab {
   }
 
   /** 審査に掛け、確かめる手が付いていれば確かめる。 */
-  decide(command: string, at = this.work, doubt?: string): Promise<Verdict> {
+  decide(
+    command: string,
+    at = this.work,
+    doubt?: string,
+    signal = new AbortController().signal,
+  ): Promise<Verdict> {
     const action: Action = { kind: 'command', command, isContained: false };
     const verdict = this.publishing.offer(action, review(action, at, false, doubt), at);
     return verdict.how === 'ask' && verdict.confirm !== undefined
-      ? verdict.confirm()
+      ? verdict.confirm(signal)
       : Promise.resolve(verdict);
   }
 }
