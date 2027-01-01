@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import { readChanges } from '../core/changeList';
 import type { Conversation } from '../core/conversation';
@@ -208,6 +209,8 @@ export class ChatPanels {
     let isReady = false;
     let isClosed = false;
     let isDrafting = false;
+    /** この画面の番号。待ち行列の指示を、どの画面で直しているかを見分ける。 */
+    const by = randomUUID();
     /** この画面で直している途中の、待ち行列の指示。 */
     let editingId: string | undefined;
     /** 付けるファイルを選んでいる途中か。 */
@@ -276,7 +279,11 @@ export class ChatPanels {
           held.push(message);
           this.options.warnUndelivered(next.info.title, text, draft);
         },
-        onClose: () => panel.dispose(),
+        onClose: () => {
+          // 会話ごと閉じた。直している印も、もう無い
+          editingId = undefined;
+          panel.dispose();
+        },
       });
       panel.title = next.info.title;
     };
@@ -442,7 +449,7 @@ export class ChatPanels {
           const { op } = message;
           if (op.op === 'edit') editingId = op.id;
           else if (op.op === 'save' || op.op === 'cancel') editingId = undefined;
-          const refusal = conversation?.editQueue(op);
+          const refusal = conversation?.editQueue(op.op === 'resume' ? op : { ...op, by });
           if (refusal === undefined) break;
           // 直している間に送られていたら、書いた文を失わせない
           const draft = op.op === 'save' ? { draft: op.text } : {};
@@ -513,7 +520,7 @@ export class ChatPanels {
       clearTimeout(timer);
       if (conversation !== undefined) this.open.delete(conversation.info.id);
       // 直している印を残すと、引き継ぎが始まらなくなる
-      if (editingId !== undefined) conversation?.editQueue({ op: 'leave', id: editingId });
+      if (editingId !== undefined) conversation?.editQueue({ op: 'leave', id: editingId, by });
       stopListening?.();
     });
     this.tabs.set(panel, {

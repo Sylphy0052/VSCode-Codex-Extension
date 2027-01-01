@@ -426,13 +426,13 @@ describe('手で引き継ぐとき', () => {
     const hub = window();
     const parent = interrupted(hub);
     const [a, b] = [queueIdOf(parent, '測るのも頼む'), queueIdOf(parent, '最後にまとめて')];
-    parent.editQueue({ op: 'edit', id: a });
-    parent.editQueue({ op: 'edit', id: b });
+    parent.editQueue({ op: 'edit', id: a, by: 'A' });
+    parent.editQueue({ op: 'edit', id: b, by: 'B' });
     parent.handoff.reserve();
-    parent.editQueue({ op: 'cancel', id: b });
+    parent.editQueue({ op: 'cancel', id: b, by: 'B' });
     await patrolled();
     expect(parent.info.handoff?.step).toBe('reserved');
-    parent.editQueue({ op: 'save', id: a, text: '速さだけ測って' });
+    parent.editQueue({ op: 'save', id: a, text: '速さだけ測って', by: 'A' });
     await patrolled();
     expect(waiting(heirOf(hub, parent))).toEqual(['速さだけ測って', '最後にまとめて']);
   });

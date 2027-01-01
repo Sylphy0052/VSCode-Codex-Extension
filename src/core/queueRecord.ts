@@ -37,6 +37,7 @@ const REASONS = new Set<unknown>([
   'failed',
   'reopened',
   'editing',
+  'left',
   'carried',
 ] satisfies HoldReason[]);
 

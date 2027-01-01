@@ -14,10 +14,13 @@ const HELD: Record<HoldReason, string> = {
   failed: '作業が失敗したので、後から入れた分も含めて止めている',
   reopened: '会話を開き直したので、後から入れた分も含めて止めている',
   editing: '直している間は、全部止めている',
+  left: '直し終えていない指示があるので、後から入れた分も含めて止めている',
   carried: '引き継ぐ前の会話で止めていたので、後から入れた分も含めて止めている',
 };
-/** ほかのウィンドウで直しているか、直している途中でタブを閉じた。 */
-const EDITED_ELSEWHERE = 'ほかの画面で直しているか、直す途中で閉じたので、全部止めている';
+/** ほかの画面で直しているか、直している途中で、そのウィンドウが落ちた。 */
+const EDITED_ELSEWHERE = 'ほかの画面で直しているか、直す途中で画面が落ちたので、全部止めている';
+/** 前の会話から引き継いだ内容を、まだ送っていない。落ちたか止めたので、始めるかを利用者が決める。 */
+const NOT_BEGUN = '前の会話の続きをまだ始めていないので、後から入れた分も含めて止めている';
 
 /** 直している途中の指示。 */
 export interface Editing {
@@ -57,6 +60,7 @@ export function Queue({ queue, canTell, editing, setEditing, post }: QueueProps)
     setEditing({ id, text, from: text });
   };
   const isElsewhere = held === 'editing' && !isEditing;
+  const isNotBegun = held === 'reopened' && entries.some(({ isOpening }) => isOpening === true);
   return (
     <section class="queue" aria-label="待ち行列">
       <p class="row small">
@@ -66,7 +70,9 @@ export function Queue({ queue, canTell, editing, setEditing, post }: QueueProps)
             ? '応答が終わると、上から順に送る'
             : isElsewhere
               ? EDITED_ELSEWHERE
-              : HELD[held]}
+              : isNotBegun
+                ? NOT_BEGUN
+                : HELD[held]}
         </span>
         {held !== undefined && !isEditing && (
           <button class="push" onClick={() => post({ type: 'queue', op: { op: 'resume' } })}>

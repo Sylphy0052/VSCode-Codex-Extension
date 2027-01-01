@@ -68,8 +68,8 @@ export class SendQueue {
   private readonly raw = new Map<string, string>();
   /** この応答で渡して、届いたとまだ分からない物。 */
   private readonly open = new Set<string>();
-  /** 利用者が直している指示と、それを直している画面の数。 */
-  private readonly editing = new Map<string, number>();
+  /** 画面ごとの、利用者が直している指示。1つの画面で直せるのは、1度に1件だけ。 */
+  private readonly editing = new Map<string, string>();
   /** 記録を読めなかったか。上書きすると、残っていた指示を取り戻せなくなる。 */
   private isUnreadable = false;
 
@@ -100,7 +100,8 @@ export class SendQueue {
     return this.count > 0 && (this.saved.held === 'editing' || this.hasEditing);
   }
   private get hasEditing(): boolean {
-    return this.saved.entries.some(({ id }) => this.editing.has(id));
+    const ids = new Set(this.editing.values());
+    return this.saved.entries.some(({ id }) => ids.has(id));
   }
   /** 送るのを止めてある、利用者の指示があるか。直している途中の物は、じきに送るので数えない。 */
   get hasHeldOfUser(): boolean {
@@ -257,18 +258,19 @@ export class SendQueue {
       this.release();
       return undefined;
     }
+    const { by = '' } = op;
+    const { entries, held } = this.saved;
     if (op.op === 'cancel' || op.op === 'leave') {
       // 直しかけのまま送り始めない。印は外すので、引き継ぎは止まらない
-      const isLeft = op.op === 'leave' && this.editing.has(op.id);
-      if (isLeft && this.saved.held === 'editing') this.save({ held: 'reopened' });
-      this.endEdit(op.id);
+      const isLeft = op.op === 'leave' && this.editing.get(by) === op.id;
+      if (isLeft && held === 'editing') this.save({ held: 'left' });
+      this.endEdit(by);
       return undefined;
     }
-    const { entries, held } = this.saved;
     const at = entries.findIndex(({ id }) => id === op.id);
     const entry = entries[at];
     if (entry === undefined) {
-      if (op.op === 'save') this.endEdit(op.id);
+      if (op.op === 'save') this.endEdit(by);
       return GONE;
     }
     // 無くなると、前の会話の内容を知らないまま続く
@@ -277,21 +279,20 @@ export class SendQueue {
     const others = entries.filter((other) => other !== entry);
     switch (op.op) {
       case 'edit':
-        this.editing.set(entry.id, (this.editing.get(entry.id) ?? 0) + 1);
+        this.editing.set(by, entry.id);
         if (held === undefined) this.save({ held: 'editing' });
         return undefined;
       case 'save': {
         const next = { ...entry, ...this.masked(entry.id, op.text) };
         this.save({ entries: entries.map((other) => (other === entry ? next : other)) });
-        this.endEdit(entry.id);
+        this.endEdit(by);
         return undefined;
       }
       case 'remove':
         this.raw.delete(entry.id);
         this.refuse(entry);
         this.save({ entries: others, ...(others.length === 0 ? { held: undefined } : {}) });
-        // ほかの画面で直していた物を消した。待つ相手は、もういない
-        if (this.editing.delete(entry.id)) this.settleEdit();
+        this.settleEdit();
         return undefined;
       case 'up':
       case 'down': {
@@ -301,7 +302,10 @@ export class SendQueue {
       }
       case 'tell': {
         const reason = this.whyNotTell(wordsOf(entry));
-        if (reason === undefined) this.give(entry);
+        if (reason === undefined) {
+          this.give(entry);
+          this.settleEdit();
+        }
         return reason;
       }
     }
@@ -444,13 +448,11 @@ export class SendQueue {
     this.save({ held: undefined });
     this.next();
   }
-  private endEdit(id: string): void {
-    const rest = (this.editing.get(id) ?? 0) - 1;
-    if (rest > 0) this.editing.set(id, rest);
-    else this.editing.delete(id);
+  private endEdit(by: string): void {
+    this.editing.delete(by);
     this.settleEdit();
   }
-  /** 直している画面がもう無ければ、続けて送る。 */
+  /** 待ち行列に残っている物を直している画面が、もう無ければ、続けて送る。 */
   private settleEdit(): void {
     if (this.saved.held === 'editing' && !this.hasEditing) this.release();
   }

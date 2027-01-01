@@ -368,7 +368,12 @@ export class Conversation {
   /** 待ち行列を操作する。別のウィンドウが動かしている会話では、そのウィンドウに頼む。 */
   editQueue(op: QueueOp): Refusal {
     const lacking = op.op === 'save' ? this.runner.claim(op.text) : undefined;
-    if (lacking !== undefined) return lacking;
+    if (op.op === 'save' && lacking !== undefined) {
+      // 直した文は、書いた画面へ戻る。直す前の文を、続けて送らない
+      const { id, by } = op;
+      this.editQueue({ op: 'leave', id, ...(by === undefined ? {} : { by }) });
+      return lacking;
+    }
     if (this.owner.hold()) return this.applyToQueue(op);
     if (op.op !== 'save') this.outbox.post({ kind: 'queue', op });
     else this.outbox.post({ kind: 'queue', op: { ...op, text: redact(op.text) } }, op.text);

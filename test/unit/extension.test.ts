@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { ChangeSignal } from '../../src/core/changes';
+import { Conversation } from '../../src/core/conversation';
 import { OldRecords } from '../../src/core/lineage/old';
 import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
@@ -1093,6 +1094,40 @@ describe('会話の引き継ぎ', () => {
     expect(parent.isDisposed).toBe(false);
   });
 
+  it('直す途中で会話ごと閉じたら、閉じた会話に頼みを残さない', async () => {
+    start();
+    const panel = openChat();
+    send(panel, '検索を速くして');
+    send(panel, '測るのも頼む');
+    await itemsIn(panel);
+    const { conversationId = '', queue } = metaOf(panel) ?? {};
+    panel.receive({ type: 'queue', op: { op: 'edit', id: queue?.entries[0]?.id } });
+    cli.emit({ type: 'end', interrupted: false });
+    panel.active = true;
+    vi.mocked(mock.window.showWarningMessage).mockImplementationOnce((_, ...rest: unknown[]) =>
+      Promise.resolve(rest.at(-1) as string),
+    );
+    await run('agentSessions.closeChat');
+    expect(panel.isDisposed).toBe(true);
+    const requests = join(storage, 'v2', 'conversations', conversationId, 'requests');
+    expect(existsSync(requests) ? readdirSync(requests) : []).toEqual([]);
+  });
+
+  it('待ち行列の指示を直す操作には、どのタブで直しているかを付ける', () => {
+    start();
+    const edit = vi.spyOn(Conversation.prototype, 'editQueue');
+    for (const text of ['検索を速くして', '題を直して']) {
+      const panel = openChat();
+      send(panel, text);
+      for (const op of ['edit', 'cancel']) panel.receive({ type: 'queue', op: { op, id: 'x' } });
+    }
+    const [a, a2, b, b2] = edit.mock.calls.map(([op]) => ('by' in op ? op.by : undefined));
+    edit.mockRestore();
+    expect(a).toMatch(/./);
+    expect([a2, b2]).toEqual([a, b]);
+    expect(b).not.toBe(a);
+  });
+
   it('手で引き継いだ時は、書きかけの文があっても新しい会話のタブを開き、元のタブは残す', async () => {
     start();
     const parent = openChat();
@@ -1154,6 +1189,8 @@ describe('会話の引き継ぎ', () => {
       pick().accept();
       const again = mock.panels.at(-1);
       if (again === undefined || again === first) throw new Error('開き直したタブが無い');
+      again.receive({ type: 'ready' });
+      expect(metaOf(again)?.queue?.held).toBe(isCut ? 'interrupted' : 'left');
       again.active = true;
       run('agentSessions.handOffChat');
       await vi.waitFor(() => expect(passedMeta()).toMatchObject({ id }));
