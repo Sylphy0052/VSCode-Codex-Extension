@@ -2,7 +2,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LineProcess, type ProcessExit } from '../../src/core/lineProcess';
-import { isGroupAlive, waitGone } from '../../src/core/processGroup';
+import { Family, isGroupAlive, waitGone } from '../../src/core/processGroup';
 import { FAKE_KEY, temporaryDir } from './helpers';
 
 function run(script: string, command = process.execPath) {
@@ -38,6 +38,21 @@ describe('CLIのプロセス', () => {
     await until(() => messages.length === 2);
     expect(messages).toEqual([{ text: '日本語' }, { n: 2 }]);
   });
+
+  // macOSでは、ほかのプロセスの環境変数を読めない
+  it.runIf(process.platform === 'linux')(
+    '勝手に落ちた後でも、別の組に残した子を見つけられる',
+    async () => {
+      const { child, messages, exits, until } = run(`
+        const { pid } = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+        console.log(JSON.stringify({ pid }));
+        setTimeout(() => process.kill(process.pid, 'SIGKILL'), 50);`);
+      await until(() => exits.length > 0);
+      const { pid } = messages[0] as { pid: number };
+      onTestFinished(() => void process.kill(pid, 'SIGKILL'));
+      expect(new Family(child.pid ?? 0).left()).toEqual([pid]);
+    },
+  );
 
   it('終了を1回だけ知らせ、エラー出力の認証情報を伏せる', async () => {
     const { exits, until } = run(`console.error('失敗 ${FAKE_KEY}'); process.exit(3)`);
@@ -91,8 +106,9 @@ describe('CLIのプロセス', () => {
       setInterval(() => {}, 1000);`);
     await until(() => messages.length > 0);
     const { pid = 0 } = child;
+    const family = new Family(pid);
     child.stop();
-    const gone = waitGone([pid]);
+    const gone = waitGone([family]);
     await pause(500);
     // 親が先に終わっても、子が残っている間は、いなくなったとしない
     expect(isGroupAlive(pid)).toBe(true);

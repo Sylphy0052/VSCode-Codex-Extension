@@ -2,8 +2,11 @@
 import { toLine } from '../label';
 import { toPast } from '../peers/words';
 
-/** 答えを待つ長さ。約350,000トークンの会話で、いちばん長くて37.9秒だった。 */
-export const JUDGE_MS = 60_000;
+/**
+ * 答えを待つ長さ。Claude Codeは、約350,000トークンの会話で、いちばん長くて37.9秒だった。
+ * CodexとAntigravityは、聞くたびにCLIを起動するので、短い会話でも20〜35秒かかった。
+ */
+export const JUDGE_MS = 120_000;
 /** 答えの、1項目の長さ。100字までと頼むが、超えることがある。 */
 const MAX_PART = 200;
 

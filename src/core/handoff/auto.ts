@@ -1,7 +1,7 @@
 /**
  * 長くなった会話の引き継ぎを、自動で始める。始めてよいかは、次の順に決める。
  *
- * 1. きっかけ: 応答が終わった後に届いた量が基準に達したか、応答が引き継ぎ文で終わった
+ * 1. きっかけ: 応答が終わった時の量が基準に達したか、応答が引き継ぎ文で終わった
  * 2. 拡張機能が止める: 返事待ち、問いかけで終わった応答、10回続いた自動の引き継ぎ、待つ必要のある裏の作業
  *    （外のジョブの見張りは、引き継ぎ先が見張り直すので待たない。watch.ts）
  * 3. 会話のAIに聞く: 頼まれた作業の残りがあるか（judge.ts）
@@ -85,6 +85,8 @@ export class AutoHandoff {
   private finished: number | undefined;
   /** もう調べた応答の番号。1つの応答で、2度は始めない。 */
   private checked: number | undefined;
+  /** 途中で量が届いた応答の番号。終わりより前に知らせるCLIでだけ使う。 */
+  private measured: number | undefined;
   /** 量を読んだ後に、CLIが会話を要約したか。次に量が届くまで、前の量では決めない。 */
   private isCompacted = false;
   /** 答えを待っている質問。別の質問か、応答か、停止で置き換わる。 */
@@ -119,7 +121,7 @@ export class AutoHandoff {
     const { turn, talk } = this.host;
     if (turn.isActive || !this.canStart || !this.host.hasNextOfUser()) return;
     const isDocument = this.documentAt === countUserActs(talk.all);
-    // この応答の後の量は、まだ届いていない。前の応答の後の量で決める
+    // 終わりの後に量を知らせるCLIでは、この応答の後の量はまだ届いていない。前の応答の後の量で決める
     if (!isDocument && !this.isLong) return;
     // 始められなければ、この会話で続けて送る。最後の指示が終わると、また調べる
     if (this.isUnanswered || !this.isFree || !this.host.isAtBreak()) return;
@@ -142,15 +144,17 @@ export class AutoHandoff {
     this.finished = turn.number;
     // 裏の作業の結果や別の会話の文を読む応答が挟まっても、引き継ぎ文のきっかけを失わない
     if (this.documentAt === countUserActs(talk.all)) this.arm('words');
+    else if (this.measured === turn.number && this.isLong) this.arm('length');
   }
 
-  /** 使っている量が届いた。応答の終わりより後に届くので、前の応答の量では決めない。 */
+  /** 使っている量が届いた。終わりより後に知らせるCLIもあるので、前の応答の量では決めない。 */
   onContext(): void {
     this.isCompacted = false;
     const { used, compactAt, max } = this.host.record.info.context ?? {};
     if (used === undefined || !this.canStart) return;
     if (compactAt === undefined && max !== undefined) this.warnFull(used >= max * FULL_RATE);
-    const { turn } = this.host;
+    const { turn, provider } = this.host;
+    if (turn.isActive && provider?.hasUsageBeforeEnd === true) this.measured = turn.number;
     if (this.isLong && !turn.isActive && this.finished === turn.number) this.arm('length');
   }
   /** CLIが会話を要約して縮めた。 */

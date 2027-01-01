@@ -8,6 +8,7 @@ import { JUDGE_MS, readJudgement } from '../../src/core/handoff/judge';
 import { endsWithHandoff, isAsking } from '../../src/core/handoff/signs';
 import { OldRecords } from '../../src/core/lineage/old';
 import type { Allowed } from '../../src/core/publish/allowed';
+import { COMPACTED } from '../../src/core/speech';
 import { ConversationStore } from '../../src/core/store';
 import { ConversationHub } from '../../src/host/hub';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
@@ -147,6 +148,61 @@ describe('自動の引き継ぎのきっかけ', () => {
     await settled();
     expect(cli.asked).toHaveLength(0);
     expect(isMoved(parent)).toBe(false);
+  });
+
+  it('終わりより前に量を知らせるCLIでは、その応答の終わりに始める', async () => {
+    cli.hasUsageBeforeEnd = true;
+    const parent = started(window());
+    cli.emit({ ...LONG, used: 84_999 });
+    finish();
+    await settled();
+    expect(cli.asked).toHaveLength(0);
+    parent.send('続けて', 'edit');
+    cli.emit(LONG);
+    await settled();
+    // 応答の途中では始めない
+    expect(cli.asked).toHaveLength(0);
+    finish();
+    await settled();
+    expect(isMoved(parent)).toBe(true);
+  });
+
+  it('終わりより前に量を知らせるCLIでも、量の後に要約したか、量の無い応答の終わりには始めない', async () => {
+    cli.hasUsageBeforeEnd = true;
+    const parent = started(window());
+    cli.emit(LONG, { type: 'tool', id: 'c', title: COMPACTED, status: 'done' });
+    finish();
+    await settled();
+    parent.send('続けて', 'edit');
+    cli.emit({ ...LONG, used: 10_000 });
+    finish();
+    await settled();
+    expect(cli.asked).toHaveLength(0);
+    parent.send('続けて', 'edit');
+    cli.emit(LONG);
+    cli.emit({ type: 'end', interrupted: true });
+    parent.send('続けて', 'edit');
+    finish();
+    await patrolled();
+    expect(cli.asked).toHaveLength(0);
+    expect(isMoved(parent)).toBe(false);
+  });
+
+  it('裏のコマンドが動いている間は待ち、AIが読まないまま終わっても、その結果を渡して始める', async () => {
+    cli.hasUsageBeforeEnd = true;
+    const parent = started(window());
+    cli.emit(LONG);
+    [cli.background, cli.tasks] = [1, [{ id: 'c1', kind: 'command', name: 'npm test' }]];
+    finish();
+    await patrolled();
+    expect(cli.asked).toHaveLength(0);
+    [cli.background, cli.tasks] = [0, []];
+    cli.unread = [{ name: 'npm test', isFailed: false, output: '3件通過' }];
+    await patrolled();
+    expect(isMoved(parent)).toBe(true);
+    expect(cli.sent.flatMap((each) => (each.type === 'send' ? [each.text] : [])).at(-1)).toMatch(
+      /npm test: 終わった\n3件通過/,
+    );
   });
 
   it('自動の要約を切った会話は、読める量の80%で始める', async () => {

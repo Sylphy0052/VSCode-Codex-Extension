@@ -11,6 +11,31 @@ const COMMANDS_WAIT_MS = 5_000;
 /** CLIが受け付ける深さ。モデルの番号の終わりに付く。 */
 const EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
 
+/**
+ * 会話の自動の要約が始まる量。CLIは知らせてこないので、CLIの`/context`の画面に出る既定値を写した（1.6.7）。
+ * 知らないモデルは、少ないほうとみなす。多く見積もると、引き継ぐ前に要約が始まる。
+ */
+const COMPACT_AT = { claude: 840_000, others: 512_000 };
+/** 窓の狭いモデルでは、窓のこの割合とみなす。 */
+const COMPACT_RATE = 0.8;
+/** 利用者が要約の始まる量を変える環境変数。`700000`、`800K`、`0.5M`、`80%`の形で、窓までの量を書ける。 */
+const COMPACT_VARIABLE = 'AGY_CLI_AUTO_COMPACT_OVERRIDE';
+const COMPACT_UNITS: Record<string, number> = { '': 1, K: 1_000, M: 1_000_000 };
+
+/** max: モデルが1度に読める量。分からなければundefined。 */
+export function compactAtOf(
+  model: string,
+  max = Infinity,
+  written = process.env[COMPACT_VARIABLE] ?? '',
+): number {
+  const [, amount, unit = ''] = /^\s*(\d+(?:\.\d+)?)\s*([KM%]?)\s*$/i.exec(written) ?? [];
+  const asked =
+    Number(amount) * (unit === '%' ? max / 100 : (COMPACT_UNITS[unit.toUpperCase()] ?? 0));
+  if (asked > 0 && asked < Infinity) return Math.floor(Math.min(asked, max));
+  const known = model.startsWith('claude') ? COMPACT_AT.claude : COMPACT_AT.others;
+  return Math.floor(Math.min(known, max * COMPACT_RATE));
+}
+
 export const optionOf = (options: Raw[], id: string): Raw | undefined =>
   options.find((option) => option['id'] === id);
 

@@ -7,9 +7,15 @@ import type { AntigravityOptions } from './antigravity';
 import { askFolder, forkFile, seenFile, writeHooks } from './antigravityGuard';
 import { greetAntigravity } from './antigravityHistory';
 import { record, text, type Raw } from './raw';
-import { withRpc } from './rpc';
+import { withRpc, type Rpc } from './rpc';
 
 const ASK_MS = 2 * 60_000;
+/**
+ * 複製を試す回数と間隔。元のCLIが会話の記録へ書いている瞬間に重なると、CLIは空くのを待たずに失敗を返す
+ * （1.6.7の記録では`TRAJ_STORAGE_V1_BUSY`。53回の複製のうち3回）。
+ */
+const FORK_TRIES = 6;
+const FORK_WAIT_MS = 1_000;
 
 export function askAntigravity(
   { command, connect, guard }: AntigravityOptions,
@@ -34,8 +40,7 @@ export function askAntigravity(
   const options = { command, connect, cwd, onNotification, limitMs: ASK_MS };
   return withRpc({ ...options, args: ['acp', '--add-dir', folder] }, async (rpc) => {
     await greetAntigravity(rpc);
-    const made = await rpc.call('session/fork', { cwd, mcpServers: [], sessionId: ref });
-    const id = text(made['sessionId']);
+    const id = await forkOf(rpc, { cwd, mcpServers: [], sessionId: ref });
     if (id === '') throw new Error('Antigravityが会話を複製できなかった');
     writeFileSync(forkFile(folder, id), '');
     fork = id;
@@ -51,4 +56,16 @@ export function askAntigravity(
     }
     return answer.trim();
   });
+}
+
+/** 会話を複製し、その番号を返す。質問はまだ送っていないので、やり直しても2回は聞かない。 */
+async function forkOf(rpc: Rpc, params: Raw): Promise<string> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return text((await rpc.call('session/fork', params))['sessionId']);
+    } catch (error) {
+      if (tries === FORK_TRIES || !/failed to fork/i.test(String(error))) throw error;
+      await new Promise((done) => setTimeout(done, FORK_WAIT_MS));
+    }
+  }
 }

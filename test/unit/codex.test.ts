@@ -1,12 +1,12 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { codexProvider } from '../../src/core/adapters/codex';
 import type { AgentAnswer, AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { createProviders } from '../../src/host/providers';
 import type { Mode } from '../../src/shared/model';
-import { FAKE_KEY, FakeTools, temporaryDir } from './helpers';
+import { FAKE_KEY, FakeTools, onPlatform, temporaryDir } from './helpers';
 
 // やり取りの形は、Codex 0.179.0の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -27,8 +27,12 @@ let results: Record<string, Raw | Error>;
 /** 会話に渡す、会話間のツール。 */
 let tools: FakeTools | undefined;
 
+/** 作り直すために止める、前のプロセス。 */
+let left: { pid: number; isStopped: boolean }[];
+
 const PROFILE = 'agent-sessions-plan';
 beforeEach(() => {
+  left = [];
   begins = [];
   tools = undefined;
   [runs, events, profiles, refs] = [[], [], [], []];
@@ -50,7 +54,7 @@ const settle = () => new Promise((done) => setTimeout(done, 0));
 const params = (method: string, of = run()): Raw =>
   (of.sent.find((m) => m['method'] === method)?.['params'] ?? {}) as Raw;
 
-function open(mode: Mode, resume?: string): AgentSession {
+function open(mode: Mode, resume?: string, willHandOff?: boolean): AgentSession {
   return codexProvider({
     command: () => 'codex',
     folder: temporaryDir(),
@@ -83,14 +87,16 @@ function open(mode: Mode, resume?: string): AgentSession {
         });
         return true;
       };
-      return { send, stop: () => void (it.isStopped = true) };
+      return { send, stop: () => void (it.isStopped = true), pid: 100 + runs.length };
     },
   }).start({
     cwd: '/work',
     mode,
     ...(tools === undefined ? {} : { tools }),
     ...(resume === undefined ? {} : { resume }),
+    ...(willHandOff === undefined ? {} : { willHandOff }),
     onSession: (ref) => void refs.push(ref),
+    onLeave: (pid) => void left.push({ pid, isStopped: run().isStopped }),
     emit: (event) => {
       if (event.type === 'begin') begins.push(events.length);
       else (event.type === 'profile' ? profiles : events).push(event);
@@ -143,6 +149,138 @@ describe('Codexの裏の作業', () => {
     expect(session.backgroundCount()).toBe(1);
     session.send('計画して', 'plan');
     expect(session.backgroundCount()).toBe(0);
+  });
+});
+
+describe('Codexの会話の引き継ぎに要る物', () => {
+  it('拡張機能が引き継ぐ会話だけ、利用者のフックにそう知らせる', () => {
+    vi.stubEnv('AGENT_EXTENSION_AUTO_HANDOFF', '1');
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const told = (willHandOff?: boolean): unknown => {
+      open('default', undefined, willHandOff).send('直して', 'default');
+      return run().line.environment?.['AGENT_EXTENSION_AUTO_HANDOFF'];
+    };
+    expect([told(true), told()]).toEqual(['1', undefined]);
+  });
+
+  const command = (id: string, more: Raw = {}): Raw => ({
+    ...{ type: 'commandExecution', id, command: `/bin/bash -lc 'npm test'` },
+    ...more,
+  });
+  const ofChild = (method: string, more: Raw): Raw => ({
+    method,
+    params: { threadId: 'th2', ...more },
+  });
+  const started = (): Raw =>
+    item('started', {
+      ...{ type: 'subAgentActivity', kind: 'started' },
+      ...{ agentThreadId: 'th2', agentPath: '/root/reader' },
+    });
+
+  it('裏に残った物の中身を返す。この会話のコマンドだけ、シェルの文を付ける', async () => {
+    const session = await begin('default');
+    receive(started(), ofChild('thread/status/changed', { status: { type: 'active' } }));
+    receive(item('started', command('c1')));
+    receive(ofChild('item/started', { item: command('c2') }), end('completed'));
+    expect(session.background?.()).toEqual([
+      { id: 'th2', kind: 'agent', name: 'reader' },
+      { id: 'c1', kind: 'command', name: 'npm test', command: 'npm test' },
+      { id: 'c2', kind: 'command', name: 'npm test' },
+    ]);
+  });
+
+  it('Windows以外で引き継げる。量は応答の途中に届き、裏の作業の終わりはAIへ届かない', () => {
+    const make = () => codexProvider({ command: () => 'codex', folder: '', hook: '' });
+    expect(make()).toMatchObject({ hasUsageBeforeEnd: true, canMissFinish: true });
+    expect(make().canHandOff).toBe(true);
+    onPlatform('win32');
+    expect(make().canHandOff).toBe(false);
+  });
+
+  it('応答の後に終わったコマンドの結果を、次の応答が始まっても、作り直しても残す', async () => {
+    const session = await begin('default');
+    receive(item('started', command('c0')), item('completed', command('c0', { exitCode: 0 })));
+    receive(item('started', command('c1')), item('started', command('c2')), end('completed'));
+    expect(session.finished?.()).toEqual([]);
+    receive(item('completed', command('c1', { exitCode: 1, aggregatedOutput: '1件失敗' })));
+    receive(ofChild('item/started', { item: command('c3') }));
+    receive(ofChild('item/completed', { item: command('c3') }));
+    const failed = { name: 'npm test', isFailed: true, output: '1件失敗' };
+    expect(session.finished?.()).toEqual([failed]);
+    session.send('続けて', 'default');
+    await settle();
+    // 前の応答で始めた物の終わりは、次の応答の途中でも、AIへ届かない
+    receive(note('turn/started', { turn: { id: 'turn2' } }));
+    receive(item('completed', command('c2', { exitCode: 0, aggregatedOutput: '通過' })));
+    receive(item('started', command('c4')), item('completed', command('c4')));
+    const passed = { name: 'npm test', isFailed: false, output: '通過' };
+    expect(session.finished?.()).toEqual([failed, passed]);
+    receive(end('completed'));
+    session.send('計画して', 'plan');
+    expect(session.finished?.()).toEqual([failed, passed]);
+  });
+
+  it('応答の後に終わった結果は、新しい物から20件まで残す', async () => {
+    const session = await begin('default');
+    const ids = Array.from({ length: 21 }, (_, n) => `c${n}`);
+    receive(...ids.map((id) => item('started', command(id))), end('completed'));
+    receive(...ids.map((id) => item('completed', command(id, { aggregatedOutput: id }))));
+    expect(session.finished?.().map(({ output }) => output)).toEqual(ids.slice(1));
+  });
+
+  it('応答の後に終わった下位のエージェントの、最後の答えを残す', async () => {
+    const session = await begin('default');
+    const said = (text: string): Raw =>
+      ofChild('item/completed', { item: { type: 'agentMessage', id: text, text } });
+    const turn = (status: string): Raw => ofChild('turn/completed', { turn: { id: 'x', status } });
+    receive(started(), said('途中'), turn('completed'), end('completed'));
+    expect(session.finished?.()).toEqual([]);
+    receive(said('見つけた'), turn('completed'));
+    expect(session.finished?.()).toEqual([
+      { name: '下位のエージェント「reader」', isFailed: false, output: '見つけた' },
+    ]);
+    // 次の回で何も言わずに失敗したら、前の回の答えを渡さない
+    receive(ofChild('turn/started', { turn: { id: 'y' } }), turn('failed'));
+    expect(session.finished?.().at(-1)).toMatchObject({ isFailed: true, output: '' });
+  });
+
+  it('さらに下位のエージェントの答えは、それを始めたエージェントが読むので残さない', async () => {
+    const session = await begin('default');
+    const nested = {
+      ...{ type: 'subAgentActivity', kind: 'started' },
+      ...{ agentThreadId: 'th2', agentPath: '/root/reader/inner' },
+    };
+    receive(item('started', nested), end('completed'));
+    receive(ofChild('turn/completed', { turn: { id: 'x', status: 'completed' } }));
+    expect(session.finished?.()).toEqual([]);
+  });
+
+  it('権限を変えて作り直すとき、止める前に、前のプロセスの番号を知らせる', async () => {
+    const session = await begin('default');
+    expect(session.pid).toBe(101);
+    session.send('計画して', 'plan');
+    expect(left).toEqual([{ pid: 101, isStopped: false }]);
+    expect(session.pid).toBe(102);
+  });
+
+  it('利用者が要約の量を決めていなければ、Codexの既定の量を返す。決めた量が大きくても同じ', async () => {
+    const tokenUsage = { last: { totalTokens: 40 }, modelContextWindow: 258_400 };
+    for (const config of [{}, { model_auto_compact_token_limit: 270_000 }]) {
+      results['config/read'] = { config };
+      await begin('default');
+      receive(note('thread/tokenUsage/updated', { tokenUsage }));
+      // 窓272,000の90%（rust-v0.180.0のModelInfoの試験と同じ値）
+      expect(events.at(-1)).toMatchObject({ compactAt: 244_800, max: 258_400 });
+    }
+  });
+
+  it('要約の始まる量が0なら、量は分からないとする', async () => {
+    results['config/read'] = { config: { model_auto_compact_token_limit: 0 } };
+    await begin('default');
+    const tokenUsage = { last: { totalTokens: 40 }, modelContextWindow: 0 };
+    receive(note('thread/tokenUsage/updated', { tokenUsage }));
+    expect(events.at(-1)).toMatchObject({ type: 'context', used: 40 });
+    expect(events.at(-1)).not.toHaveProperty('compactAt');
   });
 });
 

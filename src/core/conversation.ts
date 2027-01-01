@@ -241,6 +241,7 @@ export class Conversation {
       ...{ store, record, talk, provider, holdOwner, isAtBreak },
       backgroundCount: () => this.runner.backgroundCount,
       background: () => this.runner.background,
+      finished: () => this.runner.finished,
       queue: () => this.sendQueue.carried,
       emptyQueue: () => this.sendQueue.empty(),
       stopCli: () => this.runner.stop(),

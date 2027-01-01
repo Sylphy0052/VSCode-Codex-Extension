@@ -12,8 +12,8 @@ export interface ShownItem {
   edits?: Edit[];
 }
 
-/** `bash -lc '…'`の中身。1行の見出しにだけ使い、許可の画面には全文を出す。 */
-function bare(command: string): string {
+/** `bash -lc '…'`の中身。1行の見出しと、裏のコマンドの見分けに使い、許可の画面には全文を出す。 */
+export function bare(command: string): string {
   const inside = /^\S*\/(?:ba|z)?sh -l?c (['"])([\s\S]*)\1$/.exec(command)?.[2];
   return inside === undefined ? command : inside.replaceAll(`'\\''`, "'");
 }
