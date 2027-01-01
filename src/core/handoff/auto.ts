@@ -54,7 +54,7 @@ export interface AutoHost {
   holdOwner(): boolean;
   /** 応答も、返事待ちも、待ち行列も、すぐ始まる応答も残っていないか。 */
   isAtBreak(): boolean;
-  /** 利用者が待ち行列に入れて、まだ送っていない指示の数。 */
+  /** 利用者が書いて、まだCLIへ送っていない指示の数。ほかのウィンドウから届いた物も数える。 */
   queuedByUser(): number;
   /** 引き継ぎ先の動き方を決める、今の設定。判定を待つ間に変わったかを見る。 */
   settings(): unknown;
@@ -96,7 +96,7 @@ export class AutoHandoff {
     const { talk, record } = this.host;
     const acts = countUserActs(talk.all);
     // 引き継がない設定でも、会話の記録に残す。後でオンにしても、開き直しても、答えを待たずに始めないため。
-    // 待ち行列の指示は、問いを見る前に書いた物なので、送っても答えたとは数えない
+    // まだ送っていない指示は、問いを見る前に書いた物なので、送っても答えたとは数えない
     if (isAsking(talk.lastText)) record.update({ askedAt: acts + this.host.queuedByUser() });
     if (endsWithHandoff(talk.lastText)) this.documentAt = acts;
   }

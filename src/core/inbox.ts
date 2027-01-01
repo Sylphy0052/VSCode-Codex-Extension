@@ -79,6 +79,11 @@ export class Inbox {
     return pending.some(({ kind }) => kind !== 'ask');
   }
 
+  /** 届いているが、まだ読んでいない、利用者の発言の数。待ち行列に入れた物は、もう読んだ物になる。 */
+  get countOfUser(): number {
+    return this.host.store.requests.pending(this.conversationId).filter(isMessage).length;
+  }
+
   /** 終わっていない依頼を、古い順に処理する。会話の持ち主だけが、定期的に呼ぶ。 */
   poll(): void {
     const { store, courier } = this.host;

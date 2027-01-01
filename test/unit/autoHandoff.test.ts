@@ -331,6 +331,23 @@ describe('自動では始めない', () => {
     expect(isMoved(parent)).toBe(true);
   });
 
+  it('問いかけを見る前にほかのウィンドウで送った発言も、答えと取り違えない', async () => {
+    const parent = started(window());
+    window().open(parent.info.id)?.send('ついでに直して', 'edit');
+    finish('1と2のどちらにしますか？');
+    await patrolled();
+    expect(sends().at(-1)?.text).toContain('ついでに直して');
+    finish('直した。');
+    cli.emit(LONG);
+    await patrolled();
+    expect(cli.asked).toHaveLength(0);
+    parent.send('2で', 'edit');
+    finish();
+    cli.emit(LONG);
+    await settled();
+    expect(isMoved(parent)).toBe(true);
+  });
+
   it('答えの前の問いかけが長くて切れるなら、理由を1回知らせて始めない', async () => {
     const parent = started(window());
     finish(`${'説明。'.repeat(1_400)}\nどちらにしますか？`);

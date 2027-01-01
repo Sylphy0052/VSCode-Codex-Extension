@@ -244,7 +244,7 @@ export class Conversation {
       ...{ store, record, talk, provider, holdOwner, isAtBreak },
       ...{ handoff: this.handoff, turn: this.turn, runner: this.runner },
       isOn: () => options.isAutoHandoff?.() === true,
-      queuedByUser: () => this.sendQueue.countOfUser,
+      queuedByUser: () => this.sendQueue.countOfUser + this.inbox.countOfUser,
       settings: () => [options.isAuto?.() === true, options.allowedPublishing?.() ?? []],
     });
   }
