@@ -62,6 +62,10 @@ export class Runner {
   get session(): AgentSession | undefined {
     return this.running;
   }
+  /** 会話間のツールの、動いている呼び出しを取りやめる。CLIは止めない。 */
+  cancelTools(): void {
+    this.tools?.cancel();
+  }
   /** 作業場所の控えを取っていて、発言をまだCLIへ渡していないか。 */
   get isPreparing(): boolean {
     return this.preparing;

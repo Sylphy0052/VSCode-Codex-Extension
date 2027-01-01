@@ -158,6 +158,8 @@ export interface ToolLink {
   permit(args: Record<string, unknown>): void;
   /** この会話の間は、聞かずに送ってよいか。 */
   canSpeak(): boolean;
+  /** 動いている呼び出しを取りやめる。利用者が応答を中断したことは、CLIからは届かないことがある。 */
+  cancel(): void;
   close(): void;
 }
 

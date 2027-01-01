@@ -456,6 +456,8 @@ export class Conversation {
       this.onEnd(true);
       return;
     }
+    // 始める前の通知などを、CLIの返事を待たずにやめる
+    this.runner.cancelTools();
     // 応答の後に引き継ぎを始めるかを調べていれば、それもやめる
     this.autoHandoff.clear();
     if (this.runner.session === undefined || !this.turn.isActive) return;
@@ -755,6 +757,8 @@ export class Conversation {
   }
 
   private onEnd(isInterrupted: boolean): void {
+    // 中断と行き違いに始まった呼び出しも残さない
+    if (isInterrupted) this.runner.cancelTools();
     // 中断の後に、CLIの終わりと時間切れの両方が届くことがある
     if (!this.turn.isActive) return;
     this.turn.stop();

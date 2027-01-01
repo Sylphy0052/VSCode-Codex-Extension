@@ -206,6 +206,9 @@ export class FakeTools implements ToolLink {
   canSpeak(): boolean {
     return this.isAllowed;
   }
+  cancel(): void {
+    // 待っている物が無い
+  }
   close(): void {
     // 残す物が無い
   }

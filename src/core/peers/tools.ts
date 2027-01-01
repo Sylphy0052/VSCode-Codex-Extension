@@ -8,7 +8,7 @@ import {
   type CliId,
   type Peer,
 } from '../../shared/model';
-import { text, type Raw } from '../adapters/raw';
+import { record, text, type Raw } from '../adapters/raw';
 import { APPROVE } from '../adapters/speaking';
 import type { SpeechReview, ToolLink } from '../agent';
 import { toLabel } from '../label';
@@ -99,6 +99,8 @@ class PeerTools implements ToolLink {
   /** 利用者が許可して、まだ送っていない文と、その時刻。 */
   private permits: { key: string; at: number }[] = [];
   private readonly tools: readonly Tool[];
+  /** 動いている呼び出しと、その番号。番号は、つなぎが違えば重なることがある。 */
+  private readonly calls = new Map<AbortController, unknown>();
 
   constructor(
     private readonly speaker: Speaker,
@@ -113,14 +115,30 @@ class PeerTools implements ToolLink {
     this.tools = this.define();
   }
 
-  handle(message: unknown, signal?: AbortSignal): Promise<Raw | undefined> {
-    const all = signal === undefined ? [] : [signal];
+  async handle(message: unknown, signal?: AbortSignal): Promise<Raw | undefined> {
+    const { id, method, params } = record(message);
+    // CLIは、中断をつなぎの切断でなく、この知らせで届けることがある
+    if (method === 'notifications/cancelled') {
+      const { requestId } = record(params);
+      for (const [call, each] of this.calls) if (each === requestId) call.abort();
+      return undefined;
+    }
     const { name, tools } = this;
-    return answerMcp(
-      message,
-      { name, instructions: INSTRUCTIONS, tools },
-      AbortSignal.any([this.gone.signal, ...all]),
-    );
+    const call = new AbortController();
+    this.calls.set(call, id);
+    const all = [this.gone.signal, call.signal, ...(signal === undefined ? [] : [signal])];
+    try {
+      return await answerMcp(
+        message,
+        { name, instructions: INSTRUCTIONS, tools },
+        AbortSignal.any(all),
+      );
+    } finally {
+      this.calls.delete(call);
+    }
+  }
+  cancel(): void {
+    for (const call of this.calls.keys()) call.abort();
   }
   endpoint(): ReturnType<ToolLink['endpoint']> {
     return this.door.endpoint();
