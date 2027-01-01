@@ -2,6 +2,7 @@
 import * as vscode from 'vscode';
 import { toLabel } from '../core/label';
 import { withoutLinks } from '../core/notices';
+import { INVISIBLE } from '../core/redact';
 import type { Proposal, WebGptHost } from '../core/webgpt/desk';
 import { isWebGptConfirmOn, webGptEndpoint } from './settings';
 
@@ -26,7 +27,7 @@ const targetOf = ({ urls, maxSends }: Proposal): string =>
 async function announce(proposal: Proposal, signal: AbortSignal): Promise<boolean> {
   const { from, topic } = proposal;
   const title = withoutLinks(
-    `「${toLabel(from, MAX_FROM)}」がWebGPTとの議論を始める。議題: ${toLabel(topic, MAX_TOPIC)} 送信先: ${targetOf(proposal)}`,
+    `「${toLabel(from, MAX_FROM)}」がWebGPTとの議論を始める。送信先: ${targetOf(proposal)} 議題: ${toLabel(topic, MAX_TOPIC)}`,
   );
   let isAllowed: boolean | undefined;
   await vscode.window.withProgress(
@@ -61,7 +62,9 @@ async function announce(proposal: Proposal, signal: AbortSignal): Promise<boolea
 
 /** 議題の全文を見せる。通知と違い、返事が無ければ始めない。 */
 async function confirm(proposal: Proposal, signal: AbortSignal): Promise<boolean> {
-  const { from, topic } = proposal;
+  const { from } = proposal;
+  // 見えている文と違う意味に見せる文字を除く
+  const topic = proposal.topic.replace(INVISIBLE, '');
   const asked = vscode.window.showWarningMessage(
     `「${withoutLinks(toLabel(from, MAX_FROM))}」が、WebGPT（ブラウザーのChatGPT）との議論を始めようとしている。始めますか？`,
     { modal: true, detail: `送信先: ${targetOf(proposal)}\n\n議題:\n${topic}` },

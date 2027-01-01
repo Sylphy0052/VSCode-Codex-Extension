@@ -66,6 +66,10 @@ describe('始める前の通知', () => {
     expect(notice.title()).toContain('キャッシュの方式');
     expect(notice.title()).toContain('https://chatgpt.com/c/abc');
     expect(notice.title()).toContain('3回');
+    // 長い議題で、送信先が切れて見えなくならない
+    expect(notice.title().indexOf('chatgpt.com')).toBeLessThan(
+      notice.title().indexOf('キャッシュの方式'),
+    );
     // AIの文から、押せるリンクを作らせない
     expect(notice.title()).not.toContain('[する]');
     await vi.advanceTimersByTimeAsync(9_999);
@@ -108,6 +112,13 @@ describe('確認の画面', () => {
       detail: expect.stringContaining(topic),
     });
     expect(await webGptHost.confirm(proposal, never)).toBe(false);
+  });
+
+  it('見えない文字と、文の向きを変える文字を、議題から除いて見せる', async () => {
+    const topic = '一行目\n\u202e逆\u2066向き\u200b';
+    await webGptHost.confirm({ ...proposal, topic }, never);
+    const shown = vi.mocked(vscode.window.showWarningMessage).mock.calls[0]?.[1];
+    expect((shown as { detail: string }).detail).toMatch(/一行目\n逆向き$/);
   });
 
   it('返事が無いまま時間がたつか、応答が中断されたら始めない', async () => {
