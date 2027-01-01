@@ -16,7 +16,13 @@ import { Notifier } from './notifier';
 import { NOW_VIEW_TYPE, NowPanel } from './nowPanel';
 import { PLANS_VIEW_TYPE, PlanHistoryPanel } from './planHistoryPanel';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
-import { firstChoice, isAutoOn, isAutoTitleOn, publishingSetting } from './settings';
+import {
+  firstChoice,
+  isAutoHandoffOn,
+  isAutoOn,
+  isAutoTitleOn,
+  publishingSetting,
+} from './settings';
 import { Sidebar, SIDEBAR_VIEW_ID } from './sidebar';
 import { commandOf } from './providers';
 import { createStatusBar } from './statusBar';
@@ -44,9 +50,10 @@ export function startApp(
     onUndelivered: (...notice) => void warnUndelivered(...notice),
     ...(takeBase === undefined ? {} : { takeBase }),
     openDocument: (id, path) => viewers.show(path, id, true),
-    onPassed: (from, to) => chats.follow(from, to),
+    onPassed: (from, to, isAuto) => chats.follow(from, to, isAuto),
     canRename: isAutoTitleOn,
     isAuto: isAutoOn,
+    isAutoHandoff: isAutoHandoffOn,
     allowedPublishing: () => publishingSetting().allowed,
     old: new OldRecords(globalStorageUri.fsPath),
   });

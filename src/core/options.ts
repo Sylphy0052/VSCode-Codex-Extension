@@ -28,12 +28,14 @@ export interface ConversationOptions {
   canRename?(): boolean;
   /** Autoモードか。無ければ、いつもオフとみなす。 */
   isAuto?(): boolean;
+  /** 長くなった会話を、自動で引き継ぐか。無ければ、引き継がない。 */
+  isAutoHandoff?(): boolean;
   /** 利用者が事前に許した公開の範囲。無ければ、何も許していないとみなす。 */
   allowedPublishing?(): readonly Allowed[];
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
   makeTools?(speaker: Speaker): ToolLink;
   /** 引き継ぎ先の会話を作り、始めの文を渡す（handoff/handoff.ts）。 */
   passOn?(heir: Heir, isLate: boolean): boolean;
-  /** 引き継ぎ先へ渡し終えた。 */
-  onPassed?(heirId: string): void;
+  /** 引き継ぎ先へ渡し終えた。isAuto: 利用者が頼まずに、自動で始めた物か。 */
+  onPassed?(heirId: string, isAuto: boolean): void;
 }

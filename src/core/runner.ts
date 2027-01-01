@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { imageIds } from '../shared/images';
 import { CLI_NAMES, type Mode } from '../shared/model';
-import type { AgentEvent, AgentProvider, AgentSession, ToolLink } from './agent';
+import type { AgentEvent, AgentProvider, AgentSession, BackgroundTask, ToolLink } from './agent';
 import { isGroupAlive, waitGone } from './processGroup';
 import type { Allowed } from './publish/allowed';
 import { Publishing } from './publish/publishing';
@@ -26,6 +26,8 @@ export interface RunnerHost {
   isAuto(): boolean;
   /** 利用者が事前に許した公開の範囲。これも、操作のたびに読む。 */
   allowedPublishing(): readonly Allowed[];
+  /** 利用者が、自動の引き継ぎをオンにしているか。 */
+  isAutoHandoff(): boolean;
   /** 会話の始めの、作業場所の控えを取る。取れなくても投げない。無ければ取らない。 */
   readonly takeBase: ((cwd: string, id: string, isLate: boolean) => Promise<Base>) | undefined;
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
@@ -71,6 +73,14 @@ export class Runner {
   /** 応答の外で残っている作業の数。分からなければundefined。 */
   get backgroundCount(): number | undefined {
     return this.running === undefined ? 0 : this.running.backgroundCount();
+  }
+  /** その中身。分からないCLIでは、残っていても空。 */
+  get background(): readonly BackgroundTask[] {
+    return this.running?.background?.() ?? [];
+  }
+  /** 裏の作業の結果を読む応答が、すぐ始まるかもしれないか。 */
+  get isSettling(): boolean {
+    return this.running?.isSettling?.() === true;
   }
   /** 応答の外で残っている作業。無ければundefined。 */
   get leftover(): string | undefined {
@@ -202,6 +212,7 @@ export class Runner {
     this.tools = this.host.makeTools();
     this.running = provider.start({
       ...(this.tools === undefined ? {} : { tools: this.tools }),
+      ...(provider.canHandOff === true && this.host.isAutoHandoff() ? { willHandOff: true } : {}),
       cwd: record.info.cwd,
       mode,
       ...(record.info.sessionRef === undefined ? {} : { resume: record.info.sessionRef }),

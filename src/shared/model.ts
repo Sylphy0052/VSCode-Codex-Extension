@@ -604,6 +604,8 @@ export type FromChat =
   /** 会話の変更を差分で見る。pathが無ければ全部。 */
   | { type: 'openChange'; path?: string }
   | { type: 'openLink'; href: string }
+  /** 入力欄に、書きかけの文があるか。変わるたびに知らせる。 */
+  | { type: 'drafting'; isDrafting: boolean }
   /** 引き継ぎの予約をやめるか、引き継ぎ先か引き継ぎ元の会話を開く。 */
   | { type: 'handoff'; op: HandoffOp };
 

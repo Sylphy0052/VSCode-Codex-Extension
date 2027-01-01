@@ -54,14 +54,16 @@ export interface HubHooks {
   canRename?(): boolean;
   /** Autoモードか。 */
   isAuto?(): boolean;
+  /** 長くなった会話を、自動で引き継ぐか。 */
+  isAutoHandoff?(): boolean;
   /** 利用者が事前に許した公開の範囲。 */
   allowedPublishing?: NonNullable<ConversationOptions['allowedPublishing']>;
   /** 会話の始めの、作業場所の控えを取る。 */
   takeBase?: NonNullable<ConversationOptions['takeBase']>;
   /** AIが、HTMLの資料を会話の隣に開くよう頼んだ。 */
   openDocument(id: string, path: string): void;
-  /** 会話を、新しい会話へ引き継いだ。 */
-  onPassed?(from: string, to: string): void;
+  /** 会話を、新しい会話へ引き継いだ。isAuto: 利用者が頼まずに、自動で始めた物か。 */
+  onPassed?(from: string, to: string, isAuto: boolean): void;
   /** 旧版が残した引き継ぎの記録。 */
   readonly old: OldRecords;
 }
@@ -373,6 +375,7 @@ export class ConversationHub {
       canRename: () => this.hooks.canRename?.() ?? true,
       isAuto: () => this.hooks.isAuto?.() === true,
       allowedPublishing: () => this.hooks.allowedPublishing?.() ?? [],
+      isAutoHandoff: () => this.hooks.isAutoHandoff?.() === true,
       ...(takeBase === undefined ? {} : { takeBase }),
       makeTools: (speaker) =>
         createTools(speaker, {
@@ -386,9 +389,9 @@ export class ConversationHub {
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
       passOn: (heir, isLate) => this.passOn(heir, isLate),
-      onPassed: (heirId) => {
+      onPassed: (heirId, isAuto) => {
         const from = id();
-        if (from !== undefined) this.hooks.onPassed?.(from, heirId);
+        if (from !== undefined) this.hooks.onPassed?.(from, heirId, isAuto);
       },
       onReveal: () => {
         const opened = id();

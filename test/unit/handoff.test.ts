@@ -540,6 +540,21 @@ describe('途中で落ちたとき', () => {
     expect(notices(parent)).toContain(reason);
   });
 
+  it('別のウィンドウの発言をまだ読んでいなければ、手で引き継いでも、先に届けて応答を待つ', async () => {
+    const parent = talked(window());
+    store().requests.post(parent.info.id, {
+      ...{ id: 'r1', createdAt: new Date().toISOString(), kind: 'send' },
+      ...{ text: '先に直して', mode: 'edit' },
+    });
+    expect(parent.handoff.reserve()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(parent.info.handoff?.step).toBe('reserved');
+    expect(sends().at(-1)?.text).toContain('先に直して');
+    cli.emit({ type: 'end', interrupted: false });
+    await settled();
+    expect(parent.info.handoff?.step).toBe('moved');
+  });
+
   it('止めている間にほかのウィンドウが引き取ったら、何も決めない', async () => {
     const parent = talked(window());
     parent.handoff.reserve();

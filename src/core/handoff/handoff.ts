@@ -13,14 +13,16 @@
 import { randomUUID } from 'node:crypto';
 import { CLI_NAMES, type Item } from '../../shared/model';
 import type { AgentProvider } from '../agent';
-import { voicesOf } from '../lineage/chain';
+import { voicesOf, type Voice } from '../lineage/chain';
 import { OTHER_OWNER } from '../owner';
 import type { ConversationRecord } from '../record';
 import { redact } from '../redact';
 import type { ConversationStore } from '../store';
 import type { Talk } from '../talk';
 import type { Heir, Outcome } from './box';
-import { makeOpening, type Inheritance } from './opening';
+import type { Judged } from './judge';
+import { isAskedTooLong, makeOpening, type Inheritance } from './opening';
+import { countUserActs } from './signs';
 
 /** 会話の側に頼むこと。 */
 export interface HandoffHost {
@@ -30,7 +32,7 @@ export interface HandoffHost {
   readonly provider: AgentProvider | undefined;
   /** 動かしているのがこのウィンドウか。 */
   holdOwner(): boolean;
-  /** 応答も、返事待ちも、待ち行列も残っていないか。 */
+  /** 応答も、返事待ちも、待ち行列も、すぐ始まる応答も残っていないか。 */
   isAtBreak(): boolean;
   /** 裏で動いている作業の数。分からなければundefined。 */
   backgroundCount(): number | undefined;
@@ -41,8 +43,8 @@ export interface HandoffHost {
    * isLate: 落ちた後のやり直しか。利用者が続けるまで送らない。別のウィンドウが作っている途中ならfalse。
    */
   passOn(heir: Heir, isLate: boolean): boolean;
-  /** 引き継ぎ先を、利用者に見せる。 */
-  show(heirId: string): void;
+  /** 引き継ぎ先を、利用者に見せる。isAuto: 利用者が頼まずに、自動で始めた物か。 */
+  show(heirId: string, isAuto: boolean): void;
 }
 
 const NOTHING = 'まだやり取りが無いので、引き継ぐ物が無い';
@@ -66,6 +68,8 @@ export class Handoff {
   private isDisposed = false;
   /** 渡せなかった理由。同じ理由を、照合のたびに出さないため。 */
   private failure: string | undefined;
+  /** 自動で始めたなら、続きがあると答えたAIの判断。 */
+  private judged: Judged | undefined;
 
   constructor(private readonly host: HandoffHost) {}
 
@@ -88,8 +92,20 @@ export class Handoff {
     return current?.step === 'moved' && this.box.mark(this.parentId, current.id) === 'sent';
   }
 
-  /** 作業の区切りで引き継ぐよう予約する。もう区切りなら、すぐ始める。できなければ理由を返す。 */
-  reserve(): string | undefined {
+  /** 利用者が何も言わないまま、自動の引き継ぎが続いた回数。 */
+  get autoRuns(): number {
+    return countUserActs(this.host.talk.all) > 0 ? 0 : (this.received?.autoRuns ?? 0);
+  }
+  /** 利用者の最後の答えの前にAIが尋ねた文が、切らないと渡せない長さか。 */
+  get isAskedTooLong(): boolean {
+    return isAskedTooLong({ voices: this.voices, before: this.received });
+  }
+
+  /**
+   * 作業の区切りで引き継ぐよう予約する。もう区切りなら、すぐ始める。できなければ理由を返す。
+   * judged: 自動で始めるときの、AIの判断。区切りの時だけ渡す。
+   */
+  reserve(judged?: Judged): string | undefined {
     const { record, talk, provider } = this.host;
     if (this.refusal !== undefined) return this.refusal;
     if (!this.host.holdOwner()) return OTHER_OWNER;
@@ -99,6 +115,7 @@ export class Handoff {
     }
     if (!talk.all.some(({ kind }) => kind === 'user')) return NOTHING;
     if (this.host.backgroundCount() === undefined) return UNSURE;
+    this.judged = judged;
     record.update({ handoff: { id: randomUUID(), step: 'reserved' } });
     this.advance();
     return undefined;
@@ -213,15 +230,15 @@ export class Handoff {
       this.failure = undefined;
       // 続きは引き継ぎ先にある。この会話を、返事や作業を待つ物に数えない
       this.host.record.update({ closed: true });
-      this.show(outcome.heir.id);
+      this.show(outcome.heir);
     } catch (error) {
       this.report(`新しい会話へ渡せない: ${reasonOf(error)}。渡せるまで、やり直す`);
     }
   }
   /** 開けなくても、続きはもう動いている。渡し直さない。 */
-  private show(heirId: string): void {
+  private show({ id, autoRuns }: Heir): void {
     try {
-      this.host.show(heirId);
+      this.host.show(id, autoRuns !== undefined);
     } catch (error) {
       this.report(`新しい会話のタブを開けない: ${reasonOf(error)}。「いま」から開く`);
     }
@@ -236,30 +253,41 @@ export class Handoff {
   private makeHeir(handoff: string): Heir {
     const { record, talk } = this.host;
     const { id: conversationId, cli, cwd, title, mode, workMode, choice } = record.info;
-    const { text, purpose, said } = makeOpening(this.inheritance(talk.all));
+    const { judged, autoRuns } = this;
+    const opening = makeOpening(this.inheritance(talk.all));
     return {
-      ...{ id: randomUUID(), openingId: randomUUID(), text, purpose, said },
+      ...{ id: randomUUID(), openingId: randomUUID(), ...opening },
       ...{ title, cli, cwd, mode, origin: { conversationId, handoff } },
       ...(workMode === undefined ? {} : { workMode }),
       ...(choice === undefined ? {} : { choice }),
+      ...(judged === undefined ? {} : { autoRuns: autoRuns + 1 }),
     };
   }
 
+  /** この会話が、前の会話から受け取った物。引き継いだ会話でなければundefined。 */
+  private get received(): Heir | undefined {
+    const { origin } = this.host.record.info;
+    if (origin === undefined) return undefined;
+    const outcome = this.box.read(origin.conversationId, origin.handoff);
+    if (outcome?.kind === 'moved') return outcome.heir;
+    throw new Error('この会話が引き継いだ時の記録が見つからない');
+  }
+
+  private get voices(): Voice[] {
+    const { store, talk } = this.host;
+    return talk.all.flatMap((item) => voicesOf(store, this.parentId, item));
+  }
   private inheritance(items: Item[]): Inheritance {
     const { store, record } = this.host;
-    const { id, title, origin, ended } = record.info;
-    const received =
-      origin === undefined ? undefined : store.handoffs.read(origin.conversationId, origin.handoff);
-    if (origin !== undefined && received?.kind !== 'moved') {
-      throw new Error('この会話が引き継いだ時の記録が見つからない');
-    }
+    const { id, title, ended } = record.info;
     const plan = items.findLast((item) => item.kind === 'plan');
     const saved = plan === undefined ? undefined : store.readPlan(id, plan.version);
     const paths = items.flatMap((item) => (item.kind === 'tool' ? (item.paths ?? []) : []));
     return {
       title,
-      before: received?.kind === 'moved' ? received.heir : undefined,
-      voices: items.flatMap((item) => voicesOf(store, id, item)),
+      before: this.received,
+      judged: this.judged,
+      voices: this.voices,
       ...(plan === undefined
         ? {}
         : { plan: { ...plan, markdown: saved?.markdown ?? `${plan.summary}\n${NO_PLAN_FILE}` } }),

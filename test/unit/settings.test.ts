@@ -7,6 +7,7 @@ import { activate } from '../../src/extension';
 import {
   configuredPath,
   firstChoice,
+  isAutoHandoffOn,
   isAutoOn,
   isAutoTitleOn,
   publishingSetting,
@@ -93,6 +94,18 @@ describe('旧版の設定', () => {
     expect(isAutoOn()).toBe(false);
     mock.settings.set('autoMode', true);
     expect(isAutoOn()).toBe(true);
+  });
+
+  it('自動の引き継ぎは初めからオンで、利用者の設定でだけ切れる', () => {
+    expect(isAutoHandoffOn()).toBe(true);
+    const settings = vi.spyOn(mock.workspace, 'getConfiguration').mockReturnValue({
+      get: () => false,
+      inspect: () => ({ workspaceValue: false, workspaceFolderValue: false }),
+    } as never);
+    expect(isAutoHandoffOn()).toBe(true);
+    settings.mockRestore();
+    mock.settings.set('autoHandoff', false);
+    expect(isAutoHandoffOn()).toBe(false);
   });
 
   it('事前に許す公開は、開いたリポジトリの設定では増えない', () => {

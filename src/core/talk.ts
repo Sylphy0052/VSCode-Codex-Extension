@@ -18,6 +18,8 @@ export class Talk {
   private readonly partial = new Map<string, string>();
   private run = '';
   private turn = 0;
+  /** 今の応答が始まる前からあった項目の数。 */
+  private before = 0;
   /** 下位のエージェントの番号と、その項目。次の応答に入ってから状態が変わることがある。 */
   private readonly agents = new Map<string, string>();
 
@@ -28,6 +30,11 @@ export class Talk {
   }
   get(id: string): Item | undefined {
     return this.items.get(id);
+  }
+  /** 今の応答で、AIが最後に書いた文。書いていなければ空。 */
+  get lastText(): string {
+    const last = this.all.slice(this.before).findLast((item) => item.kind === 'text');
+    return last?.text ?? '';
   }
   /** 返事を待っている要求があるか。 */
   get isWaiting(): boolean {
@@ -52,6 +59,7 @@ export class Talk {
   /** 次の応答が始まる。CLIは、次の発言で同じ番号を使い回すことがある。 */
   startTurn(): void {
     this.turn += 1;
+    this.before = this.items.size;
   }
 
   put(item: Item): void {

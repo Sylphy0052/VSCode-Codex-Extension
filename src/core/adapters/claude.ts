@@ -2,7 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { Choice, Mode } from '../../shared/model';
-import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
+import type {
+  AgentAnswer,
+  AgentProvider,
+  AgentSession,
+  AgentStart,
+  BackgroundTask,
+} from '../agent';
 import { LineProcess, type LineProcessOptions } from '../lineProcess';
 import { base64Of, type ImageFile } from '../images';
 import { PLAN_GUIDE } from '../plan/guide';
@@ -39,6 +45,8 @@ const NOT_CHOSEN: Choice = {};
 /** CLIが返した権限の名前から。知らない名前でも、計画中でないことだけは分かる。 */
 const modeOf = (name: string): Mode =>
   name === 'plan' ? 'plan' : name === 'acceptEdits' ? 'edit' : 'default';
+/** 裏の作業が無くなってから、その結果を読む応答が始まるのを待つ長さ。ふつうは約0.1秒で始まる。 */
+export const SETTLE_MS = 3_000;
 /** 後で動く予約を作る道具。 */
 const SCHEDULERS = new Set(['CronCreate', 'ScheduleWakeup']);
 
@@ -100,8 +108,10 @@ class ClaudeSession implements AgentSession {
   private readonly cancels = new Map<string, string>();
   /** CLIへ出した指示のうち、結果がまだの物。 */
   private readonly controls = new Map<string, string>();
-  /** 裏で動いている作業と、下位のエージェントの番号。 */
-  private tasks: string[] = [];
+  /** 裏で動いている作業と、下位のエージェント。 */
+  private tasks: BackgroundTask[] = [];
+  /** 裏の作業が終わった時刻。その結果を読む応答が始まったら消す。応答の途中なら、応答の終わりから数える。 */
+  private clearedAt: number | undefined;
   /** 計画への返事を待つ間、道具を全部断っているか。 */
   private isFrozen = false;
   private freezeTimer: NodeJS.Timeout | undefined;
@@ -162,7 +172,7 @@ class ClaudeSession implements AgentSession {
       command: findCommand(options.command()) ?? options.command(),
       args: claudeArgs(start),
       cwd: start.cwd,
-      environment: claudeEnv(),
+      environment: claudeEnv(start.willHandOff),
       onMessage: (message) => {
         if (isRecord(message)) this.receive(message);
       },
@@ -349,7 +359,7 @@ class ClaudeSession implements AgentSession {
   }
   /** 応答と、裏の作業を止める。下位のエージェントは、応答の中断でも止まる。 */
   private halt(): void {
-    for (const id of this.tasks) this.control({ subtype: STOP_TASK, task_id: id });
+    for (const { id } of this.tasks) this.control({ subtype: STOP_TASK, task_id: id });
     if (this.isResponding) this.interrupt();
     this.waitFrozen(STOP_WAIT_MS, () => {
       if (this.tasks.length > 0) this.fail(STILL_WORKING);
@@ -371,6 +381,12 @@ class ClaudeSession implements AgentSession {
   }
   backgroundCount(): number | undefined {
     return this.schedules.size > 0 ? undefined : this.tasks.length + (this.isResponding ? 1 : 0);
+  }
+  background(): readonly BackgroundTask[] {
+    return this.tasks;
+  }
+  isSettling(): boolean {
+    return this.clearedAt !== undefined && Date.now() - this.clearedAt < SETTLE_MS;
   }
 
   title(request: string): Promise<string | undefined> {
@@ -508,6 +524,7 @@ class ClaudeSession implements AgentSession {
   private onSystem(message: Raw): void {
     if (message['subtype'] === 'init') {
       this.isResponding = true;
+      this.clearedAt = undefined;
       // 計画への返事を待つ間に、裏の作業の終わりなどで自分から始めた応答も止める
       if (this.isFrozen) this.isInterrupting = true;
       if (this.isInterrupting) this.control({ subtype: 'interrupt' });
@@ -521,7 +538,13 @@ class ClaudeSession implements AgentSession {
     }
     // 変わるたびに、今ある分が全部届く
     if (message['subtype'] === 'background_tasks_changed') {
-      this.tasks = list(message['tasks']).map((task) => text(task['task_id']));
+      const tasks = list(message['tasks']).map((task) => ({
+        id: text(task['task_id']),
+        kind: text(task['task_type']),
+        name: text(task['description']) || text(task['subagent_type']) || '名前は無い',
+      }));
+      if (tasks.length < this.tasks.length) this.clearedAt = Date.now();
+      this.tasks = tasks;
     }
     this.agents.onTask(message);
     const mode = message['permissionMode'];
@@ -541,6 +564,7 @@ class ClaudeSession implements AgentSession {
 
   private onResult(message: Raw): void {
     this.isResponding = false;
+    if (this.clearedAt !== undefined) this.clearedAt = Date.now();
     // 裏の下位のエージェントが、答えを待っていることがある。画面からは答えられなくなるので、断って先へ進ませる
     this.requests.denyAll(ENDED_REASON);
     this.control({ subtype: CONTEXT });

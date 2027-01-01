@@ -17,6 +17,11 @@ describe('認証情報を伏せる', () => {
     ['ヘッダー', `Authorization: Bearer ${DIGITS}`],
     ['URL', `https://me:${DIGITS}@example.com/x`],
     ['設定', `DB_PASSWORD="${DIGITS}"`],
+    ['空白で区切った引数', `login --password ${DIGITS}`],
+    ['前に語が付いた引数', `deploy --access-token '${DIGITS}'`],
+    ['curlの利用者', `curl -s -u me:${DIGITS} https://example.com`],
+    ['行を継いだcurlの利用者', `curl -s \\\n  -u me:${DIGITS} \\\n  https://example.com`],
+    ['curlの利用者（長い名前）', `curl --user "me:${DIGITS}"`],
     ['JSON', `{"api_key": "${DIGITS}"}`],
   ])('%s', (_name, text) => {
     const out = redact(`前 ${text} 後`);
@@ -31,11 +36,18 @@ describe('認証情報を伏せる', () => {
     'const token: string = readToken();',
     'tokenizer = byte_level_v2_large',
     'maxTokens: 4096',
+    'run --max-token 200000 --token-limit 200000',
+    'login --password-file /etc/app/key1.txt',
+    'docker run -u 1000:1000 image',
     'パスワードの長さを12文字以上にする',
     'commit 9bceda1c30cbd13fca389692f47eceb83623ae96',
     'https://example.com/a:b@c',
   ])('ふつうの文は変えない: %s', (text) => {
     expect(redact(text)).toBe(text);
+  });
+
+  it('数だけの値は、量の指定より長ければ伏せる', () => {
+    expect(redact('login --token 1234567890')).toBe(`login --token ${REDACTED}`);
   });
 
   it('切る位置をまたぐ認証情報も、伏せてから切る', () => {
@@ -50,7 +62,7 @@ describe('認証情報を伏せる', () => {
   );
 
   // 秒数で比べると、遅い機械で落ちる。長さの2乗で延びると64倍になる
-  it.each(['a.', 'token=', 'eyJ-'])(
+  it.each(['a.', 'token=', 'eyJ-', '--token ', 'curl -u ', 'curl \\\n'])(
     '%sの繰り返しが8倍になっても、時間は長さに比例する程度で済む',
     (unit) => {
       expect(growth(unit, redact)).toBeLessThan(24);

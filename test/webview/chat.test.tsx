@@ -34,9 +34,12 @@ let posted: FromChat[];
 let listed: CliId[];
 /** 利用枠の頼み。画面を開くと必ず頼む。 */
 let asked: FromChat[];
+/** 書きかけの文があるかの知らせ。画面を開くと必ず届く。 */
+let drafting: boolean[];
 const post = (message: FromChat): void => {
   if (message.type === 'catalog') listed.push(message.cli);
   else if (message.type === 'usage') asked.push(message);
+  else if (message.type === 'drafting') drafting.push(message.isDrafting);
   else posted.push(message);
 };
 let saved: Saved[];
@@ -71,7 +74,7 @@ const labels = () => [...document.querySelectorAll('button')].map((b) => b.textC
 
 beforeEach(() => {
   render(null, document.body);
-  [posted, listed, asked] = [[], [], []];
+  [posted, listed, asked, drafting] = [[], [], [], []];
   saved = [];
   window.scrollTo = vi.fn();
   Element.prototype.scrollIntoView = vi.fn();
@@ -155,6 +158,19 @@ describe('入力欄', () => {
     render(null, document.body);
     await show([], {}, saved.at(-1));
     expect(composer()?.value).toBe('書きかけ');
+  });
+
+  it('書きかけの文があるかを、変わった時と、書きかけのまま開き直した時に知らせる', async () => {
+    await show([]);
+    await type('あ');
+    await type('あい');
+    await type(' ');
+    expect(drafting).toEqual([false, true, false]);
+    render(null, document.body);
+    drafting = [];
+    await show([], {}, { draft: '途中' });
+    await press({ key: 'Enter' });
+    expect(drafting).toEqual([true, false]);
   });
 
   it('別のウィンドウが動かしている会話からも、送る・中断する・そのウィンドウを開くができる', async () => {

@@ -47,6 +47,10 @@ export function firstChoice(cli: CliId): Choice {
 /** Autoモードか。開いたリポジトリがオンにできないよう、利用者の設定に書いた値だけを読む。 */
 export const isAutoOn = (): boolean => own().inspect<boolean>('autoMode')?.globalValue === true;
 
+/** 長くなった会話を、自動で引き継ぐか。初めからオンで、利用者の設定に書いた値だけで切る。旧版の設定は見ない。 */
+export const isAutoHandoffOn = (): boolean =>
+  own().inspect<boolean>('autoHandoff')?.globalValue !== false;
+
 /** 事前に許した公開の範囲と、読めない項目。Autoモードと同じく、利用者の設定に書いた値だけを読む。 */
 export const publishingSetting = (): { allowed: Allowed[]; problems: string[] } =>
   readAllowed(own().inspect('allowedPublishing')?.globalValue);

@@ -73,6 +73,17 @@ export class Inbox {
     return this.asking.size > 0;
   }
 
+  /** ほかのウィンドウからの依頼が、まだ処理されずに残っているか。会話の流れに残らない質問は数えない。 */
+  get hasPending(): boolean {
+    const pending = this.host.store.requests.pending(this.conversationId);
+    return pending.some(({ kind }) => kind !== 'ask');
+  }
+
+  /** 届いているが、まだ読んでいない、利用者の発言の数。待ち行列に入れた物は、もう読んだ物になる。 */
+  get countOfUser(): number {
+    return this.host.store.requests.pending(this.conversationId).filter(isMessage).length;
+  }
+
   /** 終わっていない依頼を、古い順に処理する。会話の持ち主だけが、定期的に呼ぶ。 */
   poll(): void {
     const { store, courier } = this.host;
