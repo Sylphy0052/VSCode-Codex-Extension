@@ -29,7 +29,7 @@ import { AntigravityRequests } from './antigravityRequests';
 import { AntigravitySettings } from './antigravitySettings';
 import { environmentOf, toAsked, TRUST_GUIDE, whyNoTrust } from './antigravityTrust';
 import { GuardWatch } from './antigravityWatch';
-import { findCommand, missingReason } from './command';
+import { findCommand, missingReason, tellHandOff } from './command';
 import { list, record, text, type Raw } from './raw';
 import { Rpc, type Connect } from './rpc';
 import { APPROVE, REPLY_WAIT_MS, STILL_WORKING, STOP_WAIT_MS, UNGUARDED } from './speaking';
@@ -343,7 +343,10 @@ class AntigravitySession implements AgentSession {
       command: findCommand(this.options.command()) ?? this.options.command(),
       args: ['acp', ...(isTrusting ? ['--sandbox'] : []), '--add-dir', this.options.guard.folder],
       cwd: this.start.cwd,
-      ...(isTrusting ? { environment: environmentOf(process.env) } : {}),
+      environment: tellHandOff(
+        isTrusting ? environmentOf(process.env) : process.env,
+        this.start.willHandOff,
+      ),
       ...(this.options.connect === undefined ? {} : { connect: this.options.connect }),
       onNotification: (method, params) => {
         if (!isCurrent() || this.isOpening || method !== 'session/update') return;

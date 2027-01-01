@@ -40,11 +40,19 @@ export function findCommand(command: string): string | undefined {
 
 /** 引き継ぎは拡張機能が行うと、利用者のフックに知らせる変数。旧版と同じ名前なので変えない。 */
 export const AUTO_HANDOFF = 'AGENT_EXTENSION_AUTO_HANDOFF';
-/** 渡さない変数。Claude Codeの中から起動したVS Codeでも、入れ子とみなされないようにする。 */
-const DROPPED = new Set(['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', AUTO_HANDOFF]);
+/** willHandOff: 長くなったら、拡張機能が自動で引き継ぐか。拡張機能自身が受け取った値は渡さない。 */
+export function tellHandOff(
+  environment: NodeJS.ProcessEnv,
+  willHandOff = false,
+): NodeJS.ProcessEnv {
+  const others = Object.entries(environment).filter(([name]) => name !== AUTO_HANDOFF);
+  return { ...Object.fromEntries(others), ...(willHandOff ? { [AUTO_HANDOFF]: '1' } : {}) };
+}
 
-/** willHandOff: 長くなったら、拡張機能が自動で引き継ぐか。 */
-export function claudeEnv(willHandOff = false): NodeJS.ProcessEnv {
+/** 渡さない変数。Claude Codeの中から起動したVS Codeでも、入れ子とみなされないようにする。 */
+const DROPPED = new Set(['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT']);
+
+export function claudeEnv(willHandOff?: boolean): NodeJS.ProcessEnv {
   const entries = Object.entries(hostEnv).filter(([name]) => !DROPPED.has(name));
-  return { ...Object.fromEntries(entries), ...(willHandOff ? { [AUTO_HANDOFF]: '1' } : {}) };
+  return tellHandOff(Object.fromEntries(entries), willHandOff);
 }

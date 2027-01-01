@@ -59,7 +59,7 @@ const settle = () => new Promise((done) => setTimeout(done, 0));
 const calls = (method: string): Raw[] => run().sent.filter((m) => m['method'] === method);
 const paramsOf = (message: Raw | undefined): Raw => (message?.['params'] ?? {}) as Raw;
 
-function open(mode: Mode, resume?: string): AgentSession {
+function open(mode: Mode, resume?: string, willHandOff?: boolean): AgentSession {
   return antigravityProvider({
     command: () => 'agy',
     guard: { folder, script },
@@ -85,6 +85,7 @@ function open(mode: Mode, resume?: string): AgentSession {
     mode,
     ...(tools === undefined ? {} : { tools }),
     ...(resume === undefined ? {} : { resume }),
+    ...(willHandOff === undefined ? {} : { willHandOff }),
     onSession: () => undefined,
     onLeave: (pid) => void left.push({ pid, isStopped: run().isStopped }),
     emit: (event) => void (event.type === 'profile' ? profiles : events).push(event),
@@ -143,6 +144,18 @@ async function writePlan(markdown: string): Promise<void> {
 }
 
 describe('Antigravityの裏の作業', () => {
+  it('拡張機能が引き継ぐ会話だけ、利用者のフックにそう知らせる', () => {
+    vi.stubEnv('AGENT_EXTENSION_AUTO_HANDOFF', '1');
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const told = (mode: Mode, willHandOff?: boolean): unknown => {
+      open(mode, undefined, willHandOff).send('直して', mode);
+      return run().line.environment?.['AGENT_EXTENSION_AUTO_HANDOFF'];
+    };
+    for (const mode of ['default', 'trust'] as const) {
+      expect([told(mode, true), told(mode)]).toEqual(['1', undefined]);
+    }
+  });
+
   it('Windows以外で引き継げる。量は応答の途中に届く', () => {
     const make = () => antigravityProvider({ command: () => 'agy', guard: { folder, script } });
     expect(make()).toMatchObject({ hasUsageBeforeEnd: true, canHandOff: true });

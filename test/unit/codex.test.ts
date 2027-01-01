@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { codexProvider } from '../../src/core/adapters/codex';
 import type { AgentAnswer, AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
@@ -54,7 +54,7 @@ const settle = () => new Promise((done) => setTimeout(done, 0));
 const params = (method: string, of = run()): Raw =>
   (of.sent.find((m) => m['method'] === method)?.['params'] ?? {}) as Raw;
 
-function open(mode: Mode, resume?: string): AgentSession {
+function open(mode: Mode, resume?: string, willHandOff?: boolean): AgentSession {
   return codexProvider({
     command: () => 'codex',
     folder: temporaryDir(),
@@ -94,6 +94,7 @@ function open(mode: Mode, resume?: string): AgentSession {
     mode,
     ...(tools === undefined ? {} : { tools }),
     ...(resume === undefined ? {} : { resume }),
+    ...(willHandOff === undefined ? {} : { willHandOff }),
     onSession: (ref) => void refs.push(ref),
     onLeave: (pid) => void left.push({ pid, isStopped: run().isStopped }),
     emit: (event) => {
@@ -152,6 +153,16 @@ describe('Codexの裏の作業', () => {
 });
 
 describe('Codexの会話の引き継ぎに要る物', () => {
+  it('拡張機能が引き継ぐ会話だけ、利用者のフックにそう知らせる', () => {
+    vi.stubEnv('AGENT_EXTENSION_AUTO_HANDOFF', '1');
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const told = (willHandOff?: boolean): unknown => {
+      open('default', undefined, willHandOff).send('直して', 'default');
+      return run().line.environment?.['AGENT_EXTENSION_AUTO_HANDOFF'];
+    };
+    expect([told(true), told()]).toEqual(['1', undefined]);
+  });
+
   const command = (id: string, more: Raw = {}): Raw => ({
     ...{ type: 'commandExecution', id, command: `/bin/bash -lc 'npm test'` },
     ...more,

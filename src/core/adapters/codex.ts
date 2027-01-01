@@ -13,7 +13,7 @@ import { pathsOf } from '../edits';
 import type { ImageFile } from '../images';
 import { PLAN_GUIDE } from '../plan/guide';
 import { commandOf } from '../speech';
-import { missingReason, findCommand } from './command';
+import { missingReason, findCommand, tellHandOff } from './command';
 import { answerText } from './answerText';
 import { askCodex } from './codexAsk';
 import { greetCodex, listCodex, readCodex, wasDelivered } from './codexHistory';
@@ -326,6 +326,7 @@ class CodexSession implements AgentSession {
         ...this.freezer.args(this.door === undefined ? [] : [this.door.hook]),
       ],
       cwd: this.start.cwd,
+      environment: tellHandOff(process.env, this.start.willHandOff),
       ...(this.options.connect === undefined ? {} : { connect: this.options.connect }),
       onNotification: (method, params) => {
         if (isCurrent()) this.onNotification(method, params);

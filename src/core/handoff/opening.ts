@@ -19,8 +19,9 @@ const MAX_HANDOFF = 12_000;
 const MAX_ALL_ASKED = 12_000;
 const MAX_PLAN = 6_000;
 const MAX_FILES = 20;
-/** 後から終わった作業の、渡す数と、1件の出力の長さ。 */
+/** 後から終わった作業の、渡す数と、1件のコマンドと出力の長さ。 */
 const MAX_FINISHED = 5;
+const MAX_COMMAND = 300;
 const MAX_OUTPUT = 1_500;
 
 /** 前の会話から渡す物。発言は、認証情報と紛らわしい印を除いてある。題・計画・ファイル名は、まだ除いていない。 */
@@ -117,7 +118,7 @@ function unreadOf(finished: readonly FinishedTask[]): string {
     ...finished.slice(-MAX_FINISHED).map(({ name, isFailed, output }) => {
       const found = output.trim();
       const shown = found === '' ? '出力は無い' : toPast(tail(found, MAX_OUTPUT));
-      return `- ${line(name)}: ${isFailed ? '失敗した' : '終わった'}\n${shown}`;
+      return `- ${head(line(name), MAX_COMMAND)}: ${isFailed ? '失敗した' : '終わった'}\n${shown}`;
     }),
   ].join('\n');
 }
