@@ -9,6 +9,7 @@
 import { isAbsolute } from 'node:path';
 import * as vscode from 'vscode';
 import { readAllowed, type Allowed } from '../core/publish/allowed';
+import { DEFAULT_ENDPOINT } from '../core/webgpt/request';
 import type { Choice, CliId } from '../shared/model';
 
 /** 旧版の設定の名前。旧版は、Antigravityの場所もモデルも設定に持たない。 */
@@ -54,6 +55,14 @@ export const isAutoHandoffOn = (): boolean =>
 /** 事前に許した公開の範囲と、読めない項目。Autoモードと同じく、利用者の設定に書いた値だけを読む。 */
 export const publishingSetting = (): { allowed: Allowed[]; problems: string[] } =>
   readAllowed(own().inspect('allowedPublishing')?.globalValue);
+
+/** WebGPTとの議論を始める前に、毎回、確認の画面で聞くか。利用者の設定に書いた値だけを読む。 */
+export const isWebGptConfirmOn = (): boolean =>
+  own().inspect<boolean>('webGptConfirm')?.globalValue === true;
+
+/** WebGPTとの議論で使う、起動中のChromeの接続先。形は、始めるときに確かめる。 */
+export const webGptEndpoint = (): string =>
+  String(own().inspect('webGptEndpoint')?.globalValue ?? DEFAULT_ENDPOINT);
 
 /** 会話の題を、最初の応答の後に短い題へ替えるか。 */
 export function isAutoTitleOn(): boolean {

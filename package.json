@@ -219,6 +219,18 @@
             }
           }
         },
+        "agentSessions.webGptConfirm": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "markdownDescription": "WebGPT（ブラウザーのChatGPT）との議論を始める前に、毎回、確認の画面で聞く。オフの間は、議題と送信先を、取り消せる通知に10秒出してから始める。1度取り消した会話では、オフでも確認の画面で聞く。利用者の設定に書いた値だけを使い、開いたリポジトリの設定は使わない。"
+        },
+        "agentSessions.webGptEndpoint": {
+          "type": "string",
+          "default": "http://127.0.0.1:9222",
+          "scope": "application",
+          "markdownDescription": "WebGPTとの議論で使う、起動中のChromeの接続先。ChatGPTへログインしたChromeを、リモートデバッグのポート付きで起動しておく。拡張機能はChromeを起動しない。このPCの中（`127.0.0.1`・`localhost`・`[::1]`）だけを指定できる。利用者の設定に書いた値だけを使い、開いたリポジトリの設定は使わない。"
+        },
         "agentSessions.autoTitle": {
           "type": "boolean",
           "default": true,
