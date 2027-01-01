@@ -1,3 +1,4 @@
+import type { ComponentChild, ComponentChildren } from 'preact';
 import type { Answer, ItemOf } from '../../shared/model';
 import './requests.css';
 
@@ -43,44 +44,23 @@ interface BodyProps<K extends 'permission' | 'question'> {
   isBusy?: boolean;
   onAnswer(answer: Answer): void;
 }
-interface PermissionProps extends BodyProps<'permission'> {
+interface PermissionMaterialProps {
+  item: ItemOf<'permission'>;
+  /** コマンドの出し方を変えるときに渡す。 */
+  command?: ComponentChildren;
   /** 変えるファイルの、変更前と後を見る。indexは、item.filesの番号。 */
   onDiff(index: number): void;
 }
 
-/** 求められた操作と、許可するかのボタン。 */
-export function PermissionBody({ item, isBusy = false, onAnswer, onDiff }: PermissionProps) {
-  const answer = (allow: boolean): void => onAnswer({ kind: 'permission', allow });
-  const isPlanning = item.isPlanning === true;
-  const button = (allow: boolean, label: string) => (
-    <button
-      key={label}
-      class={allow === isPlanning ? undefined : 'primary'}
-      disabled={isBusy}
-      onClick={() => answer(allow)}
-    >
-      {label}
-    </button>
-  );
-  const allow = button(true, '許可する');
-  const deny = button(false, '許可しない');
-  const always = (
-    <button
-      key="always"
-      disabled={isBusy}
-      onClick={() => onAnswer({ kind: 'permission', allow: true, isForAll: true })}
-    >
-      この会話の間は許可する
-    </button>
-  );
-  const choices = [allow, ...(item.isSpeaking === true ? [always] : []), deny];
+/** 求められた操作の中身と、許可する前の注意。 */
+export function PermissionMaterial({ item, command, onDiff }: PermissionMaterialProps) {
   return (
     <>
       {item.agent !== undefined && (
         <p class="small">下位のエージェント（{item.agent}）からの要求</p>
       )}
       <Reason item={item} />
-      <pre>{item.detail}</pre>
+      {command ?? <pre>{item.detail}</pre>}
       {item.files !== undefined && (
         <div class="edits">
           {item.files.map(({ name, problem }, index) => (
@@ -96,7 +76,7 @@ export function PermissionBody({ item, isBusy = false, onAnswer, onDiff }: Permi
           ))}
         </div>
       )}
-      {item.state === 'waiting' && isPlanning && (
+      {item.state === 'waiting' && item.isPlanning === true && (
         <p class="early">まだ計画を承認していない。許可すると、承認の前に動きます。</p>
       )}
       {item.state === 'waiting' && item.isSpeaking === true && (
@@ -104,8 +84,53 @@ export function PermissionBody({ item, isBusy = false, onAnswer, onDiff }: Permi
           「この会話の間は許可する」を選ぶと、この会話のAIは、開いているどの会話へも聞かずに送れる。会話を閉じると戻る。
         </p>
       )}
+    </>
+  );
+}
+
+/** 許可するかのボタン。allは並べる順の全部、grantsはそのうち操作を許す物、denyは断る物。 */
+export function permissionChoices({ item, isBusy = false, onAnswer }: BodyProps<'permission'>): {
+  all: ComponentChild[];
+  grants: ComponentChild[];
+  deny: ComponentChild;
+} {
+  const isPlanning = item.isPlanning === true;
+  const button = (allow: boolean, label: string) => (
+    <button
+      key={label}
+      class={allow === isPlanning ? undefined : 'primary'}
+      disabled={isBusy}
+      onClick={() => onAnswer({ kind: 'permission', allow })}
+    >
+      {label}
+    </button>
+  );
+  const allow = button(true, '許可する');
+  const deny = button(false, '許可しない');
+  if (isPlanning) return { all: [deny, allow], grants: [allow], deny };
+  const always = (
+    <button
+      key="always"
+      disabled={isBusy}
+      onClick={() => onAnswer({ kind: 'permission', allow: true, isForAll: true })}
+    >
+      この会話の間は許可する
+    </button>
+  );
+  const grants = [allow, ...(item.isSpeaking === true ? [always] : [])];
+  return { all: [...grants, deny], grants, deny };
+}
+
+/** 求められた操作と、許可するかのボタン。 */
+export function PermissionBody(
+  props: BodyProps<'permission'> & Pick<PermissionMaterialProps, 'onDiff'>,
+) {
+  const { item, onDiff } = props;
+  return (
+    <>
+      <PermissionMaterial {...{ item, onDiff }} />
       {item.state === 'waiting' ? (
-        <div class="row">{isPlanning ? [deny, allow] : choices}</div>
+        <div class="row">{permissionChoices(props).all}</div>
       ) : (
         <p class="result">
           {item.isWaived !== true
@@ -124,14 +149,21 @@ interface QuestionProps extends BodyProps<'question'> {
   onDraft(draft: AnswerDraft): void;
 }
 
+/** 1問への答え。選んだ物と、自分で書いた物。 */
+export function answerTo({ picked, written }: AnswerDraft, id: string): string[] {
+  const text = written[id]?.trim() ?? '';
+  return [...(picked[id] ?? []), ...(text === '' ? [] : [text])];
+}
+
 /** 質問と選択肢。 */
-export function QuestionBody({ item, isBusy = false, draft, onDraft, onAnswer }: QuestionProps) {
+export function QuestionFields({
+  item,
+  isBusy = false,
+  draft,
+  onDraft,
+}: Omit<QuestionProps, 'onAnswer'>) {
   const { picked, written } = draft;
   const isWaiting = item.state === 'waiting';
-  const answerTo = (id: string): string[] => {
-    const text = written[id]?.trim() ?? '';
-    return [...(picked[id] ?? []), ...(text === '' ? [] : [text])];
-  };
   const toggle = (id: string, label: string, isMultiple: boolean): void => {
     const now = picked[id] ?? [];
     const next = now.includes(label)
@@ -150,10 +182,6 @@ export function QuestionBody({ item, isBusy = false, draft, onDraft, onAnswer }:
       picked: isMultiple || text === '' ? picked : { ...picked, [id]: [] },
       written: { ...written, [id]: text },
     });
-  const submit = (): void => {
-    const answers = Object.fromEntries(item.questions.map((q) => [q.id, answerTo(q.id)]));
-    onAnswer({ kind: 'question', answers });
-  };
   return (
     <>
       {item.questions.map((q) => (
@@ -185,14 +213,40 @@ export function QuestionBody({ item, isBusy = false, draft, onDraft, onAnswer }:
           )}
         </fieldset>
       ))}
-      {isWaiting ? (
-        <button
-          class="primary"
-          disabled={isBusy || item.questions.some((q) => answerTo(q.id).length === 0)}
-          onClick={submit}
-        >
-          答える
-        </button>
+    </>
+  );
+}
+
+/** 全部の問に答えるまで押せない。 */
+export function AnswerButton({
+  item,
+  isBusy = false,
+  draft,
+  onAnswer,
+}: Omit<QuestionProps, 'onDraft'>) {
+  const submit = (): void => {
+    const answers = Object.fromEntries(item.questions.map((q) => [q.id, answerTo(draft, q.id)]));
+    onAnswer({ kind: 'question', answers });
+  };
+  return (
+    <button
+      class="primary"
+      disabled={isBusy || item.questions.some((q) => answerTo(draft, q.id).length === 0)}
+      onClick={submit}
+    >
+      答える
+    </button>
+  );
+}
+
+/** 質問と選択肢と、答えるボタン。 */
+export function QuestionBody(props: QuestionProps) {
+  const { item } = props;
+  return (
+    <>
+      <QuestionFields {...props} />
+      {item.state === 'waiting' ? (
+        <AnswerButton {...props} />
       ) : (
         <p class="result">
           {item.state === 'expired'
