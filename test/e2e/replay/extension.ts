@@ -40,6 +40,23 @@ ${step === '測る' ? '初めの版' : '測る枚数を書いた'}
 - 索引の置き場。推奨はキャッシュのフォルダー
 `;
 
+/** 「いま」に出す、表のある説明。 */
+const EXPLANATION = `索引の置き場を決めないと次へ進めない。3つを同じ条件で比べた。
+
+| 置き場 | 検索 | 更新 | 壊れたとき |
+| --- | --- | --- | --- |
+| ファイル | 0.3秒 | 差分だけ | 作り直す |
+| SQLite | 0.1秒 | 差分だけ | 作り直す。部品が1つ増える |
+| メモリ | 0.05秒 | 起動のたび | 起動に9秒かかる |
+
+[資料](${OUTSIDE}/link)も読んだ。`;
+/** 60行のコマンド。30行目は空で、31行目は折り返す。 */
+const LONG_COMMAND = Array.from({ length: 60 }, (_, at) => {
+  if (at === 29) return '';
+  const part = `node scripts/build-index.mjs --part ${at + 1}`;
+  return at === 30 ? `${part} ${'--exclude node_modules '.repeat(12)}` : part;
+}).join('\n');
+
 /** 別の会話への送信の許可の番号。 */
 const SPEAK_ASK = 'ask-speak';
 /** ファイルの変更の許可の番号。 */
@@ -102,6 +119,24 @@ class ReplaySession implements AgentSession {
       }
       emit({ type: 'text', id: 'm', text: '200個を変えました。', part: 'full' });
       emit({ type: 'end', interrupted: false });
+    } else if (text.includes('長い説明の許可')) {
+      this.explain();
+      emit({ type: 'tool', id: 't', title: 'Bash', status: 'running' });
+      emit({ type: 'permission', requestId: 'ask-1', title: 'Bash', detail: LONG_COMMAND });
+    } else if (text.includes('2つの質問')) {
+      this.explain();
+      const options = [
+        { label: 'ファイルに置く', description: '部品を足さずに作れる。検索は0.3秒' },
+        { label: 'SQLiteに置く', description: '検索は0.1秒。OSごとの部品を配る' },
+        { label: 'メモリに置く', description: '検索は0.05秒。起動のたびに9秒かかる' },
+      ];
+      const questions = ['索引をどこに置くか', '古い索引をどこに残すか'].map((each, at) => {
+        return { id: `q${at}`, text: each, options, multiple: false };
+      });
+      emit({ type: 'question', requestId: 'ask-question', questions });
+    } else if (text.includes('止まる作業')) {
+      emit({ type: 'text', id: 'm', text: '索引の作成まで終わった。', part: 'full' });
+      emit({ type: 'failure', message: '利用の上限に達した。15:00に解ける', fatal: true });
     } else if (text.includes('編集')) {
       const edits = editsOf(this.options.cwd);
       const detail = edits.map(({ path }) => path).join('\n');
@@ -152,6 +187,9 @@ class ReplaySession implements AgentSession {
     }
   }
 
+  private explain(): void {
+    this.options.emit({ type: 'text', id: 'why', text: EXPLANATION, part: 'full' });
+  }
   private async callTool(name: string, args: Record<string, unknown>): Promise<string> {
     const params = { name, arguments: args };
     const answer = await this.options.tools?.handle({ id: 1, method: 'tools/call', params });
