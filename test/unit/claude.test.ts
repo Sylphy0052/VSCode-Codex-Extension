@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { claudeArgs, claudeProvider, isRecorded } from '../../src/core/adapters/claude';
+import { claudeArgs, claudeProvider, isRecorded, SETTLE_MS } from '../../src/core/adapters/claude';
 import { describeTool, guardPlan } from '../../src/core/adapters/claudeTools';
 import type { AgentEvent, AgentProvider, AgentSession } from '../../src/core/agent';
 import { findCommand } from '../../src/core/adapters/command';
@@ -121,6 +121,45 @@ describe('Claude Codeの応答', () => {
     expect(session.backgroundCount()).toBe(0);
     receive(...reserve('t2', false));
     expect(session.backgroundCount()).toBeUndefined();
+  });
+
+  it('裏の作業の種類と名前を答え、終わった後は、結果を読む応答が始まるか3秒たつまで落ち着かない', () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const tasks = (...all: Raw[]): Raw => ({
+      ...{ type: 'system', subtype: 'background_tasks_changed' },
+      tasks: all,
+    });
+    const init = { type: 'system', subtype: 'init', session_id: 's1' };
+    const result = { type: 'result', subtype: 'success', is_error: false };
+    receive(tasks({ task_id: 'a', task_type: 'local_bash', description: 'npm test' }));
+    expect(session.background?.()).toEqual([{ id: 'a', kind: 'local_bash', name: 'npm test' }]);
+    expect(session.isSettling?.()).toBe(false);
+    receive(tasks());
+    expect(session.isSettling?.()).toBe(true);
+    receive(init, result);
+    expect(session.isSettling?.()).toBe(false);
+    // 応答の途中で終わった物は、応答の終わりから数える
+    receive(init, tasks({ task_id: 'b' }), tasks());
+    vi.advanceTimersByTime(60_000);
+    receive(result);
+    expect(session.isSettling?.()).toBe(true);
+    vi.advanceTimersByTime(SETTLE_MS);
+    expect(session.isSettling?.()).toBe(false);
+  });
+
+  it('拡張機能が引き継ぐ会話だけ、利用者のフックにそう知らせる', () => {
+    vi.stubEnv('AGENT_EXTENSION_AUTO_HANDOFF', '1');
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const start = (willHandOff?: boolean): unknown => {
+      provider.start({
+        ...{ cwd: '/work', mode: 'plan', onSession: () => undefined, emit: () => undefined },
+        ...(willHandOff === undefined ? {} : { willHandOff }),
+      });
+      return line.environment?.['AGENT_EXTENSION_AUTO_HANDOFF'];
+    };
+    expect(start(true)).toBe('1');
+    expect(start()).toBeUndefined();
   });
 
   it('道具の始まりと結果がつながり、下位のエージェントの経過は出さない', () => {

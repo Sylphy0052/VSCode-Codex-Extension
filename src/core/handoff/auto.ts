@@ -157,6 +157,8 @@ export class AutoHandoff {
     this.checked = turn.number;
     // AIの問いは見えているので、知らせない。利用者が答えた応答が終わると、また調べる
     if (this.askedAt === countUserActs(talk.all)) return;
+    // 前の応答の後に待っていた分は、見回りより先に次の応答が終わっても、分けて残す
+    this.endWait('turn');
     this.due = turn.number;
     try {
       const reason = this.whyNot();
@@ -190,6 +192,7 @@ export class AutoHandoff {
     this.judging = undefined;
     // 待つ間に何かが変わった。応答が始まっていなければ、次の見回りで聞き直す
     if (this.stamp() !== stamp || !this.canStart || !this.host.isAtBreak()) return;
+    if (this.host.runner.backgroundCount !== 0) return;
     this.decide(found);
   }
 

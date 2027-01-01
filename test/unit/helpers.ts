@@ -8,6 +8,7 @@ import type {
   AgentProvider,
   AgentSession,
   AgentStart,
+  BackgroundTask,
   SpeechReview,
   ToolLink,
 } from '../../src/core/agent';
@@ -45,6 +46,10 @@ export class FakeProvider implements AgentProvider {
   hasUnread = false;
   /** 応答の外で動いている作業の数。 */
   background: number | undefined = 0;
+  /** その中身。数とは別に決める。 */
+  tasks: BackgroundTask[] = [];
+  /** 裏の作業の結果を読む応答が、すぐ始まるかもしれないか。 */
+  isSettling = false;
   /** 応答か、裏の作業が残っているか。 */
   isWorking = false;
   /** 止めるよう頼まれたときの動き。 */
@@ -103,6 +108,8 @@ export class FakeProvider implements AgentProvider {
       ...(this.pid === undefined ? {} : { pid: this.pid }),
       hasUnread: () => this.hasUnread,
       backgroundCount: () => this.background,
+      background: () => this.tasks,
+      isSettling: () => this.isSettling,
       isWorking: () => this.isWorking,
       title: (request) => {
         this.titled.push(request);
