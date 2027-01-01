@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>「いま」の画面の見本: 形A・形B・形C</title>
+    <style>
+      :root {
+        --bg: #f3f3f3;
+        --pane: #fff;
+        --fg: #333;
+        --muted: #5f5f5f;
+        --border: #c8c8c8;
+        --soft: #f5f5f5;
+        --accent: #005fb8;
+        --on: #fff;
+        --warn: #9a6700;
+        --err: #b3261e;
+        --ok: #1a7f37;
+        --mark: #e8f1fa;
+        --mono: ui-monospace, Consolas, monospace;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #181818;
+          --pane: #1f1f1f;
+          --fg: #d6d6d6;
+          --muted: #a3a3a3;
+          --border: #4a4a4a;
+          --soft: #2a2a2a;
+          --accent: #4aa3f0;
+          --on: #10151a;
+          --warn: #d9a62e;
+          --err: #f28b82;
+          --ok: #6cc482;
+          --mark: #21364a;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          14px/1.7 system-ui,
+          'Hiragino Sans',
+          'Noto Sans JP',
+          'Yu Gothic UI',
+          sans-serif;
+      }
+      button,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        min-height: 32px;
+        padding: 4px 12px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--pane);
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      button.p {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--on);
+      }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .ctl {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+        max-width: 1200px;
+        margin: 0 auto 12px;
+      }
+      .ctl h1 {
+        width: 100%;
+        margin: 0;
+        font-size: 16px;
+      }
+      .ctl .g {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+      }
+      .ctl button[aria-pressed='true'] {
+        background: var(--mark);
+        border-color: var(--accent);
+        font-weight: 700;
+      }
+      .holder {
+        overflow-x: auto;
+      }
+      .pane {
+        position: relative;
+        margin: 0 auto;
+        height: 800px;
+        max-width: none;
+        background: var(--pane);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        overflow: auto;
+        container-type: inline-size;
+      }
+      .doc {
+        max-width: 60em;
+        margin: 0 auto;
+        padding: 24px 24px 0;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .push {
+        margin-left: auto;
+      }
+      .tag {
+        padding: 1px 10px;
+        border: 1px solid var(--warn);
+        border-radius: 4px;
+      }
+      .tag.bad {
+        border-color: var(--err);
+      }
+      .m {
+        color: var(--muted);
+      }
+      .s {
+        font-size: 12px;
+      }
+      h2 {
+        margin: 12px 0 8px;
+        font-size: 20px;
+        line-height: 1.4;
+      }
+      h3 {
+        margin: 20px 0 4px;
+        font-size: 16px;
+      }
+      p {
+        margin: 0 0 8px;
+      }
+      .asked {
+        padding-left: 12px;
+        border-left: 2px solid var(--border);
+        color: var(--muted);
+        margin-bottom: 16px;
+      }
+      pre {
+        margin: 8px 0;
+        padding: 8px 12px;
+        background: var(--soft);
+        font: 13px/1.5 var(--mono);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        overflow: auto;
+      }
+      .A pre,
+      .B pre {
+        max-height: 24em;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 8px 0;
+      }
+      th,
+      td {
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+        vertical-align: top;
+      }
+      .opt {
+        display: block;
+        width: 100%;
+        margin: 8px 0;
+        padding: 8px 12px;
+        text-align: left;
+      }
+      .opt b {
+        display: block;
+      }
+      .opt[aria-pressed='true'] {
+        border-color: var(--accent);
+        background: var(--mark);
+      }
+      textarea {
+        display: block;
+        width: 100%;
+        min-height: 64px;
+        padding: 8px 12px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--pane);
+        resize: vertical;
+      }
+      .ans {
+        padding: 8px 0 24px;
+      }
+      .ans > .row {
+        margin-top: 8px;
+      }
+      .dest {
+        margin: 8px 0 0;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      .chg {
+        background: var(--mark);
+        border-left: 3px solid var(--accent);
+        padding: 4px 12px;
+      }
+      /* 下に付く帯。材料が短ければ、材料のすぐ後ろに来る */
+      .band {
+        position: sticky;
+        bottom: 0;
+        max-width: 60em;
+        margin: 0 auto;
+        padding: 10px 24px 12px;
+        background: var(--pane);
+      }
+      .band.stuck {
+        border-top: 1px solid var(--border);
+      }
+      .band .left {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .pane.side {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 360px;
+        overflow: hidden;
+      }
+      .side > .doc {
+        overflow: auto;
+        height: 100%;
+        margin: 0;
+        max-width: none;
+        padding-bottom: 24px;
+      }
+      .side > .doc > * {
+        max-width: 52em;
+      }
+      .side > aside {
+        padding: 24px;
+        border-left: 1px solid var(--border);
+        overflow: auto;
+      }
+      .pane.B {
+        grid-template-columns: minmax(0, 1fr) min(360px, 45%);
+      }
+      .pane.dock {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .dock > .doc {
+        flex: 1;
+        overflow: auto;
+        width: 100%;
+        min-height: 200px;
+      }
+      .dock > footer {
+        width: 100%;
+        max-width: 60em;
+        margin: 0 auto;
+        padding: 12px 24px 16px;
+        border-top: 1px solid var(--border);
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .pane {
+          scroll-behavior: smooth;
+        }
+        .doc {
+          scroll-behavior: smooth;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="ctl">
+      <h1>「いま」の画面の見本（中身は作り物）</h1>
+      <div class="g" id="forms"></div>
+      <div class="g" id="scenes"></div>
+      <div class="g" id="widths"></div>
+    </div>
+    <div class="holder"><div id="pane" class="pane"></div></div>
+    <script>
+      const Q = new URLSearchParams(location.search);
+      const st = {
+        form: Q.get('form') || 'C',
+        scene: Q.get('scene') || 'long',
+        width: +(Q.get('width') || 600),
+      };
+      const SC = {
+        short: '許可（1行）',
+        long: '許可（60行）',
+        ask: '質問（背景と表）',
+        plan: '計画の第2版',
+        stop: '停止',
+      };
+      const FM = { A: '形A いまの実装', B: '形B 右に常設', C: '形C 下の帯' };
+      const DEST = '送り先: shop-api｜feat/search-index｜Claude Code｜検索を速くして';
+      const cmd = Array.from({ length: 60 }, (_, i) =>
+        i === 0
+          ? '#!/usr/bin/env bash'
+          : i === 1
+            ? 'set -euo pipefail'
+            : i === 57
+              ? 'rm -rf ./data/index-old'
+              : i === 58
+                ? 'mv ./data/index-new ./data/index'
+                : i === 59
+                  ? 'echo "done"'
+                  : `node scripts/build-index.mjs --part ${i - 1} --out ./data/index-new/${String(i - 1).padStart(2, '0')}.json`,
+      ).join('\n');
+      const bg = `<p class="s m">AIが直前に書いた説明</p><p>索引の置き場を決めないと次へ進めない。今の検索は、毎回1,200ファイルを読んでいる。3つの置き場を同じ条件で比べた。</p>
+<table><thead><tr><th>置き場</th><th>検索</th><th>更新</th><th>壊れたとき</th></tr></thead><tbody><tr><td>ファイル</td><td>0.3秒</td><td>差分だけ</td><td>作り直す</td></tr><tr><td>SQLite</td><td>0.1秒</td><td>差分だけ</td><td>作り直す。部品が1つ増える</td></tr><tr><td>メモリ</td><td>0.05秒</td><td>起動のたび</td><td>起動に9秒かかる</td></tr></tbody></table>
+<p>ファイルは今の仕組みだけで作れる。SQLiteは速いが、3つのOSで動く部品を一緒に配る必要がある。メモリは起動が遅くなるので、よく開き直す使い方には向かない。</p>`;
+      const opts = [
+        ['ファイルに置く', '部品を足さずに作れる。検索は0.3秒'],
+        ['SQLiteに置く', '検索は0.1秒。OSごとの部品を配る'],
+        ['メモリに置く', '検索は0.05秒。起動のたびに9秒かかる'],
+      ];
+      const para =
+        '索引は作業場の外へ置き、リポジトリの状態を汚さない。更新は変わったファイルだけに絞り、終わるまで前の索引で答える。途中で止まったときは、次の起動で続きから作る。';
+      const plan = `<h3>結論</h3><p>索引を1回だけ作り、差分だけを更新する。</p><h3>前の版から変えた所</h3><div class="chg" id="c1"><b>1. 置き場</b><p>SQLiteをやめ、ファイルにした。</p></div>
+<h3>進め方</h3><p>${para}</p><p>${para}</p><p>${para}</p><div class="chg" id="c2"><b>2. 更新の順番</b><p>開いているファイルを先に更新する。</p></div><h3>確かめ方</h3><p>${para}</p><p>${para}</p><p>${para}</p><div class="chg" id="c3"><b>3. 失敗したとき</b><p>前の索引を消さずに残す。</p></div><h3>リスク</h3><p>${para}</p><p>${para}</p><p>${para}</p><p>${para}</p>`;
+      const KIND = {
+        short: '操作の許可',
+        long: '操作の許可',
+        ask: '質問',
+        plan: '計画の承認',
+        stop: '停止',
+      };
+      const TITLE = {
+        short: '「npm test」を許可するか',
+        long: '「索引を作り直す」を許可するか',
+        ask: '索引をどこに置くか',
+        plan: '計画の第2版で進めてよいか',
+        stop: '作業が止まった。続けるか',
+      };
+      let picked = null;
+      const head = () =>
+        `<div class="row"><span class="tag ${st.scene === 'stop' ? 'bad' : ''}">${KIND[st.scene]} · 12分</span><span class="push row"><span class="m s">1 / 3件目</span><button>会話を開く</button><button>後にする</button></span></div><h2>${TITLE[st.scene]}</h2><p class="asked">頼んだこと: 検索を速くして</p>`;
+      function mat() {
+        const s = st.scene;
+        const why = (t) =>
+          st.form === 'C' ? `<p class="s m">AIが直前に書いた説明</p><p>${t}</p>` : '';
+        if (s === 'short')
+          return (
+            why('直した検索が壊れていないかを、試験で確かめる。') +
+            '<p>確認の理由: 許可のルール</p><pre>npm test</pre>'
+          );
+        if (s === 'long')
+          return (
+            why('索引を58個に分けて作り、最後に古い索引と入れ替える。') +
+            `<p>確認の理由: 作業場所の外</p>${st.form === 'C' ? '<p class="s m">全60行</p>' : ''}<pre id="code">${cmd}</pre>`
+          );
+        if (s === 'ask') return st.form === 'A' ? '' : bg;
+        if (s === 'plan') return plan;
+        return '<pre>利用の上限に達した。15:00に解ける</pre><p class="s m">最後の応答</p><pre>索引の作成まで終わった。次は更新の処理を書く。</pre>';
+      }
+      const askBox = () =>
+        opts
+          .map(
+            (o, i) =>
+              `<button class="opt" data-o="${i}" aria-pressed="${picked === i}"><b>${o[0]}</b><span class="m">${o[1]}</span></button>`,
+          )
+          .join('') +
+        '<textarea aria-label="ほかの答え" placeholder="ほかの答えを書く"></textarea>';
+      const note = (l) => `<textarea id="note" aria-label="${l}" placeholder="${l}"></textarea>`;
+      const dest = `<p class="dest m">${DEST}</p>`;
+      const send = (l, off) => `<button class="p" id="go" ${off ? 'disabled' : ''}>${l}</button>`;
+      function inline() {
+        const s = st.scene; // 材料の下、または右に置く返事の欄
+        if (s === 'ask')
+          return askBox() + `<div class="row">${send('答える', picked === null)}</div>` + dest;
+        if (s === 'plan')
+          return (
+            note('直してほしい所。承認に添える言葉にも使える') +
+            `<div class="row" style="margin-top:8px">${send('承認して進める')}<button>差し戻す</button></div>` +
+            dest
+          );
+        if (s === 'stop')
+          return (
+            note('続けるときに伝えること') +
+            `<div class="row" style="margin-top:8px">${send('続ける')}<button>会話を閉じる</button></div>` +
+            dest
+          );
+        return `<div class="row">${send('許可する')}<button>許可しない</button></div>` + dest;
+      }
+      function draw() {
+        const p = document.getElementById('pane'),
+          { form: f, scene: s, width: w } = st;
+        p.style.width = w + 'px';
+        p.scrollTop = 0;
+        if (f === 'B' || (f === 'C' && s === 'plan' && w >= 1000)) {
+          p.className = 'pane side ' + f;
+          p.innerHTML = `<div class="doc">${head()}${mat()}</div><aside>${inline()}</aside>`;
+        } else if (s === 'plan') {
+          p.className = 'pane dock ' + f;
+          p.innerHTML = `<div class="doc">${head()}${mat()}</div><footer>${inline()}</footer>`;
+        } else if (f === 'A') {
+          p.className = 'pane A';
+          p.innerHTML = `<div class="doc">${head()}${mat()}<div class="ans">${inline()}</div></div>`;
+        } else {
+          p.className = 'pane C';
+          const body = s === 'ask' ? askBox() : s === 'stop' ? note('続けるときに伝えること') : '';
+          const left = {
+            ask: picked === null ? 'まだ選んでいない' : '選んだ答え: ' + opts[picked][0],
+            stop: '空のままなら「続けて」と送る',
+            short: '',
+            long: '',
+          }[s];
+          const bt =
+            {
+              ask: send('答える', picked === null),
+              stop: send('続ける') + '<button>会話を閉じる</button>',
+            }[s] || send('許可する') + '<button>許可しない</button>';
+          p.innerHTML = `<div class="doc">${head()}${mat()}${body}<div id="end"></div></div><div class="band"><div class="row">${bt}<span class="left" id="left">${left}</span></div>${dest}</div>`;
+          const over = p.scrollHeight > p.clientHeight + 1;
+          p.querySelector('.band').classList.toggle('stuck', over);
+          // 1画面に収まらない許可は、許可するボタンだけを材料の末尾へ置く
+          if (over && s === 'long') {
+            p.querySelector('#end').innerHTML =
+              '<div class="ans"><p class="s m">ここまでが全部。</p>' + send('許可する') + '</div>';
+            p.querySelector('.band .row').innerHTML =
+              '<button>許可しない</button><button id="more">続きを見る</button><span class="left" id="left"></span>';
+            p.querySelector('#more').onclick = () => {
+              const b = p.querySelector('.band').offsetHeight;
+              p.scrollTop += p.clientHeight - b - 40;
+            };
+            const c = p.querySelector('#code'),
+              b = p.querySelector('.band');
+            const pos = () => {
+              const r = c.getBoundingClientRect(),
+                t = p.getBoundingClientRect(),
+                lh = (r.height - 16) / 60;
+              const a = Math.max(1, Math.floor((t.top - r.top - 8) / lh) + 2),
+                z = Math.min(60, Math.floor((b.getBoundingClientRect().top - r.top - 8) / lh));
+              p.querySelector('#left').textContent =
+                `全60行のうち ${Math.min(a, 60)}〜${Math.max(z, 1)}行目を表示`;
+            };
+            p.onscroll = pos;
+            pos();
+          }
+        }
+        p.querySelectorAll('[data-o]').forEach(
+          (b) =>
+            (b.onclick = () => {
+              picked = +b.dataset.o;
+              const y = p.scrollTop;
+              draw();
+              p.style.scrollBehavior = 'auto';
+              p.scrollTop = y;
+              p.style.scrollBehavior = '';
+              p.querySelector(`[data-o="${picked}"]`).focus({ preventScroll: true });
+            }),
+        );
+        for (const [id, m, k] of [
+          ['forms', FM, 'form'],
+          ['scenes', SC, 'scene'],
+          ['widths', { 600: '幅600', 1200: '幅1200', 350: '幅350' }, 'width'],
+        ]) {
+          const g = document.getElementById(id);
+          g.innerHTML = '';
+          for (const [v, t] of Object.entries(m)) {
+            const b = document.createElement('button');
+            b.textContent = t;
+            b.setAttribute('aria-pressed', String(st[k]) === v);
+            b.onclick = () => {
+              st[k] = k === 'width' ? +v : v;
+              p.onscroll = null;
+              draw();
+            };
+            g.append(b);
+          }
+        }
+      }
+      draw();
+    </script>
+  </body>
+</html>
