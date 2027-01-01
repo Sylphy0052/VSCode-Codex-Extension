@@ -42,6 +42,7 @@ export type Verdict =
 
 export const BLIND_REASON =
   '変数が空だと、根元からの場所を消してしまう。変数を"${名前:?}"と書くか、決まった場所を直に書いて、もう一度実行する。';
+const CREDENTIAL_REASON = '認証情報のファイルに触る';
 const MAX_FILE = 1_000_000;
 const TEMPS = [...new Set([tmpdir(), '/tmp', '/var/tmp', '/private/tmp', '/dev/shm'])];
 
@@ -92,14 +93,20 @@ function reasonsOf(action: Action, place: Place): { reasons: string[]; isBlind: 
       const here = at === undefined ? place : { ...place, cwd: locate(at, place) };
       const { findings, sending, isBlind } = reviewCommand(command, here, isContained);
       const unsent = sending.flatMap((text) => whyNotSend(text, here) ?? []);
-      return { reasons: [...findings.map((f: Finding) => f.reason), ...unsent], isBlind };
+      // 認証情報のフォルダーの中で動かすと、場所を書かなくても中身を読める
+      const isInside = at !== undefined && isCredential(at, place);
+      const secret = isInside ? [CREDENTIAL_REASON] : [];
+      return {
+        reasons: [...secret, ...findings.map((f: Finding) => f.reason), ...unsent],
+        isBlind,
+      };
     }
     case 'file':
       if (
         isCredential(action.path, place) ||
         (action.isSearching === true && holdsCredentials(action.path, place))
       ) {
-        return { ...none, reasons: ['認証情報のファイルに触る'] };
+        return { ...none, reasons: [CREDENTIAL_REASON] };
       }
       if (action.isWriting && (isGuard(action.path, place) || isLauncher(action.path, place))) {
         return { ...none, reasons: ['確認や起動の設定を書き換える'] };

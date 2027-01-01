@@ -459,6 +459,17 @@ describe('審査の結果', () => {
     expect(file(join(homedir(), own), true)).toBe('ask');
   });
 
+  it('認証情報のフォルダーで動かすコマンドは、場所を書いていなくても聞く', () => {
+    const run = (at: string) =>
+      review({ kind: 'command', command: 'rg PRIVATE', at, isContained: false }, CWD, false);
+    expect(run(join(homedir(), '.ssh'))).toEqual({
+      how: 'ask',
+      reason: '認証情報のファイルに触る',
+    });
+    expect(run('~/.gnupg').how).toBe('ask');
+    expect(run(`${CWD}/src`)).toEqual({ how: 'allow' });
+  });
+
   it('外部の道具と別の会話への送信は、読むだけの物を除いて聞く', () => {
     const tool = (isReading: boolean, isAuto: boolean) =>
       review({ kind: 'tool', name: 'x', isReading }, CWD, isAuto).how;
