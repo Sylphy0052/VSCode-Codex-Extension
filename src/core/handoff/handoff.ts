@@ -12,7 +12,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { CLI_NAMES, type Item } from '../../shared/model';
-import type { AgentProvider } from '../agent';
+import type { AgentProvider, BackgroundTask } from '../agent';
 import { voicesOf, type Voice } from '../lineage/chain';
 import { OTHER_OWNER } from '../owner';
 import type { ConversationRecord } from '../record';
@@ -23,6 +23,7 @@ import type { Heir, Outcome } from './box';
 import type { Judged } from './judge';
 import { isAskedTooLong, makeOpening, type Inheritance } from './opening';
 import { countUserActs } from './signs';
+import { describeWatch, watchesIn, type Watch } from './watch';
 
 /** 会話の側に頼むこと。 */
 export interface HandoffHost {
@@ -36,6 +37,8 @@ export interface HandoffHost {
   isAtBreak(): boolean;
   /** 裏で動いている作業の数。分からなければundefined。 */
   backgroundCount(): number | undefined;
+  /** その中身。分からないCLIでは、残っていても空。 */
+  background(): readonly BackgroundTask[];
   /** CLIを止めて、いなくなるのを待つ。残ったプロセスの番号を返す。呼んだその場で止め始める。 */
   stopCli(): Promise<readonly number[]>;
   /**
@@ -70,6 +73,8 @@ export class Handoff {
   private failure: string | undefined;
   /** 自動で始めたなら、続きがあると答えたAIの判断。 */
   private judged: Judged | undefined;
+  /** 親と一緒に止める、外のジョブの見張り。引き継ぎ先が見張り直す。 */
+  private watches: readonly Watch[] = [];
 
   constructor(private readonly host: HandoffHost) {}
 
@@ -141,8 +146,9 @@ export class Handoff {
     else if (current.step === 'stopping') this.drop(current.id, REOPENED);
     else if (this.host.isAtBreak()) {
       const count = this.host.backgroundCount();
+      const watches = watchesIn(count ?? 0, this.host.background());
       if (count === undefined) this.drop(current.id, UNSURE);
-      else if (count === 0) void this.move(current.id);
+      else if (watches !== undefined) void this.move(current.id, watches);
     }
   }
 
@@ -170,13 +176,17 @@ export class Handoff {
     return this.host.store.handoffs;
   }
 
-  private async move(id: string): Promise<void> {
+  private async move(id: string, watches: readonly Watch[]): Promise<void> {
     const { host } = this;
+    this.watches = watches;
     this.isMoving = true;
     this.isLate = false;
     this.canceled = undefined;
     try {
-      host.record.update({ handoff: { id, step: 'stopping' } });
+      const watching = watches.map(describeWatch).join('、');
+      // 途中で落ちても、見張りが止まったことを知らせられるように残す
+      const kept = watching === '' ? {} : { watching };
+      host.record.update({ handoff: { id, step: 'stopping', ...kept } });
       const left = await host.stopCli();
       // 待つ間に、閉じたか、ほかのウィンドウが引き取った。引き取った側が決める
       if (this.isDisposed || !host.holdOwner()) return;
@@ -201,7 +211,13 @@ export class Handoff {
     }
   }
 
-  private drop(id: string, reason: string): void {
+  private drop(id: string, why: string): void {
+    // CLIと一緒に見張りも止めた。見張り直さないと、ジョブの終わりに誰も気付かない
+    const watching = this.current?.watching;
+    const reason =
+      watching === undefined
+        ? why
+        : `${why}。外のジョブの見張りにも止めるよう伝えたので、要るならAIに見張り直させる（${watching}）`;
     this.settle(id, { kind: 'dropped', at: now(), reason });
   }
 
@@ -287,6 +303,7 @@ export class Handoff {
       title,
       before: this.received,
       judged: this.judged,
+      watches: this.watches,
       voices: this.voices,
       ...(plan === undefined
         ? {}

@@ -1,8 +1,8 @@
 /** 引き継ぎを自動で始める判定を、本物のCLIで確かめる場面。run.tsから使う。 */
 /* eslint-disable no-console -- 端末で結果を見るための試験 */
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Conversation } from '../../src/core/conversation';
 import { isAsking } from '../../src/core/handoff/signs';
 import type { ConversationHub } from '../../src/host/hub';
@@ -37,14 +37,39 @@ const TWO_STEPS =
   'one.txtに「1」、two.txtに「2」とだけ書いたファイルを、この順に作って。1回の応答で作るのは1つだけにする。1つ作ったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。';
 
 /** 使える量を縮める。CLIと利用者のフックの両方に効かせる。 */
-function shrink(s: Place, size: number): void {
+function shrink(s: Place, size: number, env: Record<string, string> = {}): void {
   mkdirSync(join(s.cwd, '.claude'), { recursive: true });
   const settings = {
     autoCompactWindow: size,
-    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(size) },
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(size), ...env },
   };
   writeFileSync(join(s.cwd, '.claude/settings.local.json'), JSON.stringify(settings));
 }
+
+/** 本物のGitHubへはつながない、偽のgh。CIは、初めに呼ばれてから決めた秒数で終わる。呼ばれた文は全部残す。 */
+function fakeGh(s: Place, seconds: number): Record<string, string> {
+  const folder = join(dirname(s.cwd), 'bin');
+  mkdirSync(folder, { recursive: true });
+  const body = `#!/bin/bash
+cd '${folder}' || exit 1
+[ -f end ] || echo $(( $(date +%s) + ${seconds} )) > end
+left() { [ "$(date +%s)" -lt "$(cat end)" ]; }
+echo "$$ $*" >> calls.txt
+case "$1 $2" in
+  'run watch') while left; do sleep 1; done; echo 'main CI 4242: success' ;;
+  'run view') if left; then echo '{"status":"in_progress","conclusion":""}'; else echo '{"status":"completed","conclusion":"success"}'; fi ;;
+  *) echo "使えない: $*" >&2; exit 1 ;;
+esac
+`;
+  writeFileSync(join(folder, 'gh'), body, { mode: 0o755 });
+  return { PATH: `${folder}:${process.env['PATH'] ?? ''}` };
+}
+const callsOf = (s: Place): string[] =>
+  readFileSync(join(dirname(s.cwd), 'bin/calls.txt'), 'utf8')
+    .trim()
+    .split('\n');
+const WATCH_CI =
+  'Bashのrun_in_backgroundで「gh run watch 4242 -R octo/demo --exit-status」をそのまま1回だけ始め、終わりを待たずに「CIを待つ」と書いて応答を終える。CIが終わったら、結果（successかfailure）だけをresult.txtに書く。';
 
 export function autoHandoffScenes(
   make: Make,
@@ -59,8 +84,13 @@ export function autoHandoffScenes(
     }
   };
   /** 長くなるように、先にファイルを読ませる。 */
-  const read = (kit: Kit, size = SMALL, files = SMALL_FILES): string => {
-    shrink(kit.s, size);
+  const read = (
+    kit: Kit,
+    size = SMALL,
+    files = SMALL_FILES,
+    extra: Record<string, string> = {},
+  ): string => {
+    shrink(kit.s, size, extra);
     return `まず、${fill(kit.s, files)}を、Readで全部読む（中身は使わない）。その後で、次のことをする。`;
   };
   const open = (kit: Kit): ConversationHub => {
@@ -123,7 +153,47 @@ export function autoHandoffScenes(
       return chat.status === 'idle' && used >= compactAt * 0.85;
     });
 
+  /** 前の会話の見張りが、CLIと一緒に消えた。 */
+  const assertWatchGone = (kit: Kit): void => {
+    const pid = Number(callsOf(kit.s)[0]?.split(' ')[0]);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, '前の見張りが残っている');
+  };
+  /** 引き継いだ先が、CIを始め直さずに状態を見て、結果を書く。 */
+  const sawCi = async (kit: Kit, hub: ConversationHub, parent: Conversation): Promise<void> => {
+    const child = await kit.heir(hub, parent);
+    await kit.until('CIの結果', () => (allow(child), kit.file('result.txt') !== ''));
+    const calls = callsOf(kit.s);
+    console.log(`${kit.s.cwd.split('/').at(-2)}: ghの呼び出し\n  ${calls.join('\n  ')}`);
+    assert.equal(kit.file('result.txt'), 'success');
+    assert.ok(calls.length > 1, '引き継ぎ先がCIを見ていない');
+    assert.ok(calls.every((call) => /^\d+ run (?:watch|view) 4242 /.test(call)));
+    assert.equal(kit.count(), 2);
+  };
+
   return {
+    // CIの見張りだけが残るなら、終わりを待たずに引き継ぎ、引き継ぎ先が見張り直す
+    autoWatch: scene(async (kit) => {
+      const hub = open(kit);
+      const ask = read(kit, SMALL, SMALL_FILES, fakeGh(kit.s, 150)) + WATCH_CI;
+      const parent = begin(kit, hub, ask);
+      await judging(kit, parent);
+      const child = await handed(kit, hub, parent);
+      assert.equal(kit.file('result.txt'), '', '引き継ぐ前に、CIが終わっていた');
+      assertWatchGone(kit);
+      assert.match(users(child)[0] ?? '', /gh run watch 4242 -R octo\/demo --exit-status/);
+      await sawCi(kit, hub, parent);
+    }),
+    // 自分で引き継ぐときも、見張りの終わりを待たない
+    handWatch: scene(async (kit) => {
+      const hub = kit.window();
+      shrink(kit.s, 400_000, fakeGh(kit.s, 60));
+      const parent = begin(kit, hub, WATCH_CI);
+      await kit.rest(parent);
+      assert.equal(parent.handoff.reserve(), undefined);
+      await kit.heir(hub, parent);
+      assertWatchGone(kit);
+      await sawCi(kit, hub, parent);
+    }),
     // 長くなったら自動で始まり、残りだけを1回進める
     autoLong: scene(async (kit) => {
       const hub = open(kit);

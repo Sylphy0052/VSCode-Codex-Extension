@@ -5,6 +5,7 @@ import { toLine } from '../label';
 import { toPast, wrapHandoff } from '../peers/words';
 import type { Judged } from './judge';
 import { endsWithHandoff, isAsking } from './signs';
+import { describeWatch, type Watch } from './watch';
 
 const MAX_PURPOSE = 1_000;
 /** 利用者の発言の、1件と合計の長さ。 */
@@ -33,6 +34,8 @@ export interface Inheritance {
   isCut: boolean;
   /** 自動で引き継いだなら、続きがあると答えたAIの判断。 */
   judged?: Judged | undefined;
+  /** 前の会話と一緒に見張りを止めた、外のジョブ。 */
+  watches?: readonly Watch[];
 }
 /** 利用者の発言と、その前にAIが尋ねた文。「2で」だけを渡しても、何の2かが分からない。 */
 interface Said {
@@ -167,6 +170,7 @@ export function makeOpening(from: Inheritance): Opening {
     said: theirs.join('\n\n'),
     approved: isApproved ? planned.join('\n\n') : undefined,
     rest: rest.join('\n\n'),
+    watches: from.watches?.map(describeWatch) ?? [],
   });
   return {
     ...{ text, purpose },

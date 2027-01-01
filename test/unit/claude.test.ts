@@ -123,6 +123,42 @@ describe('Claude Codeの応答', () => {
     expect(session.backgroundCount()).toBeUndefined();
   });
 
+  it('裏の作業に、実際に動いた文を付け、下位のエージェントの物と、知らせの無い物には付けない', () => {
+    const ran = (backgroundTaskId: string | undefined, agent_id?: string): Raw => ({
+      ...{ type: 'control_request', request_id: 'r1' },
+      request: {
+        ...{ subtype: 'hook_callback', callback_id: 'command-ran' },
+        input: {
+          ...{ hook_event_name: 'PostToolUse', tool_name: 'Bash', agent_id },
+          ...{ tool_input: { command: 'npm test' }, tool_response: { backgroundTaskId } },
+        },
+      },
+    });
+    // 道具の呼び出しに書いてあるのは、利用者のフックが書き換える前の文
+    const input = { command: 'gh run watch 1' };
+    receive(
+      assistant('m1', { type: 'tool_use', id: 't1', name: 'Bash', input }),
+      {
+        ...{ type: 'system', subtype: 'background_tasks_changed' },
+        tasks: ['1', '2', '3'].map((task_id) => ({ task_id, description: 'CIを待つ' })),
+      },
+      ...[ran('1'), ran('2', 'agent'), ran(undefined)],
+    );
+    // 返事が無いと、CLIが待ち続ける
+    const replies = sent.filter(({ type }) => type === 'control_response');
+    expect(replies.slice(-3).map(({ response }) => (response as Raw)['response'])).toEqual([
+      ...[{}, {}, {}],
+    ]);
+    const commands = () => session.background?.().map(({ command }) => command);
+    expect(commands()).toEqual(['npm test', undefined, undefined]);
+    // 一覧が届き直しても、知らせのほうが先に届いても、文は消えない
+    receive(ran('4'), {
+      ...{ type: 'system', subtype: 'background_tasks_changed' },
+      tasks: ['1', '4'].map((task_id) => ({ task_id, description: 'CIを待つ' })),
+    });
+    expect(commands()).toEqual(['npm test', 'npm test']);
+  });
+
   it('裏の作業の種類と名前を答え、終わった後は、結果を読む応答が始まるか3秒たつまで落ち着かない', () => {
     vi.useFakeTimers();
     onTestFinished(() => void vi.useRealTimers());
@@ -330,7 +366,10 @@ describe('計画中の制限', () => {
       type: 'control_request',
       request: {
         subtype: 'initialize',
-        hooks: { PreToolUse: [{ hookCallbackIds: ['plan-guard'] }] },
+        hooks: {
+          PreToolUse: [{ hookCallbackIds: ['plan-guard'] }],
+          PostToolUse: [{ matcher: 'Bash', hookCallbackIds: ['command-ran'] }],
+        },
       },
     });
   });

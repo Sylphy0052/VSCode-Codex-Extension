@@ -18,7 +18,7 @@ import { answerIn, ASIDE, ASIDE_MS, ClaudeAsides } from './claudeAside';
 import { askClaude, catalogClaude } from './claudeCatalog';
 import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { ClaudeOutput } from './claudeOutput';
-import { ClaudeRequests, GUARD, peerTool } from './claudeRequests';
+import { ClaudeRequests, GUARD, RAN, peerTool } from './claudeRequests';
 import { CLI_MODES, type Input } from './claudeTools';
 import { outsideOf, TRUST_OFF, TRUST_ON, whyNoBox, whyNotTrust } from './claudeTrust';
 import { claudeEnv, findCommand, missingReason } from './command';
@@ -110,6 +110,8 @@ class ClaudeSession implements AgentSession {
   private readonly controls = new Map<string, string>();
   /** 裏で動いている作業と、下位のエージェント。 */
   private tasks: BackgroundTask[] = [];
+  /** 裏の作業の番号と、実際に動いた文。下位のエージェントの物は入らない。 */
+  private readonly commands = new Map<string, string>();
   /** 裏の作業が終わった時刻。その結果を読む応答が始まったら消す。応答の途中なら、応答の終わりから数える。 */
   private clearedAt: number | undefined;
   /** 計画への返事を待つ間、道具を全部断っているか。 */
@@ -160,6 +162,7 @@ class ClaudeSession implements AgentSession {
     this.agents = new ClaudeAgents(start, this.output);
     this.requests = new ClaudeRequests(start, this.agents, {
       send: (message) => this.process.send(message),
+      onBackground: (taskId, command) => void this.commands.set(taskId, command),
       isFrozen: () => this.isFrozen,
       isInterrupting: () => this.isInterrupting,
       mode: () => this.mode,
@@ -183,7 +186,10 @@ class ClaudeSession implements AgentSession {
     });
     this.control({
       subtype: 'initialize',
-      hooks: { PreToolUse: [{ hookCallbackIds: [GUARD], timeout: GUARD_WAIT_S }] },
+      hooks: {
+        PreToolUse: [{ hookCallbackIds: [GUARD], timeout: GUARD_WAIT_S }],
+        PostToolUse: [{ matcher: 'Bash', hookCallbackIds: [RAN] }],
+      },
       ...(start.tools === undefined ? {} : { sdkMcpServers: [start.tools.name] }),
     });
     this.firstSettings = this.control({ subtype: 'get_settings' });
@@ -383,7 +389,10 @@ class ClaudeSession implements AgentSession {
     return this.schedules.size > 0 ? undefined : this.tasks.length + (this.isResponding ? 1 : 0);
   }
   background(): readonly BackgroundTask[] {
-    return this.tasks;
+    return this.tasks.map((task) => {
+      const command = this.commands.get(task.id);
+      return command === undefined ? task : { ...task, command };
+    });
   }
   isSettling(): boolean {
     return this.clearedAt !== undefined && Date.now() - this.clearedAt < SETTLE_MS;

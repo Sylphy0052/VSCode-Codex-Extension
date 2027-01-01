@@ -10,6 +10,8 @@ import { FROZEN_REASON, SEND, toSpeaking } from './speaking';
 import { noteWaived } from './trust';
 
 export const GUARD = 'plan-guard';
+/** シェルの道具が動いた後の知らせ。 */
+export const RAN = 'command-ran';
 /** Claude Code同士で文を送る、CLIの本体の道具。許可を聞かずに送る。 */
 const OWN_SEND = 'SendMessage';
 /** 利用者へ聞くこと自体が目的の道具。 */
@@ -84,6 +86,8 @@ const toHookPass = (updatedInput: Input | undefined): Raw =>
 
 export interface RequestsHost {
   send(message: Raw): boolean;
+  /** この会話のAIが動かした文が、裏の作業になった。 */
+  onBackground(taskId: string, command: string): void;
   /** 計画への返事を待つ間、道具を全部断っているか。 */
   isFrozen(): boolean;
   /** 利用者が止めて、CLIが止まるのを待っているか。 */
@@ -339,6 +343,14 @@ export class ClaudeRequests {
   onRequest(requestId: string, request: Raw): void {
     if (request['subtype'] === 'hook_callback') {
       const hook = record(request['input']);
+      if (request['callback_id'] === RAN) {
+        this.respond(requestId, {});
+        // 利用者のフックが書き換えた後の、実際に動いた文が入っている。下位のエージェントの物は数えない
+        const taskId = text(record(hook['tool_response'])['backgroundTaskId']);
+        const command = text(record(hook['tool_input'])['command']);
+        if (taskId !== '' && text(hook['agent_id']) === '') this.host.onBackground(taskId, command);
+        return;
+      }
       const answer = this.guard(hook);
       if (answer !== undefined) this.respond(requestId, answer);
       else this.hold(requestId, hook);

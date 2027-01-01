@@ -236,6 +236,7 @@ export class Conversation {
     this.handoff = new Handoff({
       ...{ store, record, talk, provider, holdOwner, isAtBreak },
       backgroundCount: () => this.runner.backgroundCount,
+      background: () => this.runner.background,
       stopCli: () => this.runner.stop(),
       passOn: (heir, isLate) => options.passOn?.(heir, isLate) ?? false,
       show: (heirId, isAuto) => options.onPassed?.(heirId, isAuto),
