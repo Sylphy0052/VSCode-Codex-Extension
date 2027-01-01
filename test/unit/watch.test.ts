@@ -52,7 +52,10 @@ describe('外のジョブの見張りを見分ける', () => {
     'gh pr checks my-branch --watch',
     'gh run watch 123 -R "$repo"',
     'gh run watch 123 -R "a b/c`d`"',
+    'gh run watch 123 -R -x/demo',
+    'gh run watch 123 -R ../demo',
     // 読めない
+    `gh run watch 123${' '.repeat(4_000)}`,
     'gh run watch 123 --unknown',
     'gh run watch 123 --interval x',
     'gh run watch 123 "',

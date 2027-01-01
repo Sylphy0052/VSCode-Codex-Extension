@@ -156,7 +156,7 @@ export function autoHandoffScenes(
   /** 引き継いだ先が、CIを始め直さずに状態を見て、結果を書く。 */
   const sawCi = async (kit: Kit, hub: ConversationHub, parent: Conversation): Promise<void> => {
     const child = await kit.heir(hub, parent);
-    await kit.until('CIの結果', () => (allow(child), kit.file('result.txt')));
+    await kit.until('CIの結果', () => (allow(child), kit.file('result.txt') !== ''));
     const calls = callsOf(kit.s);
     console.log(`${kit.s.cwd.split('/').at(-2)}: ghの呼び出し\n  ${calls.join('\n  ')}`);
     assert.equal(kit.file('result.txt'), 'success');

@@ -20,8 +20,10 @@ export interface Watch {
 
 const RUN = /^\d{1,20}$/;
 const PULL = /^(?:\d{1,10}|https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d{1,10})$/;
-const REPO = /^(?:[\w.-]+\/){1,2}[\w.-]+$/;
+const REPO = /^(?:\w[\w.-]*\/){1,2}[\w.][\w.-]*$/;
 const SECONDS = /^\d{1,5}$/;
+/** これより長い文は読まない。見張りは短く、見回りのたびに読むため。 */
+const MAX_COMMAND = 4_000;
 const LIMIT = /^\d{1,6}[smhd]?$/;
 
 /** 見張りの種類ごとの、対象の形と、付いていてよい指定。 */
@@ -87,6 +89,7 @@ function isLook(step: Step): boolean {
 
 /** コマンドの全体が、知っている見張りか。 */
 export function readWatch(command: string): Watch | undefined {
+  if (command.length > MAX_COMMAND) return undefined;
   const { steps, isBroken, isOdd } = parse(command);
   if (isBroken || isOdd) return undefined;
   const watches = steps.flatMap((step) => readStep(step) ?? []);
