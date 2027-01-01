@@ -5,6 +5,7 @@ import { basename, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { reviewCommand } from '../../src/core/review/command';
 import { BLIND_REASON, placeOf, review } from '../../src/core/review/review';
+import { parse } from '../../src/core/review/shell';
 
 const CWD = '/work/repo';
 const kinds = (command: string, isContained = false): string[] => [
@@ -531,6 +532,11 @@ describe('レビューで見つけた抜け道', () => {
       git fetch --upload-pack='touch /tmp/x;git-upload-pack' .
       git pull --upl=x origin
       git ls-remote --exec=x .
+      git ls-remote --up='sh x' .
+      git ls-remote --u=x .
+      git push --e=x origin a
+      git clone --t=/tmp/t a b
+      git difftool --e x
       git clone -u x a b
       git clone -c core.sshCommand=x a b
       git clone --template=/tmp/t a b
@@ -769,5 +775,33 @@ describe('レビューで見つけた抜け道', () => {
     expect(how('~', true)).toBe('ask');
     expect(how('~/.claude/projects', true)).toBe('allow');
     expect(how('~/.config', false)).toBe('allow');
+  });
+});
+
+describe('向け替えの読み方', () => {
+  const read = (command: string) => {
+    const [step] = parse(command).steps;
+    return [step?.words, step?.writes].map((words) => words?.map((word) => word.text));
+  };
+
+  it.each([
+    // 引用符を付けた数字は引数で、付けていない数字は向け替えの番号
+    ["x '123'>a", ['x', '123'], ['a']],
+    ['x "1"2>a', ['x', '12'], ['a']],
+    ['x \\2>a', ['x', '2'], ['a']],
+    ['x 2>a', ['x'], ['a']],
+    ['x 2>&1', ['x'], []],
+    ['2>a x', ['x'], ['a']],
+    ['x a2>b', ['x', 'a2'], ['b']],
+    // 番号で始まるファイルへ書く
+    ['x >&2a', ['x'], ['2a']],
+  ])('%s', (command, words, writes) => {
+    expect(read(command)).toEqual([words, writes]);
+  });
+
+  it('`\\`が長く続く本文でも、すぐに終わる', () => {
+    const started = Date.now();
+    parse(`cat <<EOF\n${'\\'.repeat(100_000)}a\nEOF`);
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 });

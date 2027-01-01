@@ -55,6 +55,13 @@ const LEADING = /^(?:if|then|elif|else|while|until|do|time|!|\{)$/;
 /** 1語の中で、配列の添字とみなして調べる数。 */
 const MAX_SUBSCRIPTS = 20;
 
+/** 行の終わりに続く`\`の数。 */
+function countTail(line: string): number {
+  let count = 0;
+  while (line.charAt(line.length - 1 - count) === '\\') count += 1;
+  return count;
+}
+
 const ESCAPES: Record<string, string> = {
   ...{ a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' },
 };
@@ -512,8 +519,14 @@ export class Reader {
   }
 
   private redirect(char: '<' | '>'): void {
-    // `2>`の数字は、コマンドの引数ではない
-    if (this.word !== undefined && /^\d+$/.test(this.word.text)) this.word = undefined;
+    // `2>`の数字は、コマンドの引数ではない。`'2'>`なら引数
+    const digits = /^\d+$/.exec(this.word?.text ?? '')?.[0];
+    if (digits !== undefined) {
+      const from = this.at - 1 - digits.length;
+      const isBare =
+        this.text.startsWith(digits, from) && !/[^ \t\n;|&()<>]/.test(this.text.charAt(from - 1));
+      if (isBare) this.word = undefined;
+    }
     if (this.text.charAt(this.at) === '(') {
       this.at += 1;
       this.nest();
@@ -526,7 +539,8 @@ export class Reader {
       this.hereString();
     } else if (char === '<' && this.text.charAt(this.at) === '<') this.heredoc();
     else {
-      const more = this.match(/&(?:\d+|-)|[>|&]?/) ?? '';
+      // `>&2a`は、`2a`というファイルへ書く
+      const more = this.match(/&(?:\d+|-)(?=[ \t\n;|&()<>]|$)|[>|&]?/) ?? '';
       this.at += more.length;
       if (!/^&[\d-]/.test(more)) this.into = char === '<' ? this.step.reads : this.step.writes;
     }
@@ -587,7 +601,7 @@ export class Reader {
           this.isOdd = true;
         }
         // 引用符の無い本文では、`\`で終わる行は次の行とつながり、次の行は区切りにならない
-        isJoined = !isQuoted && (/\\+$/.exec(line)?.[0].length ?? 0) % 2 === 1;
+        isJoined = !isQuoted && countTail(line) % 2 === 1;
       }
       const body = lines.join('\n');
       step.inputs.push(body);

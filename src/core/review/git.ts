@@ -197,23 +197,23 @@ function launchesOther({ sub, args }: GitCall): boolean {
     case 'clone':
     case 'init':
       return (
-        hasLong(args, '--upload-pack', '--upl') ||
-        hasLong(args, '--template', '--te') ||
+        hasLong(args, '--upload-pack', '--u') ||
+        hasLong(args, '--template', '--t') ||
         (sub === 'clone' && hasShort(args, 'u', 'bcjo'))
       );
     case 'fetch':
     case 'pull':
     case 'ls-remote':
     case 'fetch-pack':
-      return hasLong(args, '--upload-pack', '--upl') || hasLong(args, '--exec', '--ex');
+      return hasLong(args, '--upload-pack', '--u') || hasLong(args, '--exec', '--e');
     case 'push':
     case 'send-pack':
     case 'archive':
-      return hasLong(args, '--receive-pack', '--rece') || hasLong(args, '--exec', '--ex');
+      return hasLong(args, '--receive-pack', '--rec') || hasLong(args, '--exec', '--e');
     case 'grep':
       return hasShort(args, 'O', 'efABCm') || hasLong(args, '--open-files-in-pager', '--op');
     case 'difftool':
-      return hasShort(args, 'x', 't') || hasLong(args, '--extcmd', '--ext');
+      return hasShort(args, 'x', 't') || hasLong(args, '--extcmd', '--e');
     default:
       return false;
   }
