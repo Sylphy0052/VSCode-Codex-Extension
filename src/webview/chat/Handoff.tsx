@@ -1,7 +1,7 @@
 import type { ChatMeta, FromChat, HandoffStep } from '../../shared/model';
 
 const NEXT: Record<HandoffStep, string> = {
-  reserved: '作業が一区切りついたら、新しい会話へ引き継ぐ。',
+  reserved: '作業が一区切りついたら、新しい会話へ引き継ぐ。待ち行列の指示も移す。',
   stopping: '新しい会話へ引き継ぐため、前の作業を止めている。',
   moved: 'この会話は、新しい会話へ引き継いだ。',
 };

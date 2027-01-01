@@ -4,20 +4,11 @@
  * 書くのは会話を動かしているウィンドウだけで、ほかのウィンドウは読むだけにする。
  */
 import { randomUUID } from 'node:crypto';
-import {
-  isMode,
-  type HoldReason,
-  type ItemOf,
-  type Mode,
-  type Peer,
-  type QueueEntry,
-  type QueueOp,
-  type QueueView,
-} from '../shared/model';
+import type { HoldReason, ItemOf, Mode, Peer, QueueOp, QueueView } from '../shared/model';
 import type { Courier, Letter } from './courier';
-import { isId } from './letters';
 import { isResuming } from './plan/delivery';
 import { wrapLetter } from './peers/words';
+import { isOpeningEntry, parseSaved, type Carried, type Entry, type Saved } from './queueRecord';
 import { redact } from './redact';
 import type { RequestResult } from './requests';
 import { COMMAND_LATER, isCommand, markerFor, withMarker } from './speech';
@@ -25,18 +16,6 @@ import type { ConversationMeta, ConversationStore } from './store';
 
 type UserItem = ItemOf<'user'>;
 
-interface Entry extends Omit<QueueEntry, 'isMasked'> {
-  /** 伏せた部分があるか。 */
-  hasSecret?: boolean;
-  createdAt: string;
-  /** 届かずに戻ってきた物か。 */
-  isBack?: boolean;
-  /** 別の会話から届いた文だけにある物。requestIdは、送り手が進み具合を見る番号。 */
-  requestId?: string;
-  expectReply?: boolean;
-  /** 前の会話から引き継いだ、始めの文か。 */
-  isOpening?: boolean;
-}
 /** 別の会話から届いた文。 */
 export interface Incoming {
   requestId: string;
@@ -53,13 +32,6 @@ export interface Direct {
   mode: Mode;
   createdAt: string;
 }
-interface Saved {
-  held?: HoldReason | undefined;
-  entries: Entry[];
-  /** CLIへ渡したが、届いたとまだ分からない物。 */
-  sending: Entry[];
-}
-
 export interface QueueHost {
   readonly store: ConversationStore;
   readonly courier: Courier;
@@ -83,19 +55,14 @@ export interface QueueHost {
 
 const NOT_YOURS = '別の会話から届いた文は直せない。要らなければ消す';
 const GONE = 'その指示は、もう待ち行列に無い。先に送ったか、消している';
-const REASONS = new Set<unknown>([
-  'interrupted',
-  'failed',
-  'reopened',
-  'editing',
-] satisfies HoldReason[]);
-
 export class SendQueue {
   private saved: Saved = { entries: [], sending: [] };
   /** 伏せる前の文。このウィンドウで預かった物にだけある。 */
   private readonly raw = new Map<string, string>();
   /** この応答で渡して、届いたとまだ分からない物。 */
   private readonly open = new Set<string>();
+  /** 利用者が直している指示。 */
+  private editing: string | undefined;
   /** 記録を読めなかったか。上書きすると、残っていた指示を取り戻せなくなる。 */
   private isUnreadable = false;
 
@@ -120,6 +87,17 @@ export class SendQueue {
   /** 利用者が書いた指示の数。別の会話の文は数えない。 */
   get countOfUser(): number {
     return this.saved.entries.filter(({ from }) => from === undefined).length;
+  }
+  /** 利用者が、残っている指示を直している途中か。前から止めてあれば、止めた理由には出ない。 */
+  get isEditing(): boolean {
+    const { entries, held } = this.saved;
+    return entries.some(({ id }) => id === this.editing) || (this.count > 0 && held === 'editing');
+  }
+  /** 続けて送る次の1件が、利用者の発言か。コマンドは、この会話に効かせる物なので数えない。 */
+  get hasNextOfUser(): boolean {
+    const [next] = this.saved.entries;
+    if (next === undefined || !this.isMoving) return false;
+    return next.from === undefined && !isCommand(next.text);
   }
   /** 止めていない指示が残っているか。応答が終わると、続けて送る。 */
   get isMoving(): boolean {
@@ -149,9 +127,37 @@ export class SendQueue {
     this.save({ entries: [...entries, this.entryOf(id, text, mode)], ...hold });
   }
 
-  /** 会話を作った時に止めておいた、前の会話から引き継いだ始めの文を送る。 */
-  begin(id: string): void {
+  /** 会話を作った時に止めておいた、前の会話から引き継いだ始めの文を送る。raw: 一緒に移した指示の、伏せる前の文。 */
+  begin(id: string, raw: ReadonlyMap<string, string>): void {
+    for (const entry of this.saved.entries) {
+      const written = raw.get(entry.id);
+      if (written !== undefined) this.raw.set(entry.id, written);
+    }
     if (this.saved.entries.some((entry) => entry.id === id)) this.release();
+  }
+
+  /** 引き継ぎ先へ移す指示。無ければundefined。移した先で預かるまで、ここからは消さない。 */
+  get carried(): Carried | undefined {
+    const { entries, held } = this.saved;
+    if (entries.length === 0) return undefined;
+    const from = this.conversationId;
+    return {
+      // 別の会話から届いた文は、送り手が、届いた会話の進み具合を見ている
+      entries: entries.map((entry) =>
+        entry.requestId === undefined ? entry : { arrivedAt: from, ...entry },
+      ),
+      isHeld: held !== undefined,
+    };
+  }
+  /** 伏せる前の文。記録には書かずに、引き継ぎ先へ渡す。 */
+  get written(): ReadonlyMap<string, string> {
+    return this.raw;
+  }
+  /** 引き継ぎ先が預かった。ここには残さない。 */
+  empty(): void {
+    if (this.count === 0) return;
+    this.save({ entries: [], held: undefined });
+    this.raw.clear();
   }
 
   /** 別の会話から届いた文を末尾に積む。held: 続けて送らずに止める理由。 */
@@ -160,7 +166,8 @@ export class SendQueue {
     const { entries, sending } = this.saved;
     if (this.has(id) || [...entries, ...sending].some((e) => e.requestId === requestId)) {
       // 積んだ直後に落ちて、やり直している。先に進んでいれば、その進み具合を書く
-      if (this.host.store.queued.mark(this.conversationId, id) === 'sent') this.arrive(requestId);
+      if (this.host.store.queued.mark(this.conversationId, id) === 'sent')
+        this.arrive({ requestId });
       this.report();
       return;
     }
@@ -237,6 +244,7 @@ export class SendQueue {
   apply(op: QueueOp): string | undefined {
     if (op.op === 'resume') {
       if (this.isOpeningUnsure) return OPENING_UNSURE;
+      this.editing = undefined;
       this.release();
       return undefined;
     }
@@ -257,6 +265,7 @@ export class SendQueue {
     const others = entries.filter((other) => other !== entry);
     switch (op.op) {
       case 'edit':
+        this.editing = entry.id;
         if (held === undefined) this.save({ held: 'editing' });
         return undefined;
       case 'save': {
@@ -378,11 +387,11 @@ export class SendQueue {
   report(): void {
     const { entries, sending, held } = this.saved;
     const { requests } = this.host.store;
-    const tell = ({ requestId }: Entry, next: RequestResult): void => {
+    const tell = ({ requestId, arrivedAt = this.conversationId }: Entry, next: RequestResult) => {
       if (requestId === undefined) return;
-      const now = requests.state(this.conversationId, requestId);
+      const now = requests.state(arrivedAt, requestId);
       const isSame = now.state === next.state && 'reason' in now && now.reason === next.reason;
-      if (!isSame) requests.setResult(this.conversationId, requestId, next);
+      if (!isSame) requests.setResult(arrivedAt, requestId, next);
     };
     const stopped = held === undefined ? undefined : '相手の待ち行列が止まっている';
     const reason = stopped ?? this.host.busyReason() ?? '';
@@ -393,13 +402,13 @@ export class SendQueue {
       else tell(entry, { state: 'sending', reason: '' });
     }
   }
-  private arrive(requestId: string | undefined): void {
-    if (requestId !== undefined) this.host.store.requests.markSent(this.conversationId, requestId);
+  private arrive({ requestId, arrivedAt = this.conversationId }: Partial<Entry>): void {
+    if (requestId !== undefined) this.host.store.requests.markSent(arrivedAt, requestId);
   }
-  private refuse({ requestId }: Entry): void {
+  private refuse({ requestId, arrivedAt = this.conversationId }: Entry): void {
     if (requestId === undefined) return;
     const result = { state: 'refused', reason: '相手の利用者が、読ませる前に消した' } as const;
-    this.host.store.requests.setResult(this.conversationId, requestId, result);
+    this.host.store.requests.setResult(arrivedAt, requestId, result);
   }
 
   private release(): void {
@@ -407,6 +416,7 @@ export class SendQueue {
     this.next();
   }
   private endEdit(): void {
+    this.editing = undefined;
     if (this.saved.held === 'editing') this.release();
   }
 
@@ -414,9 +424,11 @@ export class SendQueue {
   private take(entry: Entry): void {
     const { entries, sending } = this.saved;
     this.open.add(entry.id);
+    const isRestHeld = isOpeningEntry(entry) && this.saved.isRestHeld === true;
     this.save({
       entries: entries.filter((other) => other !== entry),
       sending: [...sending, entry],
+      ...(isRestHeld ? { held: 'carried' } : {}),
     });
   }
 
@@ -441,9 +453,12 @@ export class SendQueue {
     if (written !== undefined) this.raw.set(back.id, written);
     this.raw.delete(id);
     this.host.put({ ...shownOf(entry), delivery: 'queued' });
+    // 残りだけを止めてあった。始めの文は、止めずにもう一度送る
+    const isOnlyRest = isOpeningEntry(entry) && this.saved.held === 'carried';
     this.save({
       entries: this.withBack(back),
       sending: sending.filter((other) => other !== entry),
+      ...(isOnlyRest ? { held: undefined } : {}),
     });
   }
   private withBack(back: Entry): Entry[] {
@@ -474,10 +489,13 @@ export class SendQueue {
           this.report();
           return;
         }
-        this.arrive(entry.requestId);
+        this.arrive(entry);
         this.open.delete(id);
         this.raw.delete(id);
-        this.save({ sending: this.saved.sending.filter((other) => other.id !== id) });
+        this.save({
+          sending: this.saved.sending.filter((other) => other.id !== id),
+          ...(isOpeningEntry(entry) ? { isRestHeld: undefined } : {}),
+        });
       },
       send: () => {
         // 利用者がここで書いた文のほかは、今の権限で動く。別の会話の文では、止まった作業を続けたことにもしない
@@ -496,15 +514,6 @@ const OPENING_HELD =
   '前の会話から引き継いだ内容を、まだ送っていない。先に、待ち行列の「続けて送る」を押す';
 const OPENING_FIXED =
   '前の会話から引き継いだ内容は、消したり直したりできない。続けないなら、この会話を閉じる';
-const isOpeningEntry = ({ isOpening }: Entry): boolean => isOpening === true;
-
-/** これから作る会話の待ち行列。前の会話から引き継いだ始めの文だけを、止めた形で入れておく。 */
-export function openingQueue(opening: { openingId: string; text: string; mode: Mode }): object {
-  const { openingId: id, text, mode } = opening;
-  const entry: Entry = { id, text, mode, createdAt: new Date().toISOString(), isOpening: true };
-  return { held: 'reopened', entries: [entry], sending: [] } satisfies Saved;
-}
-
 /** CLIへ渡す文。別の会話から届いた文は、利用者の発言と見分けられる囲いに入れる。 */
 function wordsOf({ id, text, from, expectReply = false }: Entry): string {
   return from === undefined ? text : wrapLetter(id, { from, text, expectReply });
@@ -515,26 +524,4 @@ function shownOf({ id, text, from, isOpening }: Entry): UserItem {
     ...(from === undefined ? {} : { from }),
     ...(isOpening === true ? { isOpening } : {}),
   };
-}
-
-/** 待ち行列が無ければ空を返す。形が違えば投げる。 */
-function parseSaved(raw: unknown): Saved {
-  if (raw === undefined) return { entries: [], sending: [] };
-  const { held, entries, sending } = (raw ?? {}) as Partial<Record<keyof Saved, unknown>>;
-  const isWhole =
-    (held === undefined || REASONS.has(held)) &&
-    [entries, sending].every((list) => Array.isArray(list) && list.every(isEntry));
-  if (!isWhole) throw new Error('待ち行列の記録が壊れている');
-  return raw as Saved;
-}
-
-function isEntry(raw: unknown): raw is Entry {
-  const { id, text, mode, createdAt } = (raw ?? {}) as Partial<Record<keyof Entry, unknown>>;
-  return (
-    typeof id === 'string' &&
-    isId(id) &&
-    typeof text === 'string' &&
-    isMode(mode) &&
-    typeof createdAt === 'string'
-  );
 }

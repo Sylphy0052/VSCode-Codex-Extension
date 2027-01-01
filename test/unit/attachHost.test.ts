@@ -201,6 +201,24 @@ describe('ファイルの選択', () => {
     expect(told(panel, 'insert')).toEqual([{ type: 'insert', text: '@a.ts' }]);
     expect(told(panel, 'refused')).toMatchObject([{ text: expect.stringContaining('fake.png: ') }]);
   });
+
+  it('隠れている間に付けられなかった理由をまだ見せていないタブは、引き継いだ後も閉じない', async () => {
+    const parent = openChat();
+    send(parent, '検索を速くして');
+    parent.setView({ active: true, visible: true });
+    run('agentSessions.handOffChat');
+    parent.setView({ active: false, visible: false });
+    await pick(parent, file('fake.png'));
+    // 隠れたタブには何も届かないので、読み終える長さだけ待つ
+    await new Promise((done) => setTimeout(done, 300));
+    cli.emit({ type: 'end', interrupted: false });
+    await vi.waitFor(() => expect(mock.panels).toHaveLength(2));
+    expect(parent.isDisposed).toBe(false);
+    parent.receive({ type: 'ready' });
+    expect(told(parent, 'refused')).toMatchObject([
+      { text: expect.stringContaining('fake.png: ') },
+    ]);
+  });
 });
 
 describe('`@`の候補', () => {
@@ -315,6 +333,21 @@ describe('選択範囲を会話に付ける', () => {
     expect(told(panel, 'insert')).toEqual([]);
     panel.receive({ type: 'ready' });
     expect(told(panel, 'insert')).toEqual([{ type: 'insert', text: TEXT }]);
+  });
+
+  it('まだ入力欄へ入れていない文が残るタブは、引き継いだ後も閉じずに、開いた時に入れる', async () => {
+    const parent = openChat();
+    send(parent, '検索を速くして');
+    parent.setView({ active: true, visible: true });
+    run('agentSessions.handOffChat');
+    parent.setView({ active: false, visible: false });
+    select(chosen());
+    attach();
+    cli.emit({ type: 'end', interrupted: false });
+    await vi.waitFor(() => expect(mock.panels).toHaveLength(2));
+    expect(parent.isDisposed).toBe(false);
+    parent.receive({ type: 'ready' });
+    expect(told(parent, 'insert')).toEqual([{ type: 'insert', text: TEXT }]);
   });
 
   it.each([

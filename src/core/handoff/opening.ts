@@ -36,6 +36,8 @@ export interface Inheritance {
   judged?: Judged | undefined;
   /** 前の会話と一緒に見張りを止めた、外のジョブ。 */
   watches?: readonly Watch[];
+  /** 始めの文に続けて、送信待ちだった指示が届くか。 */
+  hasNext?: boolean;
 }
 /** 利用者の発言と、その前にAIが尋ねた文。「2で」だけを渡しても、何の2かが分からない。 */
 interface Said {
@@ -171,6 +173,7 @@ export function makeOpening(from: Inheritance): Opening {
     approved: isApproved ? planned.join('\n\n') : undefined,
     rest: rest.join('\n\n'),
     watches: from.watches?.map(describeWatch) ?? [],
+    hasNext: from.hasNext === true,
   });
   return {
     ...{ text, purpose },

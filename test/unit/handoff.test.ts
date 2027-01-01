@@ -307,22 +307,6 @@ describe('区切りでの引き継ぎ', () => {
     expect(countOfConversations()).toBe(1);
   });
 
-  it('待ち行列の指示を全部送ってから引き継ぐ', async () => {
-    const hub = window();
-    const parent = talked(hub, true);
-    parent.send('測るのも頼む', 'edit');
-    parent.handoff.reserve();
-    cli.emit({ type: 'end', interrupted: false });
-    await settled();
-    expect(sends().at(-1)?.text).toContain('測るのも頼む');
-    expect(countOfConversations()).toBe(1);
-    cli.emit({ type: 'text', id: 't2', text: '測った', part: 'full' });
-    cli.emit({ type: 'end', interrupted: false });
-    await settled();
-    expect(countOfConversations()).toBe(2);
-    expect(sends().at(-1)?.text).toContain('測るのも頼む');
-  });
-
   it('止めている間と引き継いだ後は、親への発言を断り、CLIを動かさない', async () => {
     const hub = window();
     const parent = talked(hub);

@@ -149,12 +149,19 @@ export interface Carried {
   rest: string;
   /** 見張り直す外のジョブ。囲いの外に出すので、決まった形の字だけで組み立てる。 */
   watches: readonly string[];
+  /** この文に続けて、利用者の送信待ちだった発言が届くか。 */
+  hasNext: boolean;
 }
+/** 送信待ちだった発言は、次の発言として届く。先に残りを始めると、頼みが変わっていても止まらない。 */
+const NEXT_COMES =
+  '- この文のすぐ後に、次の発言が届く。この文には「引き継いだ」とだけ答え、道具を使わず、作業も始めない。残りの作業は、次の発言を読んでから、それと合わせて進める。';
+const NEXT_COMES_AFTER_WATCH =
+  '- この文のすぐ後に、次の発言が届く。この文では、上のジョブの状態を見て、まだなら裏で見張り直すことだけをする。ほかの作業は始めない。残りの作業は、次の発言を読んでから、それと合わせて進める。';
 /**
  * 引き継ぎ先へ渡す、前の会話の記録。利用者の言葉と承認した計画は、別の囲いに分け、番号を囲いの外で示す。
  * 見出しだけで分けると、AIの文の中に同じ見出しを書いて、利用者の頼みに見せられる。
  */
-export function wrapHandoff({ said, approved, rest, watches }: Carried): string {
+export function wrapHandoff({ said, approved, rest, watches, hasNext }: Carried): string {
   const [mine, plan, other] = [randomUUID(), randomUUID(), randomUUID()];
   const box = (id: string, text: string): string => fence(id, withoutMentions(text), 'past-record');
   const guide = [
@@ -171,6 +178,7 @@ export function wrapHandoff({ said, approved, rest, watches }: Carried): string 
           ...watches.map((watch) => `  - ${watch}`),
         ]),
     `- 足りないときだけ、${PEER_SERVER}のrecall_lineageで前の会話を読む。`,
+    ...(hasNext ? [watches.length === 0 ? NEXT_COMES : NEXT_COMES_AFTER_WATCH] : []),
   ];
   return [
     guide.join('\n'),

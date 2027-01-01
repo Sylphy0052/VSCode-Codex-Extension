@@ -273,12 +273,12 @@ export class ConversationHub {
   }
 
   /** 引き継ぎ先の会話を作り、始めの文を渡す。やり直しても、2つは作らず、2度は渡さない。 */
-  private passOn(heir: Heir, isLate: boolean): boolean {
+  private passOn(heir: Heir, isLate: boolean, written: ReadonlyMap<string, string>): boolean {
     if (!createHeir(this.store, this.owner, heir)) return false;
     const conversation = this.open(heir.id);
     if (conversation === undefined) throw new Error('作った会話の記録が見つからない');
     // ほかのウィンドウが先に開いていれば、始めの文は待ち行列に止めてある。利用者がそこで続ける
-    if (!conversation.isRemote && !isLate) conversation.takeOver(heir.openingId);
+    if (!conversation.isRemote && !isLate) conversation.takeOver(heir.openingId, written);
     return true;
   }
 
@@ -388,7 +388,7 @@ export class ConversationHub {
         }),
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
-      passOn: (heir, isLate) => this.passOn(heir, isLate),
+      passOn: (heir, isLate, written) => this.passOn(heir, isLate, written),
       onPassed: (heirId, isAuto) => {
         const from = id();
         if (from !== undefined) this.hooks.onPassed?.(from, heirId, isAuto);

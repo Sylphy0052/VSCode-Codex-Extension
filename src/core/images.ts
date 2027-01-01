@@ -6,6 +6,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import {
+  copyFileSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -93,6 +94,15 @@ export class ImageBox {
       if (file?.isUnsent === true) renameSync(file.path, join(folder, file.id));
     }
     return undefined;
+  }
+
+  /** 文に付いた画像を、引き継ぎ先の会話でも使えるように写す。残っていない物は、送る時に知らせる。 */
+  copy(from: string, to: string, text: string): void {
+    const found = imageIds(text).flatMap((id) => this.find(from, id) ?? []);
+    if (found.length === 0) return;
+    const folder = this.folderOf(to);
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    for (const { id, path } of found) copyFileSync(path, join(folder, id));
   }
 
   /** CLIへ渡す形にする。画像が残っていなければ投げる。 */

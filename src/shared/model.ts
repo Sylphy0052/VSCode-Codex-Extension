@@ -278,8 +278,9 @@ export interface QueueEntry {
 /**
  * 待ち行列を止めている理由。止めている間は、応答が終わっても送らない。
  * interrupted: 中断した。failed: 作業が失敗した。reopened: 会話を開き直した。editing: 直している途中。
+ * carried: 引き継ぐ前の会話で、止めてあった。
  */
-export type HoldReason = 'interrupted' | 'failed' | 'reopened' | 'editing';
+export type HoldReason = 'interrupted' | 'failed' | 'reopened' | 'editing' | 'carried';
 export interface QueueView {
   entries: QueueEntry[];
   held?: HoldReason;
