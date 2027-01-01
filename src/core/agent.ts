@@ -14,8 +14,9 @@ import type {
 import type { Edit } from './edits';
 import type { ImageFile } from './images';
 import type { PastList, PastRecord, PastSession } from './past';
+import type { Action, Verdict } from './review/review';
 
-/** CLIから届く出来事は、この14種だけ。 */
+/** CLIから届く出来事は、この15種だけ。 */
 export type AgentEvent =
   /** 応答が始まった。裏の作業が終わったときなど、発言を送らなくても始まることがある。 */
   | { type: 'begin' }
@@ -63,6 +64,8 @@ export type AgentEvent =
       /** ファイルの変更の中身。 */
       edits?: Edit[];
     }
+  /** ふだんなら聞く操作を、Autoモードで聞かずに通した。 */
+  | { type: 'waived'; title: string; detail: string; agent?: string; reason: string }
   | { type: 'question'; requestId: string; questions: Question[] }
   | { type: 'plan'; requestId: string; markdown: string }
   | ({ type: 'profile' } & Profile)
@@ -150,6 +153,11 @@ export interface AgentStart {
   resume?: string;
   /** AIが使う、会話間のツール。無ければ渡さない。 */
   tools?: ToolLink;
+  /**
+   * 「確認を省く」権限で、この操作を聞かずに通してよいか。無ければ全部聞く。
+   * doubtは、CLIの安全確認が止めた理由。審査で気づかなくても聞く。
+   */
+  review?(action: Action, doubt?: string): Verdict;
   onSession(ref: string): void;
   emit(event: AgentEvent): void;
 }
@@ -162,6 +170,8 @@ export interface AgentProvider {
   blocked?(): string | undefined;
   /** 計画モードを使えないときの理由。 */
   planBlocked?(): string | undefined;
+  /** 「確認を省く」権限を使えないときの理由。無ければ、まだ作っていない。 */
+  trustBlocked?(): string | undefined;
   /** この文を渡せない理由。渡すと一部が消える物を、送る前に断る。 */
   whyNotSay?(text: string, imageCount: number): string | undefined;
   start(options: AgentStart): AgentSession;

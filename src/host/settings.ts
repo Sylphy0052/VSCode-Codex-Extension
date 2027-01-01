@@ -43,6 +43,9 @@ export function firstChoice(cli: CliId): Choice {
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }
 
+/** Autoモードか。開いたリポジトリがオンにできないよう、利用者の設定に書いた値だけを読む。 */
+export const isAutoOn = (): boolean => own().inspect<boolean>('autoMode')?.globalValue === true;
+
 /** 会話の題を、最初の応答の後に短い題へ替えるか。 */
 export function isAutoTitleOn(): boolean {
   const set = own().inspect<boolean>('autoTitle');

@@ -25,6 +25,8 @@ export interface ConversationOptions {
   takeBase?(cwd: string, id: string, isLate: boolean): Promise<Base>;
   /** 題を自動で付けるか。 */
   canRename?(): boolean;
+  /** Autoモードか。無ければ、いつもオフとみなす。 */
+  isAuto?(): boolean;
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
   makeTools?(speaker: Speaker): ToolLink;
   /** 引き継ぎ先の会話を作り、始めの文を渡す（handoff/handoff.ts）。 */

@@ -14,6 +14,7 @@ import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { ClaudeOutput } from './claudeOutput';
 import { ClaudeRequests, GUARD, peerTool } from './claudeRequests';
 import { CLI_MODES, type Input } from './claudeTools';
+import { outsideOf, TRUST_OFF, TRUST_ON, whyNoBox, whyNotTrust } from './claudeTrust';
 import { claudeEnv, findCommand, missingReason } from './command';
 import { isRecord, list, record, text, type Raw } from './raw';
 import { APPROVE, REPLY_WAIT_MS, STILL_WORKING, STOP_WAIT_MS } from './speaking';
@@ -29,8 +30,11 @@ export interface ClaudeOptions {
 
 /** 裏の作業を止める指示。 */
 const STOP_TASK = 'stop_task';
+/** 見張りの返事を待つ秒数。利用者が答えるまで待たせるので、CLIの既定の10分より長くする。 */
+const GUARD_WAIT_S = 14 * 24 * 60 * 60;
 /** 会話が使っている量を聞く指示。 */
 const CONTEXT = 'get_context_usage';
+const ENDED_REASON = '利用者が答える前に、本体の応答が終わった。この操作は実行していない。';
 const NOT_CHOSEN: Choice = {};
 /** CLIが返した権限の名前から。知らない名前でも、計画中でないことだけは分かる。 */
 const modeOf = (name: string): Mode =>
@@ -44,6 +48,7 @@ export function claudeProvider(options: ClaudeOptions): AgentProvider {
     // Windowsでは、CLIが起動した子まで止まったかを確かめられない
     canHandOff: process.platform !== 'win32',
     blocked: () => missingReason(options.command()),
+    trustBlocked: () => whyNoBox(),
     start: (start) => new ClaudeSession(start, options),
     catalog: (cwd) => catalogClaude(options, cwd),
     usage: (cwd) => usageClaude(options, cwd),
@@ -116,6 +121,12 @@ class ClaudeSession implements AgentSession {
   private settingsError: string | undefined;
   /** CLIが今使っている権限の名前。 */
   private cliMode: string;
+  /** 囲いが効いたと確かめたか。確かめるまでは、審査で通さずに利用者へ聞く。 */
+  private isBoxed = false;
+  /** 囲いの外で動かす決まりの、コマンドの始まり。 */
+  private outside: readonly string[] = [];
+  /** 囲いが効いたかを確かめるために、設定を聞いた指示。 */
+  private boxCheck: string | undefined;
   /** 権限・モデル・深さを変える指示のうち、結果がまだの物。 */
   private readonly changes = new Set<string>();
   /** 切替が通るのを待っている発言。 */
@@ -141,6 +152,8 @@ class ClaudeSession implements AgentSession {
       send: (message) => this.process.send(message),
       isFrozen: () => this.isFrozen,
       mode: () => this.mode,
+      isTrusting: () => this.mode === 'trust' && this.isBoxed,
+      outside: () => this.outside,
       approvePlan: (mode, choice) => this.approvePlan(mode, choice),
     });
     const connect = options.connect ?? ((o) => new LineProcess(o));
@@ -159,7 +172,7 @@ class ClaudeSession implements AgentSession {
     });
     this.control({
       subtype: 'initialize',
-      hooks: { PreToolUse: [{ hookCallbackIds: [GUARD] }] },
+      hooks: { PreToolUse: [{ hookCallbackIds: [GUARD], timeout: GUARD_WAIT_S }] },
       ...(start.tools === undefined ? {} : { sdkMcpServers: [start.tools.name] }),
     });
     this.firstSettings = this.control({ subtype: 'get_settings' });
@@ -174,10 +187,35 @@ class ClaudeSession implements AgentSession {
       this.cliMode = CLI_MODES[mode];
       this.change({ subtype: 'set_permission_mode', mode: this.cliMode });
     }
+    this.box();
     const id = randomUUID();
     this.unread.set(id, 'send');
     this.postponed = { id, message, choice, images };
     this.advance();
+  }
+
+  /** 「確認を省く」権限なら囲いを入れ、ほかの権限なら外す。効いたと確かめるまで、発言は渡さない。 */
+  private box(): void {
+    const isWanted = this.mode === 'trust';
+    if (isWanted === (this.isBoxed || this.boxCheck !== undefined)) return;
+    this.isBoxed = false;
+    // 待つのをやめた確認の返事は、もう拾わない。残すと、次の発言がいつまでも渡らない
+    if (this.boxCheck !== undefined) this.changes.delete(this.boxCheck);
+    this.boxCheck = undefined;
+    this.change({ subtype: 'apply_flag_settings', settings: isWanted ? TRUST_ON : TRUST_OFF });
+    if (!isWanted) return;
+    this.boxCheck = this.control({ subtype: 'get_settings' });
+    this.changes.add(this.boxCheck);
+  }
+
+  private onBoxChecked(response: Raw): void {
+    this.boxCheck = undefined;
+    const effective = record(record(response['response'])['effective']);
+    this.outside = outsideOf(effective);
+    const reason =
+      response['subtype'] === 'error' ? text(response['error']) : whyNotTrust(effective);
+    if (reason === undefined) this.isBoxed = true;
+    else this.fail(`「確認を省く」権限で動かせないので止めた: ${reason}`);
   }
 
   /** 切替が全部通ってから、発言を渡す。先に渡すと、断られたときに前の権限やモデルで動き始める。 */
@@ -238,6 +276,7 @@ class ClaudeSession implements AgentSession {
   private approvePlan(mode: Mode, choice: Choice | undefined): void {
     this.mode = mode;
     this.cliMode = CLI_MODES[mode];
+    this.box();
     // 計画を読んでいる間に選び直していれば、作業はそのモデルで始める
     if (!this.needsOwnModel(choice)) this.choose(choice);
   }
@@ -397,6 +436,11 @@ class ClaudeSession implements AgentSession {
       if (record(response['response'])['cancelled'] === true) this.onCancelled(cancelled);
       return;
     }
+    if (id === this.boxCheck) {
+      this.changes.delete(id);
+      this.onBoxChecked(response);
+      if (!this.isBoxed) return;
+    }
     if (subtype === 'get_settings') {
       if (response['subtype'] === 'error') {
         // 設定のモデルへ戻すとき以外は、読めなくても作業には関わらない
@@ -482,9 +526,11 @@ class ClaudeSession implements AgentSession {
     const mode = message['permissionMode'];
     const model = message['subtype'] === 'init' ? text(message['model']) : '';
     if (typeof mode !== 'string') return;
-    this.mode = modeOf(mode);
+    // 「確認を省く」は、CLIの言い方では編集を任せるのと同じ名前になる
+    const isTrust = this.mode === 'trust' && mode === CLI_MODES.trust;
+    this.mode = isTrust ? 'trust' : modeOf(mode);
     this.cliMode = mode;
-    this.start.emit({ type: 'profile', permission: mode });
+    this.start.emit({ type: 'profile', permission: isTrust ? `${mode}・sandbox` : mode });
     this.output.onModel(model);
   }
 
@@ -494,7 +540,8 @@ class ClaudeSession implements AgentSession {
 
   private onResult(message: Raw): void {
     this.isResponding = false;
-    this.requests.clear();
+    // 裏の下位のエージェントが、答えを待っていることがある。画面からは答えられなくなるので、断って先へ進ませる
+    this.requests.denyAll(ENDED_REASON);
     this.control({ subtype: CONTEXT });
     // 利用者のフックが断った発言は、読んだという知らせが無いまま、成功として終わる
     const isBlocked = record(message['prompt_ending'])['kind'] === 'blocked_by_hook';

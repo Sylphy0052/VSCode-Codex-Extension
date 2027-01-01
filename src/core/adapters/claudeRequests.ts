@@ -3,12 +3,16 @@ import type { Choice, Mode, Question } from '../../shared/model';
 import type { AgentAnswer, AgentStart } from '../agent';
 import type { ClaudeAgents } from './claudeAgents';
 import { CLI_MODES, describeTool, guardPlan, type Input } from './claudeTools';
+import { toAction } from './claudeTrust';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
+import type { Verdict } from '../review/review';
 import { FROZEN_REASON, SEND, toSpeaking } from './speaking';
 
 export const GUARD = 'plan-guard';
 /** Claude Code同士で文を送る、CLIの本体の道具。許可を聞かずに送る。 */
 const OWN_SEND = 'SendMessage';
+/** 利用者へ聞くこと自体が目的の道具。 */
+const TALKING = new Set(['ExitPlanMode', 'AskUserQuestion']);
 const SPEAK_REASON = '別の会話への送信は、利用者が許可する。';
 
 /** 会話間のツールの名前。ほかの道具ならundefined。 */
@@ -17,21 +21,39 @@ export function peerTool(tools: AgentStart['tools'], name: string): string | und
   return tools !== undefined && name.startsWith(head) ? name.slice(head.length) : undefined;
 }
 
+/** 答えを待っている要求。 */
+interface Waiting {
+  requestId: string;
+  input: Input;
+  isPeer?: boolean;
+  /** 道具を使う前の見張りへの返事を、利用者が答えるまで待たせているか。 */
+  isHeld?: boolean;
+}
+
+const toHookAnswer = (permissionDecision: string, permissionDecisionReason: string): Raw => ({
+  hookSpecificOutput: {
+    ...{ hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason },
+  },
+});
+
 export interface RequestsHost {
   send(message: Raw): boolean;
   /** 計画への返事を待つ間、道具を全部断っているか。 */
   isFrozen(): boolean;
   mode(): Mode;
+  /** 「確認を省く」権限で動き、囲いが効いているか。 */
+  isTrusting(): boolean;
+  /** 囲いの外で動かす決まりの、コマンドの始まり。 */
+  outside(): readonly string[];
   /** 計画が承認された。権限と、選び直したモデルを切り替える。 */
   approvePlan(mode: Mode, choice: Choice | undefined): void;
 }
 
 export class ClaudeRequests {
   /** 答えを待っている要求。番号は道具の呼び出しの番号で、CLIの記録にも残る。 */
-  private readonly pending = new Map<
-    string,
-    { requestId: string; input: Input; isPeer?: boolean }
-  >();
+  private readonly pending = new Map<string, Waiting>();
+  /** 見張りの段で通すと決まった呼び出しと、その中身。続けて届く許可の要求では、もう聞かない。 */
+  private readonly passed = new Map<string, string>();
   /** 答えている途中の、会話間のツールへの要求。 */
   private readonly calls = new Map<string, AbortController>();
 
@@ -42,15 +64,21 @@ export class ClaudeRequests {
   ) {}
 
   /** 待っている要求を全部断る。 */
-  denyAll(): void {
-    for (const { requestId } of this.pending.values()) {
-      this.respond(requestId, { behavior: 'deny', message: FROZEN_REASON });
-    }
-    this.pending.clear();
+  denyAll(reason: string = FROZEN_REASON): void {
+    for (const waiting of this.pending.values()) this.refuse(waiting, reason);
+    this.clear();
   }
 
   clear(): void {
     this.pending.clear();
+    this.passed.clear();
+  }
+
+  private refuse({ requestId, isHeld }: Waiting, message: string): boolean {
+    return this.respond(
+      requestId,
+      isHeld === true ? toHookAnswer('deny', message) : { behavior: 'deny', message },
+    );
   }
 
   /** CLIが要求を取り下げた。 */
@@ -74,14 +102,17 @@ export class ClaudeRequests {
     const waiting = this.pending.get(id);
     if (waiting === undefined) return false;
     this.pending.delete(id);
-    const { requestId, input, isPeer } = waiting;
+    const { requestId, input, isPeer, isHeld } = waiting;
+    if (isHeld === true && answer.kind === 'permission' && answer.allow) {
+      this.passed.set(id, JSON.stringify(input));
+      return this.respond(requestId, {});
+    }
     if (isPeer === true && answer.kind === 'permission' && answer.allow) {
       this.start.tools?.permit(input);
     }
     const allow = (updatedInput: Input): boolean =>
       this.respond(requestId, { behavior: 'allow', updatedInput });
-    const deny = (message: string): boolean =>
-      this.respond(requestId, { behavior: 'deny', message });
+    const deny = (message: string): boolean => this.refuse(waiting, message);
     switch (answer.kind) {
       case 'permission':
         return answer.allow ? allow(input) : deny('利用者がこの操作を許可しなかった。');
@@ -113,9 +144,90 @@ export class ClaudeRequests {
     }
   }
 
+  /** 「確認を省く」権限での審査。doubtは、CLIの安全確認が止めた理由。 */
+  private judge(name: string, input: Input, isBoxed: boolean, doubt?: string): Verdict | undefined {
+    const isSpeaking = name === OWN_SEND && !this.agents.isHelper(text(input['to']));
+    if (isSpeaking && this.start.tools?.canSpeak() === true) return { how: 'allow' };
+    const action = isSpeaking
+      ? ({ kind: 'speak' } as const)
+      : toAction(name, input, isBoxed, this.host.outside());
+    return this.start.review?.(action, doubt);
+  }
+
+  /** 審査で決まれば答え、trueを返す。 */
+  private settle(requestId: string, request: Raw, verdict: Verdict, agent?: string): boolean {
+    const [name, input] = [text(request['tool_name']), record(request['input'])];
+    if (verdict.how === 'ask') return false;
+    if (verdict.how === 'deny') {
+      this.respond(requestId, { behavior: 'deny', message: verdict.reason });
+      return true;
+    }
+    if (verdict.waived !== undefined) this.noteWaived(name, input, verdict.waived, agent);
+    this.respond(requestId, { behavior: 'allow', updatedInput: input });
+    return true;
+  }
+
+  private noteWaived(name: string, input: Input, reason: string, agent?: string): void {
+    const { title, detail } = describeTool(name, input, this.start.cwd);
+    const by = agent === undefined ? {} : { agent };
+    this.start.emit({ type: 'waived', title, detail: detail ?? showInput(input), reason, ...by });
+  }
+
+  /**
+   * 「確認を省く」権限で、道具を使う前に審査する。利用者の答えが要る物は、返事を待たせたまま聞く。
+   *
+   * `ask`と返して後から聞く形にはしない。利用者やpluginのPermissionRequestフックが、先に許してしまう。
+   */
+  private hold(requestId: string, hook: Raw): void {
+    const [name, input] = [text(hook['tool_name']), record(hook['tool_input'])];
+    const verdict = TALKING.has(name) ? undefined : this.judge(name, input, this.host.isTrusting());
+    const id = text(hook['tool_use_id']) || requestId;
+    const agent = this.agents.nameOf(text(hook['agent_id']));
+    if (verdict?.how === 'deny') {
+      this.respond(requestId, toHookAnswer('deny', verdict.reason));
+      return;
+    }
+    if (verdict?.how === 'ask') {
+      this.pending.set(id, { requestId, input, isHeld: true });
+      this.emitPermission(id, name, input, { reason: verdict.reason }, agent);
+      return;
+    }
+    if (verdict?.waived !== undefined) {
+      this.noteWaived(name, input, verdict.waived, agent);
+      this.passed.set(id, JSON.stringify(input));
+    }
+    this.respond(requestId, {});
+  }
+
+  private emitPermission(
+    id: string,
+    name: string,
+    input: Input,
+    why: ReturnType<typeof toReason>,
+    agent: string | undefined,
+    about = text(input['description']),
+  ): void {
+    const { title, detail, edits } = describeTool(name, input, this.start.cwd);
+    const shown = detail ?? showInput(input);
+    this.start.emit({
+      type: 'permission',
+      requestId: id,
+      title,
+      detail: name === 'Bash' && about !== '' ? `# ${about}\n${shown}` : shown,
+      ...(agent === undefined ? {} : { agent }),
+      ...(name === OWN_SEND ? { isSpeaking: true } : {}),
+      ...(edits === undefined ? {} : { edits }),
+      ...(this.host.mode() === 'plan' ? { isPlanning: true } : {}),
+      ...why,
+    });
+  }
+
   onRequest(requestId: string, request: Raw): void {
     if (request['subtype'] === 'hook_callback') {
-      this.respond(requestId, this.guard(record(request['input'])));
+      const hook = record(request['input']);
+      const answer = this.guard(hook);
+      if (answer !== undefined) this.respond(requestId, answer);
+      else this.hold(requestId, hook);
       return;
     }
     if (request['subtype'] === 'mcp_message') {
@@ -149,10 +261,28 @@ export class ClaudeRequests {
         this.respond(requestId, { behavior: 'allow', updatedInput: input });
         return;
       }
+      const spoken = this.host.isTrusting() ? this.start.review?.({ kind: 'speak' }) : undefined;
+      if (spoken?.how === 'allow') tools.permit(input);
+      if (spoken !== undefined && this.settle(requestId, request, spoken, agent)) return;
       this.pending.set(id, { requestId, input, isPeer: true });
       this.start.emit({ ...{ type: 'permission', requestId: id }, ...speaking, ...by });
       return;
     }
+    // 見張りの後で中身が変わっていれば、もう一度審査する
+    const passed = this.passed.get(id);
+    this.passed.delete(id);
+    if (passed !== undefined && passed === JSON.stringify(input)) {
+      this.respond(requestId, { behavior: 'allow', updatedInput: input });
+      return;
+    }
+    const type = text(request['decision_reason_type']);
+    const reason = text(request['decision_reason']);
+    const doubt = type === 'safetyCheck' ? reason || 'Claude Codeの安全確認が止めた' : undefined;
+    const verdict =
+      this.host.isTrusting() && !TALKING.has(name)
+        ? this.judge(name, input, false, doubt)
+        : undefined;
+    if (verdict !== undefined && this.settle(requestId, request, verdict, agent)) return;
     this.pending.set(id, { requestId, input });
     if (name === 'ExitPlanMode') {
       this.start.emit({ type: 'plan', requestId: id, markdown: text(input['plan']) });
@@ -160,31 +290,18 @@ export class ClaudeRequests {
       const questions = list(input['questions']).map(toQuestion);
       this.start.emit({ type: 'question', requestId: id, questions });
     } else {
-      const { title, detail, edits } = describeTool(name, input, this.start.cwd);
-      const why = text(request['description']) || text(input['description']);
-      const shown = detail ?? showInput(input);
-      this.start.emit({
-        type: 'permission',
-        requestId: id,
-        title,
-        detail: name === 'Bash' && why !== '' ? `# ${why}\n${shown}` : shown,
-        ...by,
-        ...(name === OWN_SEND ? { isSpeaking: true } : {}),
-        ...(edits === undefined ? {} : { edits }),
-        ...(this.host.mode() === 'plan' ? { isPlanning: true } : {}),
-        ...toReason(text(request['decision_reason']), text(request['decision_reason_type'])),
-      });
+      const why = verdict?.how === 'ask' ? { reason: verdict.reason } : toReason(reason, type);
+      const about = text(request['description']) || undefined;
+      this.emitPermission(id, name, input, why, agent, about);
     }
   }
 
-  private guard(hook: Raw): Raw {
+  /** 道具を使う前の見張りの答え。「確認を省く」権限の審査に掛ける物ならundefined。 */
+  private guard(hook: Raw): Raw | undefined {
     const isPlanning = text(hook['permission_mode']) === 'plan' || this.host.mode() === 'plan';
     const [name, input] = [text(hook['tool_name']), record(hook['tool_input'])];
-    const answer = (permissionDecision: string, permissionDecisionReason: string): Raw => ({
-      hookSpecificOutput: {
-        ...{ hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason },
-      },
-    });
+    const answer = toHookAnswer;
+    const isTrust = !isPlanning && this.host.mode() === 'trust';
     if (this.host.isFrozen()) return answer('deny', FROZEN_REASON);
     // 利用者の設定で許してあっても、別の会話への初めの送信は聞かせる
     const { tools } = this.start;
@@ -193,7 +310,13 @@ export class ClaudeRequests {
     }
     if (tools !== undefined && name === OWN_SEND && !this.agents.isHelper(text(input['to']))) {
       if (isPlanning) return answer('deny', '計画が承認されるまで、別の会話へは送れない。');
-      return tools.canSpeak() ? {} : answer('ask', SPEAK_REASON);
+      if (!isTrust) return tools.canSpeak() ? {} : answer('ask', SPEAK_REASON);
+    }
+    if (isTrust) {
+      // 会話間のツールは、許可の要求が届いてから、本物かを確かめて答える
+      return peerTool(tools, name) === undefined
+        ? undefined
+        : answer('ask', '会話間のツールを使う');
     }
     const decision = isPlanning ? guardPlan(name, input) : undefined;
     if (decision === undefined) return {};

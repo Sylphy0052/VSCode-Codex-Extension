@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Claude Code・Codex・Antigravityを同じ操作で使う会話の画面",
-  "version": "2.0.39",
+  "version": "2.0.40",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -160,6 +160,12 @@
     "configuration": {
       "title": "Agent Sessions",
       "properties": {
+        "agentSessions.autoMode": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "markdownDescription": "Autoモード。権限を「確認を省く」にした会話で、公開（pushやマージなど）、取り消せない操作、セキュリティに関わる操作も含めて、**全部を確認なしで実行する**。夜の間に任せるときなどに、自分でオンにする。利用者の設定に書いた値だけを使い、開いたリポジトリの設定は使わない。"
+        },
         "agentSessions.autoTitle": {
           "type": "boolean",
           "default": true,

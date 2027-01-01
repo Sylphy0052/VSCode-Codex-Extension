@@ -673,6 +673,49 @@ describe('権限・モデル・深さ', () => {
     await click('送る');
     expect(posted.at(-1)).toMatchObject({ mode: 'default' });
   });
+
+  it('確認を省く権限を使えないCLIでは、選ばせず、毎回聞く権限で送る', async () => {
+    const [first] = clis;
+    if (first === undefined) throw new Error('CLIが無い');
+    clis[0] = { ...first, trustBlocked: 'まだ', start: { mode: 'trust', choice: {} } };
+    onTestFinished(() => void (clis[0] = first));
+    await show([]);
+    const option = [...box('権限').options].find((o) => o.value === 'trust');
+    expect(option?.disabled).toBe(true);
+    await type('頼む');
+    await click('送る');
+    expect(posted.at(-1)).toMatchObject({ mode: 'default' });
+  });
+
+  it('Autoモードの間だけ、確認を省く権限では何も聞かないと書く', async () => {
+    const [first] = clis;
+    if (first === undefined) throw new Error('CLIが無い');
+    onTestFinished(() => void (clis[0] = first));
+    await show([], { conversationId: 'c', mode: 'trust' });
+    expect(text()).not.toContain('Autoモード');
+    clis[0] = { ...first, isAuto: true };
+    await show([], { conversationId: 'c', mode: 'trust' });
+    expect(text()).toContain('Autoモードなので、公開や取り消せない操作も含めて聞かない');
+    await show([], { conversationId: 'c', mode: 'edit' });
+    expect(text()).not.toContain('Autoモード');
+  });
+
+  it('Autoモードで通した操作は、利用者が許可した物と見分けられる', async () => {
+    const base = {
+      kind: 'permission',
+      title: 'Bash',
+      detail: 'git push',
+      state: 'allowed',
+    } as const;
+    await show([
+      { ...base, id: 'w', reason: 'リポジトリへ送る', isWaived: true },
+      { ...base, id: 'a' },
+    ]);
+    const [waived, allowed] = [...document.querySelectorAll('.result')].map((e) => e.textContent);
+    expect(waived).toContain('聞かずに通した');
+    expect(allowed).toBe('許可した');
+    expect(text()).toContain('ふだんなら聞く理由: リポジトリへ送る');
+  });
 });
 
 it.each([

@@ -168,9 +168,13 @@ export function App({ saved, post, save }: AppProps) {
   const isRunning = meta.status === 'running';
   const isBusy = isRunning || (waitingOther && !waitingPlan);
   const planBlocked = option?.planBlocked;
+  const trustBlocked = option?.trustBlocked;
   const first = conversationId === undefined ? option?.start : meta;
   const wanted = mode ?? first?.mode ?? 'default';
-  const sendMode: Mode = wanted === 'plan' && planBlocked !== undefined ? 'default' : wanted;
+  const isBlocked =
+    (wanted === 'plan' && planBlocked !== undefined) ||
+    (wanted === 'trust' && trustBlocked !== undefined);
+  const sendMode: Mode = isBlocked ? 'default' : wanted;
   /** 前の会話の続きなど、1度も選んでいなければundefined。CLIが使っている物のままにする。 */
   const picked = (conversationId === undefined ? choice : undefined) ?? first?.choice;
   const sendChoice = picked ?? {};
@@ -330,7 +334,8 @@ export function App({ saved, post, save }: AppProps) {
           </span>
         </div>
         <Settings
-          {...{ cli: chosen, mode: sendMode, choice: sendChoice, planBlocked }}
+          {...{ cli: chosen, mode: sendMode, choice: sendChoice, planBlocked, trustBlocked }}
+          isAuto={option?.isAuto === true}
           catalog={view.catalogs[chosen]}
           isPlanWaiting={waitingPlan}
           isRunning={isRunning}

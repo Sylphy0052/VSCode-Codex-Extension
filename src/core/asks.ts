@@ -43,6 +43,21 @@ export class Asks {
     });
   }
 
+  /** Autoモードで聞かずに通した操作を、後から見返せるように残す。 */
+  addWaived(event: Extract<AgentEvent, { type: 'waived' }>): void {
+    const { title, detail, agent, reason } = event;
+    this.talk.put({
+      id: randomUUID(),
+      kind: 'permission',
+      title: redact(title),
+      detail: redactAndCut(detail, MAX_DETAIL),
+      ...(agent === undefined ? {} : { agent: redact(agent) }),
+      reason: redactAndCut(reason, MAX_DETAIL),
+      isWaived: true,
+      state: 'allowed',
+    });
+  }
+
   addQuestion({ requestId, questions }: Extract<AgentEvent, { type: 'question' }>): void {
     const id = randomUUID();
     const shown = this.questions.add(id, questions);

@@ -16,7 +16,7 @@ import { Notifier } from './notifier';
 import { NOW_VIEW_TYPE, NowPanel } from './nowPanel';
 import { PLANS_VIEW_TYPE, PlanHistoryPanel } from './planHistoryPanel';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
-import { firstChoice, isAutoTitleOn } from './settings';
+import { firstChoice, isAutoOn, isAutoTitleOn } from './settings';
 import { Sidebar, SIDEBAR_VIEW_ID } from './sidebar';
 import { commandOf } from './providers';
 import { createStatusBar } from './statusBar';
@@ -46,6 +46,7 @@ export function startApp(
     openDocument: (id, path) => viewers.show(path, id, true),
     onPassed: (from, to) => chats.follow(from, to),
     canRename: isAutoTitleOn,
+    isAuto: isAutoOn,
     old: new OldRecords(globalStorageUri.fsPath),
   });
   sweepImages(store);
@@ -144,6 +145,9 @@ export function startApp(
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       announce();
       hub.refreshAll();
+    }),
+    vscode.workspace.onDidChangeConfiguration((change) => {
+      if (change.affectsConfiguration('agentSessions.autoMode')) chats.refreshAll();
     }),
     vscode.window.onDidChangeWindowState(({ focused }) => {
       if (!focused) return;

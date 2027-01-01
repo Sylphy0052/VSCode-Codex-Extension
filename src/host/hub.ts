@@ -18,6 +18,7 @@ import {
   type Catalog,
   type Choice,
   type CliId,
+  type CliOption,
   type Item,
   type Usage,
 } from '../shared/model';
@@ -51,6 +52,8 @@ export interface HubHooks {
   onUndelivered(title: string, reason: string, draft: string | undefined): void;
   /** 会話の題を自動で付けるか。 */
   canRename?(): boolean;
+  /** Autoモードか。 */
+  isAuto?(): boolean;
   /** 会話の始めの、作業場所の控えを取る。 */
   takeBase?: NonNullable<ConversationOptions['takeBase']>;
   /** AIが、HTMLの資料を会話の隣に開くよう頼んだ。 */
@@ -146,12 +149,16 @@ export class ConversationHub {
     return owner === this.owner;
   }
 
-  /** CLIを使えない理由と、計画モードを使えない理由。 */
-  limits(cli: CliId): { blocked?: string; planBlocked?: string } {
+  /** CLIと、その権限の選択肢を使えない理由。Autoモードかも添える。 */
+  limits(cli: CliId): Pick<CliOption, 'blocked' | 'planBlocked' | 'trustBlocked' | 'isAuto'> {
     const provider = this.providers.get(cli);
     if (provider === undefined) return { blocked: 'まだつながっていない' };
     const [blocked, planBlocked] = [provider.blocked?.(), provider.planBlocked?.()];
+    const trustBlocked =
+      provider.trustBlocked === undefined ? 'このCLIではまだ選べない' : provider.trustBlocked();
     return {
+      ...(trustBlocked === undefined ? {} : { trustBlocked }),
+      ...(this.hooks.isAuto?.() === true ? { isAuto: true } : {}),
       ...(blocked === undefined ? {} : { blocked }),
       ...(planBlocked === undefined ? {} : { planBlocked }),
     };
@@ -362,6 +369,7 @@ export class ConversationHub {
       provider: this.providers.get(cli),
       owner: this.owner,
       canRename: () => this.hooks.canRename?.() ?? true,
+      isAuto: () => this.hooks.isAuto?.() === true,
       ...(takeBase === undefined ? {} : { takeBase }),
       makeTools: (speaker) =>
         createTools(speaker, {

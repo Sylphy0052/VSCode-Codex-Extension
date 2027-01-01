@@ -28,8 +28,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function window(): ConversationHub {
+function window(isAuto?: () => boolean): ConversationHub {
   const hub = new ConversationHub(new ConversationStore(root), new Map([['claude', cli]]), {
+    ...(isAuto === undefined ? {} : { isAuto }),
     onReveal: () => undefined,
     onUndelivered: () => undefined,
     openDocument: () => undefined,
@@ -79,6 +80,29 @@ function post(to: string): void {
 }
 
 describe('区切りでの引き継ぎ', () => {
+  it('Autoモードは、窓口が作るどの会話にも効く', async () => {
+    const hub = window(() => true);
+    const parent = talked(hub);
+    parent.handoff.reserve();
+    await settled();
+    expect(cli.starts).toHaveLength(2);
+    for (const start of cli.starts) {
+      const push = { kind: 'command', command: 'git push', isContained: false } as const;
+      expect(start.review?.(push).how).toBe('allow');
+    }
+  });
+
+  it('確認を省く権限も、引き継ぎ先へ渡る', async () => {
+    const hub = window();
+    const parent = talked(hub);
+    parent.send('続けて', 'trust');
+    cli.emit({ type: 'end', interrupted: false });
+    expect(parent.handoff.reserve()).toBeUndefined();
+    await settled();
+    expect(heirOf(hub, parent).info.mode).toBe('trust');
+    expect(sends().at(-1)).toMatchObject({ mode: 'trust' });
+  });
+
   it('区切りなら、親を止めてから新しい会話を作り、同じ設定で始めの文を1回だけ送る', async () => {
     const hub = window();
     const parent = talked(hub);

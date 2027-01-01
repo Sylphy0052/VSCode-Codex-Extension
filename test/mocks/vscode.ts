@@ -231,6 +231,11 @@ export const window = {
 export const workspace = {
   workspaceFolders: undefined as { uri: Uri }[] | undefined,
   workspaceFile: undefined as Uri | undefined,
+  onDidChangeConfiguration: vi.fn(
+    (_listener: (change: { affectsConfiguration(name: string): boolean }) => void) => ({
+      dispose: vi.fn(),
+    }),
+  ),
   onDidChangeWorkspaceFolders: vi.fn((_listener: () => void) => ({ dispose: vi.fn() })),
   registerTextDocumentContentProvider: vi.fn((_scheme: string, _provider: unknown) => ({
     dispose: vi.fn(),
