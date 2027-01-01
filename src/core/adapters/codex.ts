@@ -118,6 +118,7 @@ class CodexSession implements AgentSession {
       run: () => this.run,
       mode: () => this.mode,
       isFrozen: () => this.freezer.isOn,
+      isInterrupting: () => this.isInterrupting,
       nameOf: (threadId) => this.work.nameOf(threadId),
     });
     this.freezer = new Freezer(options.folder, {

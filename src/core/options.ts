@@ -2,6 +2,7 @@
 import type { Item } from '../shared/model';
 import type { AgentProvider, ToolLink } from './agent';
 import type { Heir } from './handoff/box';
+import type { Allowed } from './publish/allowed';
 import type { Speaker } from './peers/tools';
 import type { Undelivered } from './requests';
 import type { Base } from './snapshot';
@@ -27,6 +28,8 @@ export interface ConversationOptions {
   canRename?(): boolean;
   /** Autoモードか。無ければ、いつもオフとみなす。 */
   isAuto?(): boolean;
+  /** 利用者が事前に許した公開の範囲。無ければ、何も許していないとみなす。 */
+  allowedPublishing?(): readonly Allowed[];
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
   makeTools?(speaker: Speaker): ToolLink;
   /** 引き継ぎ先の会話を作り、始めの文を渡す（handoff/handoff.ts）。 */

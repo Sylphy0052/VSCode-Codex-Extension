@@ -12,7 +12,7 @@ import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { review } from '../../src/core/review/review';
 import type { Mode } from '../../src/shared/model';
-import { FakeTools, temporaryDir } from './helpers';
+import { CHECKED, FakeCheck, FakeTools, temporaryDir } from './helpers';
 
 // フックの中身と要求の形は、Codex 0.180.0の実際のやり取りから取った
 type Raw = Record<string, unknown>;
@@ -21,6 +21,8 @@ let events: AgentEvent[];
 let lines: LineProcessOptions[];
 let stops: number;
 let isAuto: boolean;
+/** 事前に許した公開の確かめ。無ければ、確かめずに聞く。 */
+let check: FakeCheck | undefined;
 let hooks: Raw[];
 /** Codexが、頼んだ権限の組を使うか。 */
 let isBoxed: boolean;
@@ -44,7 +46,7 @@ beforeAll(async () => {
 afterAll(() => rmSync(dirname(script), { recursive: true, force: true }));
 beforeEach(() => {
   [sent, events, lines, stops, isAuto, hooks, isBoxed] = [[], [], [], 0, false, [], true];
-  [isTypingAsked, isListed, folder] = [true, true, temporaryDir()];
+  [isTypingAsked, isListed, folder, check] = [true, true, temporaryDir(), undefined];
 });
 afterEach(() => {
   session.stop();
@@ -106,7 +108,10 @@ async function begin(mode: Mode, tools?: FakeTools): Promise<void> {
   }).start({
     ...{ cwd: '/work', mode, onSession: () => undefined },
     ...(tools === undefined ? {} : { tools }),
-    review: (action, doubt) => review(action, '/work', isAuto, doubt),
+    review: (action, doubt) => {
+      const verdict = review(action, '/work', isAuto, doubt);
+      return check?.offer(action, verdict) ?? verdict;
+    },
     emit: (event) => {
       if (event.type !== 'profile' && event.type !== 'begin') events.push(event);
     },
@@ -360,6 +365,101 @@ describe('Codexの道具を使う前の審査', () => {
     request(9, 'item/fileChange/requestApproval', { itemId: '中身が届いていない' });
     expect(answerTo(9)).toEqual({ decision: 'accept' });
     expect(last()).toMatchObject({ type: 'waived', reason: '何をするかを読み取れない' });
+  });
+});
+
+describe('Codexの、事前に許した公開の確かめ', () => {
+  const PUSH = 'git push origin main';
+  const SHELL = `/bin/bash -lc '${PUSH}'`;
+  let checking: FakeCheck;
+  beforeEach(async () => {
+    await begin('trust');
+    check = checking = new FakeCheck();
+  });
+  const isAsked = (count = 1) => vi.waitFor(() => expect(checking.asked).toHaveLength(count));
+
+  it('通すと決まるまで待たせ、行き先を1回だけ残し、後の要求も通す', async () => {
+    const held = bash('a', PUSH, { cwd: '/work/sub' });
+    await isAsked();
+    expect(checking.asked).toMatchObject([{ command: PUSH, at: '/work/sub' }]);
+    expect(events).toEqual([]);
+    await checking.settle(CHECKED);
+    expect(await held).toMatchObject({ code: 0, decision: undefined });
+    outside(1, 'a', SHELL);
+    expect(answerTo(1)).toEqual({ decision: 'accept' });
+    expect(events).toMatchObject([{ type: 'waived', to: 'lab.example/me/appのmain' }]);
+    expect(checking.asked).toHaveLength(1);
+  });
+
+  it('聞くと決まれば、その理由で聞く。許した後の要求では、聞き直さない', async () => {
+    const held = bash('a', PUSH);
+    await isAsked();
+    await checking.settle({ how: 'ask', reason: '許した行き先ではない（main）' });
+    await waitFor('permission');
+    expect(last()).toMatchObject({ reason: '許した行き先ではない（main）' });
+    answer(true);
+    expect(await held).toMatchObject({ code: 0, decision: undefined });
+    outside(1, 'a', SHELL);
+    expect(answerTo(1)).toEqual({ decision: 'accept' });
+    expect(events).toHaveLength(1);
+  });
+
+  it('直し方が決まれば、聞かずに断って返す', async () => {
+    const held = bash('a', PUSH);
+    await isAsked();
+    await checking.settle({ how: 'deny', reason: '分けて実行する' });
+    const { decision, reason } = await held;
+    expect(decision).toBe('deny');
+    expect(reason).toContain('分けて実行する');
+    expect(events).toEqual([]);
+  });
+
+  it.each([
+    ['計画の返事を待つために止めた', () => session.freeze()],
+    [
+      '応答が終わった',
+      () => receive(note('turn/completed', { turn: { id: 'turn1', status: 'interrupted' } })),
+    ],
+  ])('待つ間に%sら断り、後から出た答えでは通さない', async (_, stop) => {
+    const held = bash('a', PUSH);
+    await isAsked();
+    stop();
+    expect(checking.stopped).toBe(1);
+    await checking.settle(CHECKED);
+    expect((await held).decision).toBe('deny');
+    expect(events.map(({ type }) => type)).not.toContain('waived');
+  });
+
+  it('待つ間に利用者が止めたら、通さずに聞く', async () => {
+    const held = bash('a', PUSH);
+    await isAsked();
+    session.interrupt();
+    await checking.settle(CHECKED);
+    await waitFor('permission');
+    answer(false);
+    expect((await held).decision).toBe('deny');
+  });
+
+  it('待つ間に権限を変えたら、通さない', async () => {
+    const held = bash('a', PUSH);
+    await isAsked();
+    session.send('次', 'default');
+    await checking.settle(CHECKED);
+    const { code, decision } = await held;
+    expect(code === 2 || decision === 'deny').toBe(true);
+    expect(events.map(({ type }) => type)).not.toContain('waived');
+  });
+
+  it('フックが先に止まれば、確かめた答えは捨てる', async () => {
+    let child: ChildProcess | undefined;
+    const held = useTool('a', 'Bash', { command: PUSH }, {}, (c) => void (child = c));
+    await isAsked();
+    process.kill(-(child?.pid ?? 0), 'SIGKILL');
+    await held;
+    await waitFor('withdrawn');
+    expect(checking.stopped).toBe(1);
+    await checking.settle(CHECKED);
+    expect(events.map(({ type }) => type)).toEqual(['withdrawn']);
   });
 });
 

@@ -168,7 +168,7 @@ class AntigravitySession implements AgentSession {
       isRefusing: () => this.isInterrupting || this.watch.isFrozen,
       artifacts: () => this.watch.artifacts,
       ref: () => this.ref,
-      rewrite: (reason) => void (this.rewrite = reason),
+      rewrite: (reason) => this.addRewrite(reason),
     });
     this.opened = this.open();
   }
@@ -211,6 +211,12 @@ class AntigravitySession implements AgentSession {
       this.start.emit({ type: 'unread' });
       this.start.emit({ type: 'end', interrupted: true });
     });
+  }
+
+  /** 並んだ操作を続けて断ることがあるので、直し方は全部残す。 */
+  private addRewrite(reason: string): void {
+    const before = this.rewrite?.split('\n') ?? [];
+    this.rewrite = [...new Set([...before, reason])].join('\n');
   }
 
   /** CLIは、許可か質問の返事を待っている間は受け取らない。 */

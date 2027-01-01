@@ -162,7 +162,7 @@ function losesHistory({ sub, args }: GitCall): string | undefined {
  * 変えても、gitが別のコマンドを動かしたり、別の相手へ送ったりしない設定。
  * 動かす側の設定は多く、版ごとに増えるので、安全な物だけを挙げて、ほかは聞く。
  */
-const SAFE_CONFIG = new RegExp(
+export const SAFE_CONFIG = new RegExp(
   `^(?:${[
     'user\\.(?:name|email)',
     'init\\.defaultbranch',
@@ -197,23 +197,23 @@ function launchesOther({ sub, args }: GitCall): boolean {
     case 'clone':
     case 'init':
       return (
-        hasLong(args, '--upload-pack', '--upl') ||
-        hasLong(args, '--template', '--te') ||
+        hasLong(args, '--upload-pack', '--u') ||
+        hasLong(args, '--template', '--t') ||
         (sub === 'clone' && hasShort(args, 'u', 'bcjo'))
       );
     case 'fetch':
     case 'pull':
     case 'ls-remote':
     case 'fetch-pack':
-      return hasLong(args, '--upload-pack', '--upl') || hasLong(args, '--exec', '--ex');
+      return hasLong(args, '--upload-pack', '--u') || hasLong(args, '--exec', '--e');
     case 'push':
     case 'send-pack':
     case 'archive':
-      return hasLong(args, '--receive-pack', '--rece') || hasLong(args, '--exec', '--ex');
+      return hasLong(args, '--receive-pack', '--rec') || hasLong(args, '--exec', '--e');
     case 'grep':
       return hasShort(args, 'O', 'efABCm') || hasLong(args, '--open-files-in-pager', '--op');
     case 'difftool':
-      return hasShort(args, 'x', 't') || hasLong(args, '--extcmd', '--ext');
+      return hasShort(args, 'x', 't') || hasLong(args, '--extcmd', '--e');
     default:
       return false;
   }
@@ -283,7 +283,7 @@ function reviewPush({ args, config }: GitCall): Finding[] {
     targets.some((target) => target.startsWith('+')) ||
     config.some((entry) => /^remote\..+\.push=\+/i.test(entry));
   return [
-    publish('リポジトリへ送る（git push）'),
+    publish('リポジトリへ送る（git push）', 'push'),
     ...(isDeleting ? [irreversible('リモートのブランチかタグを消す')] : []),
     ...(isForced ? [irreversible('リモートの履歴を上書きする（強制push）')] : []),
   ];

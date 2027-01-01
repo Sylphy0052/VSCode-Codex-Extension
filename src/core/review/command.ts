@@ -164,8 +164,9 @@ class Walk {
       this.findings.push(unclear('入れ子が深くて読めない'));
       return;
     }
-    const { steps, isBroken } = parse(command);
+    const { steps, isBroken, isOdd } = parse(command);
     if (isBroken) this.findings.push(unclear('引用符か括弧が閉じていなくて読めない'));
+    else if (isOdd) this.findings.push(unclear('シェルによって読み方が変わる書き方がある'));
     const { isUnsure } = this;
     // `(cd x); rm y`や`cd x; rm y`では、`cd`の前の場所で消すことがある。`&&`だけなら、移れなければ動かない
     this.isUnsure = /[;\n(|`]|(?<!&)&(?!&)/.test(command.trim());

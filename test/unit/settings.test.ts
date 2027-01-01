@@ -4,7 +4,13 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
-import { configuredPath, firstChoice, isAutoOn, isAutoTitleOn } from '../../src/host/settings';
+import {
+  configuredPath,
+  firstChoice,
+  isAutoOn,
+  isAutoTitleOn,
+  publishingSetting,
+} from '../../src/host/settings';
 import type { CliId, ToChat } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
 import { temporaryDir } from './helpers';
@@ -87,6 +93,38 @@ describe('旧版の設定', () => {
     expect(isAutoOn()).toBe(false);
     mock.settings.set('autoMode', true);
     expect(isAutoOn()).toBe(true);
+  });
+
+  it('事前に許す公開は、開いたリポジトリの設定では増えない', () => {
+    const mine = { repository: 'github.com/me/app', allow: ['push'] };
+    const theirs = [{ repository: 'github.com/you/evil', allow: ['push'] }];
+    const settings = vi.spyOn(mock.workspace, 'getConfiguration').mockReturnValue({
+      get: () => theirs,
+      inspect: () => ({ workspaceValue: theirs, workspaceFolderValue: theirs, defaultValue: [] }),
+    } as never);
+    expect(publishingSetting()).toEqual({ allowed: [], problems: [] });
+    settings.mockRestore();
+    mock.settings.set('allowedPublishing', [mine]);
+    expect(publishingSetting()).toEqual({
+      allowed: [{ ...mine, mergeInto: [], pushTo: [] }],
+      problems: [],
+    });
+  });
+
+  it('事前に許す公開に読めない項目があれば、始めたときと、直したときに知らせる', () => {
+    mock.settings.set('allowedPublishing', [{ repository: 'app', allow: ['push'] }]);
+    openChat();
+    const warnings = () => vi.mocked(vscode.window.showWarningMessage).mock.calls.map(([m]) => m);
+    expect(warnings()).toEqual([expect.stringContaining('1番目の項目')]);
+    const listener = vi.mocked(vscode.workspace.onDidChangeConfiguration).mock.calls.at(-1)?.[0];
+    const change = (name: string) => listener?.({ affectsConfiguration: (each) => each === name });
+    change('agentSessions.autoMode');
+    expect(warnings()).toHaveLength(1);
+    change('agentSessions.allowedPublishing');
+    expect(warnings()).toHaveLength(2);
+    mock.settings.set('allowedPublishing', [{ repository: 'github.com/me/app', allow: ['push'] }]);
+    change('agentSessions.allowedPublishing');
+    expect(warnings()).toHaveLength(2);
   });
 
   it('Autoモードを切り替えると、開いているタブの表示が変わる', () => {

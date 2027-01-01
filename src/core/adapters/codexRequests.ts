@@ -28,6 +28,8 @@ export interface RequestsHost {
   mode(): Mode;
   /** 計画への返事を待つ間、道具を全部断っているか。 */
   isFrozen(): boolean;
+  /** 利用者が止めて、CLIが止まるのを待っているか。 */
+  isInterrupting(): boolean;
   /** 下位のエージェントの名前。この会話ならundefined。 */
   nameOf(threadId: string): string | undefined;
 }
@@ -37,6 +39,8 @@ interface Waiting {
   threadId: string;
   reply(answer: Exclude<AgentAnswer, { kind: 'plan' }>): boolean;
   refuse(reason: string): void;
+  /** 許した範囲の公開かを確かめている途中なら、やめさせる手。 */
+  stop?: () => void;
 }
 
 export class CodexRequests {
@@ -54,7 +58,7 @@ export class CodexRequests {
 
   /** プロセスを作り直すときに忘れる。待っているフックは、受け口を閉じると自分で断る。 */
   reset(): void {
-    this.pending.clear();
+    this.forgetAll();
     this.changes.clear();
     this.review.reset();
   }
@@ -70,6 +74,10 @@ export class CodexRequests {
   /** 待っている要求を全部断る。 */
   refuseAll(): void {
     for (const waiting of this.pending.values()) waiting.refuse(FROZEN_REASON);
+    this.forgetAll();
+  }
+  private forgetAll(): void {
+    for (const { stop } of this.pending.values()) stop?.();
     this.pending.clear();
   }
 
@@ -78,7 +86,7 @@ export class CodexRequests {
     for (const waiting of this.pending.values()) {
       if (waiting.threadId !== ref) waiting.refuse('応答が終わった。');
     }
-    this.pending.clear();
+    this.forgetAll();
     this.changes.clear();
   }
 
@@ -87,6 +95,7 @@ export class CodexRequests {
     this.drop(this.keyOf(id));
   }
   private drop(key: string): void {
+    this.pending.get(key)?.stop?.();
     if (this.pending.delete(key)) this.start.emit({ type: 'withdrawn', requestId: key });
   }
 
@@ -120,26 +129,52 @@ export class CodexRequests {
     return new Promise((resolve) => {
       const key = `${this.host.run()}:hook:${id}`;
       const refuse = (reason: string): void => resolve(toDenial(reason));
-      this.pending.set(key, {
-        threadId: '',
-        refuse,
-        reply: (answer) => {
-          if (answer.kind !== 'permission' || !answer.allow) {
-            refuse('利用者がこの操作を許可しなかった。');
-            return true;
-          }
-          this.review.pass(id, call, verdict.reason);
-          resolve({});
-          return true;
-        },
-      });
       signal.addEventListener('abort', () => this.drop(key));
-      const { title, detail, edits } = this.review.shown(call);
-      this.start.emit({
-        ...{ type: 'permission', requestId: key, title, detail: detail ?? showInput(input) },
-        ...(agent === undefined ? {} : { agent }),
-        ...(edits === undefined ? {} : { edits }),
-        ...toReason(verdict.reason),
+      const ask = (reason: string): void => {
+        this.pending.set(key, {
+          threadId: '',
+          refuse,
+          reply: (answer) => {
+            if (answer.kind !== 'permission' || !answer.allow) {
+              refuse('利用者がこの操作を許可しなかった。');
+              return true;
+            }
+            // 後から届く要求は、確かめる前の理由と比べる
+            this.review.pass(id, call, verdict.reason);
+            resolve({});
+            return true;
+          },
+        });
+        const { title, detail, edits } = this.review.shown(call);
+        this.start.emit({
+          ...{ type: 'permission', requestId: key, title, detail: detail ?? showInput(input) },
+          ...(agent === undefined ? {} : { agent }),
+          ...(edits === undefined ? {} : { edits }),
+          ...toReason(reason),
+        });
+      };
+      if (verdict.confirm === undefined) {
+        ask(verdict.reason);
+        return;
+      }
+      // 確かめる間も、ほかの操作と同じに取り下げと拒否を受ける
+      const gone = new AbortController();
+      const stop = (): void => gone.abort();
+      const checking: Waiting = { threadId: '', refuse, reply: () => false, stop };
+      this.pending.set(key, checking);
+      void verdict.confirm(gone.signal).then((found) => {
+        if (this.pending.get(key) !== checking) return;
+        this.pending.delete(key);
+        // 待つ間に権限を変えるか止めるかしたら、確かめた結果では通さない
+        const isStopping = this.host.isFrozen() || this.host.isInterrupting();
+        const isStill = this.host.mode() === 'trust' && !isStopping;
+        if (found.how === 'deny') refuse(found.reason);
+        else if (found.how === 'ask') ask(found.reason);
+        else if (!isStill) ask(verdict.reason);
+        else {
+          this.review.accept(id, call, found, agent);
+          resolve({});
+        }
       });
     });
   }
@@ -214,9 +249,7 @@ export class CodexRequests {
     const verdict =
       this.host.mode() === 'trust' ? this.start.review?.({ kind: 'speak' }) : undefined;
     if (verdict?.how === 'allow') {
-      if (verdict.waived !== undefined) {
-        noteWaived(this.start, speaking, speech, verdict.waived, agent);
-      }
+      noteWaived(this.start, speaking, speech, verdict, agent);
       tools.permit(speech);
       accept();
       return true;

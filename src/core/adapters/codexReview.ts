@@ -5,7 +5,7 @@
  * - 許可の要求: 囲いの外へ出る物だけが、フックの後に同じ番号で届く
  */
 import type { AgentStart } from '../agent';
-import type { Verdict } from '../review/review';
+import type { Pass, Verdict } from '../review/review';
 import { toActions, toAsked, toItem, type HookCall, type OutsideAsked } from './codexActions';
 import { describeItem } from './codexItems';
 import { record, text, type Raw } from './raw';
@@ -52,12 +52,14 @@ export class CodexReview {
   /** フックに届いた呼び出しを審査する。 */
   judge(id: string, call: HookCall, agent?: string): Verdict {
     const verdict = reviewAll(this.start, { actions: toActions(call) });
-    if (verdict.how !== 'allow') return verdict;
-    this.pass(id, call, verdict.waived);
-    if (verdict.waived !== undefined) {
-      noteWaived(this.start, this.shown(call), call.input, verdict.waived, agent);
-    }
+    if (verdict.how === 'allow') this.accept(id, call, verdict, agent);
     return verdict;
+  }
+
+  /** 聞かずに通す。続けて届く、同じ呼び出しの要求も通す。 */
+  accept(id: string, call: HookCall, verdict: Pass, agent?: string): void {
+    this.pass(id, call, verdict.waived);
+    noteWaived(this.start, this.shown(call), call.input, verdict, agent);
   }
 
   pass(id: string, { name, input }: HookCall, reason = ''): void {
@@ -88,9 +90,7 @@ export class CodexReview {
     // 同じ理由で1度通した物は、もう聞かず、記録も重ねない
     const isSame = asked.isOther !== true && reason !== undefined && reason === this.passed.get(id);
     if (verdict.how !== 'deny' && isSame) return { how: 'allow' };
-    if (verdict.how === 'allow' && verdict.waived !== undefined) {
-      noteWaived(this.start, shown, params, verdict.waived, agent);
-    }
+    if (verdict.how === 'allow') noteWaived(this.start, shown, params, verdict, agent);
     return verdict;
   }
 

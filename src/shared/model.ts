@@ -26,7 +26,7 @@ export function isMode(value: unknown): value is Mode {
   return typeof value === 'string' && Object.hasOwn(MODE_NAMES, value);
 }
 const TRUST_SCOPE =
-  '公開、取り消せない操作、セキュリティに関わる操作、中身を読めない操作の前だけ聞く。ほかの編集とコマンドは聞かない。スクリプトの中と、sshの先で動く物の中までは分からない';
+  '公開（設定で先に許した分を除く）、取り消せない操作、セキュリティに関わる操作、中身を読めない操作の前だけ聞く。ほかの編集とコマンドは聞かない。スクリプトの中と、sshの先で動く物の中までは分からない';
 /** Autoモードの間の、「確認を省く」の範囲。 */
 export const AUTO_SCOPE =
   'Autoモードなので、公開や取り消せない操作も含めて聞かない。止めるには、設定の「Agent Sessions: Auto Mode」をオフにする';
@@ -221,8 +221,9 @@ export type Item =
       files?: { name: string; problem?: string }[];
       /** 別の会話への送信か。「この会話の間は許可」を選べる。 */
       isSpeaking?: boolean;
-      /** Autoモードで、聞かずに通したか。 */
+      /** 聞かずに通したか。waivedToは、利用者が事前に許した公開の行き先。無ければ、Autoモードで通した。 */
       isWaived?: boolean;
+      waivedTo?: string;
       state: 'waiting' | 'allowed' | 'denied' | 'expired';
     }
   | {

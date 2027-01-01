@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Claude Code・Codex・Antigravityを同じ操作で使う会話の画面",
-  "version": "2.0.41",
+  "version": "2.0.42",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -165,6 +165,53 @@
           "default": false,
           "scope": "application",
           "markdownDescription": "Autoモード。権限を「確認を省く」にした会話で、公開（pushやマージなど）、取り消せない操作、セキュリティに関わる操作も含めて、**全部を確認なしで実行する**。夜の間に任せるときなどに、自分でオンにする。利用者の設定に書いた値だけを使い、開いたリポジトリの設定は使わない。"
+        },
+        "agentSessions.allowedPublishing": {
+          "type": "array",
+          "default": [],
+          "scope": "application",
+          "markdownDescription": "事前に許す公開の範囲。権限を「確認を省く」にした会話で、ここに書いたリポジトリへのpush・PRやMRの作成・マージを、行き先と送る中身を確かめてから、聞かずに通す。強制push、ブランチやタグの削除（許したマージと一緒に、送り元の作業ブランチを消すのは除く）、リリース、認証情報らしい物・CIの定義・中身を確かめられないファイル（画像など）を含むpush、ほかの人のPRのマージは、書いてあっても聞く。**書いたブランチへの反映で、本番への反映やリリースが動くなら、それも聞かずに起きる。** スクリプトや`ssh`の先の公開は見えない。利用者の設定に書いた値だけを使い、開いたリポジトリの設定は使わない。",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "repository",
+              "allow"
+            ],
+            "properties": {
+              "repository": {
+                "type": "string",
+                "markdownDescription": "`host/持ち主/名前`の形。例: `github.com/me/app`"
+              },
+              "allow": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "push",
+                    "create",
+                    "merge"
+                  ]
+                },
+                "markdownDescription": "許す操作。`push`は作業ブランチ（`feat/`・`fix/`などで始まる名前）へ送る。`create`はPRやMRを作る（`gh pr create`に`--head`を書かないと、今のブランチも送ることがあるので、`push`も要る）。`merge`は自分が作ったPRやMRをマージする。"
+              },
+              "mergeInto": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "markdownDescription": "マージ先にしてよいブランチの名前。`create`か`merge`を許すなら要る。例: `main`"
+              },
+              "pushTo": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "markdownDescription": "作業ブランチのほかに、直にpushしてよいブランチの名前。作業ブランチへは、書かなくてもpushできる。"
+              }
+            }
+          }
         },
         "agentSessions.autoTitle": {
           "type": "boolean",

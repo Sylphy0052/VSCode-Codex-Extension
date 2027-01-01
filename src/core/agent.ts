@@ -64,8 +64,8 @@ export type AgentEvent =
       /** ファイルの変更の中身。 */
       edits?: Edit[];
     }
-  /** ふだんなら聞く操作を、Autoモードで聞かずに通した。 */
-  | { type: 'waived'; title: string; detail: string; agent?: string; reason: string }
+  /** ふだんなら聞く操作を、聞かずに通した。toは、利用者が事前に許した公開の行き先。無ければ、Autoモードで通した。 */
+  | { type: 'waived'; title: string; detail: string; agent?: string; reason: string; to?: string }
   | { type: 'question'; requestId: string; questions: Question[] }
   | { type: 'plan'; requestId: string; markdown: string }
   | ({ type: 'profile' } & Profile)

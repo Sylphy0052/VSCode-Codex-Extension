@@ -7,6 +7,7 @@ import { toAsked } from './antigravityTrust';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
 import type { Rpc, RequestId } from './rpc';
 import { toSpeaking } from './speaking';
+import type { Pass, Verdict } from '../review/review';
 import { noteWaived, reviewAll, type Shown } from './trust';
 
 export interface RequestsHost {
@@ -30,6 +31,8 @@ interface Waiting {
   id: RequestId;
   params: Raw;
   speech?: Raw;
+  /** 許した範囲の公開かを確かめている途中なら、やめさせる手。 */
+  stop?: () => void;
 }
 
 export class AntigravityRequests {
@@ -67,23 +70,24 @@ export class AntigravityRequests {
     for (const { id } of this.pending.values()) {
       this.host.rpc().respond(id, { outcome: { outcome: 'cancelled' } });
     }
-    this.pending.clear();
+    this.clear();
   }
 
   /** 待っている要求を全部断る。 */
   rejectAll(): void {
     for (const waiting of this.pending.values()) this.choose(waiting, false);
-    this.pending.clear();
+    this.clear();
   }
 
   clear(): void {
+    for (const { stop } of this.pending.values()) stop?.();
     this.pending.clear();
   }
 
   /** 応答が終わった。続けて発言を送るときも、答えられない許可を画面に残さない。 */
   withdrawAll(): void {
     for (const requestId of this.pending.keys()) this.start.emit({ type: 'withdrawn', requestId });
-    this.pending.clear();
+    this.clear();
   }
 
   onRequest(id: RequestId, method: string, params: Raw): void {
@@ -116,28 +120,53 @@ export class AntigravityRequests {
       const spoken = isTrusting ? this.start.review?.({ kind: 'speak' }) : undefined;
       if (spoken?.how === 'allow') {
         tools.permit(speech);
-        this.allow({ id, params }, speaking, spoken.waived, agent.agent);
+        this.allow({ id, params }, speaking, spoken, agent.agent);
         return;
       }
       this.pending.set(key, { id, params, speech });
       this.start.emit({ ...{ type: 'permission', requestId: key }, ...speaking, ...agent });
       return;
     }
-    const { title, detail, edits } = describeCall(name, args, this.start.cwd);
     const helpers = new Set([...this.helpers, this.host.ref() ?? '']);
     const verdict = isTrusting ? reviewAll(this.start, toAsked(name, args, helpers)) : undefined;
+    const gone = new AbortController();
+    const asked: Waiting = { id, params, stop: () => gone.abort() };
+    if (verdict?.how !== 'ask' || verdict.confirm === undefined) {
+      this.conclude(key, asked, verdict, agent.agent);
+      return;
+    }
+    // 許した範囲の公開かを確かめる間も、ほかの操作と同じに取り消しと拒否を受ける
+    this.pending.set(key, asked);
+    void verdict.confirm(gone.signal).then((found) => {
+      if (this.pending.get(key) !== asked) return;
+      this.pending.delete(key);
+      // 待つ間に権限を変えたら、確かめた結果では通さない
+      const isStill = this.host.mode() === 'trust' && !this.host.isRefusing();
+      this.conclude(key, asked, found.how === 'allow' && !isStill ? verdict : found, agent.agent);
+    });
+  }
+
+  /** 審査の答えを返すか、利用者に聞く。審査に掛けていなければ、verdictは無い。 */
+  private conclude(
+    key: string,
+    asked: Waiting,
+    verdict: Verdict | undefined,
+    agent: string | undefined,
+  ): void {
+    const call = record(asked.params['toolCall']);
+    const [name, args] = [text(call['name']), record(call['args'])];
+    const { title, detail, edits } = describeCall(name, args, this.start.cwd);
+    const shown = detail ?? showInput(args);
     if (verdict?.how === 'allow') {
-      const shown = { title, detail: detail ?? showInput(args) };
-      this.allow({ id, params }, shown, verdict.waived, agent.agent);
+      this.allow(asked, { title, detail: shown }, verdict, agent);
       return;
     }
     if (verdict?.how === 'deny') {
-      this.choose({ id, params }, false);
+      this.choose(asked, false);
       this.host.rewrite(verdict.reason);
       return;
     }
-    this.pending.set(key, { id, params });
-    const shown = detail ?? showInput(args);
+    this.pending.set(key, asked);
     const isPlanning = this.host.mode() === 'plan';
     // CLIは理由を送ってこない。計画中は、見張りが聞かせた物だと分かる
     const isGuarded = isPlanning && guardCall(name, args, this.host.artifacts()) !== undefined;
@@ -150,7 +179,7 @@ export class AntigravityRequests {
       requestId: key,
       title,
       detail: shown,
-      ...agent,
+      ...(agent === undefined ? {} : { agent }),
       ...reason,
       ...planning,
       ...(edits === undefined ? {} : { edits }),
@@ -158,11 +187,9 @@ export class AntigravityRequests {
   }
 
   /** 審査を通った。 */
-  private allow(asked: Waiting, shown: Shown, waived?: string, agent?: string): void {
+  private allow(asked: Waiting, shown: Shown, verdict: Pass, agent?: string): void {
     const call = record(asked.params['toolCall']);
-    if (waived !== undefined) {
-      noteWaived(this.start, shown, record(call['args']), waived, agent);
-    }
+    noteWaived(this.start, shown, record(call['args']), verdict, agent);
     this.allowed.add(text(call['toolCallId']));
     this.choose(asked, true);
   }

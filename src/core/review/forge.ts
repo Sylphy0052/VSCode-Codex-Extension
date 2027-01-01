@@ -139,8 +139,10 @@ function reviewAction(topic: string, action: string, said: string, rest: string[
       sending: sendingOf(rest, false),
     };
   }
-  if (topic === 'pr' && /^(?:create|new|for)$/.test(action)) return ask(publish('PRを作る'));
-  if (topic === 'pr' && /^(?:merge|accept)$/.test(action)) return ask(publish('マージする'));
+  if (topic === 'pr' && /^(?:create|new|for)$/.test(action))
+    return ask(publish('PRを作る', 'create'));
+  if (topic === 'pr' && /^(?:merge|accept)$/.test(action))
+    return ask(publish('マージする', 'merge'));
   if (/^(?:run|workflow|ci|pipeline|job|schedule)$/.test(topic)) {
     return ask(publish(`リモートの処理を動かすか止める（${said}）`));
   }

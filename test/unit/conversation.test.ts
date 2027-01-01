@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Conversation, INTERRUPT_MS, REST_MS } from '../../src/core/conversation';
 import { markerOf } from '../../src/core/plan/delivery';
+import type { Allowed } from '../../src/core/publish/allowed';
 import { ConversationStore } from '../../src/core/store';
 import type { Item } from '../../src/shared/model';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
@@ -1104,6 +1105,40 @@ describe('確認を省く権限', () => {
     const [item] = itemsOf(conversation.allItems, 'permission');
     expect(item).toMatchObject({ state: 'allowed', isWaived: true, reason: 'リポジトリへ送る' });
     expect(item?.detail).not.toContain(FAKE_KEY);
+  });
+
+  it('事前に許した公開の行き先も、認証情報を伏せて残す', () => {
+    const conversation = begin();
+    conversation.send('頼む', 'trust');
+    const waived = { type: 'waived', title: 'Bash', detail: 'git push', reason: '送る' } as const;
+    cli.starts[0]?.emit({ ...waived, to: `github.com/me/appの${FAKE_KEY}` });
+    cli.starts[0]?.emit(waived);
+    const [checked, auto] = itemsOf(conversation.allItems, 'permission');
+    expect(checked).toMatchObject({
+      ...{ isWaived: true, waivedTo: expect.stringContaining('github.com/me/app') as string },
+    });
+    expect(checked?.waivedTo).not.toContain(FAKE_KEY);
+    expect(auto).toMatchObject({ isWaived: true });
+    expect(auto).not.toHaveProperty('waivedTo');
+  });
+
+  it('事前に許した範囲は、操作のたびに読み、公開だけに確かめる手を付ける', () => {
+    let allowed: Allowed[] = [];
+    const conversation = Conversation.create(
+      { cli: 'claude', cwd: '/work' },
+      { ...options(), allowedPublishing: () => allowed },
+    );
+    conversation.send('頼む', 'trust');
+    const review = (command: string) => cli.starts[0]?.review?.({ ...PUSH, command });
+    // ほかの操作が混ざるpushは、許した範囲があるときだけ確かめて、分けさせる
+    expect(review('git status && git push')).not.toHaveProperty('confirm');
+    // pushだけなら、範囲が空でも、リポジトリの設定で別のコマンドが動かないかを確かめる
+    expect(review('git push')).toHaveProperty('confirm');
+    allowed = [{ repository: 'github.com/me/app', allow: ['push'], mergeInto: [], pushTo: [] }];
+    expect(review('git status && git push')).toHaveProperty('confirm');
+    expect(review('git push')).toHaveProperty('confirm');
+    expect(review('git reset --hard')).not.toHaveProperty('confirm');
+    expect(review('git push --force')).not.toHaveProperty('confirm');
   });
 
   it('後で送る文も、選んだ権限のまま渡す', () => {

@@ -226,6 +226,19 @@ describe('会話の画面', () => {
     expect(cli.starts).toHaveLength(0);
   });
 
+  it('設定に書いた公開の範囲が、会話の審査まで届く', () => {
+    onTestFinished(() => mock.settings.clear());
+    start();
+    const panel = openChat();
+    send(panel, '頼む', 'trust');
+    // ほかの操作が混ざるpushは、許した範囲があるときだけ確かめて、分けさせる
+    const command = 'git status && git push';
+    const push = { kind: 'command', command, isContained: false } as const;
+    expect(cli.starts[0]?.review?.(push)).not.toHaveProperty('confirm');
+    mock.settings.set('allowedPublishing', [{ repository: 'github.com/me/app', allow: ['push'] }]);
+    expect(cli.starts[0]?.review?.(push)).toHaveProperty('confirm');
+  });
+
   it('形の違う知らせは捨てる', () => {
     start();
     const panel = openChat();

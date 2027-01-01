@@ -16,7 +16,7 @@ import { Notifier } from './notifier';
 import { NOW_VIEW_TYPE, NowPanel } from './nowPanel';
 import { PLANS_VIEW_TYPE, PlanHistoryPanel } from './planHistoryPanel';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
-import { firstChoice, isAutoOn, isAutoTitleOn } from './settings';
+import { firstChoice, isAutoOn, isAutoTitleOn, publishingSetting } from './settings';
 import { Sidebar, SIDEBAR_VIEW_ID } from './sidebar';
 import { commandOf } from './providers';
 import { createStatusBar } from './statusBar';
@@ -47,6 +47,7 @@ export function startApp(
     onPassed: (from, to) => chats.follow(from, to),
     canRename: isAutoTitleOn,
     isAuto: isAutoOn,
+    allowedPublishing: () => publishingSetting().allowed,
     old: new OldRecords(globalStorageUri.fsPath),
   });
   sweepImages(store);
@@ -148,6 +149,7 @@ export function startApp(
     }),
     vscode.workspace.onDidChangeConfiguration((change) => {
       if (change.affectsConfiguration('agentSessions.autoMode')) chats.refreshAll();
+      if (change.affectsConfiguration('agentSessions.allowedPublishing')) warnPublishing();
     }),
     vscode.window.onDidChangeWindowState(({ focused }) => {
       if (!focused) return;
@@ -173,6 +175,16 @@ export function startApp(
     vscode.window.registerWebviewPanelSerializer(VIEWER_VIEW_TYPE, restorer(viewers)),
   );
   finishHandoffs(hub);
+  warnPublishing();
+}
+
+/** 事前に許した公開の設定に、読めない項目があれば知らせる。その項目では何も許していない。 */
+function warnPublishing(): void {
+  const { problems } = publishingSetting();
+  if (problems.length === 0) return;
+  void vscode.window.showWarningMessage(
+    `設定「Agent Sessions: Allowed Publishing」に読めない所があり、その項目では何も許していない。${withoutLinks(problems.join('。'))}`,
+  );
 }
 
 /** 引き継ぎの途中で閉じた会話は、タブが残っていなくても、続きを失わないようにする。 */

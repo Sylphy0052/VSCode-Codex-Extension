@@ -108,9 +108,11 @@ export function PermissionBody({ item, isBusy = false, onAnswer, onDiff }: Permi
         <div class="row">{isPlanning ? [deny, allow] : choices}</div>
       ) : (
         <p class="result">
-          {item.isWaived === true
-            ? 'Autoモードなので、聞かずに通した'
-            : PERMISSION_RESULT[item.state]}
+          {item.isWaived !== true
+            ? PERMISSION_RESULT[item.state]
+            : item.waivedTo === undefined
+              ? 'Autoモードなので、聞かずに通した'
+              : `許してある公開なので、行き先と中身を確かめて通した（${item.waivedTo}）`}
         </p>
       )}
     </>

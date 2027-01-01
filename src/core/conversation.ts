@@ -108,6 +108,7 @@ export class Conversation {
     this.runner = new Runner({
       ...{ provider, store, record, talk, holdOwner },
       isAuto: () => options.isAuto?.() === true,
+      allowedPublishing: () => options.allowedPublishing?.() ?? [],
       takeBase: options.takeBase,
       makeTools: () => options.makeTools?.(this.speaker),
       handle: (event) => this.handle(event),
