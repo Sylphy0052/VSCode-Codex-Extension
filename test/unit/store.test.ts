@@ -71,6 +71,20 @@ describe('会話の保存', () => {
     expect(store.readMeta('c1')).toEqual({ ...meta, lastActiveAt: createdAt });
   });
 
+  it('止めた見張りの文がある引き継ぎも、無い前の版の引き継ぎも読め、文でなければ投げる', () => {
+    const save = (handoff: object): void =>
+      writeFileSync(file('meta.json'), JSON.stringify({ ...meta, handoff }));
+    const handoff = { id: 'h1', step: 'stopping' };
+    for (const good of [handoff, { ...handoff, watching: '見張り直し方' }]) {
+      save(good);
+      expect(store.readMeta('c1')?.handoff).toEqual(good);
+    }
+    for (const watching of [1, null, ['見張り直し方']]) {
+      save({ ...handoff, watching });
+      expect(() => store.readMeta('c1')).toThrow();
+    }
+  });
+
   it('フォルダーの外を指す番号を受け付けない', () => {
     expect(() => store.readMeta('../../etc')).toThrow();
     expect(() => store.readDecision('c1', '../meta')).toThrow();

@@ -185,7 +185,22 @@ describe('区切りでの引き継ぎ', () => {
     parent.handoff.cancel('引き継ぎをやめた');
     await settled();
     expect(countOfConversations()).toBe(1);
-    expect(notices(parent).join()).toMatch(/引き継ぎをやめた.*見張りも止めた.*gh run watch 123/);
+    expect(notices(parent).join()).toMatch(
+      /引き継ぎをやめた.*見張りにも止めるよう.*gh run watch 123/,
+    );
+  });
+
+  it('見張りのある引き継ぎをやめた後、見張りの無い引き継ぎには、前の見張りを渡さない', async () => {
+    const parent = talked(window());
+    [cli.background, cli.tasks] = [1, [watching]];
+    parent.handoff.reserve();
+    parent.handoff.cancel('引き継ぎをやめた');
+    await settled();
+    [cli.background, cli.tasks] = [0, []];
+    parent.handoff.reserve();
+    await settled();
+    expect(countOfConversations()).toBe(2);
+    expect(sends().at(-1)?.text).not.toContain('gh run watch');
   });
 
   it('CLIがいなくならずに引き継ぎをやめても、見張りを止めたことを知らせる', async () => {
@@ -197,7 +212,9 @@ describe('区切りでの引き継ぎ', () => {
     parent.handoff.reserve();
     await vi.advanceTimersByTimeAsync(GONE_WITHIN_MS + 1_000);
     expect(countOfConversations()).toBe(1);
-    expect(notices(parent).join()).toMatch(/プロセスの番号.*見張りも止めた.*gh run watch 123/);
+    expect(notices(parent).join()).toMatch(
+      /プロセスの番号.*見張りにも止めるよう.*gh run watch 123/,
+    );
   });
 
   it('申し送りを作れずに引き継ぎをやめても、見張りを止めたことを知らせる', async () => {
@@ -211,7 +228,9 @@ describe('区切りでの引き継ぎ', () => {
     parent.handoff.reserve();
     await settled();
     expect(countOfConversations()).toBe(1);
-    expect(notices(parent).join()).toMatch(/引き継げなかった.*見張りも止めた.*gh run watch 123/);
+    expect(notices(parent).join()).toMatch(
+      /引き継げなかった.*見張りにも止めるよう.*gh run watch 123/,
+    );
   });
 
   it('見張りを止めている間に閉じても、開き直すと、見張りを止めたことを知らせる', async () => {
@@ -224,7 +243,7 @@ describe('区切りでの引き継ぎ', () => {
     hub.open(parent.info.id);
     await settled();
     const texts = itemsOf(store().readItems(parent.info.id), 'notice').map(({ text }) => text);
-    expect(texts.join()).toMatch(/会話が閉じた.*見張りも止めた.*gh run watch 123/);
+    expect(texts.join()).toMatch(/会話が閉じた.*見張りにも止めるよう.*gh run watch 123/);
   });
 
   it('裏の作業が残るかを確かめられなければ、待ち続けずに、理由を知らせて引き継がない', async () => {

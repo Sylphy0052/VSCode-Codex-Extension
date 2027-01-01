@@ -217,7 +217,7 @@ export class Handoff {
     const reason =
       watching === undefined
         ? why
-        : `${why}。外のジョブの見張りも止めたので、要るならAIに見張り直させる（${watching}）`;
+        : `${why}。外のジョブの見張りにも止めるよう伝えたので、要るならAIに見張り直させる（${watching}）`;
     this.settle(id, { kind: 'dropped', at: now(), reason });
   }
 

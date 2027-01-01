@@ -66,6 +66,8 @@ describe('外のジョブの見張りを見分ける', () => {
     `gh run watch 123${' '.repeat(4_000)}`,
     'gh run watch 123 --unknown',
     'gh run watch 123 --interval x',
+    'gh pr checks --watch --fail-fast=1',
+    'gh pr checks 45 --watch --required=false',
     'gh run watch 123 "',
     // 見張りではない
     'gh pr checks 45',
@@ -96,6 +98,14 @@ describe('残っている作業', () => {
     expect(watchesIn(2, [watching, task('b')])).toBeUndefined();
     expect(watchesIn(2, [watching])).toBeUndefined();
     expect(watchesIn(1, [])).toBeUndefined();
+  });
+
+  it('番号だけのPRの見張りが2つあれば、同じPRか分からないので待つ', () => {
+    const [one, two] = [task('a', 'gh pr checks 45 --watch'), task('b', 'gh pr checks 45 --watch')];
+    expect(watchesIn(1, [one])).toHaveLength(1);
+    expect(watchesIn(2, [one, two])).toBeUndefined();
+    const placed = (id: string) => task(id, 'gh pr checks 45 --watch -R octo/demo');
+    expect(watchesIn(2, [placed('a'), placed('b')])).toHaveLength(1);
   });
 
   it('待つ必要のある作業だけを残す', () => {

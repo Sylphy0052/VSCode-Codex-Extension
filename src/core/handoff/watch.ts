@@ -46,7 +46,8 @@ function readGh([group, verb, ...args]: readonly string[]): Watch | undefined {
   const kind = isRun ? 'run' : 'checks';
   const form = FORMS[kind];
   let [target, repo]: (string | undefined)[] = [];
-  const words = args.flatMap((arg) => /^(--\w+)=(.*)$/.exec(arg)?.slice(1) ?? [arg]);
+  // `--fail-fast=1`のような、値の付いたほかの指定は、知らない語として断る
+  const words = args.flatMap((arg) => /^(--(?:interval|repo))=(.*)$/.exec(arg)?.slice(1) ?? [arg]);
   for (let at = 0; at < words.length; at += 1) {
     const word = words[at] ?? '';
     if (word === '--interval' || word === '-i') {
@@ -115,6 +116,9 @@ export function readWatch(command: string): Watch | undefined {
 const watchOf = ({ command }: BackgroundTask): Watch | undefined =>
   command === undefined ? undefined : readWatch(command);
 
+const isPlaceless = ({ kind, target, repo }: Watch): boolean =>
+  kind === 'checks' && repo === undefined && /^\d+$/.test(target);
+
 /** 終わりを待つ必要のある作業。 */
 export const withoutWatches = (tasks: readonly BackgroundTask[]): BackgroundTask[] =>
   tasks.filter((task) => watchOf(task) === undefined);
@@ -126,6 +130,8 @@ export const withoutWatches = (tasks: readonly BackgroundTask[]): BackgroundTask
 export function watchesIn(count: number, tasks: readonly BackgroundTask[]): Watch[] | undefined {
   const found = tasks.flatMap((task) => watchOf(task) ?? []);
   if (found.length !== count) return undefined;
+  // 番号だけのPRは、動かした場所のリポジトリの物。2つあると、同じPRかどうかが分からない
+  if (found.filter(isPlaceless).length > 1) return undefined;
   const keys = found.map((watch) => JSON.stringify(watch));
   return found.filter((_, index) => keys.indexOf(keys[index] ?? '') === index);
 }
