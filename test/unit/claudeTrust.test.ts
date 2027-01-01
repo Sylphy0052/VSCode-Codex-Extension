@@ -505,6 +505,19 @@ describe('事前に許した公開の確かめ', () => {
     expect(kinds()).toEqual(['permission']);
   });
 
+  it('公開と一緒に囲いの外へ出る物は、外で動く物として審査し直す', () => {
+    // 名前の決まらないコマンドは、囲いの中なら聞かない
+    check = undefined;
+    hook('t', 'Bash', bash('$TOOL x'));
+    expect(reply('h-t')).toEqual({});
+    check = checking;
+    hook('u', 'Bash', bash('$TOOL x && git push origin main'));
+    expect(checking.asked).toEqual([]);
+    expect(events).toMatchObject([
+      { type: 'permission', reason: expect.stringContaining('動かすコマンドの名前') as string },
+    ]);
+  });
+
   it('囲いの中で動く物に公開が混じれば、全体を外で動かすと書いて聞く', () => {
     const mixed = bash('npm test && git push origin main');
     hook('t', 'Bash', mixed);

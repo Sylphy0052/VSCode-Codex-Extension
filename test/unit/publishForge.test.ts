@@ -148,6 +148,8 @@ describe('送る文', () => {
     await passes(withBody('--body "$(cat body.md)"'));
     await passes(withBody("--body-file - <<'EOF'\nplain\nEOF"));
     await passes(withBody('--body "$(cat <<\'EOF\'\nplain `x`\nEOF\n)"'));
+    // 引用符が無いと、空白の所で別の語に分かれる
+    await asks(withBody('--body $(cat body.md)'), /決まらない部分/);
     await asks(withBody('--body-file bad.md'), /認証情報/);
     await asks(withBody('--body "$(cat bad.md)"'), /認証情報/);
     await asks(withBody(`--body-file - <<'EOF'\n${SECRET}\nEOF`), /認証情報/);
@@ -213,7 +215,12 @@ describe('マージ', () => {
       gitHub({ isCrossRepository });
       await asks(GH_MERGE, /別のリポジトリから来た/);
     }
-    for (const change of [{ source_project_id: 2 }, { source_project_id: undefined }]) {
+    const none = { source_project_id: undefined };
+    for (const change of [
+      { source_project_id: 2 },
+      none,
+      { ...none, target_project_id: undefined },
+    ]) {
       gitLab(change);
       await asks(GLAB_MERGE, /別のリポジトリから来た/);
     }

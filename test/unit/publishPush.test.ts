@@ -260,6 +260,9 @@ describe('送るcommitの数え方', () => {
   it('中身を取るときに、リポジトリの設定で手元のブランチを動かさない', async () => {
     lab.advance();
     lab.git('config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*');
+    // 場所そのものを名前にした設定も、場所で取るときに効く
+    const named = 'remote.git@lab.example:me/app.git.fetch';
+    lab.git('config', named, '+refs/heads/*:refs/heads/moved/*');
     const before = lab.git('for-each-ref');
     await passes(PUSH);
     expect(lab.git('for-each-ref')).toBe(before);
@@ -320,6 +323,14 @@ describe('コマンドの形', () => {
     'git push git@lab.example:me/app.git feat/x',
   ])('読めない形は聞く: %s', async (command) => {
     expect(await lab.decide(command)).toMatchObject({ how: 'ask' });
+  });
+
+  it.each([
+    'git push --recurse-submodules=on-demand origin feat/x',
+    'git push --atomic origin feat/x',
+    'git push --no-thin origin feat/x',
+  ])('確かめ方を知らない指定があれば聞く: %s', async (command) => {
+    await asks(command, /確かめ方を知らない指定/);
   });
 
   describe('動く場所', () => {
