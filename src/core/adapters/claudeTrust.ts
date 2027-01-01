@@ -10,6 +10,7 @@ import type { Action } from '../review/review';
 import { isHarmless, isWriter, type Input } from './claudeTools';
 import { list, record, text, type Raw } from './raw';
 import { isReadTool } from './readOnly';
+import { HIDDEN_FILES, HIDDEN_NAMES } from './trust';
 
 /**
  * 囲いの外で動かし、必ず聞かせるコマンド。
@@ -33,16 +34,6 @@ const REACHABLE = [
   'files.pythonhosted.org',
 ];
 const UNREACHABLE = ['github.com', '*.github.com', 'gitlab.com', '*.gitlab.com'];
-
-/** 囲いの中から見せない認証。CLIが既定で隠すのは、sshやクラウドなどの一部のファイルだけ。 */
-const HIDDEN_FILES = (
-  '~/.config/gh ~/.config/glab-cli ~/.git-credentials ~/.netrc ~/.npmrc ~/.pypirc ' +
-  '~/.docker/config.json ~/.kube ~/.codex/auth.json'
-).split(' ');
-const HIDDEN_NAMES = (
-  'GH_TOKEN GITHUB_TOKEN GITLAB_TOKEN GLAB_TOKEN NPM_TOKEN NODE_AUTH_TOKEN ANTHROPIC_API_KEY ' +
-  'OPENAI_API_KEY GEMINI_API_KEY AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN'
-).split(' ');
 
 export const TRUST_ON: Raw = {
   permissions: { ask: ['Bash'] },

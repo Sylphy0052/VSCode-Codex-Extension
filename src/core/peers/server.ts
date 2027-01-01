@@ -32,6 +32,8 @@ export class ToolServer {
   private opening: Promise<string> | undefined;
   private isDisposed = false;
 
+  constructor(private readonly maxBody = MAX_BODY) {}
+
   open(handle: Handle): Door {
     const token = randomBytes(32).toString('base64url');
     const key = digest(token);
@@ -88,7 +90,7 @@ export class ToolServer {
     const handle = this.handles.get(digest(/^Bearer (.+)$/.exec(authorization)?.[1] ?? ''));
     if (handle === undefined) return end(401);
     if (request.method !== 'POST') return end(405);
-    const body = await readBody(request);
+    const body = await readBody(request, this.maxBody);
     if (body === undefined) return end(413);
     let message: unknown;
     try {
@@ -106,12 +108,12 @@ export class ToolServer {
 }
 
 /** 長すぎればundefined。 */
-async function readBody(request: IncomingMessage): Promise<string | undefined> {
+async function readBody(request: IncomingMessage, limit: number): Promise<string | undefined> {
   const parts: Buffer[] = [];
   let size = 0;
   for await (const part of request as AsyncIterable<Buffer>) {
     size += part.length;
-    if (size > MAX_BODY) return undefined;
+    if (size > limit) return undefined;
     parts.push(part);
   }
   return Buffer.concat(parts).toString('utf8');

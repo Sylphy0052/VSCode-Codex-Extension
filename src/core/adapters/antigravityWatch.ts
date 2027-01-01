@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Mode } from '../../shared/model';
 import { PLAN_ALTERNATIVE } from '../plan/guide';
-import { frozenFile, releasedFile, seenFile } from './antigravityGuard';
+import { frozenFile, releasedFile, seenFile, trustedFile } from './antigravityGuard';
 import { SWEEP_MS } from './speaking';
 
 /** 見張りが動いた印を待つ長さ。印はモデルを呼ぶ前に置かれる。 */
@@ -40,9 +40,11 @@ export class GuardWatch {
 
   /** 計画の制限は、計画の間だけ効かせる。印が無ければ止める側に倒れる。 */
   setGuard(ref: string): void {
-    const released = releasedFile(this.folder, ref);
-    if (this.host.mode() === 'plan') rmSync(released, { force: true });
-    else writeFileSync(released, '');
+    const mode = this.host.mode();
+    const mark = (path: string, isOn: boolean): void =>
+      isOn ? writeFileSync(path, '') : rmSync(path, { force: true });
+    mark(releasedFile(this.folder, ref), mode !== 'plan' && mode !== 'trust');
+    mark(trustedFile(this.folder, ref), mode === 'trust');
     // 返事を待つ間にウィンドウが落ちると、印が残る
     if (!this.isHolding) rmSync(frozenFile(this.folder, ref), { force: true });
   }
@@ -52,8 +54,8 @@ export class GuardWatch {
     this.isGuarded = false;
     clearTimeout(this.guardTimer);
     rmSync(this.seen(), { force: true });
-    // 計画のほかでは、計画への返事を待ち始めるときに確かめる
-    if (this.host.mode() !== 'plan') return;
+    // ほかの権限では、計画への返事を待ち始めるときに確かめる
+    if (this.host.mode() !== 'plan' && this.host.mode() !== 'trust') return;
     this.guardTimer = setTimeout(() => this.requireGuard(), GUARD_WAIT_MS);
   }
   /** 印を待つのをやめる。 */
@@ -71,7 +73,11 @@ export class GuardWatch {
   requireGuard(): boolean {
     if (this.hasGuard()) return true;
     this.host.fail(
-      new Error(`計画中に変更を止める見張りが動かなかったので、止めた。${PLAN_ALTERNATIVE}`),
+      new Error(
+        this.host.mode() === 'trust'
+          ? '道具を使う前の見張りが動かなかったので、止めた。次に送る発言は、ほかの権限を選んで続ける'
+          : `計画中に変更を止める見張りが動かなかったので、止めた。${PLAN_ALTERNATIVE}`,
+      ),
     );
     return false;
   }

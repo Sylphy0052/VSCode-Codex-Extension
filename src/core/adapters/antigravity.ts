@@ -21,6 +21,7 @@ import { pathsOf } from '../edits';
 import { describeCall, hasBadExit, outputOf, toQuestions } from './antigravityItems';
 import { AntigravityRequests } from './antigravityRequests';
 import { AntigravitySettings } from './antigravitySettings';
+import { environmentOf, toAsked, TRUST_GUIDE, whyNoTrust } from './antigravityTrust';
 import { GuardWatch } from './antigravityWatch';
 import { findCommand, missingReason } from './command';
 import { list, record, text, type Raw } from './raw';
@@ -50,10 +51,14 @@ const planRequest = (cwd: string, guardFolder: string): string =>
 const PLAN_REMINDER =
   '計画がまだ届いていない。コマンドを使わず、分かっている範囲でimplementation_plan.mdに計画を書いて、承認を待って。';
 
+/** 1つの発言の間に、書き直しを頼む回数の上限。 */
+const MAX_REWRITES = 3;
+
 export function antigravityProvider(options: AntigravityOptions): AgentProvider {
   return {
     id: 'antigravity',
     blocked: () => missingReason(options.command()),
+    trustBlocked: () => whyNoTrust(),
     start: (start) => new AntigravitySession(start, options),
     catalog: (cwd) => catalogAntigravity(options, cwd),
     usage: (cwd) => usageAntigravity(options, cwd),
@@ -120,6 +125,11 @@ class AntigravitySession implements AgentSession {
   private hasRefused = false;
   /** 計画を出すように促したか。1つの発言につき1回だけにする。 */
   private hasReminded = false;
+  /** 審査が断った操作の、書き直し方。応答の終わりに、次の発言として送る。 */
+  private rewrite: string | undefined;
+  private rewrites = 0;
+  /** 「確認を省く」の決まりを、開いた会話へ伝えたか。 */
+  private isGuided = false;
   private questions: Question[] | undefined;
   private questionCall = '';
   /** 作業が終わり、質問を画面に出して答えを待っているか。 */
@@ -157,6 +167,8 @@ class AntigravitySession implements AgentSession {
       mode: () => this.mode,
       isRefusing: () => this.isInterrupting || this.watch.isFrozen,
       artifacts: () => this.watch.artifacts,
+      ref: () => this.ref,
+      rewrite: (reason) => void (this.rewrite = reason),
     });
     this.opened = this.open();
   }
@@ -170,12 +182,13 @@ class AntigravitySession implements AgentSession {
     this.isUnsent = true;
     this.watch.unfreeze();
     const isSame = JSON.stringify([mode, choice]) === JSON.stringify([this.mode, this.choice]);
-    const isPlanning = mode === 'plan';
-    const wasPlanning = this.mode === 'plan';
+    // 計画中の見張りと、「確認を省く」の囲いは、起動のときに決まる
+    const isReopened =
+      mode !== this.mode && [mode, this.mode].some((m) => m === 'plan' || m === 'trust');
     this.mode = mode;
     this.choice = choice;
-    if (isPlanning !== wasPlanning) {
-      // 計画中の見張りは起動のときに決まるので、同じ会話を開き直す
+    if (isReopened) {
+      // 同じ会話を開き直す
       this.rpc.stop();
       this.opened = this.open();
     } else if (!isSame) {
@@ -292,6 +305,7 @@ class AntigravitySession implements AgentSession {
     const run = this.run;
     const isCurrent = (): boolean => run === this.run;
     this.isOpening = true;
+    this.isGuided = false;
     this.requests.clear();
     this.working.clear();
     this.hasUntrackable = false;
@@ -299,10 +313,12 @@ class AntigravitySession implements AgentSession {
     this.told.clear();
     this.clearQuestions();
     writeHooks(this.options.guard, 'agent-sessions-plan');
+    const isTrusting = this.mode === 'trust';
     this.rpc = new Rpc({
       command: findCommand(this.options.command()) ?? this.options.command(),
-      args: ['acp', '--add-dir', this.options.guard.folder],
+      args: ['acp', ...(isTrusting ? ['--sandbox'] : []), '--add-dir', this.options.guard.folder],
       cwd: this.start.cwd,
+      ...(isTrusting ? { environment: environmentOf(process.env) } : {}),
       ...(this.options.connect === undefined ? {} : { connect: this.options.connect }),
       onNotification: (method, params) => {
         if (!isCurrent() || this.isOpening || method !== 'session/update') return;
@@ -361,12 +377,19 @@ class AntigravitySession implements AgentSession {
       this.planPath = undefined;
       this.hasRefused = false;
       this.hasReminded = false;
+      this.rewrites = 0;
     }
+    this.rewrite = undefined;
     this.watch.watchGuard();
     const guide = planRequest(this.start.cwd, this.options.guard.folder);
-    this.isCompacting = commandOf(message)?.name === 'compact';
+    const command = commandOf(message);
+    this.isCompacting = command?.name === 'compact';
+    // `/`コマンドは、先頭に無いとただの文になる
+    const needsGuide = this.mode === 'trust' && !this.isGuided && command === undefined;
+    if (needsGuide) this.isGuided = true;
     await this.pass([
       ...(this.mode === 'plan' && isFirst ? [toTextPart(guide)] : []),
+      ...(needsGuide ? [toTextPart(TRUST_GUIDE)] : []),
       ...images.map(toImagePart),
       toTextPart(message),
     ]);
@@ -408,7 +431,7 @@ class AntigravitySession implements AgentSession {
 
   private onTurnEnd(stopReason: string): void {
     this.watch.endWatch();
-    this.requests.clear();
+    this.requests.withdrawAll();
     this.asked = undefined;
     const isInterrupted = stopReason === 'cancelled' || this.isInterrupting;
     // 中断したときは、読まれたか分からない
@@ -436,6 +459,17 @@ class AntigravitySession implements AgentSession {
     if (!isInterrupted && stopReason !== 'end_turn') {
       const why = STOPS[stopReason] ?? stopReason;
       this.start.emit({ type: 'failure', message: `Antigravity: ${why}`, fatal: false });
+      return;
+    }
+    const { rewrite } = this;
+    if (rewrite !== undefined && !isInterrupted && !this.watch.isFrozen) {
+      if (this.rewrites >= MAX_REWRITES) {
+        const message = `Antigravity: 断った操作を直さずに繰り返したので、続けるのをやめた（${rewrite}）`;
+        this.start.emit({ type: 'failure', message, fatal: false });
+        return;
+      }
+      this.rewrites += 1;
+      void this.prompt(rewrite, false);
       return;
     }
     const plan = isInterrupted ? undefined : this.readPlan();
@@ -547,6 +581,7 @@ class AntigravitySession implements AgentSession {
       return;
     }
     if (this.mode === 'plan' && this.checkPlanning({ id, name, args, status, isNew })) return;
+    if (this.mode === 'trust' && this.isMissed({ id, name, args, status }, isNew)) return;
     const isApproval =
       args['ServerName'] === this.start.tools?.name && args['ToolName'] === APPROVE;
     if (this.watch.isFrozen && isApproval && isDone) this.halt();
@@ -572,6 +607,17 @@ class AntigravitySession implements AgentSession {
       ...(output === '' ? {} : { output }),
       status: !isDone ? 'running' : status === 'failed' || hasBadExit(update) ? 'failed' : 'done',
     });
+  }
+
+  /** 「確認を省く」権限で、審査を通らずに動いた道具があれば止める。 */
+  private isMissed({ id, name, args, status }: Call, isNew: boolean): boolean {
+    if (isNew && !this.watch.requireGuard()) return true;
+    const { actions, doubt } = toAsked(name, args, new Set());
+    const isHarmless =
+      doubt === undefined && actions.every((each) => each.kind === 'tool' && each.isReading);
+    if (status !== 'completed' || isHarmless || this.requests.isAllowed(id)) return false;
+    this.fail(new Error(`道具を使う前の審査を通らずに動いた操作があるので、止めた: ${name}`));
+    return true;
   }
 
   /** 計画中の道具を確かめる。経過に出さなくてよい物ならtrueを返す。 */

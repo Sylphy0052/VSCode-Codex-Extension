@@ -1,3 +1,4 @@
+import { dirname, join } from 'node:path';
 import { claudeProvider } from '../core/adapters/claude';
 import { antigravityProvider, type PlanGuard } from '../core/adapters/antigravity';
 import { codexProvider } from '../core/adapters/codex';
@@ -18,7 +19,13 @@ export function createProviders(
   const command = (cli: CliId) => (): string => commandOf(configured, cli);
   const all = [
     claudeProvider({ command: command('claude') }),
-    codexProvider({ command: command('codex'), folder: guard.folder }),
+    codexProvider({
+      ...{
+        command: command('codex'),
+        folder: guard.folder,
+        hook: join(dirname(guard.script), 'codexHook.js'),
+      },
+    }),
     antigravityProvider({ command: command('antigravity'), guard }),
   ];
   return new Map(all.map((provider) => [provider.id, provider]));

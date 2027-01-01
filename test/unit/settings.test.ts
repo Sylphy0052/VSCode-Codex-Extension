@@ -102,12 +102,22 @@ describe('旧版の設定', () => {
     expect(claude()?.isAuto).toBe(true);
   });
 
-  it('まだ作っていないCLIでは、確認を省く権限を選べない理由を出す', () => {
-    const panel = openChat();
-    const clis = (panel.posted as ToChat[]).flatMap((m) => ('clis' in m ? m.clis : []));
-    for (const id of ['codex', 'antigravity']) {
-      expect(clis.findLast((cli) => cli.id === id)?.trustBlocked).toBeTruthy();
-    }
+  it('CodexとAntigravityでも確認を省く権限を選べ、確かめていないWindowsでは理由を出す', () => {
+    const reasons = (platform: string): (string | undefined)[] => {
+      const real = process.platform;
+      Object.defineProperty(process, 'platform', { value: platform });
+      try {
+        const panel = openChat();
+        const clis = (panel.posted as ToChat[]).flatMap((m) => ('clis' in m ? m.clis : []));
+        return ['codex', 'antigravity'].map(
+          (id) => clis.findLast((cli) => cli.id === id)?.trustBlocked,
+        );
+      } finally {
+        Object.defineProperty(process, 'platform', { value: real });
+      }
+    };
+    expect(reasons('linux')).toEqual([undefined, undefined]);
+    for (const reason of reasons('win32')) expect(reason).toContain('Windows');
   });
 
   it('旧版の場所が相対なら使わない。名前だけなら使う', () => {

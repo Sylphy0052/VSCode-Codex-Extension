@@ -453,6 +453,21 @@ describe('審査の結果', () => {
     expect(file(join(homedir(), '.claude/settings.json'), false)).toBe('allow');
     expect(file(join(homedir(), '.claude/settings.json'), true)).toBe('ask');
     expect(file('/mnt/c/Users/a/AppData/Roaming/Code/User/settings.json', true)).toBe('ask');
+    // 入れた拡張機能のフォルダーには、版が付く
+    const own =
+      '.vscode-server/extensions/sylphy0052.vscode-codex-extension-2.0.41/dist/codexHook.js';
+    expect(file(join(homedir(), own), true)).toBe('ask');
+  });
+
+  it('認証情報のフォルダーで動かすコマンドは、場所を書いていなくても聞く', () => {
+    const run = (at: string) =>
+      review({ kind: 'command', command: 'rg PRIVATE', at, isContained: false }, CWD, false);
+    expect(run(join(homedir(), '.ssh'))).toEqual({
+      how: 'ask',
+      reason: '認証情報のファイルに触る',
+    });
+    expect(run('~/.gnupg').how).toBe('ask');
+    expect(run(`${CWD}/src`)).toEqual({ how: 'allow' });
   });
 
   it('外部の道具と別の会話への送信は、読むだけの物を除いて聞く', () => {

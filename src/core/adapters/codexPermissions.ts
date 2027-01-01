@@ -1,15 +1,30 @@
 /** Codexの権限。選んだ権限を会話を開くときの設定にし、その通りになったかを確かめる。 */
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { Mode } from '../../shared/model';
 import type { AgentStart } from '../agent';
 import { PLAN_ALTERNATIVE, PLAN_ONLY_ELSEWHERE } from '../plan/guide';
-import type { Freezer } from './codexFreeze';
+import type { Freezer, Hook } from './codexFreeze';
 import { codexHome } from './codexHistory';
 import { list, record, text, type Raw } from './raw';
+import type { Rpc } from './rpc';
 import { SEND } from './speaking';
+import { HIDDEN_FILES, HIDDEN_NAMES } from './trust';
 
-/** 計画中の権限の組の名前。 */
+/** 計画中と、「確認を省く」の、権限の組の名前。 */
 const PLAN_PROFILE = 'agent-sessions-plan';
+const TRUST_PROFILE = 'agent-sessions-trust';
+
+const ASK = 'on-request';
+
+/** 許可を代わりに返せる利用者のフックを止めた、フックの設定。 */
+const withoutApprovers = (hooks: Raw, approvers: readonly string[]): Raw => ({
+  ...hooks,
+  state: {
+    ...record(hooks['state']),
+    ...Object.fromEntries(approvers.map((key) => [key, { enabled: false }])),
+  },
+});
 
 /**
  * 計画中の設定。読むだけの範囲で動かし、範囲の外へ出る操作は必ず利用者に聞かせる。
@@ -40,30 +55,86 @@ function planSettings(config: Raw, approvers: string[], hooks: Raw): Raw {
         },
       },
       mcp_servers: Object.fromEntries(servers.map(([name, own]) => [name, strict(own)])),
-      hooks: {
-        ...hooks,
-        state: {
-          ...record(hooks['state']),
-          ...Object.fromEntries(approvers.map((key) => [key, { enabled: false }])),
-        },
-      },
+      hooks: withoutApprovers(hooks, approvers),
       features: { plugins: false, apps: false },
     },
   };
 }
 
-/** 許可を代わりに返せるフックの番号。止められない物があれば、計画を始めない。 */
-function approversOf(found: Raw | undefined): string[] {
+/**
+ * 囲いの中から見せない認証。Claude Codeと違い、Codexは既定では何も隠さない。
+ * 無い場所を書いても、囲いは作れる（0.180.0で確かめた）。
+ */
+const HIDDEN = [
+  ...HIDDEN_FILES,
+  ...(
+    '~/.ssh ~/.aws ~/.azure ~/.gnupg ~/.password-store ~/.config/gcloud ~/.gemini ' +
+    '~/.claude/.credentials.json'
+  ).split(' '),
+].map((path) => path.replace(/^~/, homedir()));
+
+/**
+ * 「確認を省く」の設定。作業場所と一時フォルダーだけに書ける、通信の無い囲いの中で動かす。
+ * 囲いの外へ出る操作は、必ずこちらへ聞かせて審査する。
+ * - 利用者の許可ルールで許したコマンドも囲いの中で動くのは、計画中と同じ
+ * - MCPとプラグインの道具は、どれも使う前のフックに届くので、許可の設定は変えない
+ */
+function trustSettings(
+  config: Raw,
+  approvers: string[],
+  { hooks, cwd, secrets }: { hooks: Raw; cwd: string; secrets: readonly string[] },
+): Raw {
+  const own = record(config['shell_environment_policy'])['exclude'];
+  const exclude = [...new Set([...(Array.isArray(own) ? own : []), ...HIDDEN_NAMES])];
+  const hidden = [...HIDDEN, join(codexHome(), 'auth.json'), ...secrets];
+  return {
+    approvalPolicy: ASK,
+    permissions: TRUST_PROFILE,
+    config: {
+      permissions: {
+        [TRUST_PROFILE]: {
+          filesystem: {
+            ...{ ':root': 'read', ':tmpdir': 'write', ':slash_tmp': 'write', [cwd]: 'write' },
+            ...Object.fromEntries(hidden.map((path) => [path, 'deny'])),
+          },
+        },
+      },
+      shell_environment_policy: { exclude },
+      hooks: withoutApprovers(hooks, approvers),
+    },
+  };
+}
+
+/** 囲いの外で動いているコマンドへ文字を渡すたびに、こちらへ聞かせる機能。切れていると、Codexは聞かずに渡す。 */
+const TYPING_FEATURE = 'write_stdin_approval';
+export const TRUST_ARGS = ['-c', `features.${TYPING_FEATURE}=true`];
+/** 機能は200個を超える。1回で全部を読む。 */
+const MAX_FEATURES = 10_000;
+
+/** 後から渡す文字を、こちらへ聞かせられなければ投げる。 */
+export async function requireTyping(rpc: Rpc): Promise<void> {
+  const { data } = await rpc.call('experimentalFeature/list', { limit: MAX_FEATURES });
+  const found = list(data).find(({ name }) => name === TYPING_FEATURE);
+  if (found?.['enabled'] === true) return;
+  throw new Error(
+    '動いているコマンドへ後から渡す文字を、Codexが聞かずに通すので、「確認を省く」を始められない。Codexを更新するか、ほかの権限を選ぶ',
+  );
+}
+
+/** 許可を代わりに返せるフックの番号。止められない物があれば、始めない。 */
+function approversOf(found: Raw | undefined, mode: 'plan' | 'trust'): string[] {
+  const [subject, harm, other] =
+    mode === 'plan'
+      ? ['計画', '計画中に変更を止められない', PLAN_ONLY_ELSEWHERE]
+      : ['「確認を省く」', '聞くべき操作を止められない', 'ほかの権限を選ぶ'];
   const errors = found?.['errors'];
   if (!Array.isArray(found?.['hooks']) || (Array.isArray(errors) && errors.length > 0)) {
-    throw new Error(
-      `Codexのフックの一覧を読めないので、計画中に変更を止められない。${PLAN_ONLY_ELSEWHERE}`,
-    );
+    throw new Error(`Codexのフックの一覧を読めないので、${harm}。${other}`);
   }
   const approvers = list(found['hooks']).filter((h) => h['eventName'] === 'permissionRequest');
   if (approvers.some((hook) => hook['isManaged'] === true)) {
     throw new Error(
-      `組織が決めた、許可を代わりに返すフックがあるので、計画を始められない。${PLAN_ONLY_ELSEWHERE}`,
+      `組織が決めた、許可を代わりに返すフックがあるので、${subject}を始められない。${other}`,
     );
   }
   return approvers.map((hook) => text(hook['key']));
@@ -75,13 +146,10 @@ const SANDBOXES: Record<string, string> = {
   dangerFullAccess: 'danger-full-access',
 };
 /** 計画のほかの権限で、聞かずに動ける範囲。範囲の外へ出る操作は、利用者に聞く。 */
-const RANGES: Record<Exclude<Mode, 'plan'>, string> = {
+const RANGES: Record<Exclude<Mode, 'plan' | 'trust'>, string> = {
   default: 'read-only',
   edit: 'workspace-write',
-  // まだ作っていない（選べない）。選ばれても、聞く側の範囲で動かす
-  trust: 'workspace-write',
 };
-const ASK = 'on-request';
 /** 開いた会話の権限の、画面に出す名前。選んだ権限になっていなければ投げる。 */
 export function openedPermission(opened: Raw, mode: Mode): string {
   const active = text(record(opened['activePermissionProfile'])['id']);
@@ -91,7 +159,8 @@ export function openedPermission(opened: Raw, mode: Mode): string {
   const range = active || SANDBOXES[text(record(opened['sandbox'])['type'])];
   const policy = opened['approvalPolicy'];
   const permission = [range, typeof policy === 'string' ? policy : ''].filter(Boolean).join('・');
-  if (mode !== 'plan' && permission !== `${RANGES[mode]}・${ASK}`) {
+  const wanted = mode === 'trust' ? TRUST_PROFILE : mode === 'plan' ? undefined : RANGES[mode];
+  if (wanted !== undefined && permission !== `${wanted}・${ASK}`) {
     throw new Error(`選んだ権限にならなかった（今は${permission}）。ほかの権限を選ぶ`);
   }
   return permission;
@@ -112,13 +181,29 @@ export async function peerServer(tools: AgentStart['tools']): Promise<Raw | unde
   };
 }
 
+interface Permitted {
+  mode: Mode;
+  freezer: Freezer;
+  cwd: string;
+  /** 「確認を省く」の審査の入口。pathを置いた場所は、囲いの中から見せない。 */
+  door?: { hook: Hook; path: string } | undefined;
+}
+
 /** 会話を開くときに渡す、権限の設定。found: `hooks/list`が返した、作業場所のフック。 */
 export function permissionSettings(
   config: Raw,
   found: Raw | undefined,
-  { mode, freezer }: { mode: Mode; freezer: Freezer },
+  { mode, freezer, cwd, door }: Permitted,
 ): Raw {
-  const hooks = freezer.hooks(list(found?.['hooks']));
-  if (mode === 'plan') return planSettings(config, approversOf(found), hooks);
+  const known = list(found?.['hooks']);
+  const hooks = freezer.hooks(known, door === undefined ? [] : [door.hook]);
+  if (mode === 'plan') return planSettings(config, approversOf(found, mode), hooks);
+  if (mode === 'trust') {
+    const approvers = approversOf(found, mode);
+    if (door === undefined || !known.some((each) => each['command'] === door.hook.command)) {
+      throw new Error('道具を使う前の審査を、Codexに入れられなかった。ほかの権限を選ぶ');
+    }
+    return trustSettings(config, approvers, { hooks, cwd, secrets: [dirname(door.path)] });
+  }
   return { approvalPolicy: ASK, sandbox: RANGES[mode], config: { hooks } };
 }
