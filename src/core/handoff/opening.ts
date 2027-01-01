@@ -19,7 +19,7 @@ const MAX_HANDOFF = 12_000;
 const MAX_ALL_ASKED = 12_000;
 const MAX_PLAN = 6_000;
 const MAX_FILES = 20;
-/** 読んでいない作業の、数と、1件の出力の長さ。 */
+/** 後から終わった作業の、渡す数と、1件の出力の長さ。 */
 const MAX_FINISHED = 5;
 const MAX_OUTPUT = 1_500;
 
@@ -38,12 +38,12 @@ export interface Inheritance {
   isCut: boolean;
   /** 自動で引き継いだなら、続きがあると答えたAIの判断。 */
   judged?: Judged | undefined;
-  /** 応答の外で終わって、前の会話のAIが結果を読んでいない作業。古い順。認証情報は除いてある。 */
+  /** 終わったことが、前の会話のAIへ届いていない作業。古い順。出力の認証情報は除いてある。 */
   finished?: readonly FinishedTask[];
   /** 前の会話と一緒に見張りを止めた、外のジョブ。 */
   watches?: readonly Watch[];
   /** 応答の外で見張りが終わっても、引き継ぎ先のAIは気付かないか。 */
-  leavesFinished?: boolean;
+  canMissFinish?: boolean;
   /** 始めの文に続けて、送信待ちだった指示が届くか。 */
   hasNext?: boolean;
 }
@@ -107,7 +107,7 @@ function lastAnswers(voices: readonly Voice[]): string[] {
   return voices.slice(from).flatMap(({ who, text }) => (who === 'ai' ? [text] : []));
 }
 
-const UNREAD = '応答の後に終わった裏の作業';
+const UNREAD = '後から終わった裏の作業';
 /** 裏で終わった作業の、結果と出力の終わり。無ければ空。 */
 function unreadOf(finished: readonly FinishedTask[]): string {
   if (finished.length === 0) return '';
@@ -198,7 +198,7 @@ export function makeOpening(from: Inheritance): Opening {
     rest: rest.join('\n\n'),
     watches: from.watches?.map(describeWatch) ?? [],
     hasNext: from.hasNext === true,
-    watchesWithin: from.leavesFinished === true,
+    shouldWatchInTurn: from.canMissFinish === true,
     unread: from.finished === undefined || from.finished.length === 0 ? undefined : UNREAD,
   });
   return {

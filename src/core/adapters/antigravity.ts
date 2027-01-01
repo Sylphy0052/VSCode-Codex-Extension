@@ -64,7 +64,7 @@ export function antigravityProvider(options: AntigravityOptions): AgentProvider 
   return {
     id: 'antigravity',
     canHandOff: process.platform !== 'win32',
-    measuresWithin: true,
+    hasUsageBeforeEnd: true,
     blocked: () => missingReason(options.command()),
     trustBlocked: () => whyNoTrust(),
     start: (start) => new AntigravitySession(start, options),
@@ -599,7 +599,8 @@ class AntigravitySession implements AgentSession {
     else if (!this.working.has(id)) {
       this.working.set(id, { id, kind: name, name: taskNameOf(name, args) });
     }
-    if (/subagent|schedule/.test(name)) this.hasUntrackable = true;
+    // 応答を閉じた後の知らせでは立てない。次の応答が終わるまで、確かめられないままになる
+    if (this.asked !== undefined && /subagent|schedule/.test(name)) this.hasUntrackable = true;
     if (name === 'ask_question') {
       if (isNew && !isDone) {
         this.questions = toQuestions(list(args['questions']));

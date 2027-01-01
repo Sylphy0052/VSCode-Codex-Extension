@@ -1,6 +1,11 @@
 /** Codexの、動いているコマンドと下位のエージェント。応答が終わっても残ることがある。 */
 import type { AgentStatus } from '../../shared/model';
-import type { AgentStart, BackgroundTask, FinishedTask } from '../agent';
+import {
+  MAX_FINISHED_KEPT,
+  type AgentStart,
+  type BackgroundTask,
+  type FinishedTask,
+} from '../agent';
 import { bare, describeItem } from './codexItems';
 import { record, text, type Raw } from './raw';
 
@@ -19,8 +24,13 @@ const TURN_ENDS = new Map<string, AgentStatus>([
 export class CodexWork {
   /** 動いているコマンドと、下位のエージェントの会話。 */
   private readonly working = new Map<string, BackgroundTask>();
-  /** 応答の外で終わった物。Codexは、次に頼まれるまで結果を読みに行かない。 */
-  private unread: FinishedTask[] = [];
+  /** 始めた応答より後まで動いていた物。 */
+  private readonly lasting = new Set<string>();
+  /**
+   * 始めた応答より後に終わった物。Codexには知らせが届かず、AIは自分で読みに行くまで結果を知らない（0.180.0）。
+   * 読みに行ったことは知らせてこないので、次の応答が始まっても消さない。
+   */
+  private late: readonly FinishedTask[] = [];
   /** 下位のエージェントの、最後の文。 */
   private readonly answers = new Map<string, string>();
   /** 下位のエージェント。鍵は、そのエージェントの会話の番号。 */
@@ -42,11 +52,11 @@ export class CodexWork {
     }));
   }
   get finished(): readonly FinishedTask[] {
-    return this.unread;
+    return this.late;
   }
-  /** 次の応答が始まった。終わった物の結果は、Codexが自分で読める。 */
+  /** 次の応答が始まった。 */
   onTurn(): void {
-    this.unread = [];
+    for (const id of this.working.keys()) this.lasting.add(id);
   }
 
   /** 下位のエージェントの会話の番号。 */
@@ -61,7 +71,7 @@ export class CodexWork {
   /** プロセスを作り直すときに忘れる。 */
   reset(): void {
     this.working.clear();
-    this.unread = [];
+    this.lasting.clear();
     this.answers.clear();
     // 前のプロセスと一緒に止まった
     for (const [id, { status }] of this.agents)
@@ -84,9 +94,10 @@ export class CodexWork {
       if (method === 'item/started') {
         const task = { id, kind: 'command', name: command };
         this.working.set(id, isOwn ? { ...task, command } : task);
-      } else if (this.working.delete(id) && isOwn && isResting) {
+      } else if (this.working.delete(id)) {
+        const isLate = this.lasting.delete(id) || isResting;
         const { output = '', isFailed = false } = describeItem(item, this.start.cwd) ?? {};
-        this.unread.push({ name: command, isFailed, output });
+        if (isOwn && isLate) this.keep({ name: command, isFailed, output });
       }
     }
     if (method === 'thread/status/changed' && !isOwn) {
@@ -107,20 +118,22 @@ export class CodexWork {
       if (method !== 'item/started') return; // 同じ知らせが、すぐ後にもう1度届く
       const status = ACTIVITIES.get(text(item['kind']));
       if (status !== undefined) this.onAgent(text(item['agentThreadId']), status, item);
-    } else if (method === 'turn/started') this.onAgent(id, 'running');
-    else if (method === 'turn/completed') {
+    } else if (method === 'turn/started') {
+      this.answers.delete(id);
+      this.onAgent(id, 'running');
+    } else if (method === 'turn/completed') {
       const status = TURN_ENDS.get(text(record(params['turn'])['status'])) ?? 'unknown';
       this.onAgent(id, status);
       const name = this.nameOf(id);
       // さらに下位の物の答えは、それを始めたエージェントが読む
-      if (!isResting || name === undefined || name.includes('/')) return;
+      const isLate = this.lasting.delete(id) || isResting;
+      if (!isLate || name === undefined || name.includes('/')) return;
       const output = this.answers.get(id) ?? '';
-      this.unread.push({
-        name: `下位のエージェント「${name}」`,
-        isFailed: status !== 'done',
-        output,
-      });
+      this.keep({ name: `下位のエージェント「${name}」`, isFailed: status !== 'done', output });
     }
+  }
+  private keep(task: FinishedTask): void {
+    this.late = [...this.late, task].slice(-MAX_FINISHED_KEPT);
   }
   private onAgent(id: string, status: AgentStatus, activity?: Raw): void {
     const known = this.agents.get(id);

@@ -2,13 +2,14 @@
 import { randomUUID } from 'node:crypto';
 import { imageIds } from '../shared/images';
 import { CLI_NAMES, type Mode } from '../shared/model';
-import type {
-  AgentEvent,
-  AgentProvider,
-  AgentSession,
-  BackgroundTask,
-  FinishedTask,
-  ToolLink,
+import {
+  MAX_FINISHED_KEPT,
+  type AgentEvent,
+  type AgentProvider,
+  type AgentSession,
+  type BackgroundTask,
+  type FinishedTask,
+  type ToolLink,
 } from './agent';
 import { Family, waitGone } from './processGroup';
 import type { Allowed } from './publish/allowed';
@@ -58,6 +59,8 @@ export class Runner {
   private worked = false;
   /** 手放したCLIのうち、いなくなったとまだ確かめていない物。 */
   private readonly leaving = new Set<Family>();
+  /** 手放したCLIが持っていた、終わったことがAIへ届いていない作業。 */
+  private left: readonly FinishedTask[] = [];
   /** 何かが動いているか、返事を待っていた最後の時刻。 */
   private busyAt = 0;
   private readonly publishing: Publishing;
@@ -89,9 +92,9 @@ export class Runner {
   get background(): readonly BackgroundTask[] {
     return this.running?.background?.() ?? [];
   }
-  /** 応答の外で終わって、AIがまだ読んでいない作業。 */
+  /** 終わったことがAIへ届いていない作業。CLIを手放した後も持つ。 */
   get finished(): readonly FinishedTask[] {
-    return this.running?.finished?.() ?? [];
+    return [...this.left, ...(this.running?.finished?.() ?? [])].slice(-MAX_FINISHED_KEPT);
   }
   /** 裏の作業の結果を読む応答が、すぐ始まるかもしれないか。 */
   get isSettling(): boolean {
@@ -162,6 +165,7 @@ export class Runner {
     this.preparing = false;
     if (this.running !== undefined && this.host.holdOwner()) this.host.talk.stopAgents();
     this.run = '';
+    this.left = this.finished;
     this.watchLeaving(this.running?.pid);
     this.running?.stop();
     this.running = undefined;

@@ -104,7 +104,9 @@ export interface BackgroundTask {
   command?: string;
 }
 
-/** 応答の外で終わって、AIがまだ結果を読んでいない作業。認証情報は伏せていない。 */
+/** 終わったことがAIへ届いていない作業を、持っておく数。 */
+export const MAX_FINISHED_KEPT = 20;
+/** 終わったことがAIへ届いていない作業。AIが自分で読みに行ったかは分からない。認証情報は伏せていない。 */
 export interface FinishedTask {
   name: string;
   isFailed: boolean;
@@ -137,7 +139,7 @@ export interface AgentSession {
   backgroundCount(): number | undefined;
   /** その中身。分からないCLIには無い。 */
   background?(): readonly BackgroundTask[];
-  /** 応答の外で終わって、AIがまだ読んでいない作業。終わるとすぐ読みに行くCLIには無い。 */
+  /** 終わったことがAIへ届いていない作業。古い順。終わるとAIへ知らせるCLIには無い。 */
   finished?(): readonly FinishedTask[];
   /** 裏の作業が終わったばかりで、その結果を読む応答が、すぐ始まるかもしれないか。 */
   isSettling?(): boolean;
@@ -198,9 +200,9 @@ export interface AgentProvider {
   /** 止めたCLIがいなくなったことを確かめて、会話を引き継げるか。 */
   canHandOff?: boolean;
   /** 使った量を、応答の終わりより前に知らせるか。後に知らせるCLIでは、終わりの時点の量は前の応答の物。 */
-  measuresWithin?: boolean;
-  /** 応答の外で作業が終わっても、次に頼まれるまで、AIが結果を読まないか。 */
-  leavesFinished?: boolean;
+  hasUsageBeforeEnd?: boolean;
+  /** 応答の外で作業が終わっても、AIへ知らせが届かないか。 */
+  canMissFinish?: boolean;
   /** 使えないときの理由。画面を開くたびに確かめる。 */
   blocked?(): string | undefined;
   /** 計画モードを使えないときの理由。 */

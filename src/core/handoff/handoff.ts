@@ -40,7 +40,7 @@ export interface HandoffHost {
   backgroundCount(): number | undefined;
   /** その中身。分からないCLIでは、残っていても空。 */
   background(): readonly BackgroundTask[];
-  /** 応答の外で終わって、AIがまだ読んでいない作業。 */
+  /** 終わったことがAIへ届いていない作業。 */
   finished(): readonly FinishedTask[];
   /** 引き継ぎ先へ移す、送信待ちの指示。 */
   queue(): Carried | undefined;
@@ -67,8 +67,8 @@ const REOPENED = '引き継ぎの途中で会話が閉じたので、引き継�
 const UNSURE =
   '裏の作業が残っているかを確かめられないので、引き継がない。会話を閉じて開き直すと、裏の作業を止めて引き継げる';
 const stillAlive = (pids: readonly number[]): string =>
-  '前の作業を動かしていたCLIが、止まったと確かめられない。同じ作業が2つ動かないよう、引き継がなかった。' +
-  `残ったCLI（プロセスの番号 ${pids.join('、')}）を終わらせてから、この会話を続ける`;
+  '前の作業を動かしていたCLIと、CLIが動かしたコマンドが、全部止まったと確かめられない。同じ作業が2つ動かないよう、引き継がなかった。' +
+  `プロセスの番号 ${pids.join('、')} が残っていれば、終わらせてから引き継ぎ直す。残っていなければ、ウィンドウを開き直すと引き継げる`;
 
 /** 自動で始めた理由。judged: 続きがあると答えたAIの判断。送信待ちの発言が理由なら、AIには聞いていない。 */
 export interface AutoStart {
@@ -89,8 +89,6 @@ export class Handoff {
   private auto: AutoStart | undefined;
   /** 親と一緒に止める、外のジョブの見張り。引き継ぎ先が見張り直す。 */
   private watches: readonly Watch[] = [];
-  /** 親のAIが結果を読まないまま終わった作業。CLIを止めると読めなくなるので、先に控える。 */
-  private finished: readonly FinishedTask[] = [];
 
   constructor(private readonly host: HandoffHost) {}
 
@@ -202,7 +200,6 @@ export class Handoff {
   private async move(id: string, watches: readonly Watch[]): Promise<void> {
     const { host } = this;
     this.watches = watches;
-    this.finished = host.finished();
     this.isMoving = true;
     this.isLate = false;
     this.canceled = undefined;
@@ -332,10 +329,8 @@ export class Handoff {
       before: this.received,
       judged: this.auto?.judged,
       watches: this.watches,
-      leavesFinished: this.host.provider?.leavesFinished === true,
-      finished: this.finished.map(({ name, isFailed, output }) => ({
-        ...{ name: redact(name), isFailed, output: redact(output) },
-      })),
+      canMissFinish: this.host.provider?.canMissFinish === true,
+      finished: this.host.finished().map((task) => ({ ...task, output: redact(task.output) })),
       hasNext: queue !== undefined && bringsWords(queue),
       voices: this.voices,
       ...(plan === undefined

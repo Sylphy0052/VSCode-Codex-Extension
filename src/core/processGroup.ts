@@ -1,11 +1,14 @@
 /** 止めたCLIが、起動した子も含めて、本当にいなくなったかを確かめる。 */
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
+import { markedBy } from './cliMark';
 import { KILL_AFTER_MS } from './lineProcess';
 
 /** 止めるよう頼んでから、いなくなるのを待つ長さ。強く止めるまでの時間より長くする。 */
 export const GONE_WITHIN_MS = KILL_AFTER_MS + 3_000;
-const LOOK_MS = 50;
+const LOOK_MS = 100;
+/** `ps`の答えを待つ長さ。待つ間は、拡張機能の全部が止まる。 */
+const PS_MS = 5_000;
 
 interface Running {
   parent: number;
@@ -18,14 +21,15 @@ export type ListRunning = () => ReadonlyMap<number, Running>;
 /**
  * 1つのCLIと、それが起動した物。CLIを止める直前に作る。
  *
- * CodexとAntigravityは、コマンドを別の組で動かす。CLIが強く止められると、コマンドは親を失って残り、CLIの組を
- * 見ても、後から木をたどっても見つからない。止める前に控え、いなくなるまで、生まれた物を足しながら見る。
+ * どのCLIも、コマンドを別の組で動かす。CLIが強く止められると、コマンドは親を失って残り、CLIの組を見ても、後から
+ * 木をたどっても見つからない。止める前に控え、いなくなるまで、生まれた物を足しながら見る。
+ * 控える前にCLIが落ちていれば、起動した時に付けた印で探す。自分から親を離れた物（`nohup`など）も、このときは数える。
  */
 export class Family {
   /** 控えた物の、番号と起動時刻。CLI自身も入る。 */
   private readonly members = new Map<number, string>();
-  /** 起動した物を読めなかったか。 */
-  private isUnsure = false;
+  /** CLIが起動した物を、木をたどって控えられなかったか。 */
+  private readonly isLate: boolean;
 
   constructor(
     /** CLIの番号。自分の組を率いている。 */
@@ -34,14 +38,16 @@ export class Family {
   ) {
     const all = this.read();
     const own = all?.get(pid);
-    if (own !== undefined) this.members.set(pid, own.started);
-    if (all !== undefined) this.grow(all);
+    this.isLate = own === undefined;
+    if (all === undefined || own === undefined) return;
+    this.members.set(pid, own.started);
+    this.grow(all);
   }
 
   /** まだ動いている物の番号。確かめられないときは、残っているとみなす。 */
   left(): number[] {
     const all = this.read();
-    if (all === undefined || this.isUnsure) return [this.pid];
+    if (all === undefined || (this.isLate && !this.addMarked(all))) return [this.pid];
     this.grow(all);
     const left = this.alive(all);
     return isGroupAlive(this.pid) && !left.includes(this.pid) ? [this.pid, ...left] : left;
@@ -51,9 +57,15 @@ export class Family {
     try {
       return this.list();
     } catch {
-      this.isUnsure = true;
       return undefined;
     }
+  }
+  /** 印の付いた物を足す。印を読めない環境ならfalse。 */
+  private addMarked(all: ReturnType<ListRunning>): boolean {
+    if (process.platform === 'win32') return true;
+    const marked = markedBy(this.pid, all.keys());
+    for (const pid of marked ?? []) this.members.set(pid, all.get(pid)?.started ?? '');
+    return marked !== undefined;
   }
   private alive(all: ReturnType<ListRunning>): number[] {
     return [...this.members].flatMap(([pid, started]) =>
@@ -99,6 +111,9 @@ function listRunning(): ReturnType<ListRunning> {
   return process.platform === 'linux' ? listByProc() : listByPs();
 }
 
+/** 読む前に終わった物と、ほかの利用者の物（`/proc`を`hidepid`で隠す環境）。 */
+const GONE_OR_OTHERS = new Set<string | undefined>(['ENOENT', 'ESRCH', 'EACCES', 'EPERM']);
+
 /** Linux。`ps`の入っていないコンテナーでも読める。 */
 function listByProc(): ReturnType<ListRunning> {
   const found = new Map<number, Running>();
@@ -108,13 +123,13 @@ function listByProc(): ReturnType<ListRunning> {
   }
   return found;
 }
-/** もう終わっていればundefined。 */
+/** もう終わっているか、ほかの利用者の物ならundefined。 */
 function readStat(pid: string): Running | undefined {
   let stat: string;
   try {
     stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
   } catch (error) {
-    if (['ENOENT', 'ESRCH'].includes(codeOf(error) ?? '')) return undefined;
+    if (GONE_OR_OTHERS.has(codeOf(error))) return undefined;
     throw error;
   }
   // 2つめの欄は名前で、空白や括弧が入りうる。その後ろは、状態、親の番号、…で、20番目が起動時刻
@@ -129,7 +144,7 @@ function readStat(pid: string): Running | undefined {
 export function listByPs(): ReturnType<ListRunning> {
   // 時刻は、起動するたびに同じ言語で書かせないと比べられない
   const env = { ...process.env, LC_ALL: 'C' };
-  const options = { encoding: 'utf8', stdio: 'pipe', env } as const;
+  const options = { encoding: 'utf8', stdio: 'pipe', env, timeout: PS_MS } as const;
   const text = execFileSync('ps', ['-axo', 'pid=,ppid=,lstart='], options);
   const found = new Map<number, Running>();
   for (const line of text.split('\n')) {

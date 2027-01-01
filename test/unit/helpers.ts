@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { onTestFinished } from 'vitest';
+import type { spawnCli } from '../../src/core/cliMark';
 import type {
   AgentAnswer,
   AgentEvent,
@@ -25,13 +26,12 @@ export function temporaryDir(): string {
 }
 
 /** 自分の組を率いる物と、それが別の組で起動した子。コマンドを別の組で動かすCLIの形をまねる。 */
-export async function withDetachedChild(): Promise<{ pid: number; child: number }> {
+export async function withDetachedChild(
+  start: typeof spawnCli = spawn,
+): Promise<{ pid: number; child: number }> {
   const code = `const child = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
     console.log(child.pid); setInterval(() => {}, 1000);`;
-  const cli = spawn(process.execPath, ['-e', code], {
-    detached: true,
-    stdio: ['ignore', 'pipe', 'ignore'],
-  });
+  const cli = start(process.execPath, ['-e', code], { detached: true });
   const child = await new Promise<number>((done) => {
     cli.stdout.once('data', (data: Buffer) => done(Number(String(data))));
   });
@@ -45,6 +45,13 @@ export async function withDetachedChild(): Promise<{ pid: number; child: number 
     }
   });
   return { pid: cli.pid ?? 0, child };
+}
+
+/** このテストの間だけ、別のOSで動いているように見せる。 */
+export function onPlatform(platform: NodeJS.Platform): void {
+  const real = process.platform;
+  Object.defineProperty(process, 'platform', { value: platform });
+  onTestFinished(() => void Object.defineProperty(process, 'platform', { value: real }));
 }
 
 export type Sent =
@@ -85,8 +92,8 @@ export class FakeProvider implements AgentProvider {
   /** 起動しても、会話の番号をまだ知らせないか。 */
   hidesSession = false;
   canHandOff = true;
-  measuresWithin = false;
-  leavesFinished = false;
+  hasUsageBeforeEnd = false;
+  canMissFinish = false;
   /** 止めるよう頼まれた時に、本物のプロセスも止める。 */
   onStop = (): void => undefined;
   /** 動かしているCLIのプロセスの番号。 */

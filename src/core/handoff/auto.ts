@@ -154,7 +154,7 @@ export class AutoHandoff {
     if (used === undefined || !this.canStart) return;
     if (compactAt === undefined && max !== undefined) this.warnFull(used >= max * FULL_RATE);
     const { turn, provider } = this.host;
-    if (turn.isActive && provider?.measuresWithin === true) this.measured = turn.number;
+    if (turn.isActive && provider?.hasUsageBeforeEnd === true) this.measured = turn.number;
     if (this.isLong && !turn.isActive && this.finished === turn.number) this.arm('length');
   }
   /** CLIが会話を要約して縮めた。 */

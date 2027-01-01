@@ -1,6 +1,7 @@
 /** 1行に1つのJSONをやり取りするCLIを動かす。 */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { spawnCli } from './cliMark';
 import { redact } from './redact';
 
 const MAX_LINE = 64 * 1024 * 1024;
@@ -38,9 +39,9 @@ export class LineProcess {
   private ended = false;
 
   constructor(private readonly options: LineProcessOptions) {
-    this.child = spawn(options.command, options.args, {
+    this.child = spawnCli(options.command, options.args, {
       cwd: options.cwd,
-      env: options.environment,
+      ...(options.environment === undefined ? {} : { env: options.environment }),
       stdio: 'pipe',
       shell: options.shell === true,
       // 止めるときに、CLIが起動した子もまとめて止める

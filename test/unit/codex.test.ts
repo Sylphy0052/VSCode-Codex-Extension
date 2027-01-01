@@ -6,7 +6,7 @@ import type { AgentAnswer, AgentEvent, AgentSession } from '../../src/core/agent
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { createProviders } from '../../src/host/providers';
 import type { Mode } from '../../src/shared/model';
-import { FAKE_KEY, FakeTools, temporaryDir } from './helpers';
+import { FAKE_KEY, FakeTools, onPlatform, temporaryDir } from './helpers';
 
 // やり取りの形は、Codex 0.179.0の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -178,21 +178,43 @@ describe('Codexの会話の引き継ぎに要る物', () => {
     ]);
   });
 
-  it('応答の後に終わったコマンドの結果を、次の応答が始まるまで残す', async () => {
+  it('Windows以外で引き継げる。量は応答の途中に届き、裏の作業の終わりはAIへ届かない', () => {
+    const make = () => codexProvider({ command: () => 'codex', folder: '', hook: '' });
+    expect(make()).toMatchObject({ hasUsageBeforeEnd: true, canMissFinish: true });
+    expect(make().canHandOff).toBe(true);
+    onPlatform('win32');
+    expect(make().canHandOff).toBe(false);
+  });
+
+  it('応答の後に終わったコマンドの結果を、次の応答が始まっても、作り直しても残す', async () => {
     const session = await begin('default');
     receive(item('started', command('c0')), item('completed', command('c0', { exitCode: 0 })));
     receive(item('started', command('c1')), item('started', command('c2')), end('completed'));
     expect(session.finished?.()).toEqual([]);
     receive(item('completed', command('c1', { exitCode: 1, aggregatedOutput: '1件失敗' })));
+    receive(ofChild('item/started', { item: command('c3') }));
     receive(ofChild('item/completed', { item: command('c3') }));
-    expect(session.finished?.()).toEqual([{ name: 'npm test', isFailed: true, output: '1件失敗' }]);
+    const failed = { name: 'npm test', isFailed: true, output: '1件失敗' };
+    expect(session.finished?.()).toEqual([failed]);
     session.send('続けて', 'default');
     await settle();
-    expect(session.finished?.()).toEqual([]);
-    receive(end('completed'), item('completed', command('c2')));
-    expect(session.finished?.()).toHaveLength(1);
+    // 前の応答で始めた物の終わりは、次の応答の途中でも、AIへ届かない
+    receive(note('turn/started', { turn: { id: 'turn2' } }));
+    receive(item('completed', command('c2', { exitCode: 0, aggregatedOutput: '通過' })));
+    receive(item('started', command('c4')), item('completed', command('c4')));
+    const passed = { name: 'npm test', isFailed: false, output: '通過' };
+    expect(session.finished?.()).toEqual([failed, passed]);
+    receive(end('completed'));
     session.send('計画して', 'plan');
-    expect(session.finished?.()).toEqual([]);
+    expect(session.finished?.()).toEqual([failed, passed]);
+  });
+
+  it('応答の後に終わった結果は、新しい物から20件まで残す', async () => {
+    const session = await begin('default');
+    const ids = Array.from({ length: 21 }, (_, n) => `c${n}`);
+    receive(...ids.map((id) => item('started', command(id))), end('completed'));
+    receive(...ids.map((id) => item('completed', command(id, { aggregatedOutput: id }))));
+    expect(session.finished?.().map(({ output }) => output)).toEqual(ids.slice(1));
   });
 
   it('応答の後に終わった下位のエージェントの、最後の答えを残す', async () => {
@@ -206,6 +228,20 @@ describe('Codexの会話の引き継ぎに要る物', () => {
     expect(session.finished?.()).toEqual([
       { name: '下位のエージェント「reader」', isFailed: false, output: '見つけた' },
     ]);
+    // 次の回で何も言わずに失敗したら、前の回の答えを渡さない
+    receive(ofChild('turn/started', { turn: { id: 'y' } }), turn('failed'));
+    expect(session.finished?.().at(-1)).toMatchObject({ isFailed: true, output: '' });
+  });
+
+  it('さらに下位のエージェントの答えは、それを始めたエージェントが読むので残さない', async () => {
+    const session = await begin('default');
+    const nested = {
+      ...{ type: 'subAgentActivity', kind: 'started' },
+      ...{ agentThreadId: 'th2', agentPath: '/root/reader/inner' },
+    };
+    receive(item('started', nested), end('completed'));
+    receive(ofChild('turn/completed', { turn: { id: 'x', status: 'completed' } }));
+    expect(session.finished?.()).toEqual([]);
   });
 
   it('権限を変えて作り直すとき、止める前に、前のプロセスの番号を知らせる', async () => {
@@ -225,6 +261,15 @@ describe('Codexの会話の引き継ぎに要る物', () => {
       // 窓272,000の90%（rust-v0.180.0のModelInfoの試験と同じ値）
       expect(events.at(-1)).toMatchObject({ compactAt: 244_800, max: 258_400 });
     }
+  });
+
+  it('要約の始まる量が0なら、量は分からないとする', async () => {
+    results['config/read'] = { config: { model_auto_compact_token_limit: 0 } };
+    await begin('default');
+    const tokenUsage = { last: { totalTokens: 40 }, modelContextWindow: 0 };
+    receive(note('thread/tokenUsage/updated', { tokenUsage }));
+    expect(events.at(-1)).toMatchObject({ type: 'context', used: 40 });
+    expect(events.at(-1)).not.toHaveProperty('compactAt');
   });
 });
 

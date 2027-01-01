@@ -151,7 +151,7 @@ describe('自動の引き継ぎのきっかけ', () => {
   });
 
   it('終わりより前に量を知らせるCLIでは、その応答の終わりに始める', async () => {
-    cli.measuresWithin = true;
+    cli.hasUsageBeforeEnd = true;
     const parent = started(window());
     cli.emit({ ...LONG, used: 84_999 });
     finish();
@@ -168,7 +168,7 @@ describe('自動の引き継ぎのきっかけ', () => {
   });
 
   it('終わりより前に量を知らせるCLIでも、量の後に要約したか、量の無い応答の終わりには始めない', async () => {
-    cli.measuresWithin = true;
+    cli.hasUsageBeforeEnd = true;
     const parent = started(window());
     cli.emit(LONG, { type: 'tool', id: 'c', title: COMPACTED, status: 'done' });
     finish();
@@ -189,7 +189,7 @@ describe('自動の引き継ぎのきっかけ', () => {
   });
 
   it('裏のコマンドが動いている間は待ち、AIが読まないまま終わっても、その結果を渡して始める', async () => {
-    cli.measuresWithin = true;
+    cli.hasUsageBeforeEnd = true;
     const parent = started(window());
     cli.emit(LONG);
     [cli.background, cli.tasks] = [1, [{ id: 'c1', kind: 'command', name: 'npm test' }]];

@@ -66,8 +66,8 @@ export function codexProvider(options: CodexOptions): AgentProvider {
   return {
     id: 'codex',
     canHandOff: process.platform !== 'win32',
-    measuresWithin: true,
-    leavesFinished: true,
+    hasUsageBeforeEnd: true,
+    canMissFinish: true,
     blocked: () => missingReason(options.command()),
     whyNotSay,
     trustBlocked: () => whyNoTrust(),
@@ -491,7 +491,7 @@ class CodexSession implements AgentSession {
     if (typeof used !== 'number') return;
     // 利用者の設定は、Codexの決めた量より大きくはできない
     const limits = [this.compactAt, typeof max === 'number' ? max * COMPACT_RATE : undefined];
-    const known = limits.filter((limit) => limit !== undefined);
+    const known = limits.filter((limit): limit is number => limit !== undefined && limit > 0);
     this.start.emit({
       ...{ type: 'context', used },
       ...(known.length === 0 ? {} : { compactAt: Math.floor(Math.min(...known)) }),
