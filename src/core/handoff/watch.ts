@@ -9,18 +9,22 @@ import type { BackgroundTask } from '../agent';
 import { isReading, readsNothing, writesNothing } from '../publish/reading';
 import { parse, type Step } from '../review/shell';
 
-/** 見張っている物。どれも、決まった形の字だけでできている。 */
+/** 見張っている物。どれも、決まった形の字だけでできている。別のホストの物は、見せる先を選べてしまうので受けない。 */
 export interface Watch {
   kind: 'run' | 'checks';
   /** 実行の番号か、PRの番号かURL。 */
   target: string;
   /** コマンドに書いてあったリポジトリ。 */
   repo?: string;
+  /** 必須のチェックだけを見ていたか。 */
+  isRequired?: true;
 }
 
 const RUN = /^\d{1,20}$/;
-const PULL = /^(?:\d{1,10}|https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d{1,10})$/;
-const REPO = /^(?:\w[\w.-]*\/){1,2}[\w.][\w.-]*$/;
+/** github.comの、持ち主とリポジトリの名前。長さは、GitHubが許す上限にそろえる。 */
+const NAME = String.raw`[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.{1,2}(?![\w.-]))[\w.-]{1,100}`;
+const PULL = new RegExp(String.raw`^(?:\d{1,10}|https://github\.com/${NAME}/pull/\d{1,10})$`);
+const REPO = new RegExp(`^${NAME}$`);
 const SECONDS = /^\d{1,5}$/;
 /** これより長い文は読まない。見張りは短く、見回りのたびに読むため。 */
 const MAX_COMMAND = 4_000;
@@ -58,13 +62,19 @@ function readGh([group, verb, ...args]: readonly string[]): Watch | undefined {
     }
   }
   if (target === undefined) return undefined;
-  return { kind, target, ...(repo === undefined ? {} : { repo }) };
+  return {
+    ...{ kind, target },
+    ...(repo === undefined ? {} : { repo }),
+    ...(words.includes('--required') ? { isRequired: true } : {}),
+  };
 }
 
+/** 動かすまで決まらない語（変数、ファイル名へ広がる記号、`{a,b}`）があるか。 */
+const isVague = ({ words }: Step): boolean =>
+  words.some(({ isOpen, isBraced }) => isOpen || isBraced === true);
+
 function readStep(step: Step): Watch | undefined {
-  // 変数やファイル名へ広がる記号があると、動かすまで何を見張るかが決まらない
-  if (step.words.some(({ isOpen, isBraced }) => isOpen || isBraced === true)) return undefined;
-  if (step.inner.length > 0 || step.inputs.length > 0) return undefined;
+  if (isVague(step) || step.inner.length > 0 || step.inputs.length > 0) return undefined;
   if (!writesNothing(step) || !readsNothing(step)) return undefined;
   const words = step.words.map(({ text }) => text);
   if (words[0] === 'timeout' && LIMIT.test(words[1] ?? '')) words.splice(0, 2);
@@ -73,14 +83,16 @@ function readStep(step: Step): Watch | undefined {
 
 /**
  * GitHubの状態を1回見るだけか。公開と一緒に動かす物と違い、止めて困らなければよいので、`--jq`の文は問わない。
- * 決まらない語は、見る先が変わるだけなので受ける。
+ * 変数は、見る先が変わるだけなので受ける。ただし`gh pr checks`は、`--watch`が付くと見張りになるので受けない。
  */
 function isLook(step: Step): boolean {
-  const [name, group, verb] = step.words.map(({ text }) => text);
+  const [name, group, verb, ...args] = step.words.map(({ text }) => text);
   return (
     name === 'gh' &&
     /^(?:run|pr)$/.test(group ?? '') &&
     /^(?:view|list|checks)$/.test(verb ?? '') &&
+    // 読めなかった見張りを取り違えると、待っていたことが引き継ぎ先に伝わらない
+    !(verb === 'checks' && (isVague(step) || args.some((arg) => /^--watch(?:=|$)/.test(arg)))) &&
     step.inner.length === 0 &&
     writesNothing(step) &&
     readsNothing(step)
@@ -119,8 +131,8 @@ export function watchesIn(count: number, tasks: readonly BackgroundTask[]): Watc
 }
 
 /** 引き継ぎ先への頼み。1つの見張りを1行にする。 */
-export function describeWatch({ kind, target, repo }: Watch): string {
-  const where = repo === undefined ? '' : ` -R ${repo}`;
+export function describeWatch({ kind, target, repo, isRequired }: Watch): string {
+  const where = `${repo === undefined ? '' : ` -R ${repo}`}${isRequired === true ? ' --required' : ''}`;
   const [name, look, wait] =
     kind === 'run'
       ? [

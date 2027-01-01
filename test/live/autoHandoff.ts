@@ -54,7 +54,7 @@ function fakeGh(s: Place, seconds: number): Record<string, string> {
 cd '${folder}' || exit 1
 [ -f end ] || echo $(( $(date +%s) + ${seconds} )) > end
 left() { [ "$(date +%s)" -lt "$(cat end)" ]; }
-echo "$*" >> calls.txt
+echo "$$ $*" >> calls.txt
 case "$1 $2" in
   'run watch') while left; do sleep 1; done; echo 'main CI 4242: success' ;;
   'run view') if left; then echo '{"status":"in_progress","conclusion":""}'; else echo '{"status":"completed","conclusion":"success"}'; fi ;;
@@ -153,6 +153,11 @@ export function autoHandoffScenes(
       return chat.status === 'idle' && used >= compactAt * 0.85;
     });
 
+  /** 前の会話の見張りが、CLIと一緒に消えた。 */
+  const assertWatchGone = (kit: Kit): void => {
+    const pid = Number(callsOf(kit.s)[0]?.split(' ')[0]);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, '前の見張りが残っている');
+  };
   /** 引き継いだ先が、CIを始め直さずに状態を見て、結果を書く。 */
   const sawCi = async (kit: Kit, hub: ConversationHub, parent: Conversation): Promise<void> => {
     const child = await kit.heir(hub, parent);
@@ -161,7 +166,7 @@ export function autoHandoffScenes(
     console.log(`${kit.s.cwd.split('/').at(-2)}: ghの呼び出し\n  ${calls.join('\n  ')}`);
     assert.equal(kit.file('result.txt'), 'success');
     assert.ok(calls.length > 1, '引き継ぎ先がCIを見ていない');
-    assert.ok(calls.every((call) => /^run (?:watch|view) 4242 /.test(call)));
+    assert.ok(calls.every((call) => /^\d+ run (?:watch|view) 4242 /.test(call)));
     assert.equal(kit.count(), 2);
   };
 
@@ -174,6 +179,7 @@ export function autoHandoffScenes(
       await judging(kit, parent);
       const child = await handed(kit, hub, parent);
       assert.equal(kit.file('result.txt'), '', '引き継ぐ前に、CIが終わっていた');
+      assertWatchGone(kit);
       assert.match(users(child)[0] ?? '', /gh run watch 4242 -R octo\/demo --exit-status/);
       await sawCi(kit, hub, parent);
     }),
@@ -184,6 +190,8 @@ export function autoHandoffScenes(
       const parent = begin(kit, hub, WATCH_CI);
       await kit.rest(parent);
       assert.equal(parent.handoff.reserve(), undefined);
+      await kit.heir(hub, parent);
+      assertWatchGone(kit);
       await sawCi(kit, hub, parent);
     }),
     // 長くなったら自動で始まり、残りだけを1回進める

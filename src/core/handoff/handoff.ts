@@ -183,12 +183,15 @@ export class Handoff {
     this.isLate = false;
     this.canceled = undefined;
     try {
-      host.record.update({ handoff: { id, step: 'stopping' } });
+      const watching = watches.map(describeWatch).join('、');
+      // 途中で落ちても、見張りが止まったことを知らせられるように残す
+      const kept = watching === '' ? {} : { watching };
+      host.record.update({ handoff: { id, step: 'stopping', ...kept } });
       const left = await host.stopCli();
       // 待つ間に、閉じたか、ほかのウィンドウが引き取った。引き取った側が決める
       if (this.isDisposed || !host.holdOwner()) return;
-      if (left.length > 0) this.drop(id, this.withStopped(stillAlive(left)));
-      else if (this.canceled !== undefined) this.drop(id, this.withStopped(this.canceled));
+      if (left.length > 0) this.drop(id, stillAlive(left));
+      else if (this.canceled !== undefined) this.drop(id, this.canceled);
       else this.settle(id, { kind: 'moved', at: now(), heir: this.makeHeir(id) });
     } catch (error) {
       this.dropOnError(id, error);
@@ -199,9 +202,7 @@ export class Handoff {
 
   /** 引き継ぎ先を作れない。移したと決まっていなければ、親へ戻す。 */
   private dropOnError(id: string, error: unknown): void {
-    const reason = this.withStopped(
-      `引き継げなかった: ${reasonOf(error)}。この会話をそのまま使える`,
-    );
+    const reason = `引き継げなかった: ${reasonOf(error)}。この会話をそのまま使える`;
     try {
       this.drop(id, reason);
     } catch (again) {
@@ -210,14 +211,13 @@ export class Handoff {
     }
   }
 
-  /** CLIと一緒に見張りも止めたが、引き継ぎ先は無い。見張り直さないと、ジョブの終わりに誰も気付かない。 */
-  private withStopped(reason: string): string {
-    if (this.watches.length === 0) return reason;
-    const stopped = this.watches.map(describeWatch).join('、');
-    return `${reason}。外のジョブの見張りは止まったので、続けるならAIに見張り直させる（${stopped}）`;
-  }
-
-  private drop(id: string, reason: string): void {
+  private drop(id: string, why: string): void {
+    // CLIと一緒に見張りも止めた。見張り直さないと、ジョブの終わりに誰も気付かない
+    const watching = this.current?.watching;
+    const reason =
+      watching === undefined
+        ? why
+        : `${why}。外のジョブの見張りも止めたので、要るならAIに見張り直させる（${watching}）`;
     this.settle(id, { kind: 'dropped', at: now(), reason });
   }
 

@@ -8,10 +8,7 @@ describe('外のジョブの見張りを見分ける', () => {
     ['gh run watch 123', run],
     ['gh run watch 123 --exit-status --interval 30 --compact', run],
     ['gh run watch --interval=30 123 -R octo/demo', { ...run, repo: 'octo/demo' }],
-    [
-      'gh run watch 123 --repo=ghe.example.com/octo/demo',
-      { ...run, repo: 'ghe.example.com/octo/demo' },
-    ],
+    ['gh run watch 123 --repo=octo/demo.js', { ...run, repo: 'octo/demo.js' }],
     ['timeout 900 gh run watch 123 --exit-status > /dev/null 2>&1', run],
     ['sleep 5; gh run watch 123', run],
     ['gh run watch 123 >/dev/null 2>&1; echo "終了コード $?"', run],
@@ -20,6 +17,8 @@ describe('外のジョブの見張りを見分ける', () => {
       run,
     ],
     ['gh pr checks 45 --watch --interval 30', { kind: 'checks', target: '45' }],
+    ['gh pr checks 45 --watch --required', { kind: 'checks', target: '45', isRequired: true }],
+    ['gh run watch 123; gh run list --workflow CI; gh pr checks 45', run],
     ['gh pr checks 45 --watch --fail-fast | tail -3', { kind: 'checks', target: '45' }],
     [
       'gh pr checks https://github.com/octo/demo/pull/45 --watch',
@@ -47,6 +46,9 @@ describe('外のジョブの見張りを見分ける', () => {
     'gh run watch $(gh run list --limit 1 --json databaseId)',
     'gh run watch 123; gh run watch 456',
     'gh run watch 123 456',
+    'gh run watch 123; gh pr checks --watch',
+    'gh run watch 123; gh pr checks my-branch --watch=true',
+    'gh run watch 123; gh pr checks $target',
     'gh run watch {123,456}',
     'gh pr checks --watch',
     'gh pr checks my-branch --watch',
@@ -54,6 +56,12 @@ describe('外のジョブの見張りを見分ける', () => {
     'gh run watch 123 -R "a b/c`d`"',
     'gh run watch 123 -R -x/demo',
     'gh run watch 123 -R ../demo',
+    'gh run watch 123 -R octo/..',
+    // 別のホストと、GitHubには無い長さの名前
+    'gh run watch 123 -R ghe.example.com/octo/demo',
+    'gh pr checks https://github.com.example.com/octo/demo/pull/45 --watch',
+    `gh run watch 123 -R ${'a'.repeat(40)}/demo`,
+    `gh run watch 123 -R octo/${'a'.repeat(101)}`,
     // 読めない
     `gh run watch 123${' '.repeat(4_000)}`,
     'gh run watch 123 --unknown',
@@ -102,6 +110,12 @@ describe('引き継ぎ先への頼み', () => {
     expect(text).toContain('`gh run view 123 -R octo/demo --json');
     expect(text).toContain('`gh run watch 123 -R octo/demo --exit-status`');
     expect(text).not.toContain('リポジトリの指定は無かった');
+  });
+
+  it('必須のチェックだけを見ていたなら、状態も見張りも必須だけにする', () => {
+    const text = describeWatch({ kind: 'checks', target: '45', isRequired: true });
+    expect(text).toContain('`gh pr checks 45 --required`');
+    expect(text).toContain('`gh pr checks 45 --required --watch`');
   });
 
   it('リポジトリが分からないときだけ、確かめるよう頼む', () => {

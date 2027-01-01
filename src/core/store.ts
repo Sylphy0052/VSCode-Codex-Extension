@@ -103,7 +103,15 @@ export interface ConversationMeta {
   /** 利用者が閉じたか、新しい会話へ引き継いだか。その後に、利用者かCLIが動くと戻る。 */
   closed: boolean;
   /** 今の引き継ぎ。heirは、移した先の会話。 */
-  handoff?: { id: string; step: HandoffStep; heir?: string } | undefined;
+  handoff?:
+    | {
+        id: string;
+        step: HandoffStep;
+        heir?: string;
+        /** 止めている間だけ。親と一緒に止める見張りの、見張り直し方。やめたときに、利用者へ知らせる。 */
+        watching?: string;
+      }
+    | undefined;
   /** 引き継いだ前の会話と、その引き継ぎの番号。 */
   origin?: { conversationId: string; handoff: string } | undefined;
 }
@@ -141,8 +149,8 @@ function isWaitingRequest(value: Partial<WaitingRequest> | null): boolean {
 type Linked = Partial<Record<string, unknown>> | null;
 const isLink = (value: unknown): boolean => typeof value === 'string' && isId(value);
 function isHandoff(value: Linked): boolean {
-  const { id, step, heir } = value ?? {};
-  if (!isLink(id)) return false;
+  const { id, step, heir, watching } = value ?? {};
+  if (!isLink(id) || (watching !== undefined && typeof watching !== 'string')) return false;
   return step === 'moved' ? isLink(heir) : step === 'reserved' || step === 'stopping';
 }
 function isOrigin(value: Linked): boolean {

@@ -185,7 +185,46 @@ describe('区切りでの引き継ぎ', () => {
     parent.handoff.cancel('引き継ぎをやめた');
     await settled();
     expect(countOfConversations()).toBe(1);
-    expect(notices(parent).join()).toMatch(/引き継ぎをやめた.*見張りは止まった.*gh run watch 123/);
+    expect(notices(parent).join()).toMatch(/引き継ぎをやめた.*見張りも止めた.*gh run watch 123/);
+  });
+
+  it('CLIがいなくならずに引き継ぎをやめても、見張りを止めたことを知らせる', async () => {
+    const alive = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+    onTestFinished(() => void alive.kill('SIGKILL'));
+    cli.pid = alive.pid;
+    const parent = talked(window());
+    [cli.background, cli.tasks] = [1, [watching]];
+    parent.handoff.reserve();
+    await vi.advanceTimersByTimeAsync(GONE_WITHIN_MS + 1_000);
+    expect(countOfConversations()).toBe(1);
+    expect(notices(parent).join()).toMatch(/プロセスの番号.*見張りも止めた.*gh run watch 123/);
+  });
+
+  it('申し送りを作れずに引き継ぎをやめても、見張りを止めたことを知らせる', async () => {
+    const parent = talked(window(), true);
+    cli.emit({ type: 'plan', requestId: 'p', markdown: '# 案' });
+    const item = itemsOf(parent.allItems, 'plan')[0];
+    parent.answer(item?.id ?? '', { kind: 'plan', approve: true, comment: '' });
+    cli.emit({ type: 'end', interrupted: false });
+    writeFileSync(join(root, 'conversations', parent.info.id, 'plans', '0001.json'), '{壊れた');
+    [cli.background, cli.tasks] = [1, [watching]];
+    parent.handoff.reserve();
+    await settled();
+    expect(countOfConversations()).toBe(1);
+    expect(notices(parent).join()).toMatch(/引き継げなかった.*見張りも止めた.*gh run watch 123/);
+  });
+
+  it('見張りを止めている間に閉じても、開き直すと、見張りを止めたことを知らせる', async () => {
+    const hub = window();
+    const parent = talked(hub);
+    [cli.background, cli.tasks] = [1, [watching]];
+    parent.handoff.reserve();
+    hub.close(parent.info.id);
+    [cli.background, cli.tasks] = [0, []];
+    hub.open(parent.info.id);
+    await settled();
+    const texts = itemsOf(store().readItems(parent.info.id), 'notice').map(({ text }) => text);
+    expect(texts.join()).toMatch(/会話が閉じた.*見張りも止めた.*gh run watch 123/);
   });
 
   it('裏の作業が残るかを確かめられなければ、待ち続けずに、理由を知らせて引き継がない', async () => {

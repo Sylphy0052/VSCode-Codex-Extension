@@ -143,6 +143,16 @@ describe('Claude Codeの応答', () => {
     expect(session.background?.()).toEqual([{ ...shown, id: '1', command: 'gh run watch 1' }]);
     receive(...begin('2', 't2', true));
     expect(session.background?.()).toEqual([{ ...shown, id: '2' }]);
+    // 本物は、始まりの知らせ、道具の結果の順に届く。逆なら文が分からず、終わりを待つ側になる
+    const result = (tool_use_id: string): Raw => ({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id, content: '' }] },
+    });
+    receive(...begin('3', 't3'), result('t3'));
+    expect(session.background?.()).toEqual([{ ...shown, id: '3', command: 'gh run watch 3' }]);
+    const [use = {}, changed = {}, started = {}] = begin('4', 't4');
+    receive(use, result('t4'), changed, started);
+    expect(session.background?.()).toEqual([{ ...shown, id: '4' }]);
   });
 
   it('裏の作業の種類と名前を答え、終わった後は、結果を読む応答が始まるか3秒たつまで落ち着かない', () => {
