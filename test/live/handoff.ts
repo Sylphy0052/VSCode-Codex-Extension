@@ -1,11 +1,11 @@
 /** 会話の引き継ぎを、本物のCLIで確かめる場面。通常の3件と、障害の5種類。run.tsから使う。 */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AgentProvider } from '../../src/core/agent';
 import type { Conversation } from '../../src/core/conversation';
 import { OldRecords } from '../../src/core/lineage/old';
+import { isGroupAlive } from '../../src/core/processGroup';
 import { ConversationStore } from '../../src/core/store';
 import { ConversationHub } from '../../src/host/hub';
 import type { CliId, ItemOf } from '../../src/shared/model';
@@ -21,12 +21,21 @@ export interface Place {
   log(value: unknown): void;
 }
 
+/** AIのサーバーへつながらなくする環境変数。 */
+const OFFLINE: Record<CliId, string> = {
+  claude: 'ANTHROPIC_BASE_URL=http://127.0.0.1:9 CLAUDE_CODE_MAX_RETRIES=1',
+  codex: 'HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9',
+  antigravity: 'HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9',
+};
+
 /** 同じ記録を使う、いくつかのウィンドウ。 */
 export class Kit {
   private readonly hubs: ConversationHub[] = [];
   private readonly root: string;
   /** 次に起動するCLI。undefinedなら、いつもの物。 */
   command: string | undefined;
+  /** いつものCLIに足す、環境変数と引数。 */
+  extra: { env: Record<string, string>; args: string } = { env: {}, args: '' };
   /** 自動の引き継ぎをオンにするか。 */
   isAuto = false;
 
@@ -34,15 +43,33 @@ export class Kit {
     readonly s: Place,
     private readonly make: Make,
     private readonly cli: CliId,
+    private readonly original: string,
   ) {
     this.root = join(dirname(s.cwd), 'hub');
+  }
+
+  /** いつものCLI。起動した物の番号を、起動した順に残す。 */
+  private get usual(): string {
+    const { env, args } = this.extra;
+    const exports = Object.entries(env).map(([name, value]) => `export ${name}='${value}'`);
+    const body = [`echo $$ >> '${this.pidFile}'`, ...exports, `exec ${this.original} "$@" ${args}`];
+    return writeScript(join(dirname(this.s.cwd), 'usual.sh'), body.join('\n'));
+  }
+  private get pidFile(): string {
+    return join(dirname(this.s.cwd), 'pids');
+  }
+  /** 始めに動かした、親の会話のCLIの組が、いなくなったか。別の組で動くコマンドは見ない。 */
+  assertParentGone(): void {
+    const [first] = readFileSync(this.pidFile, 'utf8').split('\n');
+    assert.ok(Number(first) > 0);
+    assert.equal(isGroupAlive(Number(first)), false, '引き継いだ後も、親のCLIが残っている');
   }
 
   window(): ConversationHub {
     const store = new ConversationStore(this.root);
     const hub = new ConversationHub(
       store,
-      this.make(() => this.command),
+      this.make(() => this.command ?? this.usual),
       {
         onReveal: () => undefined,
         onUndelivered: () => undefined,
@@ -124,10 +151,7 @@ export class Kit {
     return statSync(join(this.s.cwd, 'one.txt')).mtimeMs;
   }
   script(name: string, body: string): string {
-    const path = join(this.s.cwd, name);
-    writeFileSync(path, `#!/bin/sh\n${body}\n`);
-    chmodSync(path, 0o755);
-    return path;
+    return writeScript(join(this.s.cwd, name), body);
   }
   /** 続きが1回だけ進み、済んだ作業をやり直していない。 */
   assertCarriedOn(madeAt: number, conversations = 2): void {
@@ -140,13 +164,13 @@ export class Kit {
   }
 }
 
+function writeScript(path: string, body: string): string {
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
 const lastText = ({ allItems }: Conversation): string =>
   allItems.findLast((item) => item.kind === 'text')?.text ?? '';
-/** この会話を動かしているCLIの数。 */
-const running = (ref = ''): number =>
-  execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' })
-    .split('\n')
-    .filter((line) => ref !== '' && line.includes(ref)).length;
 
 export function handoffScenes(
   make: Make,
@@ -154,7 +178,7 @@ export function handoffScenes(
   original: string,
 ): Record<string, (s: Place) => Promise<void>> {
   const scene = (run: (kit: Kit) => Promise<void>) => async (s: Place) => {
-    const kit = new Kit(s, make, cli);
+    const kit = new Kit(s, make, cli, original);
     try {
       await run(kit);
     } finally {
@@ -183,7 +207,7 @@ export function handoffScenes(
         }
         return parent.info.handoff?.step === 'moved';
       });
-      assert.equal(running(parent.info.sessionRef), 0, '引き継いだ後も、親のCLIが残っている');
+      kit.assertParentGone();
       const madeAt = kit.madeAt();
       const child = await kit.heir(hub, parent);
       await kit.rest(child);
@@ -273,16 +297,13 @@ export function handoffScenes(
       const hub = kit.window();
       const [parent, madeAt] = await halfway(kit, hub);
       parent.handoff.reserve();
-      kit.command = kit.script(
-        'offline.sh',
-        `export ANTHROPIC_BASE_URL=http://127.0.0.1:9 CLAUDE_CODE_MAX_RETRIES=1\nexec ${original} "$@"`,
-      );
+      kit.command = kit.script('offline.sh', `export ${OFFLINE[cli]}\nexec ${original} "$@"`);
       const child = await kit.heir(hub, parent);
       await kit.rest(child);
       assert.equal(kit.file('two.txt'), '');
       kit.command = undefined;
       child.halt();
-      assert.equal(child.send('続けて', 'edit'), undefined);
+      await kit.resume(child);
       await kit.rest(child);
       kit.assertCarriedOn(madeAt);
     }),
@@ -326,7 +347,7 @@ export function handoffScenes(
         (item) => item.kind === 'user' && item.delivery !== 'lost' && item.delivery !== 'queued',
       );
       assert.equal(asked.length, 1, '引き継ぐ親へ、別のウィンドウの発言が届いた');
-      assert.equal(running(parent.info.sessionRef), 0);
+      kit.assertParentGone();
       kit.assertCarriedOn(madeAt);
     }),
   };
