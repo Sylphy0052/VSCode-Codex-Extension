@@ -35,9 +35,27 @@ export type Action =
       /** 読むだけか、手元に閉じていると分かっているか */ isReading: boolean;
     };
 
+interface Publishing {
+  /**
+   * 公開の操作を含むか。onlyなら、聞く理由はpush・PRの作成・マージだけ。
+   * この3つは、利用者が許したリポジトリへなら、行き先と中身を確かめて通せる。
+   */
+  publishing?: 'only' | 'also';
+}
+/** 聞かずに通す。 */
+export interface Pass extends Publishing {
+  how: 'allow';
+  /** ふだんなら聞いていた理由 */ waived?: string;
+  /** 利用者が事前に許した、公開の行き先。無ければ、Autoモードで通した。 */ to?: string;
+}
 export type Verdict =
-  | { how: 'allow'; /** Autoモードでなければ聞いていた理由 */ waived?: string }
-  | { how: 'ask'; reason: string }
+  | Pass
+  | ({
+      how: 'ask';
+      reason: string;
+      /** 許した範囲の公開かを確かめて、答えを決め直す。無ければ、そのまま聞く。 */
+      confirm?: () => Promise<Verdict>;
+    } & Publishing)
   | { how: 'deny'; reason: string };
 
 export const BLIND_REASON =
@@ -64,7 +82,7 @@ const isOrder = (text: string): boolean => ORDER.test(text) || ORDER.test(decode
 const ORDER_REASON = '送る文の中の命令で、マージなどが起きうる';
 
 /** 送る文に認証情報があるか、確かめられない理由。 */
-function whyNotSend({ text, files }: ForgeText, place: Place): string | undefined {
+export function whyNotSend({ text, files }: ForgeText, place: Place): string | undefined {
   if (redact(text) !== text) return '送る文に、認証情報らしい物がある';
   if (isOrder(text)) return ORDER_REASON;
   for (const file of files) {
@@ -85,7 +103,12 @@ function whyNotSend({ text, files }: ForgeText, place: Place): string | undefine
   return undefined;
 }
 
-function reasonsOf(action: Action, place: Place): { reasons: string[]; isBlind: boolean } {
+interface Reasons extends Publishing {
+  reasons: string[];
+  isBlind: boolean;
+}
+
+function reasonsOf(action: Action, place: Place): Reasons {
   const none = { reasons: [], isBlind: false };
   switch (action.kind) {
     case 'command': {
@@ -96,9 +119,12 @@ function reasonsOf(action: Action, place: Place): { reasons: string[]; isBlind: 
       // 認証情報のフォルダーの中で動かすと、場所を書かなくても中身を読める
       const isInside = at !== undefined && isCredential(at, place);
       const secret = isInside ? [CREDENTIAL_REASON] : [];
+      const isOnly = secret.length + unsent.length === 0 && findings.every((f) => f.deed);
+      const isPublishing = findings.some(({ kind }) => kind === 'publish');
       return {
         reasons: [...secret, ...findings.map((f: Finding) => f.reason), ...unsent],
         isBlind,
+        ...(isPublishing ? { publishing: isOnly && !isBlind ? 'only' : 'also' } : {}),
       };
     }
     case 'file':
@@ -125,11 +151,14 @@ function reasonsOf(action: Action, place: Place): { reasons: string[]; isBlind: 
 
 /** doubtは、CLIの安全確認が止めた理由。 */
 export function review(action: Action, cwd: string, isAuto: boolean, doubt?: string): Verdict {
-  const { reasons: found, isBlind } = reasonsOf(action, placeOf(cwd));
+  const { reasons: found, isBlind, publishing } = reasonsOf(action, placeOf(cwd));
   const reasons = found.length === 0 && doubt !== undefined ? [doubt] : found;
   if (isAuto && isBlind) return { how: 'deny', reason: BLIND_REASON };
   const [first] = reasons;
   if (first === undefined) return { how: 'allow' };
   const reason = [...new Set(reasons)].join('、');
-  return isAuto ? { how: 'allow', waived: reason } : { how: 'ask', reason };
+  // CLIの安全確認も止めた物は、公開だけが理由ではない
+  const kind = doubt !== undefined && publishing !== undefined ? 'also' : publishing;
+  const more = kind === undefined ? {} : { publishing: kind };
+  return isAuto ? { how: 'allow', waived: reason, ...more } : { how: 'ask', reason, ...more };
 }

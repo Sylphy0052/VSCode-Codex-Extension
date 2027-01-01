@@ -120,26 +120,49 @@ export class CodexRequests {
     return new Promise((resolve) => {
       const key = `${this.host.run()}:hook:${id}`;
       const refuse = (reason: string): void => resolve(toDenial(reason));
-      this.pending.set(key, {
-        threadId: '',
-        refuse,
-        reply: (answer) => {
-          if (answer.kind !== 'permission' || !answer.allow) {
-            refuse('利用者がこの操作を許可しなかった。');
-            return true;
-          }
-          this.review.pass(id, call, verdict.reason);
-          resolve({});
-          return true;
-        },
-      });
       signal.addEventListener('abort', () => this.drop(key));
-      const { title, detail, edits } = this.review.shown(call);
-      this.start.emit({
-        ...{ type: 'permission', requestId: key, title, detail: detail ?? showInput(input) },
-        ...(agent === undefined ? {} : { agent }),
-        ...(edits === undefined ? {} : { edits }),
-        ...toReason(verdict.reason),
+      const ask = (reason: string): void => {
+        this.pending.set(key, {
+          threadId: '',
+          refuse,
+          reply: (answer) => {
+            if (answer.kind !== 'permission' || !answer.allow) {
+              refuse('利用者がこの操作を許可しなかった。');
+              return true;
+            }
+            // 後から届く要求は、確かめる前の理由と比べる
+            this.review.pass(id, call, verdict.reason);
+            resolve({});
+            return true;
+          },
+        });
+        const { title, detail, edits } = this.review.shown(call);
+        this.start.emit({
+          ...{ type: 'permission', requestId: key, title, detail: detail ?? showInput(input) },
+          ...(agent === undefined ? {} : { agent }),
+          ...(edits === undefined ? {} : { edits }),
+          ...toReason(reason),
+        });
+      };
+      if (verdict.confirm === undefined) {
+        ask(verdict.reason);
+        return;
+      }
+      // 確かめる間も、ほかの操作と同じに取り下げと拒否を受ける
+      const checking: Waiting = { threadId: '', refuse, reply: () => false };
+      this.pending.set(key, checking);
+      void verdict.confirm().then((found) => {
+        if (this.pending.get(key) !== checking) return;
+        this.pending.delete(key);
+        // 待つ間に権限を変えたら、確かめた結果では通さない
+        const isStill = this.host.mode() === 'trust' && !this.host.isFrozen();
+        if (found.how === 'deny') refuse(found.reason);
+        else if (found.how === 'ask') ask(found.reason);
+        else if (!isStill) ask(verdict.reason);
+        else {
+          this.review.accept(id, call, found, agent);
+          resolve({});
+        }
       });
     });
   }
@@ -214,9 +237,7 @@ export class CodexRequests {
     const verdict =
       this.host.mode() === 'trust' ? this.start.review?.({ kind: 'speak' }) : undefined;
     if (verdict?.how === 'allow') {
-      if (verdict.waived !== undefined) {
-        noteWaived(this.start, speaking, speech, verdict.waived, agent);
-      }
+      noteWaived(this.start, speaking, speech, verdict, agent);
       tools.permit(speech);
       accept();
       return true;

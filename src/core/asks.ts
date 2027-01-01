@@ -43,9 +43,9 @@ export class Asks {
     });
   }
 
-  /** Autoモードで聞かずに通した操作を、後から見返せるように残す。 */
+  /** 聞かずに通した操作を、後から見返せるように残す。 */
   addWaived(event: Extract<AgentEvent, { type: 'waived' }>): void {
-    const { title, detail, agent, reason } = event;
+    const { title, detail, agent, reason, to } = event;
     this.talk.put({
       id: randomUUID(),
       kind: 'permission',
@@ -54,6 +54,7 @@ export class Asks {
       ...(agent === undefined ? {} : { agent: redact(agent) }),
       reason: redactAndCut(reason, MAX_DETAIL),
       isWaived: true,
+      ...(to === undefined ? {} : { waivedTo: redact(to) }),
       state: 'allowed',
     });
   }

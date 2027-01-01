@@ -5,7 +5,7 @@ import type { ClaudeAgents } from './claudeAgents';
 import { CLI_MODES, describeTool, guardPlan, type Input } from './claudeTools';
 import { toAction } from './claudeTrust';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
-import type { Verdict } from '../review/review';
+import type { Pass, Verdict } from '../review/review';
 import { FROZEN_REASON, SEND, toSpeaking } from './speaking';
 import { noteWaived } from './trust';
 
@@ -14,6 +14,8 @@ export const GUARD = 'plan-guard';
 const OWN_SEND = 'SendMessage';
 /** 利用者へ聞くこと自体が目的の道具。 */
 const TALKING = new Set(['ExitPlanMode', 'AskUserQuestion']);
+/** 動く場所を覚えておく、コマンドの数。許可の要求は、見張りのすぐ後に届く。 */
+const MAX_PLACES = 50;
 const SPEAK_REASON = '別の会話への送信は、利用者が許可する。';
 
 /** 会話間のツールの名前。ほかの道具ならundefined。 */
@@ -29,13 +31,54 @@ interface Waiting {
   isPeer?: boolean;
   /** 道具を使う前の見張りへの返事を、利用者が答えるまで待たせているか。 */
   isHeld?: boolean;
+  /** 許すときに、CLIへ返す中身。無ければ、届いた中身のまま動かす。 */
+  updated?: Input;
 }
+
+/** 道具を使う前の見張りに届いた、1つの呼び出し。 */
+interface Held {
+  id: string;
+  requestId: string;
+  name: string;
+  input: Input;
+  agent: string | undefined;
+}
+type Asking = Extract<Verdict, { how: 'ask' }>;
+
+/** 中身が同じかを比べる文。CLIは、並びを変えて返すことがある。 */
+const keyOf = (input: Input): string =>
+  JSON.stringify(Object.entries(input).sort(([a], [b]) => (a < b ? -1 : 1)));
+
+/** 通した中身。足した指定をCLIが使わなくても、囲いの中で動くだけなので、元の中身も通す。 */
+const keysOf = (input: Input, updated: Input | undefined): string[] =>
+  [input, updated ?? input].map(keyOf);
+
+/**
+ * 公開の操作を通すときは、囲いの外で動かす。単独の`git push`のほかは、CLIが囲いの中で動かし、
+ * 相手に届かずに失敗する（2.1.358で確かめた）。
+ */
+const toOutside = (name: string, input: Input, verdict: Verdict): Input | undefined =>
+  name === 'Bash' &&
+  verdict.how !== 'deny' &&
+  verdict.publishing !== undefined &&
+  input['dangerouslyDisableSandbox'] !== true
+    ? { ...input, dangerouslyDisableSandbox: true }
+    : undefined;
 
 const toHookAnswer = (permissionDecision: string, permissionDecisionReason: string): Raw => ({
   hookSpecificOutput: {
     ...{ hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason },
   },
 });
+/** 見張りの段で通す返事。続けて許可の要求が届くので、そこで答える。 */
+const toHookPass = (updatedInput: Input | undefined): Raw =>
+  updatedInput === undefined
+    ? {}
+    : {
+        hookSpecificOutput: {
+          ...{ hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput },
+        },
+      };
 
 export interface RequestsHost {
   send(message: Raw): boolean;
@@ -53,8 +96,13 @@ export interface RequestsHost {
 export class ClaudeRequests {
   /** 答えを待っている要求。番号は道具の呼び出しの番号で、CLIの記録にも残る。 */
   private readonly pending = new Map<string, Waiting>();
-  /** 見張りの段で通すと決まった呼び出しと、その中身。続けて届く許可の要求では、もう聞かない。 */
-  private readonly passed = new Map<string, string>();
+  /**
+   * 見張りの段で通すと決まった呼び出しと、その中身。続けて届く許可の要求では、もう聞かない。
+   * isCheckedなら、許した範囲の公開と確かめて通した物で、CLIの安全確認が止めれば聞く。
+   */
+  private readonly passed = new Map<string, { keys: string[]; isChecked: boolean }>();
+  /** コマンドが動く場所。許可の要求には書いていない。 */
+  private readonly places = new Map<string, string>();
   /** 答えている途中の、会話間のツールへの要求。 */
   private readonly calls = new Map<string, AbortController>();
 
@@ -73,6 +121,7 @@ export class ClaudeRequests {
   clear(): void {
     this.pending.clear();
     this.passed.clear();
+    this.places.clear();
   }
 
   private refuse({ requestId, isHeld }: Waiting, message: string): boolean {
@@ -103,10 +152,10 @@ export class ClaudeRequests {
     const waiting = this.pending.get(id);
     if (waiting === undefined) return false;
     this.pending.delete(id);
-    const { requestId, input, isPeer, isHeld } = waiting;
+    const { requestId, input, isPeer, isHeld, updated } = waiting;
     if (isHeld === true && answer.kind === 'permission' && answer.allow) {
-      this.passed.set(id, JSON.stringify(input));
-      return this.respond(requestId, {});
+      this.passed.set(id, { keys: keysOf(input, updated), isChecked: false });
+      return this.respond(requestId, toHookPass(updated));
     }
     if (isPeer === true && answer.kind === 'permission' && answer.allow) {
       this.start.tools?.permit(input);
@@ -145,14 +194,27 @@ export class ClaudeRequests {
     }
   }
 
-  /** 「確認を省く」権限での審査。doubtは、CLIの安全確認が止めた理由。 */
-  private judge(name: string, input: Input, isBoxed: boolean, doubt?: string): Verdict | undefined {
+  /** 「確認を省く」権限での審査。atは動く場所、doubtは、CLIの安全確認が止めた理由。 */
+  private judge(
+    name: string,
+    input: Input,
+    isBoxed: boolean,
+    { at, doubt }: { at?: string | undefined; doubt?: string | undefined },
+  ): Verdict | undefined {
     const isSpeaking = name === OWN_SEND && !this.agents.isHelper(text(input['to']));
-    if (isSpeaking && this.start.tools?.canSpeak() === true) return { how: 'allow' };
-    const action = isSpeaking
-      ? ({ kind: 'speak' } as const)
-      : toAction(name, input, isBoxed, this.host.outside());
-    return this.start.review?.(action, doubt);
+    if (isSpeaking) {
+      if (this.start.tools?.canSpeak() === true) return { how: 'allow' };
+      return this.start.review?.({ kind: 'speak' }, doubt);
+    }
+    const action = toAction(name, input, isBoxed, this.host.outside());
+    if (action.kind !== 'command') return this.start.review?.(action, doubt);
+    const placed = at === undefined ? action : { ...action, at };
+    const verdict = this.start.review?.(placed, doubt);
+    const isLeaving = verdict !== undefined && toOutside(name, input, verdict) !== undefined;
+    // 公開を含むなら囲いの外で動かすので、外で動く物として見直す
+    return placed.isContained && isLeaving
+      ? this.start.review?.({ ...placed, isContained: false }, doubt)
+      : verdict;
   }
 
   /** 審査で決まれば答え、trueを返す。 */
@@ -163,13 +225,13 @@ export class ClaudeRequests {
       this.respond(requestId, { behavior: 'deny', message: verdict.reason });
       return true;
     }
-    if (verdict.waived !== undefined) this.noteWaived(name, input, verdict.waived, agent);
+    this.noteWaived(name, input, verdict, agent);
     this.respond(requestId, { behavior: 'allow', updatedInput: input });
     return true;
   }
 
-  private noteWaived(name: string, input: Input, reason: string, agent?: string): void {
-    noteWaived(this.start, describeTool(name, input, this.start.cwd), input, reason, agent);
+  private noteWaived(name: string, input: Input, verdict: Pass, agent?: string): void {
+    noteWaived(this.start, describeTool(name, input, this.start.cwd), input, verdict, agent);
   }
 
   /**
@@ -179,23 +241,66 @@ export class ClaudeRequests {
    */
   private hold(requestId: string, hook: Raw): void {
     const [name, input] = [text(hook['tool_name']), record(hook['tool_input'])];
-    const verdict = TALKING.has(name) ? undefined : this.judge(name, input, this.host.isTrusting());
     const id = text(hook['tool_use_id']) || requestId;
+    const at = text(hook['cwd']) || undefined;
+    if (at !== undefined && typeof input['command'] === 'string') this.remember(id, at);
+    const verdict = TALKING.has(name)
+      ? undefined
+      : this.judge(name, input, this.host.isTrusting(), { at });
     const agent = this.agents.nameOf(text(hook['agent_id']));
-    if (verdict?.how === 'deny') {
+    const call: Held = { id, requestId, name, input, agent };
+    if (verdict?.how === 'ask' && verdict.confirm !== undefined) {
+      void this.confirm(call, verdict, verdict.confirm);
+    } else this.conclude(call, verdict);
+  }
+
+  private remember(id: string, at: string): void {
+    this.places.set(id, at);
+    const [oldest] = this.places.keys();
+    if (this.places.size > MAX_PLACES && oldest !== undefined) this.places.delete(oldest);
+  }
+
+  /** 許した範囲の公開かを確かめてから答える。その間も、ほかの操作と同じに取り下げと拒否を受ける。 */
+  private async confirm(call: Held, asking: Asking, confirm: () => Promise<Verdict>) {
+    const waiting: Waiting = { requestId: call.requestId, input: call.input, isHeld: true };
+    this.pending.set(call.id, waiting);
+    const verdict = await confirm();
+    if (this.pending.get(call.id) !== waiting) return;
+    this.pending.delete(call.id);
+    // 待つ間に権限を変えたら、確かめた結果では通さない
+    const isStill = this.host.isTrusting() && !this.host.isFrozen();
+    this.conclude(call, verdict.how === 'allow' && !isStill ? asking : verdict);
+  }
+
+  private conclude({ id, requestId, name, input, agent }: Held, verdict?: Verdict): void {
+    if (verdict === undefined) {
+      this.respond(requestId, {});
+      return;
+    }
+    if (verdict.how === 'deny') {
       this.respond(requestId, toHookAnswer('deny', verdict.reason));
       return;
     }
-    if (verdict?.how === 'ask') {
-      this.pending.set(id, { requestId, input, isHeld: true });
-      this.emitPermission(id, name, input, { reason: verdict.reason }, agent);
+    const updated = toOutside(name, input, verdict);
+    if (verdict.how === 'ask') {
+      const more = updated === undefined ? {} : { updated };
+      this.pending.set(id, { requestId, input, isHeld: true, ...more });
+      const isLeaving = updated !== undefined && this.isContained(name, input);
+      const reason = `${verdict.reason}${isLeaving ? '（許すと、全体を囲いの外で動かす）' : ''}`;
+      this.emitPermission(id, name, input, { reason }, agent);
       return;
     }
-    if (verdict?.waived !== undefined) {
-      this.noteWaived(name, input, verdict.waived, agent);
-      this.passed.set(id, JSON.stringify(input));
+    if (verdict.waived !== undefined) {
+      this.noteWaived(name, input, verdict, agent);
+      const isChecked = verdict.to !== undefined;
+      this.passed.set(id, { keys: keysOf(input, updated), isChecked });
     }
-    this.respond(requestId, {});
+    this.respond(requestId, toHookPass(updated));
+  }
+
+  private isContained(name: string, input: Input): boolean {
+    const action = toAction(name, input, this.host.isTrusting(), this.host.outside());
+    return action.kind === 'command' && action.isContained;
   }
 
   private emitPermission(
@@ -269,17 +374,20 @@ export class ClaudeRequests {
     }
     // 見張りの後で中身が変わっていれば、もう一度審査する
     const passed = this.passed.get(id);
+    const at = this.places.get(id);
     this.passed.delete(id);
-    if (passed !== undefined && passed === JSON.stringify(input)) {
-      this.respond(requestId, { behavior: 'allow', updatedInput: input });
-      return;
-    }
+    this.places.delete(id);
     const type = text(request['decision_reason_type']);
     const reason = text(request['decision_reason']);
     const doubt = type === 'safetyCheck' ? reason || 'Claude Codeの安全確認が止めた' : undefined;
+    const isStopped = passed?.isChecked === true && doubt !== undefined;
+    if (passed?.keys.includes(keyOf(input)) === true && !isStopped) {
+      this.respond(requestId, { behavior: 'allow', updatedInput: input });
+      return;
+    }
     const verdict =
       this.host.isTrusting() && !TALKING.has(name)
-        ? this.judge(name, input, false, doubt)
+        ? this.judge(name, input, false, { at, doubt })
         : undefined;
     if (verdict !== undefined && this.settle(requestId, request, verdict, agent)) return;
     this.pending.set(id, { requestId, input });

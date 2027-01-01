@@ -1,6 +1,6 @@
 /** 「確認を省く」権限で、CLIごとのアダプターが共通に使う部品。 */
 import type { AgentStart } from '../agent';
-import type { Action, Verdict } from '../review/review';
+import type { Action, Pass, Verdict } from '../review/review';
 import { showInput, type Raw } from './raw';
 
 /** 囲いの中から見せない認証。CLIが既定で隠すのは、sshやクラウドなどの一部のファイルだけ。 */
@@ -20,16 +20,17 @@ export interface Shown {
   detail?: string;
 }
 
-/** 聞かずに通した操作を、後から見返せるように残す。 */
+/** ふだんなら聞く操作を通したら、後から見返せるように残す。 */
 export function noteWaived(
   start: AgentStart,
   { title, detail }: Shown,
   input: Raw,
-  reason: string,
+  { waived: reason, to }: Pass,
   agent?: string,
 ): void {
-  const by = agent === undefined ? {} : { agent };
-  start.emit({ type: 'waived', title, detail: detail ?? showInput(input), reason, ...by });
+  if (reason === undefined) return;
+  const more = { ...(agent === undefined ? {} : { agent }), ...(to === undefined ? {} : { to }) };
+  start.emit({ type: 'waived', title, detail: detail ?? showInput(input), reason, ...more });
 }
 
 /** 1回の呼び出しを読み替えた物。doubtは、審査では分からない、聞く理由。 */
@@ -69,6 +70,9 @@ export function reviewAll(
   ];
   const denied = verdicts.find(({ how }) => how === 'deny');
   if (denied !== undefined) return denied;
+  // 公開の確かめは、ほかに見る物が無いときだけ引き継ぐ
+  const [only, ...more] = verdicts;
+  if (only !== undefined && more.length === 0) return only;
   const reasons = verdicts.flatMap((v) => (v.how === 'allow' ? v.waived : v.reason) ?? []);
   const reason = [...new Set(reasons)].filter(Boolean).join('、');
   if (verdicts.some(({ how }) => how === 'ask')) return { how: 'ask', reason };

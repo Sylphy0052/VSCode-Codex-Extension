@@ -95,6 +95,14 @@ const ask = (id: string, tool_name: string, input: Raw, more: Raw = {}): void =>
     request: { subtype: 'can_use_tool', tool_name, input, tool_use_id: id, ...more },
   });
 const bash = (command: string): Raw => ({ command });
+/** 公開を含むコマンドを通すときの中身と、見張りの返事。 */
+const outside = (input: Raw): Raw => ({ ...input, dangerouslyDisableSandbox: true });
+const passedOutside = (input: Raw): Raw => ({
+  hookSpecificOutput: {
+    ...{ hookEventName: 'PreToolUse', permissionDecision: 'allow' },
+    updatedInput: outside(input),
+  },
+});
 const denied = (reason: string): Raw => ({
   hookSpecificOutput: {
     ...{ hookEventName: 'PreToolUse', permissionDecision: 'deny' },
@@ -249,9 +257,9 @@ describe('道具を使う前の審査', () => {
   it('許した物は、続けて届く許可の要求では聞き直さない。中身が変わっていれば聞く', () => {
     hook('t', 'Bash', PUSH);
     session.answer('t', { kind: 'permission', allow: true });
-    expect(reply('h-t')).toEqual({});
-    ask('t', 'Bash', PUSH);
-    expect(reply('c-t')).toEqual({ behavior: 'allow', updatedInput: PUSH });
+    expect(reply('h-t')).toEqual(passedOutside(PUSH));
+    ask('t', 'Bash', outside(PUSH));
+    expect(reply('c-t')).toEqual({ behavior: 'allow', updatedInput: outside(PUSH) });
     expect(kinds()).toEqual(['permission']);
 
     hook('u', 'Bash', PUSH);
@@ -299,7 +307,7 @@ describe('道具を使う前の審査', () => {
     // 終わった後に聞いてきた物は、答えられる
     hook('v', 'Bash', PUSH, { agent_id: 'sub' });
     expect(session.answer('v', { kind: 'permission', allow: true })).toBe(true);
-    expect(reply('h-v')).toEqual({});
+    expect(reply('h-v')).toEqual(passedOutside(PUSH));
   });
 
   it('質問と計画は、審査に掛けない', () => {
@@ -359,9 +367,9 @@ describe('Autoモード', () => {
 
   it('聞かずに通し、通したことを1回だけ残す', () => {
     hook('t', 'Bash', PUSH);
-    expect(reply('h-t')).toEqual({});
-    ask('t', 'Bash', PUSH);
-    expect(reply('c-t')).toEqual({ behavior: 'allow', updatedInput: PUSH });
+    expect(reply('h-t')).toEqual(passedOutside(PUSH));
+    ask('t', 'Bash', outside(PUSH));
+    expect(reply('c-t')).toEqual({ behavior: 'allow', updatedInput: outside(PUSH) });
     expect(events).toEqual([
       expect.objectContaining({
         ...{ type: 'waived', detail: 'git push origin main' },

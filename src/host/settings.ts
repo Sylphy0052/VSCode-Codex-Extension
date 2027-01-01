@@ -8,6 +8,7 @@
  */
 import { isAbsolute } from 'node:path';
 import * as vscode from 'vscode';
+import { readAllowed, type Allowed } from '../core/publish/allowed';
 import type { Choice, CliId } from '../shared/model';
 
 /** 旧版の設定の名前。旧版は、Antigravityの場所もモデルも設定に持たない。 */
@@ -45,6 +46,10 @@ export function firstChoice(cli: CliId): Choice {
 
 /** Autoモードか。開いたリポジトリがオンにできないよう、利用者の設定に書いた値だけを読む。 */
 export const isAutoOn = (): boolean => own().inspect<boolean>('autoMode')?.globalValue === true;
+
+/** 事前に許した公開の範囲と、読めない項目。Autoモードと同じく、利用者の設定に書いた値だけを読む。 */
+export const publishingSetting = (): { allowed: Allowed[]; problems: string[] } =>
+  readAllowed(own().inspect('allowedPublishing')?.globalValue);
 
 /** 会話の題を、最初の応答の後に短い題へ替えるか。 */
 export function isAutoTitleOn(): boolean {

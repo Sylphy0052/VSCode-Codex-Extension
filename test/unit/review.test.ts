@@ -403,6 +403,7 @@ describe('審査の結果', () => {
     expect(review(command('git push'), CWD, false)).toEqual({
       how: 'ask',
       reason: 'リポジトリへ送る（git push）',
+      publishing: 'only',
     });
   });
 
@@ -411,6 +412,7 @@ describe('審査の結果', () => {
     expect(review(command('git push'), CWD, true)).toEqual({
       how: 'allow',
       waived: 'リポジトリへ送る（git push）',
+      publishing: 'only',
     });
   });
 

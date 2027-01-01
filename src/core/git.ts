@@ -9,12 +9,18 @@ const MAX_OUTPUT = 64 * 1024 * 1024;
 
 /** Gitで管理していないか、Gitが無い。 */
 export class NoGitError extends Error {}
+/** 出力が上限を超えた。 */
+export class TooBigError extends Error {}
 
 interface GitOptions {
   /** 足す環境変数。 */
   vars?: Record<string, string>;
   /** 標準入力に渡す文。 */
   input?: string;
+  /** 途中でやめる合図。 */
+  signal?: AbortSignal;
+  /** 出力の上限（バイト）。超えたら失敗にする。 */
+  max?: number;
 }
 
 /** 出力を返す。Gitが断ったら、その理由を投げる。 */
@@ -29,11 +35,18 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
   const env = { ...clean, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', ...options.vars };
   // 見張りとフックは、repoの設定で決めたコマンドを動かす。索引や参照を書いただけで動かさない
   const safe = ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${devNull}`, ...args];
-  const limits = { timeout: LIMIT_MS, maxBuffer: MAX_OUTPUT };
+  const { signal, max = MAX_OUTPUT } = options;
+  const limits = {
+    ...{ timeout: LIMIT_MS, maxBuffer: max },
+    ...(signal === undefined ? {} : { signal }),
+  };
   return new Promise((resolve, reject) => {
     const done = (error: Error | null, stdout: Buffer, stderr: Buffer): void => {
       const said = stderr.toString('utf8');
       if (error === null) resolve(stdout);
+      else if ('code' in error && error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+        reject(new TooBigError('Gitの出力が大きすぎる'));
+      }
       // 壊れたworktreeは「not a git repository: <場所>」と言う。これは読めない側に入れる
       else if (said.includes('not a git repository (or any')) {
         reject(new NoGitError('Gitで管理していないフォルダー'));

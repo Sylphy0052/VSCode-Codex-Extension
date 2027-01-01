@@ -1,10 +1,19 @@
+/** 利用者が、リポジトリを決めて事前に許せる公開の操作。 */
+export const DEEDS = ['push', 'create', 'merge'] as const;
+export type Deed = (typeof DEEDS)[number];
+
 /** 利用者に聞くべき理由。分類の名前は画面に出さず、理由の文を出す。 */
 export interface Finding {
   kind: 'publish' | 'irreversible' | 'security' | 'unclear';
   reason: string;
+  /** 事前に許せる公開なら、その操作。 */
+  deed?: Deed;
 }
 
-export const publish = (reason: string): Finding => ({ kind: 'publish', reason });
+export const publish = (reason: string, deed?: Deed): Finding => ({
+  ...{ kind: 'publish', reason },
+  ...(deed === undefined ? {} : { deed }),
+});
 export const irreversible = (reason: string): Finding => ({ kind: 'irreversible', reason });
 export const security = (reason: string): Finding => ({ kind: 'security', reason });
 export const unclear = (reason: string): Finding => ({ kind: 'unclear', reason });

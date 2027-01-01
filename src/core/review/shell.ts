@@ -12,6 +12,8 @@ export interface Word {
   isGuarded: boolean;
   /** 引用符の外に`{`があるか。 */
   isBraced?: boolean;
+  /** 引用符の外に変数か置換があるか。シェルが、空白で何語にも分けることがある。 */
+  isLoose?: boolean;
 }
 
 export interface Step {
@@ -24,6 +26,8 @@ export interface Step {
   groups: readonly number[];
   /** 標準入力へ直に渡す文（`<<EOF`と`<<<`）。 */
   inputs: string[];
+  /** その文に、動かすまで中身が決まらない部分があるか。 */
+  isInputOpen?: boolean;
   /** 読む側と書く側の、向け替え先。 */
   reads: Word[];
   writes: Word[];
@@ -88,6 +92,8 @@ class Reader {
   private word: Word | undefined;
   /** 次の語を、向け替え先として受け取る所。 */
   private into: Word[] | undefined;
+  /** 二重引用符の中を読んでいるか。 */
+  private isInDouble = false;
   /** 次の改行の後に本文が始まる、`<<EOF`。 */
   private heredocs: { step: Step; mark: string; isQuoted: boolean; isTabbed: boolean }[] = [];
 
@@ -115,7 +121,13 @@ class Reader {
       isOpen: before.isOpen || isOpen,
       isGuarded: before.isGuarded && isGuarded,
       ...(before.isBraced === true ? { isBraced: true } : {}),
+      ...(before.isLoose === true ? { isLoose: true } : {}),
     };
+  }
+  /** 変数か置換を足す。 */
+  private addOpen(text: string, isGuarded = false): void {
+    this.add(text, { isOpen: true, isGuarded });
+    if (!this.isInDouble && this.word !== undefined) this.word = { ...this.word, isLoose: true };
   }
 
   private endWord(): void {
@@ -207,6 +219,7 @@ class Reader {
       return;
     }
     this.add('');
+    this.isInDouble = true;
     while (this.at < end) {
       const char = this.text.charAt(this.at);
       this.at += 1;
@@ -217,6 +230,7 @@ class Reader {
       else if (char === '`') this.backtick();
       else this.add(char);
     }
+    this.isInDouble = false;
     this.at = end + 1;
   }
 
@@ -248,7 +262,8 @@ class Reader {
       }
     } else {
       const name = this.match(/\w+|[@*#?$!-]/)?.[0] ?? '';
-      this.add(`$${name}`, { isOpen: name !== '' });
+      if (name === '') this.add('$');
+      else this.addOpen(`$${name}`);
       this.at = at + name.length;
     }
   }
@@ -259,7 +274,7 @@ class Reader {
       this.isBroken = true;
       return;
     }
-    this.add(`$${this.text.slice(this.at, end + 1)}`, { isOpen: true, isGuarded });
+    this.addOpen(`$${this.text.slice(this.at, end + 1)}`, isGuarded);
     this.at = end + 1;
   }
 
@@ -270,7 +285,7 @@ class Reader {
       return;
     }
     this.nested(end[0].slice(0, -1).replace(/\\([`\\$])/g, '$1'));
-    this.add(`\`${end[0]}`, { isOpen: true });
+    this.addOpen(`\`${end[0]}`);
     this.at += end[0].length;
   }
 
@@ -312,6 +327,7 @@ class Reader {
     this.endWord();
     this.into = undefined;
     this.step.inputs.push(...taken.map((word) => word.text));
+    if (taken.some((word) => word.isOpen)) this.step.isInputOpen = true;
   }
 
   private heredoc(): void {
@@ -345,6 +361,7 @@ class Reader {
       step.inputs.push(body);
       if (!isClosed) this.isBroken = true;
       if (!isQuoted) this.innerOf(body, step);
+      if (!isQuoted && /[$`\\]/.test(body)) step.isInputOpen = true;
     }
   }
 

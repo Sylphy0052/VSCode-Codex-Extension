@@ -162,7 +162,7 @@ function losesHistory({ sub, args }: GitCall): string | undefined {
  * 変えても、gitが別のコマンドを動かしたり、別の相手へ送ったりしない設定。
  * 動かす側の設定は多く、版ごとに増えるので、安全な物だけを挙げて、ほかは聞く。
  */
-const SAFE_CONFIG = new RegExp(
+export const SAFE_CONFIG = new RegExp(
   `^(?:${[
     'user\\.(?:name|email)',
     'init\\.defaultbranch',
@@ -283,7 +283,7 @@ function reviewPush({ args, config }: GitCall): Finding[] {
     targets.some((target) => target.startsWith('+')) ||
     config.some((entry) => /^remote\..+\.push=\+/i.test(entry));
   return [
-    publish('リポジトリへ送る（git push）'),
+    publish('リポジトリへ送る（git push）', 'push'),
     ...(isDeleting ? [irreversible('リモートのブランチかタグを消す')] : []),
     ...(isForced ? [irreversible('リモートの履歴を上書きする（強制push）')] : []),
   ];

@@ -221,8 +221,9 @@ export type Item =
       files?: { name: string; problem?: string }[];
       /** 別の会話への送信か。「この会話の間は許可」を選べる。 */
       isSpeaking?: boolean;
-      /** Autoモードで、聞かずに通したか。 */
+      /** 聞かずに通したか。waivedToは、利用者が事前に許した公開の行き先。無ければ、Autoモードで通した。 */
       isWaived?: boolean;
+      waivedTo?: string;
       state: 'waiting' | 'allowed' | 'denied' | 'expired';
     }
   | {
