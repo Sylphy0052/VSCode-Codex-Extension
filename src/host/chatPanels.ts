@@ -42,7 +42,7 @@ interface Tab {
   /** 会話の番号。始める前の会話には無い。 */
   id(): string | undefined;
   folder(): string | undefined;
-  /** 入力欄に、書きかけの文があるか。 */
+  /** 入力欄に書きかけの文があるか、付けるファイルを選んでいる途中か。 */
   isDrafting(): boolean;
   /** 閉じると失われる文があるか。書きかけの文のほか、画面が隠れていて、まだ見せていない物も含む。 */
   hasUnsaved(): boolean;
@@ -208,6 +208,10 @@ export class ChatPanels {
     let isReady = false;
     let isClosed = false;
     let isDrafting = false;
+    /** この画面で直している途中の、待ち行列の指示。 */
+    let editingId: string | undefined;
+    /** 付けるファイルを選んでいる途中か。 */
+    let isPicking = false;
     const pending = new Map<string, Item>();
     /** 画面が隠れている間に、送れなかったと分かった文。 */
     const held: { text: string; draft?: string }[] = [];
@@ -416,9 +420,12 @@ export class ChatPanels {
           insert(pasteImage(hub.store.images, message.data), true);
           break;
         case 'pickFiles':
-          void pickFiles(hub.store.images, cwd()).then((picked) => {
-            if (picked !== undefined && !isClosed) insert(picked);
-          });
+          isPicking = true;
+          void pickFiles(hub.store.images, cwd())
+            .then((picked) => {
+              if (picked !== undefined && !isClosed) insert(picked);
+            })
+            .finally(() => (isPicking = false));
           break;
         case 'image':
           sendImage(message.id);
@@ -433,6 +440,8 @@ export class ChatPanels {
         }
         case 'queue': {
           const { op } = message;
+          if (op.op === 'edit') editingId = op.id;
+          else if (op.op === 'save' || op.op === 'cancel') editingId = undefined;
           const refusal = conversation?.editQueue(op);
           if (refusal === undefined) break;
           // 直している間に送られていたら、書いた文を失わせない
@@ -503,12 +512,17 @@ export class ChatPanels {
       if (this.lastActive === panel) this.lastActive = undefined;
       clearTimeout(timer);
       if (conversation !== undefined) this.open.delete(conversation.info.id);
+      // 前から止めてあった待ち行列では、直す途中で閉じたことが画面に出ない。残すと、引き継ぎが始まらなくなる
+      const held = conversation?.queue?.held;
+      if (editingId !== undefined && held !== 'editing') {
+        conversation?.editQueue({ op: 'cancel', id: editingId });
+      }
       stopListening?.();
     });
     this.tabs.set(panel, {
       ...{ id: () => conversation?.info.id, folder: cwd, insert, refresh },
-      isDrafting: () => isDrafting,
-      hasUnsaved: () => isDrafting || held.length > 0 || inserts.length > 0,
+      isDrafting: () => isDrafting || isPicking,
+      hasUnsaved: () => isDrafting || isPicking || held.length > 0 || inserts.length > 0,
     });
     if (panel.active) this.lastActive = panel;
     panel.onDidChangeViewState(() => {

@@ -99,6 +99,20 @@ describe('待ち行列', () => {
     expect(texts()).toEqual(['1つ目', '新しい文']);
   });
 
+  it('2つの画面で別の指示を直していれば、両方が終わるまで送らない', () => {
+    const chat = working();
+    for (const text of ['a', 'b']) chat.send(text, 'default');
+    const [a, b] = [idOf(chat, 'a'), idOf(chat, 'b')];
+    chat.editQueue({ op: 'edit', id: a });
+    chat.editQueue({ op: 'edit', id: b });
+    end();
+    chat.editQueue({ op: 'cancel', id: b });
+    expect(texts()).toEqual(['1つ目']);
+    expect(chat.queue?.held).toBe('editing');
+    chat.editQueue({ op: 'save', id: a, text: 'a2' });
+    expect(texts()).toEqual(['1つ目', 'a2']);
+  });
+
   it('中断すると送らずに残し、利用者が続けると送る', () => {
     const chat = working();
     chat.send('2つ目', 'default');

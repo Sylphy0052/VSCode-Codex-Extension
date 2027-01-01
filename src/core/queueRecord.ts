@@ -1,6 +1,7 @@
 /** 待ち行列の記録の形。会話のフォルダーに残す物と、引き継ぎ先へ渡す物で、同じ形を使う。 */
 import { isMode, type HoldReason, type Mode, type QueueEntry } from '../shared/model';
 import { isId } from './letters';
+import { isCommand } from './speech';
 
 export interface Entry extends Omit<QueueEntry, 'isMasked'> {
   /** 伏せた部分があるか。 */
@@ -38,6 +39,12 @@ const REASONS = new Set<unknown>([
   'editing',
   'carried',
 ] satisfies HoldReason[]);
+
+/** 利用者の発言か。コマンドは会話に効かせる物で、別の会話の文は利用者の頼みではない。 */
+export const isWords = ({ from, text }: Entry): boolean => from === undefined && !isCommand(text);
+/** 引き継ぎ先に、利用者の発言が続けて届くか。止めてある物は、利用者が続けるまで届かない。 */
+export const bringsWords = ({ entries, isHeld }: Carried): boolean =>
+  !isHeld && entries.some(isWords);
 
 export const isOpeningEntry = ({ isOpening }: Entry): boolean => isOpening === true;
 

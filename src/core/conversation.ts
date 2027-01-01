@@ -253,6 +253,7 @@ export class Conversation {
       isOn: () => options.isAutoHandoff?.() === true,
       queuedByUser: () => this.sendQueue.countOfUser + this.inbox.countOfUser,
       hasNextOfUser: () => this.sendQueue.hasNextOfUser,
+      hasHeldOfUser: () => this.sendQueue.hasHeldOfUser,
       settings: () => [options.isAuto?.() === true, options.allowedPublishing?.() ?? []],
     });
   }
@@ -498,6 +499,8 @@ export class Conversation {
     this.freeze.end();
     this.runner.drop();
     this.onEnd(true);
+    // 引き継ぎのために止めている間は、応答が無い。引き継ぎをやめた後に、残りの指示を送らない
+    if (this.sendQueue.isMoving) this.sendQueue.hold('interrupted');
     // 許可と質問は、応答が終わった後に下位のエージェントから届くこともある
     this.asks.expire();
     if (this.status === 'waiting') this.settle();

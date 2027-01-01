@@ -17,7 +17,7 @@ import { voicesOf, type Voice } from '../lineage/chain';
 import { OTHER_OWNER } from '../owner';
 import type { ConversationRecord } from '../record';
 import { redact } from '../redact';
-import type { Carried } from '../queueRecord';
+import { bringsWords, type Carried } from '../queueRecord';
 import type { ConversationStore } from '../store';
 import type { Talk } from '../talk';
 import type { Heir, Outcome } from './box';
@@ -325,8 +325,7 @@ export class Handoff {
       before: this.received,
       judged: this.auto?.judged,
       watches: this.watches,
-      // 止めてある指示は、利用者が続けるまで届かない
-      hasNext: queue?.isHeld === false,
+      hasNext: queue !== undefined && bringsWords(queue),
       voices: this.voices,
       ...(plan === undefined
         ? {}

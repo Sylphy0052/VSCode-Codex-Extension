@@ -67,10 +67,11 @@ function parseChoice(raw: unknown): Choice | undefined {
 function parseQueueOp(raw: unknown): QueueOp | undefined {
   if (!isRecord(raw)) return undefined;
   const { op, id, text } = raw;
-  if (op === 'cancel' || op === 'resume') return { op };
+  if (op === 'resume') return { op };
   if (!isText(id)) return undefined;
   switch (op) {
     case 'edit':
+    case 'cancel':
     case 'remove':
     case 'up':
     case 'down':

@@ -509,7 +509,7 @@ describe('待ち行列', () => {
       { op: 'edit', id: 'a' },
       { op: 'save', id: 'a', text: '直した指示' },
       { op: 'edit', id: 'b' },
-      { op: 'cancel' },
+      { op: 'cancel', id: 'b' },
     ]);
   });
 

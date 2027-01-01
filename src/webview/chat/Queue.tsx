@@ -48,7 +48,8 @@ export function Queue({ queue, canTell, editing, setEditing, post }: QueueProps)
     setEditing(undefined);
   };
   const cancel = (): void => {
-    post({ type: 'queue', op: { op: 'cancel' } });
+    if (editing === undefined) return;
+    post({ type: 'queue', op: { op: 'cancel', id: editing.id } });
     setEditing(undefined);
   };
   const edit = ({ id, text }: QueueEntry): void => {

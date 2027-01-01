@@ -1,6 +1,6 @@
 /** 送信待ちの指示を、引き継ぎ先へ移す。 */
 import { spawn } from 'node:child_process';
-import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Conversation } from '../../src/core/conversation';
@@ -79,6 +79,26 @@ const notices = (conversation: Conversation) =>
 const countOfConversations = () => store().list().conversations.length;
 const queueIdOf = (conversation: Conversation, text: string) =>
   conversation.queue?.entries.find((entry) => entry.text === text)?.id ?? '';
+/** 待ち行列に2つの指示を残して、作業を中断した。 */
+function interrupted(hub: ConversationHub): Conversation {
+  const parent = working(hub);
+  parent.send('測るのも頼む', 'edit');
+  parent.send('最後にまとめて', 'edit');
+  parent.interrupt();
+  cli.emit({ type: 'end', interrupted: true });
+  return parent;
+}
+/** 待ち行列の記録へ書けないようにする。返した関数を呼ぶと、書けるように戻る。 */
+function failToWrite(isTarget: (id: string, queue: { entries: unknown[] }) => boolean): () => void {
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- 下でthisを渡して呼ぶ
+  const write = ConversationStore.prototype.writeQueue;
+  const spy = vi.spyOn(ConversationStore.prototype, 'writeQueue');
+  spy.mockImplementation(function (this: ConversationStore, id, queue) {
+    if (isTarget(id, queue as { entries: unknown[] })) throw new Error('空きが無い');
+    write.call(this, id, queue);
+  });
+  return () => spy.mockRestore();
+}
 /** 別の会話から、文が届いた。 */
 function letter(to: string): void {
   store().requests.post(to, {
@@ -332,6 +352,158 @@ describe('手で引き継ぐとき', () => {
     expect(waiting(parent)).toEqual(['測るのも頼む']);
   });
 
+  it('止めている間に全部止めたら、引き継ぎをやめた後も、残りの指示を続けるまで送らない', async () => {
+    const parent = working(window());
+    parent.send('測るのも頼む', 'edit');
+    parent.handoff.reserve();
+    finish();
+    expect(parent.info.handoff?.step).toBe('stopping');
+    parent.halt();
+    await patrolled();
+    expect(parent.info.handoff).toBeUndefined();
+    expect(parent.queue?.held).toBe('interrupted');
+    expect(countOf('測るのも頼む')).toBe(0);
+    parent.editQueue({ op: 'resume' });
+    expect(countOf('測るのも頼む')).toBe(1);
+  });
+
+  it('2つの画面で別の指示を直していれば、両方が終わるまで引き継がない', async () => {
+    const hub = window();
+    const parent = interrupted(hub);
+    const [a, b] = [queueIdOf(parent, '測るのも頼む'), queueIdOf(parent, '最後にまとめて')];
+    parent.editQueue({ op: 'edit', id: a });
+    parent.editQueue({ op: 'edit', id: b });
+    parent.handoff.reserve();
+    parent.editQueue({ op: 'cancel', id: b });
+    await patrolled();
+    expect(parent.info.handoff?.step).toBe('reserved');
+    parent.editQueue({ op: 'save', id: a, text: '速さだけ測って' });
+    await patrolled();
+    expect(waiting(heirOf(hub, parent))).toEqual(['速さだけ測って', '最後にまとめて']);
+  });
+
+  it.each([
+    ['別の会話の文だけ', [], true, false],
+    ['コマンドだけ', ['/compact'], false, false],
+    ['コマンドの後に利用者の発言', ['/compact', '測るのも頼む'], false, true],
+    ['利用者の発言の後に別の会話の文', ['測るのも頼む'], true, true],
+  ])('%sが待っていれば、始めの文は利用者の発言が届くときだけ待たせる', async (...row) => {
+    const [, texts, hasLetter, isWaiting] = row;
+    const parent = working(window());
+    for (const text of texts) parent.send(text, 'edit');
+    if (hasLetter) letter(parent.info.id);
+    await patrolled();
+    parent.handoff.reserve();
+    finish();
+    await settled();
+    expect(parent.info.handoff?.step).toBe('moved');
+    expect(last()).toContain('前の会話の続き');
+    expect(last().includes(WAITS_FOR_NEXT)).toBe(isWaiting);
+  });
+
+  it('続けて2回引き継いでも、認証情報と画像のある指示を、順に1回ずつ送る', async () => {
+    const hub = window();
+    const parent = working(hub);
+    const mark = hub.store.images.add(PNG);
+    parent.send(`鍵は ${FAKE_KEY}`, 'edit');
+    parent.send(`これを見て ${mark}`, 'edit');
+    parent.handoff.reserve();
+    finish();
+    await settled();
+    const child = heirOf(hub, parent);
+    child.handoff.reserve();
+    finish('引き継いだ');
+    await settled();
+    expect(child.info.handoff?.step).toBe('moved');
+    finish('引き継いだ');
+    expect(last()).toBe(`鍵は ${FAKE_KEY}`);
+    finish();
+    expect(cli.sent.at(-1)).toMatchObject({ images: [{ type: 'image/png' }] });
+    expect(countOf(`鍵は ${FAKE_KEY}`)).toBe(1);
+    expect(saved()).not.toContain(FAKE_KEY);
+  });
+
+  it('作業の失敗で止まった指示も、引き継ぎ先で続けるまで送らない', async () => {
+    const hub = window();
+    const parent = working(hub);
+    parent.send('測るのも頼む', 'edit');
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    parent.handoff.reserve();
+    await settled();
+    finish();
+    await patrolled();
+    expect(heirOf(hub, parent).queue).toMatchObject({ held: 'carried' });
+    expect(countOf('測るのも頼む')).toBe(0);
+  });
+
+  it('引き継ぎ先の記録を書けなければ、書けるまでやり直し、順と元の文を保って1回ずつ送る', async () => {
+    const hub = window();
+    const parent = working(hub);
+    parent.send(`鍵は ${FAKE_KEY}`, 'edit');
+    parent.send('測るのも頼む', 'edit');
+    const mend = failToWrite((id) => id !== parent.info.id);
+    parent.handoff.reserve();
+    finish();
+    await settled();
+    await patrolled();
+    expect(notices(parent).filter((text) => text.includes('空きが無い'))).toHaveLength(1);
+    expect(waiting(parent)).toHaveLength(2);
+    mend();
+    await patrolled();
+    expect(parent.queue).toBeUndefined();
+    finish('引き継いだ');
+    expect(last()).toBe(`鍵は ${FAKE_KEY}`);
+    finish();
+    expect(last()).toBe('測るのも頼む');
+    expect(sends().filter(({ text }) => text.includes('前の会話の続き'))).toHaveLength(1);
+  });
+
+  it('元の待ち行列を空にできなければ、やり直して消し、引き継ぎ先で直した文は戻さない', async () => {
+    const hub = window();
+    const parent = working(hub);
+    parent.send('測るのも頼む', 'edit');
+    const mend = failToWrite((id, { entries }) => id === parent.info.id && entries.length === 0);
+    parent.handoff.reserve();
+    finish();
+    await settled();
+    await patrolled();
+    expect(notices(parent).join()).toContain('空きが無い');
+    const child = heirOf(hub, parent);
+    child.editQueue({ op: 'save', id: queueIdOf(child, '測るのも頼む'), text: '速さだけ測って' });
+    mend();
+    await patrolled();
+    expect(store().readQueue(parent.info.id)).toMatchObject({ entries: [] });
+    finish('引き継いだ');
+    expect(last()).toBe('速さだけ測って');
+    expect(countOf('測るのも頼む')).toBe(0);
+  });
+
+  it('引き継ぎ先をほかのウィンドウが動かしていれば、そこで続けるまで何も送らない', async () => {
+    const parent = working(window());
+    parent.send('測るのも頼む', 'edit');
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- 下でthisを渡して呼ぶ
+    const create = ConversationStore.prototype.create;
+    const [other, count] = [window(), sends().length];
+    vi.spyOn(ConversationStore.prototype, 'create').mockImplementationOnce(function (
+      this: ConversationStore,
+      meta,
+    ) {
+      create.call(this, meta);
+      this.releaseOwner(meta.id, this.ownerOf(meta.id) ?? '');
+      other.open(meta.id);
+    });
+    parent.handoff.reserve();
+    finish();
+    await patrolled();
+    expect(sends()).toHaveLength(count);
+    const child = heirOf(other, parent);
+    expect(child.isRemote).toBe(false);
+    expect(child.queue).toMatchObject({ held: 'reopened' });
+    child.editQueue({ op: 'resume' });
+    finish('引き継いだ');
+    expect(last()).toBe('測るのも頼む');
+  });
+
   it('裏の作業が終わるのを待つ間は、この会話で続けて送る', async () => {
     const parent = working(window());
     parent.send('測るのも頼む', 'edit');
@@ -416,6 +588,66 @@ describe('途中で落ちたとき', () => {
     await patrolled();
     expect(hub.open('child')?.queue).toBeUndefined();
     expect(countOf('測るのも頼む')).toBe(1);
+  });
+
+  it('止めたまま移した後、始めの文を送る途中で落ちたら、開き直しても続けるまで何も送らない', async () => {
+    const { info } = cut({ queue: { entries: [entry], isHeld: true } });
+    const first = window();
+    first.open(info.id);
+    await settled();
+    const { entries } = store().readQueue('child') as { entries: object[] };
+    // 渡す直前に落ちた。始めの文は、渡している物の中にある
+    const sending = entries.slice(0, 1);
+    const rest = { entries: entries.slice(1), sending, held: 'carried', isRestHeld: true };
+    first.dispose();
+    store().writeQueue('child', rest);
+    const count = sends().length;
+    const hub = window();
+    hub.open('child');
+    await patrolled();
+    expect(sends()).toHaveLength(count);
+    expect(hub.open('child')?.queue?.held).toBe('reopened');
+    hub.open('child')?.editQueue({ op: 'resume' });
+    expect(last()).toBe('前の会話の続き');
+    finish();
+    await patrolled();
+    const rested = { held: 'carried', entries: [{ text: '測るのも頼む' }] };
+    expect(hub.open('child')?.queue).toMatchObject(rested);
+    expect(countOf('測るのも頼む')).toBe(0);
+  });
+
+  it('引き継ぎ先で消した別の会話の文を、元の会話に残った古い記録で「待っている」に戻さない', async () => {
+    const from = { id: 'other', title: '別の会話', cli: 'claude' };
+    const others = { ...entry, id: 'q-r1', from, requestId: 'r1', expectReply: false };
+    const moved = { ...others, arrivedAt: '' };
+    const { info } = cut({ queue: { entries: [moved], isHeld: false } });
+    moved.arrivedAt = info.id;
+    const box = join(root, 'conversations', info.id, 'handoffs', 'h1.json');
+    writeFileSync(
+      box,
+      readFileSync(box, 'utf8').replace('"arrivedAt":""', `"arrivedAt":"${info.id}"`),
+    );
+    mkdirSync(join(root, 'conversations', info.id, 'requests'), { recursive: true });
+    const first = window();
+    first.open(info.id);
+    await settled();
+    first.open('child')?.editQueue({ op: 'remove', id: 'q-r1' });
+    expect(store().requests.state(info.id, 'r1')).toMatchObject({ state: 'refused' });
+    first.dispose();
+    store().writeQueue(info.id, { entries: [others], sending: [] });
+    rmSync(join(root, 'conversations', info.id, 'handoffs', 'h1.sent'));
+    window().open(info.id);
+    await patrolled();
+    expect(store().requests.state(info.id, 'r1')).toMatchObject({ state: 'refused' });
+  });
+
+  it('認証情報のある指示は、落ちた後は伏せた文で移し、伏せてあると見せる', async () => {
+    const masked = { ...entry, text: '鍵は ［伏せた］', hasSecret: true };
+    const { info } = cut({ queue: { entries: [masked], isHeld: false } });
+    const hub = window();
+    hub.open(info.id);
+    await settled();
+    expect(hub.open('child')?.queue?.entries.at(-1)).toMatchObject({ isMasked: true });
   });
 
   it.each([
@@ -542,25 +774,22 @@ describe('自動で引き継ぐとき', () => {
     expect(countOfConversations()).toBe(1);
   });
 
-  it('止めてある指示が残っていても、残りの作業があればAIに聞いて始め、止めたまま移す', async () => {
-    const hub = window();
+  const CONTINUES = '{"state":"continue","request":"検索を速くして","next":"索引を直す"}';
+  it('利用者の指示が止めてあれば、AIに聞かず、始めない理由を1回だけ知らせる', async () => {
     isOn = true;
-    const parent = working(hub);
-    parent.send('測るのも頼む', 'edit');
-    parent.interrupt();
-    cli.emit({ type: 'end', interrupted: true });
-    parent.editQueue({ op: 'up', id: queueIdOf(parent, '測るのも頼む') });
-    parent.send('索引だけ直して', 'edit');
-    cli.answerAside = () =>
-      Promise.resolve('{"state":"continue","request":"検索を速くして","next":"索引を直す"}');
-    finish();
-    cli.emit(LONG);
-    await settled();
-    expect(cli.asked).toHaveLength(1);
-    finish();
-    await patrolled();
-    expect(heirOf(hub, parent).queue).toMatchObject({ held: 'carried' });
-    expect(countOf('測るのも頼む')).toBe(0);
+    const parent = interrupted(window());
+    cli.answerAside = () => Promise.resolve(CONTINUES);
+    for (const text of ['索引だけ直して', '名前も直して']) {
+      parent.send(text, 'edit');
+      finish();
+      cli.emit(LONG);
+      await patrolled();
+    }
+    expect(cli.asked).toHaveLength(0);
+    expect(parent.info.handoff).toBeUndefined();
+    const told = notices(parent).filter((text) => text.includes('止めてある指示が'));
+    expect(told).toHaveLength(1);
+    expect(waiting(parent)).toEqual(['測るのも頼む', '最後にまとめて']);
   });
 
   it('前の引き継ぎの記録を読めなければ、知らせて、この会話で続けて送る', async () => {
@@ -580,6 +809,39 @@ describe('自動で引き継ぐとき', () => {
     await settled();
     expect(last()).toBe('まとめて');
     expect(notices(child).join()).toContain('確かめる途中で失敗した');
+  });
+
+  it(`利用者の発言が無いまま${MAX_RUNS}回続いていれば、次の指示はこの会話で送る`, async () => {
+    const hub = window();
+    const parent = longWorking(hub);
+    cli.answerAside = () => Promise.resolve(CONTINUES);
+    finish();
+    cli.emit(LONG);
+    await settled();
+    const child = heirOf(hub, parent);
+    const { id, handoff } = parent.info;
+    const box = join(root, 'conversations', id, 'handoffs', `${handoff?.id}.json`);
+    writeFileSync(box, readFileSync(box, 'utf8').replace('"autoRuns":1', `"autoRuns":${MAX_RUNS}`));
+    expect(child.handoff.autoRuns).toBe(MAX_RUNS);
+    child.send('測るのも頼む', 'edit');
+    cli.emit(LONG);
+    finish('引き継いだ');
+    await settled();
+    expect(last()).toBe('測るのも頼む');
+    expect(child.info.handoff).toBeUndefined();
+  });
+
+  it('利用者が答えた問いが長くて切れるなら、次の指示はこの会話で送る', async () => {
+    isOn = true;
+    const parent = working(window());
+    finish(`${'案を比べた。'.repeat(1_000)}どちらにしますか？`);
+    parent.send('1つ目で', 'edit');
+    cli.emit(LONG);
+    parent.send('測るのも頼む', 'edit');
+    finish();
+    await settled();
+    expect(last()).toBe('測るのも頼む');
+    expect(parent.info.handoff).toBeUndefined();
   });
 
   it(`利用者の発言が無いまま${MAX_RUNS}回続いていても、次の指示を渡せば数え直す`, async () => {

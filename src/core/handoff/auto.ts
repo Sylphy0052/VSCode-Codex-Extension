@@ -62,6 +62,8 @@ export interface AutoHost {
   queuedByUser(): number;
   /** 待ち行列から続けて送る次の1件が、利用者の発言か。 */
   hasNextOfUser(): boolean;
+  /** 利用者の指示が、待ち行列に止めてあるか。 */
+  hasHeldOfUser(): boolean;
   /** 引き継ぎ先の動き方を決める、今の設定。判定を待つ間に変わったかを見る。 */
   settings(): unknown;
 }
@@ -249,6 +251,8 @@ export class AutoHandoff {
     if (handoff.autoRuns >= MAX_RUNS) {
       return ['runs', `利用者の発言が無いまま、自動の引き継ぎが${MAX_RUNS}回続いた`];
     }
+    // 「やめて」「先にこれを」のような頼みでも、引き継ぎ先のAIは知らないまま、残りの作業を進める
+    if (this.host.hasHeldOfUser()) return ['held', '止めてある指示が、待ち行列に残っている'];
     return handoff.isAskedTooLong ? ['long', 'AIが尋ねた文が長く、切らずには渡せない'] : undefined;
   }
 

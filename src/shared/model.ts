@@ -287,9 +287,9 @@ export interface QueueView {
 }
 /** 待ち行列への操作。editで止めて直し始め、saveかcancelで戻す。tellは、応答の途中へ今すぐ伝える。 */
 export type QueueOp =
-  | { op: 'edit' | 'remove' | 'up' | 'down' | 'tell'; id: string }
+  | { op: 'edit' | 'cancel' | 'remove' | 'up' | 'down' | 'tell'; id: string }
   | { op: 'save'; id: string; text: string }
-  | { op: 'cancel' | 'resume' };
+  | { op: 'resume' };
 
 /** 利用者の返事を待っている要求。 */
 export interface WaitingRequest {

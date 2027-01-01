@@ -1105,6 +1105,43 @@ describe('会話の引き継ぎ', () => {
     expect(parent.isDisposed).toBe(false);
   });
 
+  it('付けるファイルを選んでいる間に引き継いだら、選んだ物を失わないよう、元のタブを残す', async () => {
+    start();
+    const parent = openChat();
+    send(parent, '検索を速くして');
+    cli.emit({ type: 'end', interrupted: false });
+    parent.active = true;
+    let choose: (picked: undefined) => void = () => undefined;
+    const chosen = new Promise<undefined>((done) => (choose = done));
+    vi.mocked(vscode.window.showOpenDialog).mockReturnValueOnce(chosen);
+    parent.receive({ type: 'pickFiles' });
+    run('agentSessions.handOffChat');
+    await vi.waitFor(() => expect(mock.panels).toHaveLength(2));
+    expect(parent.isDisposed).toBe(false);
+    choose(undefined);
+  });
+
+  it('止めてある指示を直す途中でタブを閉じても、開き直した後に引き継げる', async () => {
+    start();
+    const first = openChat();
+    send(first, '検索を速くして');
+    send(first, '測るのも頼む');
+    first.receive({ type: 'interrupt' });
+    cli.emit({ type: 'end', interrupted: true });
+    await itemsIn(first);
+    const id = metaOf(first)?.conversationId ?? '';
+    const entry = metaOf(first)?.queue?.entries[0];
+    expect(entry).toMatchObject({ text: '測るのも頼む' });
+    first.receive({ type: 'queue', op: { op: 'edit', id: entry?.id } });
+    first.dispose();
+    pick().accept();
+    const again = mock.panels.at(-1);
+    if (again === undefined || again === first) throw new Error('開き直したタブが無い');
+    again.active = true;
+    run('agentSessions.handOffChat');
+    await vi.waitFor(() => expect(passedMeta()).toMatchObject({ id }));
+  });
+
   it('作業中に予約し、画面から取りやめられる', () => {
     start();
     const panel = openChat();

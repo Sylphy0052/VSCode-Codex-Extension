@@ -8,7 +8,14 @@ import type { HoldReason, ItemOf, Mode, Peer, QueueOp, QueueView } from '../shar
 import type { Courier, Letter } from './courier';
 import { isResuming } from './plan/delivery';
 import { wrapLetter } from './peers/words';
-import { isOpeningEntry, parseSaved, type Carried, type Entry, type Saved } from './queueRecord';
+import {
+  isOpeningEntry,
+  isWords,
+  parseSaved,
+  type Carried,
+  type Entry,
+  type Saved,
+} from './queueRecord';
 import { redact } from './redact';
 import type { RequestResult } from './requests';
 import { COMMAND_LATER, isCommand, markerFor, withMarker } from './speech';
@@ -61,8 +68,8 @@ export class SendQueue {
   private readonly raw = new Map<string, string>();
   /** この応答で渡して、届いたとまだ分からない物。 */
   private readonly open = new Set<string>();
-  /** 利用者が直している指示。 */
-  private editing: string | undefined;
+  /** 利用者が直している指示。画面ごとに、別の指示を直していることがある。 */
+  private readonly editing = new Set<string>();
   /** 記録を読めなかったか。上書きすると、残っていた指示を取り戻せなくなる。 */
   private isUnreadable = false;
 
@@ -90,14 +97,20 @@ export class SendQueue {
   }
   /** 利用者が、残っている指示を直している途中か。前から止めてあれば、止めた理由には出ない。 */
   get isEditing(): boolean {
-    const { entries, held } = this.saved;
-    return entries.some(({ id }) => id === this.editing) || (this.count > 0 && held === 'editing');
+    return this.count > 0 && (this.saved.held === 'editing' || this.hasEditing);
+  }
+  private get hasEditing(): boolean {
+    return this.saved.entries.some(({ id }) => this.editing.has(id));
+  }
+  /** 送るのを止めてある、利用者の指示があるか。直している途中の物は、じきに送るので数えない。 */
+  get hasHeldOfUser(): boolean {
+    const { held } = this.saved;
+    return held !== undefined && held !== 'editing' && this.countOfUser > 0;
   }
   /** 続けて送る次の1件が、利用者の発言か。コマンドは、この会話に効かせる物なので数えない。 */
   get hasNextOfUser(): boolean {
     const [next] = this.saved.entries;
-    if (next === undefined || !this.isMoving) return false;
-    return next.from === undefined && !isCommand(next.text);
+    return next !== undefined && this.isMoving && isWords(next);
   }
   /** 止めていない指示が残っているか。応答が終わると、続けて送る。 */
   get isMoving(): boolean {
@@ -129,9 +142,11 @@ export class SendQueue {
 
   /** 会話を作った時に止めておいた、前の会話から引き継いだ始めの文を送る。raw: 一緒に移した指示の、伏せる前の文。 */
   begin(id: string, raw: ReadonlyMap<string, string>): void {
-    for (const entry of this.saved.entries) {
-      const written = raw.get(entry.id);
-      if (written !== undefined) this.raw.set(entry.id, written);
+    for (const { id: each, text } of this.saved.entries) {
+      const written = raw.get(each);
+      // 渡し直すまでの間に、ここで直していれば、直した後の文を残す
+      if (written === undefined || this.raw.has(each) || redact(written) !== text) continue;
+      this.raw.set(each, written);
     }
     if (this.saved.entries.some((entry) => entry.id === id)) this.release();
   }
@@ -156,7 +171,7 @@ export class SendQueue {
   /** 引き継ぎ先が預かった。ここには残さない。 */
   empty(): void {
     if (this.count === 0) return;
-    this.save({ entries: [], held: undefined });
+    this.saveWhole({ entries: [], held: undefined });
     this.raw.clear();
   }
 
@@ -177,14 +192,8 @@ export class SendQueue {
       ...{ from, requestId, expectReply },
     };
     const hold = held === undefined || this.count > 0 ? {} : { held };
-    const before = this.saved;
-    try {
-      this.save({ entries: [...entries, entry], ...this.freshHold(), ...hold });
-    } catch (error) {
-      // 書けなかったのに持っていると、残っていない文を「受け付けた」と知らせる。次に見たときに入れ直す
-      this.saved = before;
-      throw error;
-    }
+    // 書けなかったのに持っていると、残っていない文を「受け付けた」と知らせる。次に見たときに入れ直す
+    this.saveWhole({ entries: [...entries, entry], ...this.freshHold(), ...hold });
   }
 
   /** 応答の途中へ、作業を止めずに伝える。できなければ理由を返す。 */
@@ -244,19 +253,19 @@ export class SendQueue {
   apply(op: QueueOp): string | undefined {
     if (op.op === 'resume') {
       if (this.isOpeningUnsure) return OPENING_UNSURE;
-      this.editing = undefined;
+      this.editing.clear();
       this.release();
       return undefined;
     }
-    if (!('id' in op)) {
-      this.endEdit();
+    if (op.op === 'cancel') {
+      this.endEdit(op.id);
       return undefined;
     }
     const { entries, held } = this.saved;
     const at = entries.findIndex(({ id }) => id === op.id);
     const entry = entries[at];
     if (entry === undefined) {
-      if (op.op === 'save') this.endEdit();
+      if (op.op === 'save') this.endEdit(op.id);
       return GONE;
     }
     // 無くなると、前の会話の内容を知らないまま続く
@@ -265,13 +274,13 @@ export class SendQueue {
     const others = entries.filter((other) => other !== entry);
     switch (op.op) {
       case 'edit':
-        this.editing = entry.id;
+        this.editing.add(entry.id);
         if (held === undefined) this.save({ held: 'editing' });
         return undefined;
       case 'save': {
         const next = { ...entry, ...this.masked(entry.id, op.text) };
         this.save({ entries: entries.map((other) => (other === entry ? next : other)) });
-        this.endEdit();
+        this.endEdit(entry.id);
         return undefined;
       }
       case 'remove':
@@ -318,7 +327,9 @@ export class SendQueue {
   recover(): void {
     const { entries, sending, held } = this.saved;
     if (entries.length + sending.length === 0) return;
-    if (held === undefined || held === 'editing') this.save({ held: 'reopened' });
+    // 始めの文を送った直後に落ちていれば、残りだけを止めてある。始めの文が戻っても、続けるまで送らない
+    const isOnlyRest = held === 'carried' && sending.some(isOpeningEntry);
+    if (held === undefined || held === 'editing' || isOnlyRest) this.save({ held: 'reopened' });
     for (const { id } of sending) {
       const letter = this.letter(id);
       const mark = this.host.store.queued.mark(this.conversationId, id);
@@ -383,8 +394,21 @@ export class SendQueue {
     this.host.onChange();
   }
 
+  /** 記録へ書けなければ、預かっている物も変えない。呼ぶ側が、後でやり直す。 */
+  private saveWhole(change: Partial<Saved>): void {
+    const before = this.saved;
+    try {
+      this.save(change);
+    } catch (error) {
+      this.saved = before;
+      throw error;
+    }
+  }
+
   /** 別の会話から届いた文の進み具合を、送り手が読める所に書く。変わった物だけを書く。定期的にも呼ぶ。 */
   report(): void {
+    // 引き継ぎ先が預かった後に落ちていれば、ここに残った物は古い。進み具合は、引き継ぎ先が書く
+    if (this.host.info().handoff?.step === 'moved') return;
     const { entries, sending, held } = this.saved;
     const { requests } = this.host.store;
     const tell = ({ requestId, arrivedAt = this.conversationId }: Entry, next: RequestResult) => {
@@ -415,9 +439,10 @@ export class SendQueue {
     this.save({ held: undefined });
     this.next();
   }
-  private endEdit(): void {
-    this.editing = undefined;
-    if (this.saved.held === 'editing') this.release();
+  /** ほかの指示をまだ直していれば、止めたままにする。 */
+  private endEdit(id: string): void {
+    this.editing.delete(id);
+    if (this.saved.held === 'editing' && !this.hasEditing) this.release();
   }
 
   /** 待ち行列から外し、渡している物に入れる。途中で落ちても消えないよう、1回で書く。 */
