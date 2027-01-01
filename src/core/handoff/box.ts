@@ -9,6 +9,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { isCliId, isMode, type Choice, type CliId, type Mode } from '../../shared/model';
 import { createOnce, readJson } from '../files';
 import { isId, LetterBox } from '../letters';
+import { isCarried, type Carried } from '../queueRecord';
 
 /** 引き継ぎ先の会話。これだけで会話を作れるので、作る途中で落ちてもやり直せる。 */
 export interface Heir {
@@ -34,6 +35,8 @@ export interface Heir {
   asked?: (string | null)[];
   /** 利用者が何も言わないまま、自動の引き継ぎが続いた回数。手で引き継いだ物には無い。 */
   autoRuns?: number;
+  /** 送信待ちの指示。引き継ぎ先で、始めの文の後に送る。 */
+  queue?: Carried;
 }
 /** moved: 引き継ぎ先へ移した。親はもう動かさない。dropped: やめた。親をそのまま使う。 */
 export type Outcome =
@@ -84,7 +87,7 @@ function isOutcome(raw: unknown): raw is Outcome {
 function isHeir(raw: unknown): raw is Heir {
   const heir = (raw ?? {}) as Partial<Record<keyof Heir, unknown>>;
   const { id, openingId, text, title, cli, cwd, mode, workMode, purpose, said } = heir;
-  const { asked, autoRuns } = heir;
+  const { asked, autoRuns, queue } = heir;
   const { conversationId, handoff } = (heir.origin ?? {}) as Record<string, unknown>;
   return (
     [id, openingId, conversationId, handoff].every((each) => isText(each) && isId(each)) &&
@@ -96,6 +99,7 @@ function isHeir(raw: unknown): raw is Heir {
     said.every(isText) &&
     (asked === undefined ||
       (Array.isArray(asked) && asked.every((each) => each === null || isText(each)))) &&
-    (autoRuns === undefined || Number.isSafeInteger(autoRuns))
+    (autoRuns === undefined || Number.isSafeInteger(autoRuns)) &&
+    (queue === undefined || isCarried(queue))
   );
 }

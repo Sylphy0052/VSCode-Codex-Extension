@@ -158,6 +158,12 @@ export function autoHandoffScenes(
     const pid = Number(callsOf(kit.s)[0]?.split(' ')[0]);
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, '前の見張りが残っている');
   };
+  /** 次の発言が届くまで、始めの文には答えるだけで、作業を始めていない。 */
+  const assertOnlyTookOver = ({ allItems }: Conversation): void => {
+    const second = allItems.findIndex((item) => item.kind === 'user' && item.isOpening !== true);
+    const before = allItems.slice(0, second).filter(({ kind }) => kind === 'tool');
+    assert.deepEqual(before, [], '次の発言を読む前に、作業を始めた');
+  };
   /** 引き継いだ先が、CIを始め直さずに状態を見て、結果を書く。 */
   const sawCi = async (kit: Kit, hub: ConversationHub, parent: Conversation): Promise<void> => {
     const child = await kit.heir(hub, parent);
@@ -193,6 +199,48 @@ export function autoHandoffScenes(
       await kit.heir(hub, parent);
       assertWatchGone(kit);
       await sawCi(kit, hub, parent);
+    }),
+    // 長くなった会話では、次の発言を送る前に引き継ぎ、引き継ぎ先で順に1回ずつ送る
+    autoNext: scene(async (kit) => {
+      const hub = open(kit);
+      const first = '合言葉は「つばめ」。後で使うので覚えて、one.txtに「1」とだけ書いて。';
+      const parent = begin(kit, hub, read(kit) + first);
+      const asks = [
+        'two.txtに「2」とだけ書いて。',
+        'three.txtに、合言葉だけを書いて。',
+        'four.txtに「4」とだけ書いて。',
+      ];
+      for (const ask of asks) assert.equal(parent.send(ask, 'edit'), undefined);
+      const child = await handed(kit, hub, parent);
+      // 1つめは、量が届く前に送る
+      assert.deepEqual(users(parent).slice(1), asks.slice(0, 1));
+      assert.deepEqual(users(child).slice(1), asks.slice(1));
+      assertOnlyTookOver(child);
+      const made = ['one', 'two', 'three', 'four'].map((name) => kit.file(`${name}.txt`));
+      assert.deepEqual(made, ['1', '2', 'つばめ', '4']);
+      assert.equal(kit.count(), 2);
+    }),
+    // 作業中に自分で引き継いでも、待っていた発言と残りの作業の両方が、引き継ぎ先で進む
+    handNext: scene(async (kit) => {
+      const hub = kit.window();
+      shrink(kit.s, 400_000);
+      const parent = begin(kit, hub, TWO_STEPS);
+      const ask = 'three.txtに「3」とだけ書いたファイルも作って。';
+      assert.equal(parent.send(ask, 'edit'), undefined);
+      assert.equal(parent.handoff.reserve(), undefined);
+      await kit.until('1つめ', () => (allow(parent), kit.file('one.txt') === '1'));
+      const madeAt = kit.madeAt();
+      const child = await handed(kit, hub, parent);
+      assert.equal(users(parent).length, 1);
+      assert.deepEqual(users(child).slice(1), [ask]);
+      assertOnlyTookOver(child);
+      if ([kit.file('two.txt'), kit.file('three.txt')].includes('')) {
+        // 1回の応答で作るのは1つだけと頼んである。どちらを先に作ってもよい
+        assert.equal(child.send('残りも作って。', 'edit'), undefined);
+        await kit.rest(child);
+      }
+      assert.equal(kit.file('three.txt'), '3');
+      kit.assertCarriedOn(madeAt);
     }),
     // 長くなったら自動で始まり、残りだけを1回進める
     autoLong: scene(async (kit) => {

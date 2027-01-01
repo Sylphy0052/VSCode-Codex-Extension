@@ -99,6 +99,88 @@ describe('待ち行列', () => {
     expect(texts()).toEqual(['1つ目', '新しい文']);
   });
 
+  describe('2つの画面で直しているとき', () => {
+    /** 応答が終わっても、直しているので止まっている。idsは、待ち行列の順。 */
+    function editedBy(...edits: [by: string, at: number][]) {
+      const chat = working();
+      for (const text of ['a', 'b', 'c']) chat.send(text, 'default');
+      const ids = chat.queue?.entries.map(({ id }) => id) ?? [];
+      const idAt = (at: number): string => ids[at] ?? '';
+      for (const [by, at] of edits) chat.editQueue({ op: 'edit', id: idAt(at), by });
+      end();
+      expect(texts()).toEqual(['1つ目']);
+      return { chat, idAt };
+    }
+
+    it.each([
+      ['別の', 1],
+      ['同じ', 0],
+    ])('%s指示なら、両方が終わるまで送らない', (_, at) => {
+      const { chat, idAt } = editedBy(['A', 0], ['B', at]);
+      chat.editQueue({ op: 'cancel', id: idAt(at), by: 'B' });
+      expect(texts()).toEqual(['1つ目']);
+      expect(chat.queue?.held).toBe('editing');
+      chat.editQueue({ op: 'save', id: idAt(0), text: 'a2', by: 'A' });
+      expect(texts()).toEqual(['1つ目', 'a2']);
+    });
+
+    it('前に直していた画面がやめても、今直している画面を待つ', () => {
+      const { chat, idAt } = editedBy(['A', 1]);
+      // ほかの画面で続けて送った後、同じ指示をその画面で直し始めた
+      chat.editQueue({ op: 'resume' });
+      expect(texts()).toEqual(['1つ目', 'a']);
+      chat.editQueue({ op: 'edit', id: idAt(1), by: 'B' });
+      chat.editQueue({ op: 'cancel', id: idAt(1), by: 'A' });
+      end();
+      expect(texts()).toEqual(['1つ目', 'a']);
+      chat.editQueue({ op: 'save', id: idAt(1), text: 'b2', by: 'B' });
+      expect(texts()).toEqual(['1つ目', 'a', 'b2']);
+    });
+
+    it('片方のタブを閉じたら、もう片方が保存しても、続けるまで送らない', () => {
+      const { chat, idAt } = editedBy(['A', 0], ['B', 1]);
+      chat.editQueue({ op: 'leave', id: idAt(1), by: 'B' });
+      chat.editQueue({ op: 'save', id: idAt(0), text: 'a2', by: 'A' });
+      expect(texts()).toEqual(['1つ目']);
+      expect(chat.queue?.held).toBe('left');
+      chat.editQueue({ op: 'resume' });
+      expect(texts()).toEqual(['1つ目', 'a2']);
+    });
+
+    it('直している指示をほかの画面で消したら、残りを続けて送る', () => {
+      const { chat, idAt } = editedBy(['A', 0]);
+      chat.editQueue({ op: 'remove', id: idAt(1), by: 'B' });
+      expect(texts()).toEqual(['1つ目']);
+      chat.editQueue({ op: 'remove', id: idAt(0), by: 'B' });
+      expect(texts()).toEqual(['1つ目', 'c']);
+    });
+  });
+
+  it('直している指示をほかの画面で今すぐ伝えたら、残りは応答の後に続けて送る', () => {
+    const chat = working();
+    for (const text of ['a', 'b']) chat.send(text, 'default');
+    const id = idOf(chat, 'a');
+    chat.editQueue({ op: 'edit', id, by: 'A' });
+    expect(chat.queue?.held).toBe('editing');
+    expect(chat.editQueue({ op: 'tell', id, by: 'B' })).toBeUndefined();
+    expect(chat.queue?.held).toBeUndefined();
+    cli.emit({ type: 'told', id, isRead: true });
+    end();
+    expect(texts().at(-1)).toBe('b');
+  });
+
+  it('直した文を保存できなければ、直す前の文を送らずに止める', () => {
+    const chat = working();
+    chat.send('a', 'default');
+    const id = idOf(chat, 'a');
+    chat.editQueue({ op: 'edit', id });
+    end();
+    const text = 'a ［画像 0123456789ab.png］';
+    expect(chat.editQueue({ op: 'save', id, text })).toBeDefined();
+    expect(texts()).toEqual(['1つ目']);
+    expect(chat.queue).toMatchObject({ held: 'left', entries: [{ text: 'a' }] });
+  });
+
   it('中断すると送らずに残し、利用者が続けると送る', () => {
     const chat = working();
     chat.send('2つ目', 'default');

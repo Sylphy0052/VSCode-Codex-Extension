@@ -8,6 +8,8 @@
  * 4. 始める直前に、2をもう一度確かめる。待つ間に何かが変わっていれば、答えを捨てる
  *
  * 迷う場合は始めない。始まらなくても、手のコマンドで引き継げる。
+ *
+ * 利用者の次の指示が待ち行列にあれば、3と4は要らない。その指示を送る前に始め、引き継ぎ先で送る（passNext）。
  */
 import { toLabel } from '../label';
 import type { AgentProvider, BackgroundTask } from '../agent';
@@ -54,10 +56,14 @@ export interface AutoHost {
   isOn(): boolean;
   /** 動かしているのがこのウィンドウか。 */
   holdOwner(): boolean;
-  /** 応答も、返事待ちも、待ち行列も、すぐ始まる応答も残っていないか。 */
+  /** 応答も、返事待ちも、すぐ始まる応答も残っていないか。待ち行列の指示は、引き継ぎ先へ移すので見ない。 */
   isAtBreak(): boolean;
   /** 利用者が書いて、まだCLIへ送っていない指示の数。ほかのウィンドウから届いた物も数える。 */
   queuedByUser(): number;
+  /** 待ち行列から続けて送る次の1件が、利用者の発言か。 */
+  hasNextOfUser(): boolean;
+  /** 利用者の指示が、待ち行列に止めてあるか。 */
+  hasHeldOfUser(): boolean;
   /** 引き継ぎ先の動き方を決める、今の設定。判定を待つ間に変わったかを見る。 */
   settings(): unknown;
 }
@@ -79,6 +85,8 @@ export class AutoHandoff {
   private finished: number | undefined;
   /** もう調べた応答の番号。1つの応答で、2度は始めない。 */
   private checked: number | undefined;
+  /** 量を読んだ後に、CLIが会話を要約したか。次に量が届くまで、前の量では決めない。 */
+  private isCompacted = false;
   /** 答えを待っている質問。別の質問か、応答か、停止で置き換わる。 */
   private judging: object | undefined;
   private wait: Wait | undefined;
@@ -103,6 +111,30 @@ export class AutoHandoff {
     if (endsWithHandoff(talk.lastText)) this.documentAt = acts;
   }
 
+  /**
+   * 長くなった会話なら、利用者の次の指示をここでは送らずに、引き継ぎ先へ渡す。
+   * 途中で止まらずに応答が終わった後、待ち行列の次の指示を送る前に呼ぶ。
+   */
+  passNext(): void {
+    const { turn, talk } = this.host;
+    if (turn.isActive || !this.canStart || !this.host.hasNextOfUser()) return;
+    const isDocument = this.documentAt === countUserActs(talk.all);
+    // この応答の後の量は、まだ届いていない。前の応答の後の量で決める
+    if (!isDocument && !this.isLong) return;
+    // 始められなければ、この会話で続けて送る。最後の指示が終わると、また調べる
+    if (this.isUnanswered || !this.isFree || !this.host.isAtBreak()) return;
+    this.cause = isDocument ? 'words' : 'length';
+    try {
+      if (this.whyNot() !== undefined) return;
+    } catch (error) {
+      this.giveUpOn(error);
+      return;
+    }
+    this.endWait('turn');
+    this.documentAt = undefined;
+    this.begin();
+  }
+
   /** 応答が、途中で止まらずに終わった。 */
   onEnd(): void {
     const { turn, talk } = this.host;
@@ -114,13 +146,16 @@ export class AutoHandoff {
 
   /** 使っている量が届いた。応答の終わりより後に届くので、前の応答の量では決めない。 */
   onContext(): void {
+    this.isCompacted = false;
     const { used, compactAt, max } = this.host.record.info.context ?? {};
     if (used === undefined || !this.canStart) return;
     if (compactAt === undefined && max !== undefined) this.warnFull(used >= max * FULL_RATE);
-    const from =
-      compactAt === undefined ? (max ?? Infinity) * START_RATE_ALONE : compactAt * START_RATE;
     const { turn } = this.host;
-    if (used >= from && !turn.isActive && this.finished === turn.number) this.arm('length');
+    if (this.isLong && !turn.isActive && this.finished === turn.number) this.arm('length');
+  }
+  /** CLIが会話を要約して縮めた。 */
+  onCompact(): void {
+    this.isCompacted = true;
   }
 
   /** 作業を止めたか、失敗したか、この会話を手放した。次の応答が終わるまで、始めない。 */
@@ -162,6 +197,14 @@ export class AutoHandoff {
     });
   }
 
+  /** 最後に読んだ量が、引き継ぎを始める量に達しているか。 */
+  private get isLong(): boolean {
+    const { used, compactAt, max } = this.host.record.info.context ?? {};
+    if (used === undefined || this.isCompacted) return false;
+    const from =
+      compactAt === undefined ? (max ?? Infinity) * START_RATE_ALONE : compactAt * START_RATE;
+    return used >= from;
+  }
   /** AIが尋ねてから、利用者がまだ何も言っていないか。 */
   private get isUnanswered(): boolean {
     const { askedAt } = this.host.record.info;
@@ -208,6 +251,8 @@ export class AutoHandoff {
     if (handoff.autoRuns >= MAX_RUNS) {
       return ['runs', `利用者の発言が無いまま、自動の引き継ぎが${MAX_RUNS}回続いた`];
     }
+    // 「やめて」「先にこれを」のような頼みでも、引き継ぎ先のAIは知らないまま、残りの作業を進める
+    if (this.host.hasHeldOfUser()) return ['held', '止めてある指示が、待ち行列に残っている'];
     return handoff.isAskedTooLong ? ['long', 'AIが尋ねた文が長く、切らずには渡せない'] : undefined;
   }
 
@@ -233,18 +278,24 @@ export class AutoHandoff {
     this.documentAt = undefined;
     if (typeof found === 'string') {
       this.giveUp('failed', `残りの作業を確かめられない（${toLabel(found, MAX_NAME)}）`);
-    } else if (found.state === 'continue') this.begin(found);
-    else if (found.state === 'waiting') this.due = undefined;
+    } else if (found.state === 'continue') {
+      this.begin({ request: found.request, next: found.next });
+    } else if (found.state === 'waiting') this.due = undefined;
     else if (found.state === 'done') {
       this.giveUp('done', '頼まれた作業は終わったと、AIが答えた');
     } else this.giveUp('undecided', '頼まれた作業が残っているかを決められないと、AIが答えた');
   }
-  private begin({ request, next }: Judged): void {
+  /** judged: 続きがあると答えたAIの判断。待ち行列の指示を渡すために始めるなら、聞いていない。 */
+  private begin(judged?: Judged): void {
     this.due = undefined;
-    const refusal = this.host.handoff.reserve({ request, next });
+    const refusal = this.host.handoff.reserve(judged === undefined ? {} : { judged });
+    const what =
+      judged === undefined
+        ? '待ち行列の指示を新しい会話へ移して、そこで続ける'
+        : `残りを新しい会話へ引き継ぐ。次の作業は「${judged.next}」。根拠にした利用者の言葉は「${judged.request}」。どちらもAIの判断`;
     const text =
       refusal === undefined
-        ? `${CAUSES[this.cause]}ので、残りを新しい会話へ引き継ぐ。次の作業は「${next}」。根拠にした利用者の言葉は「${request}」。どちらもAIの判断`
+        ? `${CAUSES[this.cause]}ので、${what}`
         : `${this.notStarted}。${refusal}`;
     this.host.talk.notice('info', text);
   }

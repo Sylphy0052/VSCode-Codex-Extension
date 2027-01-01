@@ -80,7 +80,9 @@ export class Dispatch {
       case 'posted':
         return { delivery: 'accepted' };
     }
-    if (this.host.store.ownerOf(to.id) === undefined) {
+    // 相手が引き継いでいれば、読ませる前の文は、引き継ぎ先が預かっている
+    const keeper = this.host.store.heirOf(to.id) ?? to.id;
+    if (this.host.store.ownerOf(keeper) === undefined) {
       return { delivery: 'unknown', reason: NO_OWNER };
     }
     return { delivery: now.state === 'sending' ? 'sending' : 'accepted', ...reason };

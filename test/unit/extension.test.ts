@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { ChangeSignal } from '../../src/core/changes';
+import { Conversation } from '../../src/core/conversation';
 import { OldRecords } from '../../src/core/lineage/old';
 import { ConversationStore } from '../../src/core/store';
 import { activate } from '../../src/extension';
@@ -1042,16 +1043,29 @@ describe('会話の引き継ぎ', () => {
     return { app, parent, child };
   }
 
-  it('コマンドで引き継ぐと、新しい会話のタブを開き、元のタブも残す', async () => {
+  /** 引き継いだ会話の、保存してある見出し。閉じたタブには、もう届かない。 */
+  const passedMeta = () =>
+    new ConversationStore(join(storage, 'v2'))
+      .list()
+      .conversations.find(({ handoff }) => handoff?.step === 'moved');
+
+  it('コマンドで引き継ぐと、新しい会話のタブを開いて元のタブを閉じ、互いに開き直せる', async () => {
     const { parent, child } = await handedOff();
-    expect(metaOf(parent)).toMatchObject({ handoff: 'moved' });
-    expect(metaOf(child)).toMatchObject({ isInherited: true, title: metaOf(parent)?.title });
-    expect(parent.isDisposed).toBe(false);
+    expect(metaOf(child)).toMatchObject({ isInherited: true, title: '検索を速くして' });
+    expect(parent.isDisposed).toBe(true);
+    expect(child.isDisposed).toBe(false);
     child.receive({ type: 'handoff', op: 'openPrevious' });
-    expect(parent.reveal).toHaveBeenCalledTimes(1);
-    parent.receive({ type: 'handoff', op: 'openNext' });
+    const again = mock.panels.at(-1);
+    expect(mock.panels).toHaveLength(3);
+    again?.receive({ type: 'ready' });
+    expect(metaOf(again)).toMatchObject({
+      conversationId: passedMeta()?.id,
+      handoff: 'moved',
+    });
+    again?.receive({ type: 'handoff', op: 'openNext' });
     expect(child.reveal).toHaveBeenCalledTimes(1);
-    expect(mock.panels).toHaveLength(2);
+    expect(again?.isDisposed).toBe(false);
+    expect(mock.panels).toHaveLength(3);
   });
 
   it.each([
@@ -1071,14 +1085,50 @@ describe('会話の引き継ぎ', () => {
     create.mockClear();
     cli.emit({ type: 'end', interrupted: false });
     cli.emit({ type: 'context', used: 90_000, compactAt: 100_000 });
-    await vi.waitFor(() => expect(metaOf(parent)).toMatchObject({ handoff: 'moved' }));
+    await vi.waitFor(() => expect(passedMeta()).toMatchObject({ closed: true }));
     expect(create.mock.calls.map(([, , column]) => column)).toEqual(opened);
+    expect(parent.isDisposed).toBe(opened.length > 0);
     if (opened.length > 0) return;
     parent.receive({ type: 'handoff', op: 'openNext' });
     expect(create).toHaveBeenCalledTimes(1);
+    expect(parent.isDisposed).toBe(false);
   });
 
-  it('手で引き継いだ時は、書きかけの文があっても、新しい会話のタブを開く', async () => {
+  it('直す途中で会話ごと閉じたら、閉じた会話に頼みを残さない', async () => {
+    start();
+    const panel = openChat();
+    send(panel, '検索を速くして');
+    send(panel, '測るのも頼む');
+    await itemsIn(panel);
+    const { conversationId = '', queue } = metaOf(panel) ?? {};
+    panel.receive({ type: 'queue', op: { op: 'edit', id: queue?.entries[0]?.id } });
+    cli.emit({ type: 'end', interrupted: false });
+    panel.active = true;
+    vi.mocked(mock.window.showWarningMessage).mockImplementationOnce((_, ...rest: unknown[]) =>
+      Promise.resolve(rest.at(-1) as string),
+    );
+    await run('agentSessions.closeChat');
+    expect(panel.isDisposed).toBe(true);
+    const requests = join(storage, 'v2', 'conversations', conversationId, 'requests');
+    expect(existsSync(requests) ? readdirSync(requests) : []).toEqual([]);
+  });
+
+  it('待ち行列の指示を直す操作には、どのタブで直しているかを付ける', () => {
+    start();
+    const edit = vi.spyOn(Conversation.prototype, 'editQueue');
+    for (const text of ['検索を速くして', '題を直して']) {
+      const panel = openChat();
+      send(panel, text);
+      for (const op of ['edit', 'cancel']) panel.receive({ type: 'queue', op: { op, id: 'x' } });
+    }
+    const [a, a2, b, b2] = edit.mock.calls.map(([op]) => ('by' in op ? op.by : undefined));
+    edit.mockRestore();
+    expect(a).toMatch(/./);
+    expect([a2, b2]).toEqual([a, b]);
+    expect(b).not.toBe(a);
+  });
+
+  it('手で引き継いだ時は、書きかけの文があっても新しい会話のタブを開き、元のタブは残す', async () => {
     start();
     const parent = openChat();
     send(parent, '検索を速くして');
@@ -1087,7 +1137,66 @@ describe('会話の引き継ぎ', () => {
     parent.receive({ type: 'drafting', isDrafting: true });
     run('agentSessions.handOffChat');
     await vi.waitFor(() => expect(mock.panels).toHaveLength(2));
+    expect(parent.isDisposed).toBe(false);
   });
+
+  it('付けるファイルを選んでいる間に引き継いだら、選んだ物を失わないよう、元のタブを残す', async () => {
+    start();
+    const parent = openChat();
+    send(parent, '検索を速くして');
+    cli.emit({ type: 'end', interrupted: false });
+    parent.active = true;
+    vi.mocked(vscode.window.showOpenDialog).mockReturnValueOnce(new Promise(() => undefined));
+    parent.receive({ type: 'pickFiles' });
+    run('agentSessions.handOffChat');
+    await vi.waitFor(() => expect(mock.panels).toHaveLength(2));
+    expect(parent.isDisposed).toBe(false);
+  });
+
+  it('付けるファイルを選ぶのをやめた後なら、元のタブを閉じる', async () => {
+    start();
+    const parent = openChat();
+    send(parent, '検索を速くして');
+    cli.emit({ type: 'end', interrupted: false });
+    parent.active = true;
+    vi.mocked(vscode.window.showOpenDialog).mockResolvedValueOnce(undefined);
+    parent.receive({ type: 'pickFiles' });
+    await new Promise((done) => setTimeout(done, 0));
+    run('agentSessions.handOffChat');
+    await vi.waitFor(() => expect(mock.panels).toHaveLength(2));
+    await vi.waitFor(() => expect(parent.isDisposed).toBe(true));
+  });
+
+  it.each([
+    ['中断して止めてある', true],
+    ['応答を待っている', false],
+  ])(
+    '%s指示を直す途中でタブを閉じると、送らずに止め、開き直した後に引き継げる',
+    async (_, isCut) => {
+      start();
+      const first = openChat();
+      send(first, '検索を速くして');
+      send(first, '測るのも頼む');
+      if (isCut) first.receive({ type: 'interrupt' });
+      if (isCut) cli.emit({ type: 'end', interrupted: true });
+      await itemsIn(first);
+      const id = metaOf(first)?.conversationId ?? '';
+      const entry = metaOf(first)?.queue?.entries[0];
+      expect(entry).toMatchObject({ text: '測るのも頼む' });
+      first.receive({ type: 'queue', op: { op: 'edit', id: entry?.id } });
+      first.dispose();
+      if (!isCut) cli.emit({ type: 'end', interrupted: false });
+      pick().accept();
+      const again = mock.panels.at(-1);
+      if (again === undefined || again === first) throw new Error('開き直したタブが無い');
+      again.receive({ type: 'ready' });
+      expect(metaOf(again)?.queue?.held).toBe(isCut ? 'interrupted' : 'left');
+      again.active = true;
+      run('agentSessions.handOffChat');
+      await vi.waitFor(() => expect(passedMeta()).toMatchObject({ id }));
+      expect(cli.sent.filter((each) => 'text' in each && each.text.startsWith('測る'))).toEqual([]);
+    },
+  );
 
   it('作業中に予約し、画面から取りやめられる', () => {
     start();
@@ -1102,10 +1211,9 @@ describe('会話の引き継ぎ', () => {
   });
 
   it('渡し終える前に落ちた引き継ぎは、起動した時に続きを用意し、開き方を知らせる', async () => {
-    const { app, parent } = await handedOff();
+    const { app } = await handedOff();
     app.subscriptions.splice(0).forEach((each) => void each.dispose());
-    const { conversationId = '' } = metaOf(parent) ?? {};
-    const box = join(storage, 'v2', 'conversations', conversationId, 'handoffs');
+    const box = join(storage, 'v2', 'conversations', passedMeta()?.id ?? '', 'handoffs');
     const mark = readdirSync(box).find((name) => name.endsWith('.sent')) ?? '';
     rmSync(join(box, mark));
     vi.mocked(vscode.window.showInformationMessage).mockClear();

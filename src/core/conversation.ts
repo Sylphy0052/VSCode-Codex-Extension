@@ -11,7 +11,7 @@ import type {
   Status,
 } from '../shared/model';
 import { imageIds } from '../shared/images';
-import { isCommand } from './speech';
+import { COMPACTED, isCommand } from './speech';
 import type { AgentEvent, AgentSession, PlanAnswer } from './agent';
 import { AskDelivery } from './askDelivery';
 import { Asks } from './asks';
@@ -166,7 +166,7 @@ export class Conversation {
       tell: (id, text, mode) => this.sendQueue.tell(text, mode, id),
       receive: (letter) => this.receive(letter),
       ask: (id, question, from) => this.runner.ask(wrapQuestion(id, { from, text: question })),
-      editQueue: (op) => this.sendQueue.apply(op),
+      editQueue: (op) => this.applyToQueue(op),
       choose: (mode, choice) => this.record.choose(mode, choice),
       transmit: (text, mode, isResume) => {
         this.sendQueue.goOn();
@@ -183,7 +183,10 @@ export class Conversation {
       info,
       find: findUser,
       put: (item) => this.putUser(item),
-      canSend: () => this.refusal === undefined && this.turn.busyReason === undefined,
+      canSend: () =>
+        this.refusal === undefined &&
+        this.turn.busyReason === undefined &&
+        !this.handoff.isStarting,
       whyNotTell: () => this.turn.whyNotTell,
       transmit,
       tell: (id, text) => this.runner.tell(id, text),
@@ -229,7 +232,8 @@ export class Conversation {
     });
     // ほかのウィンドウからの発言を読む前に移すと、その発言を断ることになる
     const isAtBreak = (): boolean =>
-      !this.isBusy &&
+      !this.isWorking &&
+      !this.sendQueue.isEditing &&
       !this.sendQueue.hasOpening &&
       !this.runner.isSettling &&
       !this.inbox.hasPending;
@@ -237,8 +241,10 @@ export class Conversation {
       ...{ store, record, talk, provider, holdOwner, isAtBreak },
       backgroundCount: () => this.runner.backgroundCount,
       background: () => this.runner.background,
+      queue: () => this.sendQueue.carried,
+      emptyQueue: () => this.sendQueue.empty(),
       stopCli: () => this.runner.stop(),
-      passOn: (heir, isLate) => options.passOn?.(heir, isLate) ?? false,
+      passOn: (heir, isLate) => options.passOn?.(heir, isLate, this.sendQueue.written) ?? false,
       show: (heirId, isAuto) => options.onPassed?.(heirId, isAuto),
     });
     this.autoHandoff = new AutoHandoff({
@@ -246,6 +252,8 @@ export class Conversation {
       ...{ handoff: this.handoff, turn: this.turn, runner: this.runner },
       isOn: () => options.isAutoHandoff?.() === true,
       queuedByUser: () => this.sendQueue.countOfUser + this.inbox.countOfUser,
+      hasNextOfUser: () => this.sendQueue.hasNextOfUser,
+      hasHeldOfUser: () => this.sendQueue.hasHeldOfUser,
       settings: () => [options.isAuto?.() === true, options.allowedPublishing?.() ?? []],
     });
   }
@@ -268,9 +276,9 @@ export class Conversation {
     return conversation;
   }
 
-  /** 前の会話から引き継いだ始めの文を、1回だけ送る。 */
-  takeOver(openingId: string): void {
-    this.sendQueue.begin(openingId);
+  /** 前の会話から引き継いだ始めの文を、1回だけ送る。written: 一緒に移した指示の、伏せる前の文。 */
+  takeOver(openingId: string, written: ReadonlyMap<string, string>): void {
+    this.sendQueue.begin(openingId, written);
   }
 
   get info(): Readonly<ConversationMeta> {
@@ -360,11 +368,21 @@ export class Conversation {
   /** 待ち行列を操作する。別のウィンドウが動かしている会話では、そのウィンドウに頼む。 */
   editQueue(op: QueueOp): Refusal {
     const lacking = op.op === 'save' ? this.runner.claim(op.text) : undefined;
-    if (lacking !== undefined) return lacking;
-    if (this.owner.hold()) return this.sendQueue.apply(op);
+    if (op.op === 'save' && lacking !== undefined) {
+      // 直した文は、書いた画面へ戻る。直す前の文を、続けて送らない
+      const { id, by } = op;
+      this.editQueue({ op: 'leave', id, ...(by === undefined ? {} : { by }) });
+      return lacking;
+    }
+    if (this.owner.hold()) return this.applyToQueue(op);
     if (op.op !== 'save') this.outbox.post({ kind: 'queue', op });
     else this.outbox.post({ kind: 'queue', op: { ...op, text: redact(op.text) } }, op.text);
     return undefined;
+  }
+
+  /** 引き継ぎ先へ渡し始めた指示は、ここでは変えない。変えても、引き継ぎ先には届かない。 */
+  private applyToQueue(op: QueueOp): Refusal {
+    return this.handoff.refusal ?? this.sendQueue.apply(op);
   }
 
   /**
@@ -488,6 +506,8 @@ export class Conversation {
     this.freeze.end();
     this.runner.drop();
     this.onEnd(true);
+    // 引き継ぎのために止めている間は、応答が無い。引き継ぎをやめた後に、残りの指示を送らない
+    if (this.sendQueue.isMoving) this.sendQueue.hold('interrupted');
     // 許可と質問は、応答が終わった後に下位のエージェントから届くこともある
     this.asks.expire();
     if (this.status === 'waiting') this.settle();
@@ -543,10 +563,13 @@ export class Conversation {
   }
   /** 応答か、返事待ちか、渡していない物が残っているか。 */
   private get isBusy(): boolean {
+    return this.isWorking || this.sendQueue.count > 0;
+  }
+  /** 応答か、返事待ちか、確かめている途中の物があるか。待ち行列は見ない。 */
+  private get isWorking(): boolean {
     return (
       this.turn.isActive ||
       this.talk.isWaiting ||
-      this.sendQueue.count > 0 ||
       this.inbox.isAnswering ||
       this.courier.isChecking ||
       this.runner.isPreparing
@@ -700,6 +723,7 @@ export class Conversation {
         break;
       case 'tool': {
         this.talk.addTool(event);
+        if (event.title === COMPACTED) this.autoHandoff.onCompact();
         const { runningTool } = this.record;
         if (runningTool !== this.info.runningTool) this.record.update({ runningTool });
         if (this.freeze.isLeak(event)) {
@@ -787,7 +811,10 @@ export class Conversation {
     // 止めたのは、向きを変えるため。続きを始めない
     if (isCut) this.handoff.cancel('作業を中断したので、引き継ぎをやめた');
     if (!isCut) this.naming.start();
-    if (!isInterrupted) this.autoHandoff.readWords();
+    if (!isInterrupted) {
+      this.autoHandoff.readWords();
+      this.autoHandoff.passNext();
+    }
     this.sendQueue.next();
     this.handoff.advance();
     if (!isInterrupted) this.autoHandoff.onEnd();

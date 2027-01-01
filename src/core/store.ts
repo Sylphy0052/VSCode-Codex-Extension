@@ -427,6 +427,19 @@ export class ConversationStore {
     return at === undefined ? undefined : new Date(at).toISOString();
   }
 
+  /** 引き継いだ会話なら、続きをしている会話の番号。引き継ぎ先をたどれなければundefined。 */
+  heirOf(id: string): string | undefined {
+    const seen = new Set<string>();
+    let last = id;
+    while (isId(last) && !seen.has(last)) {
+      seen.add(last);
+      const handoff = this.readMeta(last)?.handoff;
+      if (handoff?.step !== 'moved' || handoff.heir === undefined) return last;
+      last = handoff.heir;
+    }
+    return undefined;
+  }
+
   private path(id: string, ...parts: string[]): string {
     assertId(id, '会話');
     return join(this.root, 'conversations', id, ...parts);

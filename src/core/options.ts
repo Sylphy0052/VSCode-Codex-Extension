@@ -34,8 +34,8 @@ export interface ConversationOptions {
   allowedPublishing?(): readonly Allowed[];
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
   makeTools?(speaker: Speaker): ToolLink;
-  /** 引き継ぎ先の会話を作り、始めの文を渡す（handoff/handoff.ts）。 */
-  passOn?(heir: Heir, isLate: boolean): boolean;
+  /** 引き継ぎ先の会話を作り、始めの文を渡す（handoff/handoff.ts）。written: 移した指示の、伏せる前の文。 */
+  passOn?(heir: Heir, isLate: boolean, written: ReadonlyMap<string, string>): boolean;
   /** 引き継ぎ先へ渡し終えた。isAuto: 利用者が頼まずに、自動で始めた物か。 */
   onPassed?(heirId: string, isAuto: boolean): void;
 }

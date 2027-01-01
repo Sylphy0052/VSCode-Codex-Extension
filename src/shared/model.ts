@@ -278,17 +278,25 @@ export interface QueueEntry {
 /**
  * 待ち行列を止めている理由。止めている間は、応答が終わっても送らない。
  * interrupted: 中断した。failed: 作業が失敗した。reopened: 会話を開き直した。editing: 直している途中。
+ * left: 直し終えないまま、タブを閉じたか、保存できなかった。carried: 引き継ぐ前の会話で、止めてあった。
  */
-export type HoldReason = 'interrupted' | 'failed' | 'reopened' | 'editing';
+export type HoldReason = 'interrupted' | 'failed' | 'reopened' | 'editing' | 'left' | 'carried';
 export interface QueueView {
   entries: QueueEntry[];
   held?: HoldReason;
 }
-/** 待ち行列への操作。editで止めて直し始め、saveかcancelで戻す。tellは、応答の途中へ今すぐ伝える。 */
+/**
+ * 待ち行列への操作。editで止めて直し始め、saveかcancelで戻す。tellは、応答の途中へ今すぐ伝える。
+ * leave: 直し終えないままやめた。続けて送らず、止めたままにする。by: 直している画面。どちらも、タブの側が付ける。
+ */
 export type QueueOp =
-  | { op: 'edit' | 'remove' | 'up' | 'down' | 'tell'; id: string }
-  | { op: 'save'; id: string; text: string }
-  | { op: 'cancel' | 'resume' };
+  | {
+      op: 'edit' | 'cancel' | 'leave' | 'remove' | 'up' | 'down' | 'tell';
+      id: string;
+      by?: string;
+    }
+  | { op: 'save'; id: string; text: string; by?: string }
+  | { op: 'resume' };
 
 /** 利用者の返事を待っている要求。 */
 export interface WaitingRequest {

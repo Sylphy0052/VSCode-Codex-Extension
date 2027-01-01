@@ -460,6 +460,7 @@ describe('待ち行列', () => {
     expect(rows()[0]?.querySelector('details')?.hasAttribute('open')).toBe(false);
     expect(rows()[0]?.textContent).toContain('長い記録');
     expect(rows()[0]?.querySelectorAll('button')).toHaveLength(0);
+    expect(document.querySelector('.queue')?.textContent).toContain('続きをまだ始めていない');
   });
 
   it('待っている指示を順に出し、並べ替え・消す・今すぐ伝えるを頼める', async () => {
@@ -509,7 +510,7 @@ describe('待ち行列', () => {
       { op: 'edit', id: 'a' },
       { op: 'save', id: 'a', text: '直した指示' },
       { op: 'edit', id: 'b' },
-      { op: 'cancel' },
+      { op: 'cancel', id: 'b' },
     ]);
   });
 
@@ -539,6 +540,15 @@ describe('待ち行列', () => {
     expect(rows()).toHaveLength(1);
     expect(composer()?.value).toBe('途中まで直した');
     expect(document.querySelector('[role=alert]')?.textContent).toContain('入力欄に移した');
+  });
+
+  it.each([
+    ['reopened', '開き直したので'],
+    ['left', '直し終えていない指示がある'],
+    ['editing', 'ほかの画面で直しているか'],
+  ] as const)('止めている理由が%sなら「%s」と出す', async (held, reason) => {
+    await open({ status: 'idle', queue: { entries: [...entries], held } });
+    expect(document.querySelector('.queue')?.textContent).toContain(reason);
   });
 
   it('止めている理由を出し、続けて送るを頼める', async () => {

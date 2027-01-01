@@ -17,6 +17,7 @@ import { voicesOf, type Voice } from '../lineage/chain';
 import { OTHER_OWNER } from '../owner';
 import type { ConversationRecord } from '../record';
 import { redact } from '../redact';
+import { bringsWords, type Carried } from '../queueRecord';
 import type { ConversationStore } from '../store';
 import type { Talk } from '../talk';
 import type { Heir, Outcome } from './box';
@@ -33,17 +34,21 @@ export interface HandoffHost {
   readonly provider: AgentProvider | undefined;
   /** 動かしているのがこのウィンドウか。 */
   holdOwner(): boolean;
-  /** 応答も、返事待ちも、待ち行列も、すぐ始まる応答も残っていないか。 */
+  /** 応答も、返事待ちも、すぐ始まる応答も残っていないか。待ち行列の指示は、引き継ぎ先へ移すので見ない。 */
   isAtBreak(): boolean;
   /** 裏で動いている作業の数。分からなければundefined。 */
   backgroundCount(): number | undefined;
   /** その中身。分からないCLIでは、残っていても空。 */
   background(): readonly BackgroundTask[];
+  /** 引き継ぎ先へ移す、送信待ちの指示。 */
+  queue(): Carried | undefined;
+  /** 引き継ぎ先が預かった指示を、この会話から消す。 */
+  emptyQueue(): void;
   /** CLIを止めて、いなくなるのを待つ。残ったプロセスの番号を返す。呼んだその場で止め始める。 */
   stopCli(): Promise<readonly number[]>;
   /**
    * 引き継ぎ先の会話を作り、始めの文を渡す。何度呼んでも、2つは作らず、2度は渡さない。
-   * isLate: 落ちた後のやり直しか。利用者が続けるまで送らない。別のウィンドウが作っている途中ならfalse。
+   * isLate: 落ちたか止めた後に渡すか。利用者が続けるまで送らない。別のウィンドウが作っている途中ならfalse。
    */
   passOn(heir: Heir, isLate: boolean): boolean;
   /** 引き継ぎ先を、利用者に見せる。isAuto: 利用者が頼まずに、自動で始めた物か。 */
@@ -61,18 +66,23 @@ const stillAlive = (pids: readonly number[]): string =>
   '前の作業を動かしていたCLIが、止まったと確かめられない。同じ作業が2つ動かないよう、引き継がなかった。' +
   `残ったCLI（プロセスの番号 ${pids.join('、')}）を終わらせてから、この会話を続ける`;
 
+/** 自動で始めた理由。judged: 続きがあると答えたAIの判断。送信待ちの発言が理由なら、AIには聞いていない。 */
+export interface AutoStart {
+  judged?: Judged;
+}
+
 export class Handoff {
   /** 止めて渡している途中か。 */
   private isMoving = false;
   /** 止めている間に、やめるよう頼まれた理由。 */
   private canceled: string | undefined;
-  /** 落ちた後のやり直しか。渡し終えるまで変えない。 */
+  /** 利用者が続けるまで送らせないか。落ちた後か、止めた後。渡し終えるまで変えない。 */
   private isLate = false;
   private isDisposed = false;
   /** 渡せなかった理由。同じ理由を、照合のたびに出さないため。 */
   private failure: string | undefined;
-  /** 自動で始めたなら、続きがあると答えたAIの判断。 */
-  private judged: Judged | undefined;
+  /** 自動で始めたなら、その理由。 */
+  private auto: AutoStart | undefined;
   /** 親と一緒に止める、外のジョブの見張り。引き継ぎ先が見張り直す。 */
   private watches: readonly Watch[] = [];
 
@@ -91,6 +101,10 @@ export class Handoff {
   get isReserved(): boolean {
     return this.current?.step === 'reserved';
   }
+  /** もう始められる予約があるか。次の指示は、この会話では送らずに引き継ぎ先へ移す。 */
+  get isStarting(): boolean {
+    return this.isReserved && this.host.isAtBreak() && this.movable !== undefined;
+  }
   /** 引き継ぎ先へ渡し終えたか。 */
   get isOver(): boolean {
     const { current } = this;
@@ -108,9 +122,9 @@ export class Handoff {
 
   /**
    * 作業の区切りで引き継ぐよう予約する。もう区切りなら、すぐ始める。できなければ理由を返す。
-   * judged: 自動で始めるときの、AIの判断。区切りの時だけ渡す。
+   * auto: 自動で始めるときの理由。区切りの時だけ渡す。
    */
-  reserve(judged?: Judged): string | undefined {
+  reserve(auto?: AutoStart): string | undefined {
     const { record, talk, provider } = this.host;
     if (this.refusal !== undefined) return this.refusal;
     if (!this.host.holdOwner()) return OTHER_OWNER;
@@ -120,7 +134,7 @@ export class Handoff {
     }
     if (!talk.all.some(({ kind }) => kind === 'user')) return NOTHING;
     if (this.host.backgroundCount() === undefined) return UNSURE;
-    this.judged = judged;
+    this.auto = auto;
     record.update({ handoff: { id: randomUUID(), step: 'reserved' } });
     this.advance();
     return undefined;
@@ -130,6 +144,8 @@ export class Handoff {
   cancel(reason: string): string | undefined {
     if (this.isReserved && !this.host.holdOwner()) return OTHER_OWNER;
     const { current } = this;
+    // 移すと決めた後は、取り消せない。まだ渡していなければ、利用者が続けるまで送らない
+    if (current?.step === 'moved') this.isLate = true;
     if (current?.step === 'reserved') this.drop(current.id, reason);
     else if (this.isMoving) {
       this.canceled = reason;
@@ -145,11 +161,14 @@ export class Handoff {
     if (current.step === 'moved') this.follow(current.id);
     else if (current.step === 'stopping') this.drop(current.id, REOPENED);
     else if (this.host.isAtBreak()) {
-      const count = this.host.backgroundCount();
-      const watches = watchesIn(count ?? 0, this.host.background());
-      if (count === undefined) this.drop(current.id, UNSURE);
-      else if (watches !== undefined) void this.move(current.id, watches);
+      if (this.host.backgroundCount() === undefined) this.drop(current.id, UNSURE);
+      else if (this.movable !== undefined) void this.move(current.id, this.movable);
     }
+  }
+  /** 裏の作業から見て引き継いでよいなら、引き継ぎ先が見張り直す物。待つ必要があればundefined。 */
+  private get movable(): readonly Watch[] | undefined {
+    const count = this.host.backgroundCount();
+    return count === undefined ? undefined : watchesIn(count, this.host.background());
   }
 
   /** 会話を開き直した。まだ移していなければやめ、移していれば続きを渡す。 */
@@ -242,6 +261,8 @@ export class Handoff {
       const outcome = this.box.read(this.parentId, id);
       if (outcome?.kind !== 'moved') throw new Error('移した記録が見つからない');
       if (!this.host.passOn(outcome.heir, this.isLate)) return;
+      // 渡した印より先に消す。間で落ちても、次に渡し直す時に、作ってある引き継ぎ先を見つけて消す
+      this.host.emptyQueue();
       this.box.markSent(this.parentId, id);
       this.failure = undefined;
       // 続きは引き継ぎ先にある。この会話を、返事や作業を待つ物に数えない
@@ -269,14 +290,16 @@ export class Handoff {
   private makeHeir(handoff: string): Heir {
     const { record, talk } = this.host;
     const { id: conversationId, cli, cwd, title, mode, workMode, choice } = record.info;
-    const { judged, autoRuns } = this;
-    const opening = makeOpening(this.inheritance(talk.all));
+    const { auto, autoRuns } = this;
+    const queue = this.host.queue();
+    const opening = makeOpening(this.inheritance(talk.all, queue));
     return {
       ...{ id: randomUUID(), openingId: randomUUID(), ...opening },
       ...{ title, cli, cwd, mode, origin: { conversationId, handoff } },
       ...(workMode === undefined ? {} : { workMode }),
       ...(choice === undefined ? {} : { choice }),
-      ...(judged === undefined ? {} : { autoRuns: autoRuns + 1 }),
+      ...(auto === undefined ? {} : { autoRuns: autoRuns + 1 }),
+      ...(queue === undefined ? {} : { queue }),
     };
   }
 
@@ -293,7 +316,7 @@ export class Handoff {
     const { store, talk } = this.host;
     return talk.all.flatMap((item) => voicesOf(store, this.parentId, item));
   }
-  private inheritance(items: Item[]): Inheritance {
+  private inheritance(items: Item[], queue: Carried | undefined): Inheritance {
     const { store, record } = this.host;
     const { id, title, ended } = record.info;
     const plan = items.findLast((item) => item.kind === 'plan');
@@ -302,8 +325,9 @@ export class Handoff {
     return {
       title,
       before: this.received,
-      judged: this.judged,
+      judged: this.auto?.judged,
       watches: this.watches,
+      hasNext: queue !== undefined && bringsWords(queue),
       voices: this.voices,
       ...(plan === undefined
         ? {}

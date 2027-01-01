@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import { readChanges } from '../core/changeList';
 import type { Conversation } from '../core/conversation';
@@ -42,8 +43,10 @@ interface Tab {
   /** 会話の番号。始める前の会話には無い。 */
   id(): string | undefined;
   folder(): string | undefined;
-  /** 入力欄に、書きかけの文があるか。 */
+  /** 入力欄に書きかけの文があるか、付けるファイルを選んでいる途中か。 */
   isDrafting(): boolean;
+  /** 閉じると失われる文があるか。書きかけの文のほか、画面が隠れていて、まだ見せていない物も含む。 */
+  hasUnsaved(): boolean;
   /** 入力欄に入れる。 */
   insert(part: Insert): void;
   /** 今の状態を、全部送り直す。 */
@@ -96,7 +99,8 @@ export class ChatPanels {
   }
 
   /**
-   * 引き継ぎ先を、引き継ぎ元のタブと同じ場所に開く。引き継ぎ元のタブは、書きかけの文があるかもしれないので残す。
+   * 引き継ぎ先を、引き継ぎ元のタブと同じ場所に開き、引き継ぎ元のタブを閉じる。閉じると失われる文があれば、閉じない。
+   * 引き継ぎ元は、引き継ぎ先のタブの「前の会話を開く」で開き直せる。
    * isAuto: 利用者が頼まずに始まった物か。書きかけの文があれば、タブを隠さないように開かない。
    * 続きは、引き継ぎ元のタブの「続きを開く」で開ける。
    */
@@ -104,8 +108,10 @@ export class ChatPanels {
     const panel = this.open.get(from);
     // 引き継ぎ元のタブが無ければ、見ていない。続きは「いま」に出る
     if (panel === undefined) return;
-    if (isAuto && this.tabs.get(panel)?.isDrafting() === true) return;
+    const tab = this.tabs.get(panel);
+    if (isAuto && tab?.isDrafting() === true) return;
     this.reveal(to, panel.viewColumn, !panel.active);
+    if (this.open.has(to) && tab?.hasUnsaved() === false) panel.dispose();
   }
 
   /** 前に出ている会話を、新しい会話へ引き継ぐ。作業中なら、区切りまで待つ。 */
@@ -203,6 +209,12 @@ export class ChatPanels {
     let isReady = false;
     let isClosed = false;
     let isDrafting = false;
+    /** この画面の番号。待ち行列の指示を、どの画面で直しているかを見分ける。 */
+    const by = randomUUID();
+    /** この画面で直している途中の、待ち行列の指示。 */
+    let editingId: string | undefined;
+    /** 付けるファイルを選んでいる途中か。 */
+    let isPicking = false;
     const pending = new Map<string, Item>();
     /** 画面が隠れている間に、送れなかったと分かった文。 */
     const held: { text: string; draft?: string }[] = [];
@@ -267,7 +279,11 @@ export class ChatPanels {
           held.push(message);
           this.options.warnUndelivered(next.info.title, text, draft);
         },
-        onClose: () => panel.dispose(),
+        onClose: () => {
+          // 会話ごと閉じた。直している印も、もう無い
+          editingId = undefined;
+          panel.dispose();
+        },
       });
       panel.title = next.info.title;
     };
@@ -411,9 +427,12 @@ export class ChatPanels {
           insert(pasteImage(hub.store.images, message.data), true);
           break;
         case 'pickFiles':
-          void pickFiles(hub.store.images, cwd()).then((picked) => {
-            if (picked !== undefined && !isClosed) insert(picked);
-          });
+          isPicking = true;
+          void pickFiles(hub.store.images, cwd())
+            .then((picked) => {
+              if (picked !== undefined && !isClosed) insert(picked);
+            })
+            .finally(() => (isPicking = false));
           break;
         case 'image':
           sendImage(message.id);
@@ -428,7 +447,9 @@ export class ChatPanels {
         }
         case 'queue': {
           const { op } = message;
-          const refusal = conversation?.editQueue(op);
+          if (op.op === 'edit') editingId = op.id;
+          else if (op.op === 'save' || op.op === 'cancel') editingId = undefined;
+          const refusal = conversation?.editQueue(op.op === 'resume' ? op : { ...op, by });
           if (refusal === undefined) break;
           // 直している間に送られていたら、書いた文を失わせない
           const draft = op.op === 'save' ? { draft: op.text } : {};
@@ -498,11 +519,14 @@ export class ChatPanels {
       if (this.lastActive === panel) this.lastActive = undefined;
       clearTimeout(timer);
       if (conversation !== undefined) this.open.delete(conversation.info.id);
+      // 直している印を残すと、引き継ぎが始まらなくなる
+      if (editingId !== undefined) conversation?.editQueue({ op: 'leave', id: editingId, by });
       stopListening?.();
     });
     this.tabs.set(panel, {
       ...{ id: () => conversation?.info.id, folder: cwd, insert, refresh },
-      isDrafting: () => isDrafting,
+      isDrafting: () => isDrafting || isPicking,
+      hasUnsaved: () => isDrafting || isPicking || held.length > 0 || inserts.length > 0,
     });
     if (panel.active) this.lastActive = panel;
     panel.onDidChangeViewState(() => {
