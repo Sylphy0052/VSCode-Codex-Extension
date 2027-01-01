@@ -216,9 +216,9 @@ export class ClaudeRequests {
     if (action.kind !== 'command') return this.start.review?.(action, doubt);
     const placed = at === undefined ? action : { ...action, at };
     const verdict = this.start.review?.(placed, doubt);
-    const isLeaving = verdict !== undefined && toOutside(name, input, verdict) !== undefined;
-    // 囲いの外で動かすなら、外で動く物として見直す
-    return placed.isContained && isLeaving
+    // 確かめた後に囲いの外で動かしうるなら、外で動く物として見直す
+    const mayLeave = verdict?.how === 'ask' && verdict.confirm !== undefined;
+    return placed.isContained && mayLeave
       ? this.start.review?.({ ...placed, isContained: false }, doubt)
       : verdict;
   }

@@ -5,8 +5,8 @@
  */
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { posix } from 'node:path';
 import type { Deed } from '../review/finding';
-import { locate } from '../review/paths';
 import { parse, type Step, type Word } from '../review/shell';
 import { Unsure } from './desk';
 import { isPlain } from './plain';
@@ -37,16 +37,14 @@ export interface Form {
   deals: Deal[];
   /** 一緒に動く、読むだけとは言えない物の名前。 */
   others: string[];
-  /** 読むだけのgitが一緒に動くか。リポジトリの設定しだいで、別のコマンドが動く。 */
-  hasGit: boolean;
 }
 
 /** 動く場所。分からなければ、atが無い。 */
 interface Spot {
   at?: string;
   groups: readonly number[];
-  /** `&&`でつながる間だけ、この場所だと言えるか。 */
-  isChained?: boolean;
+  /** `cd`で移った場所か。`&&`でつながる間だけ、移れたと言える。 */
+  isMoved?: boolean;
 }
 
 const isFolder = (path: string): boolean => {
@@ -58,32 +56,30 @@ const isFolder = (path: string): boolean => {
 };
 
 /**
- * 場所を表す語。ホームのほかに、決まらない部分があればundefined。
- * `~-`（前にいた場所）、`'$HOME/a'`（その名前のフォルダー）、`\`は、字のとおりに読むとシェルとずれる。
+ * `cd`と`git -C`で移る先。`/`・`./`・`../`かホームで始まる、決まった字の物だけを受ける。
+ * ほかの始まり方は、シェルと設定しだいで別の場所になる（`~-`、`+0`、`CDPATH`の下から探す`a/b`）。
+ * リンクの先で`..`を使うと、シェルとgitで移る先が違うので、どちらで読んでも同じ場所のときだけ受ける。
  */
 function placeIn(word: Word | undefined, cwd: string): string | undefined {
   if (word === undefined) return undefined;
   const { text, isOpen } = word;
   const home = isOpen ? /^\$(?:HOME|\{HOME\})(?=\/|$)/ : /^~(?=\/|$)/;
   const rest = text.replace(home, '');
-  const isFixed = rest === text ? !isOpen && /^[^-~]/.test(text) : true;
-  if (!isFixed || /[$`*?[{\\]|^[A-Za-z]:/.test(rest)) return undefined;
-  return locate(text, { cwd, home: homedir() });
+  const isKnown = rest !== text || (!isOpen && /^(?:\/|\.{1,2}(?:\/|$))/.test(text));
+  if (!isKnown || /[$`*?[{\\]/.test(rest)) return undefined;
+  const given = rest === text ? text : `${homedir()}${rest}`;
+  const path = given.startsWith('/') ? given : `${cwd}/${given}`;
+  const at = realPlace(path);
+  return at === realPlace(posix.normalize(path)) ? at : undefined;
 }
-/** ホームに見える`~`が、引用符の中にあって、その名前のフォルダーになりうるか。 */
+/** ホームに見える`~`に引用符がかかっていて、その名前のフォルダーになりうるか。 */
 const isHomeUnsure = (command: string, steps: readonly Step[]): boolean =>
-  /['"\\]~/.test(command) &&
+  /['"\\]~|~['"\\]/.test(command) &&
   steps.some(
     ({ words: [head, ...rest] }) =>
       /^(?:cd|git)$/.test(head?.text ?? '') && rest.some(({ text }) => text.startsWith('~')),
   );
 
-/** `git -C`の場所。シェルの`cd`と違い、リンクの先へ移ってから`..`をたどる。 */
-function placeOfGit(word: Word | undefined, at: string): string | undefined {
-  if (word === undefined || placeIn(word, at) === undefined) return undefined;
-  const path = word.text.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
-  return realPlace(path.startsWith('/') ? path : `${at}/${path}`);
-}
 function realPlace(path: string): string | undefined {
   try {
     return realpathSync.native(path);
@@ -99,7 +95,7 @@ function readGitHead(
 ): { at: string | undefined; from: number } {
   let [here, from] = [at, 1];
   while (words[from]?.text === '-C') {
-    here = here === undefined ? undefined : placeOfGit(words[from + 1], here);
+    here = here === undefined ? undefined : placeIn(words[from + 1], here);
     from += 2;
   }
   return { at: here, from };
@@ -184,13 +180,15 @@ const startsWith = (groups: readonly number[], outer: readonly number[]): boolea
 function moved(step: Step, next: Step | undefined, spot: Spot, isSplit: boolean): Spot {
   const { groups, joint, source } = step;
   const isPiped = source !== undefined || next?.source === step;
-  const isApart = isPiped || joint === 'or' || isSplit || !startsWith(groups, spot.groups);
+  // 読む先や書く先が開けないと、移らずに次へ進む
+  const isRisky = !writesNothing(step) || !readsNothing(step) || step.inner.length > 0;
+  const isApart =
+    isPiped || isRisky || joint === 'or' || isSplit || !startsWith(groups, spot.groups);
   const to =
     isApart || spot.at === undefined || step.words.length !== 2
       ? undefined
       : placeIn(step.words[1], spot.at);
-  if (to === undefined || !isFolder(to)) return { groups: [] };
-  return { at: to, groups, ...(joint === 'and' ? { isChained: true } : {}) };
+  return to === undefined || !isFolder(to) ? { groups: [] } : { at: to, groups, isMoved: true };
 }
 
 export function readForm(command: string, cwd: string): Form {
@@ -199,15 +197,15 @@ export function readForm(command: string, cwd: string): Form {
   if (isHomeUnsure(command, steps)) throw new Unsure('動く場所が分からない');
   // `cd … &`は、別のシェルで移る
   const isSplit = /(?<!&)&(?!&)/.test(command.replace(/>&|&>/g, ''));
-  const form: Form = { deals: [], others: [], hasGit: false };
+  const form: Form = { deals: [], others: [] };
   const looks: { name: string; at: string | undefined }[] = [];
   let spot: Spot = { at: cwd, groups: [] };
   steps.forEach((step, i) => {
     const isStill =
       startsWith(step.groups, spot.groups) &&
-      (spot.isChained !== true || step.joint === 'and' || step.source !== undefined);
+      (spot.isMoved !== true || step.joint === 'and' || step.source !== undefined);
     if (!isStill) spot = { groups: [] };
-    if (step.words[0]?.text === 'cd' && writesNothing(step) && step.inner.length === 0) {
+    if (step.words[0]?.text === 'cd') {
       spot = moved(step, steps[i + 1], spot, isSplit);
       return;
     }
@@ -220,7 +218,6 @@ export function readForm(command: string, cwd: string): Form {
       const isGit = step.words[0]?.text === 'git';
       const { at } = isGit ? readGitHead(step.words, spot.at) : spot;
       looks.push({ name: nameOf(step), at: at === undefined ? undefined : realPlace(at) });
-      form.hasGit ||= isGit;
     }
   });
   // 設定を確かめるのは公開の場所だけなので、ほかの場所のリポジトリは一緒に読ませない
@@ -230,15 +227,12 @@ export function readForm(command: string, cwd: string): Form {
   return form;
 }
 
-/**
- * 公開と、読むだけの操作から出来ていると言い切れるか。利用者が許したときに、囲いの外で動かしてよい。
- * ここではリポジトリの設定を見ないので、読むだけのgitが付く物は含めない。
- */
+/** 公開と、読むだけの操作から出来ていると言い切れるか。 */
 export function isOnlyPublishing(command: string, cwd: string): boolean {
   if (!isPlain(command)) return false;
   try {
-    const { deals, others, hasGit } = readForm(command, cwd);
-    return deals.length > 0 && others.length === 0 && !hasGit;
+    const { deals, others } = readForm(command, cwd);
+    return deals.length > 0 && others.length === 0;
   } catch {
     return false;
   }

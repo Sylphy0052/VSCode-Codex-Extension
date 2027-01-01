@@ -3,10 +3,10 @@ import { claudeProvider } from '../../src/core/adapters/claude';
 import { outsideOf, toAction, TRUST_ON, whyNoBox } from '../../src/core/adapters/claudeTrust';
 import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
-import { Publishing } from '../../src/core/publish/publishing';
-import { review, type Verdict } from '../../src/core/review/review';
+import { review, type Action, type Verdict } from '../../src/core/review/review';
 import type { Mode } from '../../src/shared/model';
 import { CHECKED, FakeCheck, FakeTools } from './helpers';
+import { Lab } from './publishLab';
 
 // 届く行の形は、Claude Code 2.1.358の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -18,7 +18,7 @@ let stops: number;
 let isAuto: boolean;
 let doubts: (string | undefined)[];
 /** 事前に許した公開の確かめ。無ければ、確かめずに聞く。 */
-let check: FakeCheck | undefined;
+let check: { offer(action: Action, verdict: Verdict, at: string): Verdict } | undefined;
 
 const receive = (message: Raw): void => line.onMessage(message);
 const requests = (subtype: string): Raw[] =>
@@ -65,9 +65,7 @@ function open(mode: Mode, tools?: FakeTools): void {
     review: (action, doubt) => {
       doubts.push(doubt);
       const found = review(action, '/work', isAuto, doubt);
-      // 何も許していない設定と同じ
-      const verdict = new Publishing(() => []).offer(action, found, '/work');
-      return check?.offer(action, verdict) ?? verdict;
+      return check?.offer(action, found, '/work') ?? found;
     },
     emit: (event) => {
       if (event.type !== 'profile') events.push(event);
@@ -263,9 +261,9 @@ describe('道具を使う前の審査', () => {
   it('許した物は、続けて届く許可の要求では聞き直さない。中身が変わっていれば聞く', () => {
     hook('t', 'Bash', PUSH);
     session.answer('t', { kind: 'permission', allow: true });
-    expect(reply('h-t')).toEqual(passedOutside(PUSH));
-    ask('t', 'Bash', outside(PUSH));
-    expect(reply('c-t')).toEqual({ behavior: 'allow', updatedInput: outside(PUSH) });
+    expect(reply('h-t')).toEqual({});
+    ask('t', 'Bash', PUSH);
+    expect(reply('c-t')).toEqual({ behavior: 'allow', updatedInput: PUSH });
     expect(kinds()).toEqual(['permission']);
 
     hook('u', 'Bash', PUSH);
@@ -313,7 +311,7 @@ describe('道具を使う前の審査', () => {
     // 終わった後に聞いてきた物は、答えられる
     hook('v', 'Bash', PUSH, { agent_id: 'sub' });
     expect(session.answer('v', { kind: 'permission', allow: true })).toBe(true);
-    expect(reply('h-v')).toEqual(passedOutside(PUSH));
+    expect(reply('h-v')).toEqual({});
   });
 
   it('質問と計画は、審査に掛けない', () => {
@@ -442,7 +440,11 @@ describe('事前に許した公開の確かめ', () => {
     expect(reply('h-t')).toBeUndefined();
     expect(events).toMatchObject([{ type: 'permission', requestId: 't', reason: ASK.reason }]);
     session.answer('t', { kind: 'permission', allow: true });
-    expect(reply('h-t')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+    expect(reply('h-t')).toEqual(passedOutside(PUSH));
+    // 外で動かす指定を足した中身で届く要求も、もう聞かない
+    ask('t', 'Bash', outside(PUSH));
+    expect(reply('c-t')).toEqual({ behavior: 'allow', updatedInput: outside(PUSH) });
+    expect(kinds()).toEqual(['permission']);
   });
 
   it('直し方が決まれば、聞かずに断って返す', async () => {
@@ -536,9 +538,14 @@ describe('事前に許した公開の確かめ', () => {
     ['echo `date`; git push origin main', false],
   ])(
     '利用者が許したとき、公開と読むだけの物だけを、そう書いてから外で動かす: %s',
-    (command, isOut) => {
-      check = undefined;
-      hook('t', 'Bash', bash(command));
+    async (command, isOut) => {
+      // 何も許していない設定でも、本物の確かめを通す
+      const lab = new Lab();
+      lab.allowed = [];
+      check = lab.publishing;
+      hook('t', 'Bash', bash(command), { cwd: lab.work });
+      await vi.waitFor(() => expect(events).toHaveLength(1), 5_000);
+      vi.unstubAllEnvs();
       const [event] = events as { reason?: string }[];
       expect(event?.reason?.includes('全体を囲いの外で動かす')).toBe(isOut);
       session.answer('t', { kind: 'permission', allow: true });

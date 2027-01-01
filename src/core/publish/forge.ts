@@ -1,7 +1,8 @@
 /** PR・MRの作成とマージの、行き先と送る文を確かめる。 */
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { record, text, type Raw } from '../adapters/raw';
+import { isCredential } from '../review/paths';
 import { placeOf, whyNotSend } from '../review/review';
 import { isWorkBranch, repositoryAt, type Facts } from './allowed';
 import { refuseMovers, Unsure, type Desk } from './desk';
@@ -58,7 +59,7 @@ const TEXTS = ['title', 'body', 'description', 'subject', 'message'];
 const FILES = ['body-file', 'description-file'];
 
 /** 送る文とファイルに、認証情報か、書くだけでマージなどが起きる命令があれば断る。 */
-function refuseTexts({ at, input }: Deal, { given }: Flags): void {
+function refuseTexts({ tool, at, input }: Deal, { given }: Flags): void {
   const valuesOf = (names: readonly string[]): Arg[] => names.flatMap((n) => given.get(n) ?? []);
   const named = valuesOf(FILES);
   if (named.some(({ file, isHead }) => file !== undefined || isHead === true)) {
@@ -67,7 +68,9 @@ function refuseTexts({ at, input }: Deal, { given }: Flags): void {
   const isPiped = named.some(({ text: path }) => path === '-');
   if (isPiped && input === undefined) throw new Unsure('送る文を読めない');
   const all = [...given.values()].flat();
-  if (valuesOf(TEXTS).some(({ isHead }) => isHead === true)) {
+  // `glab mr create -d -`は、エディタを開く
+  const isEdited = tool === 'glab' && valuesOf(['description']).some((arg) => arg.text === '-');
+  if (isEdited || valuesOf(TEXTS).some(({ isHead }) => isHead === true)) {
     throw new Unsure('送る文を読めない');
   }
   const files = [
@@ -77,6 +80,10 @@ function refuseTexts({ at, input }: Deal, { given }: Flags): void {
   const said = [...all.map((arg) => arg.text), ...(isPiped ? [input ?? ''] : [])];
   const why = whyNotSend({ text: said.join('\n'), files }, placeOf(at));
   if (why !== undefined) throw new Unsure(why);
+  // 名前だけでは、リンクの先の認証情報に気づかない
+  if (files.some((path) => isCredential(realpathSync(resolve(at, path)), placeOf(at)))) {
+    throw new Unsure('認証情報のファイルを送る');
+  }
 }
 
 /** 画面の場所から、そのリポジトリを読む。 */
@@ -227,7 +234,8 @@ async function inspectMerge(
 
 /** submoduleがあれば断る。ghとglabは中で`git status`を動かし、submoduleの側の設定まで使う。 */
 async function refuseNested(desk: Desk): Promise<void> {
-  if (/^160000 /m.test(await desk.git(['ls-files', '--stage']))) {
+  // `:/`が無いと、動く場所より上にあるsubmoduleが出ない
+  if (/^160000 /m.test(await desk.git(['ls-files', '--stage', '--', ':/']))) {
     throw new Unsure('submoduleの設定で、別のコマンドが動きうる');
   }
 }
@@ -235,10 +243,17 @@ async function refuseNested(desk: Desk): Promise<void> {
 /** リポジトリの側にglabの設定があれば断る。版によっては、つなぐ相手を変えられる。 */
 async function refuseLocalGlab(desk: Desk): Promise<void> {
   const said = await desk.git(['rev-parse', '--git-dir', '--git-common-dir']);
-  const folders = said.split('\n').filter((line) => line !== '');
-  if (folders.some((each) => existsSync(resolve(desk.at, each, 'glab-cli/config.yml')))) {
+  // 動く場所の下の`.git`を、そのまま読む版もある
+  const folders = ['.git', ...said.split('\n').filter((line) => line !== '')];
+  if (folders.some((each) => existsSync(resolve(desk.at, each, 'glab-cli')))) {
     throw new Unsure('リポジトリの側に、glabの設定がある');
   }
+}
+
+/** ghかglabと一緒に、リポジトリの側で決めた別のコマンドが動きうるなら断る。 */
+export async function refuseAround(desk: Desk, tool: ForgeDeal['tool']): Promise<void> {
+  await refuseNested(desk);
+  if (tool === 'glab') await refuseLocalGlab(desk);
 }
 
 /** 行き先を返す。聞く理由があれば断る。 */
@@ -250,8 +265,6 @@ export async function inspectForge(
 ): Promise<Facts[]> {
   refuseMovers(deal.tool, hostOf(repository));
   refuseTexts(deal, flags);
-  await refuseNested(desk);
-  if (deal.tool === 'glab') await refuseLocalGlab(desk);
   const inspect = deal.deed === 'create' ? inspectCreate : inspectMerge;
   return inspect(desk, deal, flags, repository);
 }

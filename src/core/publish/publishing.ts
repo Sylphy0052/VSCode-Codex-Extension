@@ -8,7 +8,7 @@
 import type { Action, Verdict } from '../review/review';
 import { findAllowed, whyNotAllowed, type Allowed, type Facts } from './allowed';
 import { Desk, Unsure } from './desk';
-import { flagsOf, inspectForge, isForgeDeal, namedRepository } from './forge';
+import { flagsOf, inspectForge, isForgeDeal, namedRepository, refuseAround } from './forge';
 import { isOn } from './flags';
 import { isOnlyPublishing, readForm, type Deal } from './form';
 import { isPlain } from './plain';
@@ -19,7 +19,7 @@ const LIMIT_MS = 10_000;
 const LATE = `${LIMIT_MS / 1000}秒では、行き先を確かめ終わらない`;
 const AGAIN = 'それでも同じコマンドをもう一度実行すると、利用者に聞く。';
 const SPLIT =
-  'pushとPRの作成とマージは、1つずつ、ほかの操作と分けて実行する（`cd`・`echo`・`tail`・`grep`・`git log`などは付けてよい）。一緒に書いてある物: ';
+  'pushとPRの作成とマージは、1つずつ、ほかの操作と分けて実行する（`cd 場所 &&`・`| tail`・`| grep 語`・`echo`・`gh pr view`などは付けてよい）。一緒に書いてある物: ';
 const NO_ADMIN = '`--admin`を付けずにマージする。';
 
 const show = ({ repository, branches }: Facts): string => `${repository}の${branches.join('、')}`;
@@ -48,29 +48,32 @@ export class Publishing {
     }
     const { command } = action;
     const here = action.at ?? at;
-    const asked = isOnlyPublishing(command, here) ? { ...verdict, canLeave: true } : verdict;
-    if (this.allowed().length === 0) return asked;
-    return { ...asked, confirm: (signal) => this.confirm(command, here, asked, signal) };
+    if (this.allowed().length === 0 && !isOnlyPublishing(command, here)) return verdict;
+    return { ...verdict, confirm: (signal) => this.confirm(command, here, verdict, signal) };
   }
 
   private async confirm(
     command: string,
     at: string,
-    { reason, publishing, canLeave }: Extract<Verdict, { how: 'ask' }>,
+    { reason, publishing }: Extract<Verdict, { how: 'ask' }>,
     gone: AbortSignal,
   ): Promise<Verdict> {
-    const more = {
-      ...(publishing === undefined ? {} : { publishing }),
-      ...(canLeave === undefined ? {} : { canLeave }),
-    };
+    const more = publishing === undefined ? {} : { publishing };
+    let canLeave = false;
     const ask = (why?: string): Verdict => ({
       ...{ how: 'ask', reason: why === undefined ? reason : `${reason}、${why}` },
       ...more,
+      ...(canLeave ? { canLeave } : {}),
     });
     const late = AbortSignal.timeout(LIMIT_MS);
     const done = new AbortController();
     const signal = AbortSignal.any([late, done.signal, gone]);
     try {
+      if (isOnlyPublishing(command, at)) {
+        await this.refuseHidden(command, at, signal);
+        canLeave = true;
+      }
+      if (this.allowed().length === 0) return ask();
       const found = await this.inspect(command, at, signal);
       if (late.aborted) return ask(LATE);
       if (found === undefined) return ask();
@@ -87,6 +90,15 @@ export class Publishing {
     } finally {
       // 1つが失敗したら、並べて動かしたほかの問い合わせも止める
       done.abort();
+    }
+  }
+
+  /** 公開と一緒に、リポジトリの側で決めた別のコマンドが動きうるなら断る。利用者が見る文には、それが出ない。 */
+  private async refuseHidden(command: string, at: string, signal: AbortSignal): Promise<void> {
+    for (const deal of readForm(command, at).deals) {
+      const desk = new Desk(deal.at, signal);
+      await refuseSettings(desk);
+      if (isForgeDeal(deal)) await refuseAround(desk, deal.tool);
     }
   }
 
@@ -113,7 +125,6 @@ export class Publishing {
     if (fix !== undefined) return { fix };
     // 審査の読み方がシェルとずれていても、ここで止まる
     if (!isPlain(command)) throw new Unsure('決めた書き方に収まらないので、確かめられない');
-    await refuseSettings(new Desk(deal.at, signal));
     return { facts: await plan.inspect() };
   }
 

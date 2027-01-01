@@ -11,7 +11,7 @@ describe('決めた書き方', () => {
     `cd ../app && ${PUSH} 2>&1 | tail -3; echo "exit=$?"`,
     `# 送る\n${PUSH} >/dev/null 2>&1 || echo \${PIPESTATUS[0]}`,
     `git -C "$HOME/app" push \\\n  -u origin 'feat/x'`,
-    'git log --oneline @{u}..HEAD~1 && echo あり',
+    'git rev-parse @{u} HEAD~1 && echo "$HOME あり $?"',
     `gh pr create --title '題 (1)' --body "$(cat <<'EOF'\nit's \`code\` $(x) "a"\n\nEOF\n)"`,
     `gh pr create --title a#1 --body-file - <<'EOF' | cat\n本文 $(x) 'a\nEOF`,
     'gh pr merge 1 --merge --match-head-commit "$(git rev-parse HEAD)" --body "$(cat /tmp/a.md)"',
@@ -36,6 +36,10 @@ describe('決めた書き方', () => {
     ...["x '7'>a", 'x 7>a', 'x 12>a', 'x a>b', 'x a<b', '[ a ]'],
     // 対話のzshは、ふだんはコメントを読まない
     ...['# a; x', '# a && x', '# $(x)'],
+    // zshは、変数に続く`[`と`:`で中身を変える
+    ...['echo "$HOME[1]"', 'echo "$HOME:h"', 'echo $?[1]', 'echo "${HOME}[1]"'],
+    // 本文が2つ重なると、どちらが先かがシェルで違いうる
+    `cat <<'A' "$(cat <<'B'\nb\nB\n)"\na\nA`,
     // 閉じていない物
     ...["'a", '"a', '"$(cat a"', 'a\\'],
   ])('外れる: %j', (command) => {
@@ -48,9 +52,9 @@ describe('決めた書き方', () => {
     ['echo a', false],
     [`npm test && ${PUSH}`, false],
     [`${PUSH}; ls *.txt`, false],
-    // リポジトリの設定を見ていないので、読むだけのgitも外へは出さない
+    [`git rev-parse HEAD; ${PUSH}`, true],
     [`git log -1; ${PUSH}`, false],
-  ])('利用者が許したとき、囲いの外へ出してよいか: %s', (command, isOut) => {
+  ])('公開と、挙げた物だけで出来ているか: %s', (command, isOut) => {
     expect(isOnlyPublishing(command, process.cwd())).toBe(isOut);
   });
 
@@ -63,6 +67,10 @@ describe('決めた書き方', () => {
     isPlain(`echo "${'a\\"'.repeat(100_000)}"`);
     isPlain(`echo ${'a'.repeat(200_000)}(`);
     isPlain(`cat <<'EOF'\n${'x\n'.repeat(50_000)}`);
+    for (const unit of ['.a:', '[]', 'length:', 'a b:', '5:', '.a.b']) {
+      isOnlyPublishing(`gh pr view -q '${unit.repeat(5_000)}!' && ${PUSH}`, process.cwd());
+    }
+    isOnlyPublishing(`${PUSH} | sed 's/${'a\\.'.repeat(20_000)}'`, process.cwd());
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 });

@@ -52,9 +52,10 @@ export class Desk {
     private readonly signal: AbortSignal,
   ) {}
 
-  /** 入力を待つ問いと、置き換えた履歴は使わない。フックと見張りは、gitの側で止めてある。 */
+  /** 入力を待つ問いと、置き換えた履歴と、親の控えは使わない。フックと見張りは、gitの側で止めてある。 */
   async git(args: readonly string[], input?: string): Promise<string> {
-    const out = await git(this.at, ['--no-replace-objects', ...args], {
+    const plain = ['-c', 'core.commitGraph=false', '--no-replace-objects'];
+    const out = await git(this.at, [...plain, ...args], {
       vars: { GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', GIT_GRAFT_FILE: '/dev/null' },
       ...(input === undefined ? {} : { input }),
       ...{ signal: this.signal, max: MAX_OUTPUT },

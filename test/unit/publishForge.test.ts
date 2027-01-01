@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ALLOWED, isAlive, Lab, REPOSITORY } from './publishLab';
@@ -387,8 +387,12 @@ describe('確かめられない物', () => {
     'submoduleがあれば、その側の設定でコマンドが動きうるので聞く: %s',
     async (command) => {
       const id = lab.git('rev-parse', 'HEAD');
+      mkdirSync(join(lab.work, 'docs'));
+      await passes(`cd ./docs && ${command}`);
       lab.git('update-index', '--add', '--cacheinfo', `160000,${id},sub`);
       await asks(command, /submodule/);
+      // 動く場所の外にあるsubmoduleにも気づく
+      await asks(`cd ./docs && ${command}`, /submodule/);
     },
   );
 
@@ -416,9 +420,10 @@ describe('確かめられない物', () => {
   );
 
   it('1つの問い合わせが失敗したら、並べたほかの問い合わせも止める', async () => {
-    rmSync(join(lab.root, 'gh/pr-view.json'));
     lab.stall('gh', '$$', 'api');
+    lab.failLate('gh', 'pr');
     await asks(MERGES[0] ?? '', /ghに聞けなかった/);
+    expect(lab.stalled()).toHaveLength(1);
     await vi.waitFor(() => expect(lab.stalled().some(isAlive)).toBe(false), 5_000);
   });
 
@@ -427,6 +432,25 @@ describe('確かめられない物', () => {
     await asks(GLAB_CREATE, /glabの設定がある/);
     await asks(MERGES[1] ?? '', /glabの設定がある/);
     await passes(MERGES[0] ?? '');
+  });
+  it('動く場所の下の`.git`に置いた、glabの設定にも気づく', async () => {
+    lab.file('docs/a.txt', '');
+    await passes(`cd ./docs && ${MERGES[1] ?? ''}`);
+    lab.file('docs/.git/glab-cli/aliases.yml', '');
+    await asks(`cd ./docs && ${MERGES[1] ?? ''}`, /glabの設定がある/);
+  });
+
+  it('glabがエディタを開く書き方なら聞く', async () => {
+    await asks('glab mr create -t t -d - -s feat/x -b main --yes', /送る文を読めない/);
+  });
+
+  it('送るファイルが、認証情報のファイルへのリンクなら聞く', async () => {
+    // 中身が、伏せ字の規則に当たるとは限らない
+    lab.file('../id_ed25519', 'x');
+    symlinkSync(join(lab.root, 'id_ed25519'), join(lab.work, 'body.md'));
+    const create = 'gh pr create -t t -B main -H feat/x';
+    await asks(`${create} -F body.md`, /認証情報のファイル/);
+    await asks(`${create} -b "$(cat body.md)"`, /認証情報のファイル/);
   });
 
   it('消すかどうかの項目がglabの答えに無ければ、消さないとは読まずに聞く', async () => {

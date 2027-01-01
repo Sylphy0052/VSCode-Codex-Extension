@@ -40,10 +40,9 @@ function tidy(host: string, path: string): string | undefined {
  * ほかの形は、どこへ届くかを言えないのでundefined。`host/持ち主/名前`は、gitには手元の場所になる。
  */
 export function repositoryAt(url: string): string | undefined {
-  // 利用者の名前に`#`や`?`があると、gitはその前までをホストと読む
+  // 利用者の名前に`#`や`?`があると、gitはその前までをホストと読む。`%`は、sshでは戻してからホストを切り出す
   const [, scheme, host, port, path] =
-    /^(https|ssh):\/\/(?:[\w.~%+-]+(?::[\w.~%+-]*)?@)?([\w.-]+)(?::(\d+))?\/(\S+)$/i.exec(url) ??
-    [];
+    /^(https|ssh):\/\/(?:[\w.~+-]+(?::[\w.~+-]*)?@)?([\w.-]+)(?::(\d+))?\/(\S+)$/i.exec(url) ?? [];
   if (scheme !== undefined && host !== undefined && path !== undefined) {
     const isUsual = port === undefined || port === DEFAULT_PORTS[scheme.toLowerCase()];
     return tidy(isUsual ? host : `${host}:${port}`, path);

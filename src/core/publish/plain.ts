@@ -9,8 +9,8 @@
 const BARE = String.raw`[\w./:@%+,^~-]|(?<=[^\s;|&])=|[^\p{ASCII}\p{C}\p{Z}]`;
 /** 改行とタブのほかの制御の字を除く。画面に出ない字で、中身を隠せる。 */
 const SEEN = String.raw`(?![^\P{Cc}\n\t])`;
-/** 中身が、前のコマンドの結果の番号か、ホームの場所に決まる変数。 */
-const VARIABLE = String.raw`\$(?:\?|\{PIPESTATUS\[\d\]\}|HOME(?!\w)|\{HOME\})`;
+/** 中身が、前のコマンドの結果の番号か、ホームの場所に決まる変数。zshは、続く`[`と`:`で中身を変える。 */
+const VARIABLE = String.raw`\$(?:\?|\{PIPESTATUS\[\d\]\}|HOME(?!\w)|\{HOME\})(?![[:])`;
 const SINGLE = String.raw`'(?:${SEEN}[^'])*'`;
 const PLAIN_PATH = String.raw`(?:(?!-)(?:${BARE})+|${SINGLE})`;
 /** `"$(…)"`に書いてよい物。続く`)`まで。 */
@@ -116,7 +116,8 @@ class Scanner {
   private double(): boolean {
     while (this.at < this.text.length) {
       if (this.take(DOUBLE) !== undefined) continue;
-      const found = this.take(NESTED_HEREDOC);
+      // 外側の本文がまだなら、どちらの本文が先かがシェルで違いうる
+      const found = this.bodies.length > 0 ? undefined : this.take(NESTED_HEREDOC);
       if (found === undefined) break;
       const mark = found[2] ?? found[3] ?? '';
       if (!this.body({ mark, isQuoted: true }) || this.take(CLOSING) === undefined) return false;

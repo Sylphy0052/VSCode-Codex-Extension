@@ -53,6 +53,8 @@ describe('リポジトリの名前', () => {
       const url = `https://evil.example${mark}@github.com/me/app`;
       expect(repositoryOf(url)).toBeUndefined();
     }
+    // sshでは、`%`を戻してからホストを切り出す
+    expect(repositoryOf('ssh://a%40evil.example%2F@github.com/me/app')).toBeUndefined();
   });
 
   it('gitの送り先としては、手元のフォルダーになる形を受けない', () => {

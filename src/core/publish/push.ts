@@ -4,8 +4,7 @@
  * コマンドの字からは行き先を決めない。設定しだいで`main`やタグへ届くので、git自身に予行させて聞く。
  */
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { TooBigError } from '../git';
 import { SAFE_CONFIG } from '../review/git';
 import { repositoryAt, type Facts } from './allowed';
@@ -81,10 +80,10 @@ export async function refuseSettings(desk: Desk): Promise<void> {
   await refuseHooks(desk, settings);
 }
 
-/** pushと、マージした後の手元の片付けで動くフック。 */
+/** pushと、マージした後の手元の片付け（取り込みと、自動のgcを含む）で動くフック。 */
 const HOOKS = (
   'pre-push reference-transaction post-index-change post-checkout post-merge post-rewrite ' +
-  'pre-merge-commit pre-rebase'
+  'pre-merge-commit pre-rebase pre-auto-gc'
 ).split(' ');
 
 /** リポジトリの設定で選んだ場所に、一緒に動くフックがあれば断る。作業場所の物なら、AIが書き換えられる。 */
@@ -93,11 +92,11 @@ async function refuseHooks(desk: Desk, settings: readonly Setting[]): Promise<vo
     .filter(({ scope, name }) => scope !== 'command' && /^core\.hookspath$/i.test(name))
     .at(-1);
   if (folder === undefined || !/^(?:local|worktree)$/.test(folder.scope)) return;
-  const path = folder.value.replace(/^~(?=\/)/, homedir());
-  const top = (await desk.git(['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
-  const found = HOOKS.find(
-    (name) => path.startsWith('~') || existsSync(join(resolve(top, path), name)),
-  );
+  // `%(prefix)/…`やリンクの先の`..`は、字のとおりに読むとgitとずれるので、gitに場所を聞く
+  const asked = ['rev-parse', '--path-format=absolute', '--git-path', 'hooks'];
+  const said = await desk.git(['-c', `core.hooksPath=${folder.value}`, ...asked]);
+  const path = said.replace(/\n$/, '');
+  const found = HOOKS.find((name) => existsSync(join(path, name)));
   if (found !== undefined) {
     throw new Unsure(`リポジトリの設定で選んだ場所のフックが、一緒に動く（${found}）`);
   }
@@ -195,7 +194,7 @@ async function present(desk: Desk, ids: readonly string[]): Promise<string[]> {
  */
 async function knownTips(
   desk: Desk,
-  { url }: Remote,
+  { name }: Remote,
   { main, tips }: Heads,
   rows: readonly Row[],
 ): Promise<string[]> {
@@ -211,8 +210,8 @@ async function knownTips(
   if (isShallow) return here;
   const quiet =
     '--quiet --refmap= --no-tags --no-write-fetch-head --no-auto-maintenance --no-recurse-submodules';
-  // ブランチも参照も動かさない
-  await desk.git(['fetch', ...quiet.split(' '), url, ...missing]);
+  // ブランチも参照も動かさない。送り先の字を渡すと、`insteadOf`がもう1度効いて、別の相手になりうる
+  await desk.git(['fetch', ...quiet.split(' '), name, ...missing]);
   return present(desk, ids);
 }
 

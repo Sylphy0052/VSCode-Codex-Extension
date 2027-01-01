@@ -130,6 +130,13 @@ export class Lab {
     const body = when === '' ? sleep : `case "$1" in ${when}) ${sleep};; esac\n${rest}`;
     this.write(path, `#!/bin/sh\n${body}\n`, 0o755);
   }
+  /** 偽の道具の1つの操作を、ほかの操作が眠り始めてから失敗する物にする。 */
+  failLate(tool: 'gh' | 'glab', when: string): void {
+    const path = join(this.root, 'bin', tool);
+    const rest = readFileSync(path, 'utf8').replace(/^#!.*\n/, '');
+    const fail = 'while ! [ -s "$LAB/stalled" ]; do sleep 0.02; done; exit 1';
+    this.write(path, `#!/bin/sh\ncase "$1" in ${when}) ${fail};; esac\n${rest}`, 0o755);
+  }
   stalled(): number[] {
     const path = join(this.root, 'stalled');
     return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(Number) : [];
