@@ -41,13 +41,6 @@ export interface Asked {
 /** 害の無いと分かっている操作。 */
 const harmless = (name: string): Action => ({ kind: 'tool', name, isReading: true });
 
-/** 別の場所で動かすコマンドを、そこへ移ってから動かす文にする。 */
-export const inPlace = (command: string, place: string, cwd = ''): string =>
-  place === '' || place === cwd ? command : `cd ${quote(place)} && ${command}`;
-
-/** シェルの1語にする。 */
-export const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
-
 /** 問いへの決まった返事と、止める合図（Ctrl+CとCtrl+D）。これより長い文は、命令として読まれることがある。 */
 const isPlainReply = (input: string): boolean =>
   ['\u0003', '\u0004'].includes(input) || /^(?:y|n|yes|no|q|\d+)?\s*$/i.test(input);

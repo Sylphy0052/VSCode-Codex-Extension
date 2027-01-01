@@ -7,7 +7,7 @@
 import type { Action } from '../review/review';
 import { list, text, type Raw } from './raw';
 import { isReadTool } from './readOnly';
-import { HIDDEN_NAMES, inPlace, toTyping, type Asked } from './trust';
+import { HIDDEN_NAMES, toTyping, type Asked } from './trust';
 
 /** 会話を開いた後の、最初の発言に添える決まり。囲いの中では作業場所にも書けない（1.6.6で確かめた）。 */
 export const TRUST_GUIDE =
@@ -47,8 +47,8 @@ export function toAsked(name: string, args: Raw, helpers: ReadonlySet<string>): 
 
 function toAction(name: string, args: Raw, helpers: ReadonlySet<string>): Action {
   if (name === 'run_command') {
-    const command = inPlace(text(args['CommandLine']), text(args['Cwd']));
-    return { kind: 'command', command, isContained: false };
+    const [command, at] = [text(args['CommandLine']), text(args['Cwd'])];
+    return { kind: 'command', command, isContained: false, ...(at === '' ? {} : { at }) };
   }
   if (name === 'send_message') {
     return helpers.has(text(args['Recipient']))

@@ -275,6 +275,12 @@ describe('Codexの道具を使う前の審査', () => {
             '*** Begin Patch\n*** Update File: a\n*** Move to: .husky/pre-push\n*** End Patch',
         },
       ],
+      [
+        'apply_patch',
+        {
+          command: '*** Begin Patch\n*** Update File: /elsewhere/a\n*** Move to: a\n*** End Patch',
+        },
+      ],
       ['知らない道具', {}],
     ];
     for (const [name, input] of calls) {
@@ -293,7 +299,9 @@ describe('Codexの道具を使う前の審査', () => {
     await waitFor('permission');
     answer(false);
     expect((await held).decision).toBe('deny');
-    expect((await bash('b', 'echo x > note', { cwd: '/work/sub' })).decision).toBeUndefined();
+    for (const command of ['echo x > note', 'D=build; rm -rf "$D/x"', 'ls; rm -rf ../dist']) {
+      expect((await bash(command, command, { cwd: '/work/sub' })).decision).toBeUndefined();
+    }
   });
 
   it('計画の返事を待つ間は、審査より先に全部断る', async () => {
@@ -423,6 +431,20 @@ describe('Codexの囲いの外へ出る要求', () => {
     expect(answerTo(1)).toEqual({ decision: 'accept' });
     request(2, method, { ...more, cwd: '/work', approvalId: 'x', command: 'git push origin main' });
     expect(last()).toMatchObject({ reason: 'リポジトリへ送る（git push）' });
+    // 元のコマンドを許した理由と同じでも、中から動いた別の公開はもう一度聞く
+    const first = bash('p', 'git push origin feat && ./post.sh');
+    await vi.waitFor(() =>
+      expect(last()).toMatchObject({ title: expect.stringContaining('feat') }),
+    );
+    answer(true);
+    await first;
+    const part = { itemId: 'p', approvalId: 'x', cwd: '/work' };
+    request(6, method, { ...part, command: 'git push other main' });
+    expect(answerTo(6)).toBeUndefined();
+    // 同じコマンドのやり直しは聞かない
+    const again = "/bin/bash -lc 'git push origin feat && ./post.sh'";
+    request(7, method, { ...part, command: again });
+    expect(answerTo(7)).toEqual({ decision: 'accept' });
     await bash('b', 'echo x > pre-commit');
     request(3, method, { itemId: 'b', command: 'echo x > pre-commit', cwd: '/work/.husky' });
     expect(last()).toMatchObject({
@@ -462,7 +484,7 @@ describe('Codexの囲いの外へ出る要求', () => {
     change('a', '/elsewhere/a.ts');
     change('b', join(homedir(), '.bashrc'));
     change('c', join(homedir(), '文書/a.md'), 'delete');
-    change('d', 'src/a.ts', 'delete');
+    change('d', 'app/routes/$postId.tsx', 'delete');
     request(1, 'item/fileChange/requestApproval', { itemId: 'a' });
     request(2, 'item/fileChange/requestApproval', { itemId: 'b' });
     expect(answerTo(1)).toEqual({ decision: 'accept' });

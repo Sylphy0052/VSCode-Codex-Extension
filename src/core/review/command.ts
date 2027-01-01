@@ -72,6 +72,7 @@ const SETTERS = set(
   'for select read unset local declare typeset readonly export mapfile readarray getopts printf let',
 );
 const REMOVERS = set('rm rmdir unlink');
+export const REMOVING = '作業場所と一時フォルダーの外か、決まらない場所を消す';
 /** この計算機そのものの状態を変えうる物。 */
 const MACHINE = set(
   'dd truncate shutdown reboot halt poweroff crontab ufw iptables ip6tables nft setfacl visudo ' +
@@ -99,7 +100,12 @@ function isKnown(name: string): boolean {
 function staysInside(target: Word, place: Place): boolean {
   // 分けきれなかった`{a,b}`も、どこを指すか分からない
   if (/[$`]|\{\}|\{[^{},]*,/.test(target.text)) return false;
-  const path = locate(target.text, place);
+  return isOwnPath(target.text, place);
+}
+
+/** 決まった場所が、作業場所か一時フォルダーの下に収まるか。 */
+export function isOwnPath(target: string, place: Place): boolean {
+  const path = locate(target, place);
   if (path === undefined) return false;
   const parts = path.split('/');
   // `*`だけの段は、その1つ上を丸ごと指すのと同じ
@@ -407,7 +413,7 @@ class Walk {
         targets.some((target) => !staysInside(target, { ...this.place, cwd })),
       )
     ) {
-      this.findings.push(irreversible('作業場所と一時フォルダーの外か、決まらない場所を消す'));
+      this.findings.push(irreversible(REMOVING));
     }
   }
 

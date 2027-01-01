@@ -7,19 +7,25 @@
 import { statSync, readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { redact } from '../redact';
-import { reviewCommand } from './command';
+import { isOwnPath, REMOVING, reviewCommand } from './command';
 import type { Finding } from './finding';
 import type { ForgeText } from './forge';
 import { holdsCredentials, isCredential, isGuard, isLauncher, locate, type Place } from './paths';
 
 /** CLIがしようとしている操作。 */
 export type Action =
-  | { kind: 'command'; command: string; /** 囲いの中で動くか */ isContained: boolean }
+  | {
+      kind: 'command';
+      command: string;
+      /** 動く場所。会話の作業場所と違うときに書く */ at?: string;
+      /** 囲いの中で動くか */ isContained: boolean;
+    }
   | {
       kind: 'file';
       path: string;
       isWriting: boolean;
       /** 下をまとめて探すか */ isSearching?: boolean;
+      /** 消すか、よそへ移すか */ isRemoving?: boolean;
     }
   /** 別の会話へ文を送る。 */
   | { kind: 'speak' }
@@ -82,12 +88,10 @@ function reasonsOf(action: Action, place: Place): { reasons: string[]; isBlind: 
   const none = { reasons: [], isBlind: false };
   switch (action.kind) {
     case 'command': {
-      const { findings, sending, isBlind } = reviewCommand(
-        action.command,
-        place,
-        action.isContained,
-      );
-      const unsent = sending.flatMap((text) => whyNotSend(text, place) ?? []);
+      const { command, at, isContained } = action;
+      const here = at === undefined ? place : { ...place, cwd: locate(at, place) };
+      const { findings, sending, isBlind } = reviewCommand(command, here, isContained);
+      const unsent = sending.flatMap((text) => whyNotSend(text, here) ?? []);
       return { reasons: [...findings.map((f: Finding) => f.reason), ...unsent], isBlind };
     }
     case 'file':
@@ -97,8 +101,11 @@ function reasonsOf(action: Action, place: Place): { reasons: string[]; isBlind: 
       ) {
         return { ...none, reasons: ['認証情報のファイルに触る'] };
       }
-      return action.isWriting && (isGuard(action.path, place) || isLauncher(action.path, place))
-        ? { ...none, reasons: ['確認や起動の設定を書き換える'] }
+      if (action.isWriting && (isGuard(action.path, place) || isLauncher(action.path, place))) {
+        return { ...none, reasons: ['確認や起動の設定を書き換える'] };
+      }
+      return action.isRemoving === true && !isOwnPath(action.path, place)
+        ? { ...none, reasons: [REMOVING] }
         : none;
     case 'speak':
       return { ...none, reasons: ['別の会話へ文を送る'] };

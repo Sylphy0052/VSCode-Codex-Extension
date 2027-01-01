@@ -194,7 +194,8 @@ describe('Antigravityの「確認を省く」', () => {
     ask(20, 'manage_task', { Action: 'send_input', Input: 'y\n', TaskId: '1' });
     ask(21, 'grep_search', { SearchPath: '/work', Query: 'x' });
     ask(22, 'read_file', { Path: '/work/a.ts' });
-    expect([1, 2, 3, 20, 21, 22].map(chosen)).toEqual(Array(6).fill('yes'));
+    run(23, 'D=build; rm -rf "$D/x"', { Cwd: '/work' });
+    expect([1, 2, 3, 20, 21, 22, 23].map(chosen)).toEqual(Array(7).fill('yes'));
     expect(events).toEqual([]);
     run(4, 'git push origin main');
     ask(5, 'read_file', { Path: '/work/.env' });

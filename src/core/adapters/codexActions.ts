@@ -4,7 +4,7 @@ import type { Action } from '../review/review';
 import { parse } from '../review/shell';
 import { list, record, text, type Raw } from './raw';
 import { isReadTool } from './readOnly';
-import { inPlace, quote, toTyping, type Asked } from './trust';
+import { toTyping, type Asked } from './trust';
 
 /** 手元に閉じていて、作業場所も外も変えない道具の、名前の始まり。下位のエージェントの操作は、1つずつ別に届く。 */
 const LOCAL =
@@ -32,20 +32,17 @@ export function changesOf(patch: string): Raw[] {
   }));
 }
 
-/** 変更の先。消すか移す変更は、`rm`と同じ厳しさでも見る。 */
+/** 変更の先。移す変更は、元の場所から消える。 */
 export const toWrites = (changes: readonly Raw[], cwd: string): Action[] =>
   changes.flatMap((change): Action[] => {
     const { type, move_path } = record(change['kind']);
     const [from, moved] = [resolve(cwd, text(change['path'])), text(move_path)];
-    const isGone = type === 'delete' || moved !== '';
+    const isRemoving = type === 'delete' || moved !== '';
     return [
-      { kind: 'file', path: from, isWriting: true },
+      { kind: 'file', path: from, isWriting: true, isRemoving },
       ...(moved === ''
         ? []
         : [{ kind: 'file' as const, path: resolve(cwd, moved), isWriting: true }]),
-      ...(isGone
-        ? [{ kind: 'command' as const, command: `rm ${quote(from)}`, isContained: false }]
-        : []),
     ];
   });
 
@@ -57,10 +54,10 @@ export interface HookCall {
 }
 
 /** フックに届いた呼び出し。囲いの外を求めたかは書いていないので、中で動く物として読む。外へ出る物は、要求が別に届く。 */
-export function toActions({ name, input, cwd }: HookCall, root: string): Action[] {
+export function toActions({ name, input, cwd }: HookCall): Action[] {
   const command = input['command'];
   if (name === 'Bash' && typeof command === 'string') {
-    return [{ kind: 'command', command: inPlace(command, cwd, root), isContained: true }];
+    return [{ kind: 'command', command, at: cwd, isContained: true }];
   }
   if (name === 'apply_patch') return toWrites(changesOf(text(command)), cwd);
   if (name === 'view_image') {
@@ -89,12 +86,21 @@ function typedIn(command: string): string | undefined {
   return words.length === 4 && words[0] === 'write_stdin' ? words[3] : undefined;
 }
 
+/** シェルに包んで届く文の、中のコマンド。 */
+function unwrapped(command: string): string {
+  const words = parse(command).steps[0]?.words.map(({ text: word }) => word) ?? [];
+  return words.length === 3 && /^-\w*c$/.test(words[1] ?? '') ? (words[2] ?? '') : command;
+}
+
+/** isOther: フックで通したコマンドと同じ番号で届いた、別の頼みか。 */
+export type OutsideAsked = Asked & { isOther?: boolean };
+
 /** 囲いの外へ出る要求を読み替える。commandは、フックに届いた元の文。 */
 export function toAsked(
   method: string,
   params: Raw,
   { change, command, cwd }: { change?: Raw | undefined; command?: string | undefined; cwd: string },
-): Asked | undefined {
+): OutsideAsked | undefined {
   switch (method) {
     case 'item/commandExecution/requestApproval': {
       const own = text(params['command']);
@@ -104,14 +110,10 @@ export function toAsked(
       }
       if (params['kind'] === 'writeStdin') return toTyping(typedIn(own) ?? own);
       // approvalIdがあれば、元のコマンドの中から動いた、別のコマンドのことがある
-      const isPart = text(params['approvalId']) !== '';
-      const given = [command ?? own, ...(isPart ? [own] : [])];
-      return {
-        actions: given.map((each) => ({
-          ...{ kind: 'command', isContained: false },
-          command: inPlace(each, text(params['cwd']), cwd),
-        })),
-      };
+      const isOther = text(params['approvalId']) !== '' && unwrapped(own) !== command;
+      const given = isOther || command === undefined ? own : command;
+      const at = text(params['cwd']) || cwd;
+      return { actions: [{ kind: 'command', command: given, at, isContained: false }], isOther };
     }
     case 'item/fileChange/requestApproval': {
       const isWide = text(params['grantRoot']) !== '';

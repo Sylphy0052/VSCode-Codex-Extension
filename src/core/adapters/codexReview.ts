@@ -6,7 +6,7 @@
  */
 import type { AgentStart } from '../agent';
 import type { Verdict } from '../review/review';
-import { toActions, toAsked, toItem, type HookCall } from './codexActions';
+import { toActions, toAsked, toItem, type HookCall, type OutsideAsked } from './codexActions';
 import { describeItem } from './codexItems';
 import { record, text, type Raw } from './raw';
 import { noteWaived, reviewAll, type Asked, type Shown } from './trust';
@@ -51,7 +51,7 @@ export class CodexReview {
 
   /** フックに届いた呼び出しを審査する。 */
   judge(id: string, call: HookCall, agent?: string): Verdict {
-    const verdict = reviewAll(this.start, { actions: toActions(call, this.start.cwd) });
+    const verdict = reviewAll(this.start, { actions: toActions(call) });
     if (verdict.how !== 'allow') return verdict;
     this.pass(id, call, verdict.waived);
     if (verdict.waived !== undefined) {
@@ -78,7 +78,7 @@ export class CodexReview {
   ): Verdict | undefined {
     const id = text(params['itemId']);
     const command = this.commands.get(id);
-    const asked =
+    const asked: OutsideAsked | undefined =
       method === 'mcpServer/elicitation/request'
         ? this.takeTool(params)
         : toAsked(method, params, { change, command, cwd: this.start.cwd });
@@ -86,9 +86,8 @@ export class CodexReview {
     const verdict = reviewAll(this.start, asked);
     const reason = verdict.how === 'allow' ? verdict.waived : verdict.reason;
     // 同じ理由で1度通した物は、もう聞かず、記録も重ねない
-    if (verdict.how !== 'deny' && reason !== undefined && reason === this.passed.get(id)) {
-      return { how: 'allow' };
-    }
+    const isSame = asked.isOther !== true && reason !== undefined && reason === this.passed.get(id);
+    if (verdict.how !== 'deny' && isSame) return { how: 'allow' };
     if (verdict.how === 'allow' && verdict.waived !== undefined) {
       noteWaived(this.start, shown, params, verdict.waived, agent);
     }
