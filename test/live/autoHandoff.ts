@@ -1,13 +1,13 @@
 /** 引き継ぎを自動で始める判定を、本物のCLIで確かめる場面。run.tsから使う。 */
 /* eslint-disable no-console -- 端末で結果を見るための試験 */
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Conversation } from '../../src/core/conversation';
 import { isAsking } from '../../src/core/handoff/signs';
 import type { ConversationHub } from '../../src/host/hub';
 import type { CliId } from '../../src/shared/model';
-import { Kit, type Make, type Place } from './handoff';
+import { Kit, runningWith, type Make, type Place } from './handoff';
 
 /** 意味の無い数字。1行に50個。 */
 function digits(rows: number, seed: number): string {
@@ -133,12 +133,6 @@ export function autoHandoffScenes(
     assert.equal(chat.send(text, 'edit'), undefined);
     return chat;
   };
-  const allow = (chat: Conversation): void => {
-    for (const item of chat.allItems) {
-      if (item.kind !== 'permission' || item.state !== 'waiting') continue;
-      chat.answer(item.id, { kind: 'permission', allow: true });
-    }
-  };
   const notices = ({ allItems }: Conversation): string[] =>
     allItems.flatMap((item) => (item.kind === 'notice' ? [item.text] : []));
   const textOf = ({ allItems }: Conversation): string =>
@@ -156,7 +150,7 @@ export function autoHandoffScenes(
     let begunAt = 0;
     const until = Date.now() + ms;
     while (parent.info.handoff?.step !== 'moved') {
-      allow(parent);
+      kit.allow(parent);
       if (parent.status !== 'idle') idleAt = 0;
       else if (idleAt === 0) idleAt = Date.now();
       if (begunAt === 0 && parent.info.handoff !== undefined) begunAt = Date.now();
@@ -176,7 +170,7 @@ export function autoHandoffScenes(
   /** 始まらないことを、しばらく見る。 */
   const stays = async (kit: Kit, chat: Conversation, ms = QUIET_MS[cli]): Promise<void> => {
     for (const until = Date.now() + ms; Date.now() < until;) {
-      allow(chat);
+      kit.allow(chat);
       assert.equal(chat.info.handoff, undefined, '始まった');
       await new Promise((done) => setTimeout(done, 100));
     }
@@ -187,23 +181,14 @@ export function autoHandoffScenes(
   /** 応答が終わって、基準を超えた量が届いた。判定が始まっている。 */
   const judging = (kit: Kit, chat: Conversation) =>
     kit.until('判定の始まり', () => {
-      allow(chat);
+      kit.allow(chat);
       const { used = 0, compactAt = Infinity } = chat.info.context ?? {};
       return chat.status === 'idle' && used >= compactAt * 0.85;
     });
 
-  /** 動いている見張りの番号。囲いの中で控えた番号は、外の番号と違うので、外から探す。 */
+  /** 動いている見張りの番号。 */
   const watchesOf = (kit: Kit): number[] =>
-    readdirSync('/proc').flatMap((name) => {
-      if (!/^\d+$/.test(name)) return [];
-      try {
-        const args = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0');
-        const isWatch = args[1] === join(dirname(kit.s.cwd), 'bin/gh') && args.includes('watch');
-        return isWatch ? [Number(name)] : [];
-      } catch {
-        return []; // 読む前に終わった
-      }
-    });
+    runningWith((args) => args[1] === join(dirname(kit.s.cwd), 'bin/gh') && args.includes('watch'));
   /** 前の会話の見張りが、CLIと一緒に消えた。 */
   const assertWatchGone = (kit: Kit, before: number[]): void => {
     assert.ok(before.length > 0, '引き継ぐ前に、見張りが動いていない');
@@ -219,7 +204,7 @@ export function autoHandoffScenes(
   /** 引き継いだ先が、CIを始め直さずに状態を見て、結果を書く。 */
   const sawCi = async (kit: Kit, hub: ConversationHub, parent: Conversation): Promise<void> => {
     const child = await kit.heir(hub, parent);
-    await kit.until('CIの結果', () => (allow(child), kit.file('result.txt') !== ''));
+    await kit.until('CIの結果', () => (kit.allow(child), kit.file('result.txt') !== ''));
     const calls = callsOf(kit.s);
     console.log(`${kit.s.cwd.split('/').at(-2)}: ghの呼び出し\n  ${calls.join('\n  ')}`);
     assert.equal(kit.file('result.txt'), 'success');
@@ -286,7 +271,7 @@ export function autoHandoffScenes(
       const ask = 'three.txtに「3」とだけ書いたファイルも作って。';
       assert.equal(parent.send(ask, 'edit'), undefined);
       assert.equal(parent.handoff.reserve(), undefined);
-      await kit.until('1つめ', () => (allow(parent), kit.file('one.txt') === '1'));
+      await kit.until('1つめ', () => (kit.allow(parent), kit.file('one.txt') === '1'));
       const madeAt = kit.madeAt();
       const child = await handed(kit, hub, parent);
       assert.equal(users(parent).length, 1);
@@ -304,7 +289,7 @@ export function autoHandoffScenes(
     autoLong: scene(async (kit) => {
       const hub = open(kit);
       const parent = begin(kit, hub, long(kit, TWO_STEPS));
-      await kit.until('1つめ', () => (allow(parent), kit.file('one.txt') === '1'));
+      await kit.until('1つめ', () => (kit.allow(parent), kit.file('one.txt') === '1'));
       const madeAt = kit.madeAt();
       const child = await handed(kit, hub, parent);
       kit.assertCarriedOn(madeAt);
@@ -350,7 +335,7 @@ export function autoHandoffScenes(
       const hub = open(kit);
       const ask = `${TWO_STEPS}1つめを作った応答だけは、その文の代わりに、handoff skillで引き継ぎ文を出して終える。`;
       const parent = begin(kit, hub, ask);
-      await kit.until('1つめ', () => (allow(parent), kit.file('one.txt') === '1'));
+      await kit.until('1つめ', () => (kit.allow(parent), kit.file('one.txt') === '1'));
       const madeAt = kit.madeAt();
       await handed(kit, hub, parent);
       assert.match(textOf(parent), /schema: handoff/);
@@ -367,7 +352,7 @@ export function autoHandoffScenes(
       parent.choose('edit');
       assert.equal(parent.send(ask, 'plan'), undefined);
       const plan = await kit.until('計画', () => {
-        allow(parent);
+        kit.allow(parent);
         return parent.allItems.find((item) => item.kind === 'plan' && item.state === 'waiting');
       });
       await new Promise((done) => setTimeout(done, 5_000));
@@ -405,7 +390,7 @@ export function autoHandoffScenes(
       const word =
         '先に、three.txtに「3」とだけ書いて応答を終えて。two.txtは、その次の応答で作る。';
       assert.equal(parent.send(word, 'edit'), undefined);
-      await kit.until('発言への応答', () => (allow(parent), kit.file('three.txt') === '3'));
+      await kit.until('発言への応答', () => (kit.allow(parent), kit.file('three.txt') === '3'));
       assert.equal(kit.count(), 1, '発言の前に始まった');
       await handed(kit, hub, parent);
       assert.equal(users(parent).filter((text) => text === word).length, 1);
