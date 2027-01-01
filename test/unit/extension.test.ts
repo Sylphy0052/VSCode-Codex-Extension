@@ -1055,15 +1055,16 @@ describe('会話の引き継ぎ', () => {
   });
 
   it.each([
-    ['書きかけの文が無ければ、前に出ていたタブと同じ場所に開いて入力先を移す', [], [3]],
-    ['書いている途中なら、自動では開かず、「続きを開く」で開ける', [true], []],
-    ['書いた文を消した後なら開く', [true, false], [3]],
-  ])('自動の引き継ぎは、%s', async (_, drafting, opened) => {
+    ['書きかけの文が無ければ、前に出ていたタブと同じ場所に開いて入力先を移す', true, [], [3]],
+    ['書いている途中なら、自動では開かず、「続きを開く」で開ける', true, [true], []],
+    ['書きかけのまま別の列へ移っていても、書きかけのタブを隠さない', false, [true], []],
+    ['書いた文を消した後なら開く', true, [true, false], [3]],
+  ])('自動の引き継ぎは、%s', async (_, isActive, drafting, opened) => {
     cli.answerAside = () =>
       Promise.resolve('{"state":"continue","request":"検索を速くして","next":"速さを測る"}');
     start();
     const parent = openChat();
-    [parent.active, parent.viewColumn] = [true, 3];
+    [parent.active, parent.viewColumn] = [isActive, 3];
     send(parent, '検索を速くして');
     for (const isDrafting of drafting) parent.receive({ type: 'drafting', isDrafting });
     const create = vi.mocked(vscode.window.createWebviewPanel);

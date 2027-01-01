@@ -75,9 +75,18 @@ function saidIn(voices: readonly Voice[]): Said[] {
   }
   return said;
 }
-/** 利用者の最後の発言の前にAIが尋ねた文が長く、切らないと渡せないか。切ると、答えの意味が変わりうる。 */
-export const isAskedTooLong = (voices: readonly Voice[]): boolean =>
-  (saidIn(voices).at(-1)?.asked?.length ?? 0) > MAX_ANSWER;
+/**
+ * 利用者の最後の発言の前にAIが尋ねた文が長く、切らないと渡せないか。切ると、答えの意味が変わりうる。
+ * この会話に発言が無ければ、前の会話から受け取った物を見る。切って受け取った文は、印の分だけ上限より長い。
+ */
+export function isAskedTooLong({
+  voices,
+  before,
+}: Pick<Inheritance, 'voices' | 'before'>): boolean {
+  const last = saidIn(voices).at(-1);
+  const asked = last === undefined ? before?.asked?.at(-1) : last.asked;
+  return (asked?.length ?? 0) > MAX_ANSWER;
+}
 
 /** 利用者の最後の発言より後の、AIの文。 */
 function lastAnswers(voices: readonly Voice[]): string[] {

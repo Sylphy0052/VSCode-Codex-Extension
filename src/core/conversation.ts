@@ -244,6 +244,7 @@ export class Conversation {
       ...{ store, record, talk, provider, holdOwner, isAtBreak },
       ...{ handoff: this.handoff, turn: this.turn, runner: this.runner },
       isOn: () => options.isAutoHandoff?.() === true,
+      queuedByUser: () => this.sendQueue.countOfUser,
       settings: () => [options.isAuto?.() === true, options.allowedPublishing?.() ?? []],
     });
   }
@@ -781,6 +782,7 @@ export class Conversation {
     // 止めたのは、向きを変えるため。続きを始めない
     if (isCut) this.handoff.cancel('作業を中断したので、引き継ぎをやめた');
     if (!isCut) this.naming.start();
+    if (!isInterrupted) this.autoHandoff.readWords();
     this.sendQueue.next();
     this.handoff.advance();
     if (!isInterrupted) this.autoHandoff.onEnd();

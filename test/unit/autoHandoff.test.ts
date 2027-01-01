@@ -206,6 +206,17 @@ describe('自動の引き継ぎのきっかけ', () => {
     expect(sends()[1]?.text).toContain('試験は通った。');
   });
 
+  it('引き継ぎ文の後に、待っていた別の会話の文への応答が挟まっても引き継ぐ', async () => {
+    const parent = started(window());
+    letter(parent.info.id);
+    await patrolled();
+    finish(DOCUMENT);
+    finish('別の頼みを済ませた。');
+    await settled();
+    expect(sends()[1]?.text).toContain('別の頼み');
+    expect(isMoved(parent)).toBe(true);
+  });
+
   it('引き継ぎ文は、判断した後と、利用者の次の発言の後には、きっかけにしない', async () => {
     answer('done');
     const parent = started(window());
@@ -298,6 +309,26 @@ describe('自動では始めない', () => {
     const text = sends().at(-1)?.text ?? '';
     const asked = text.indexOf('1と2のどちらにしますか？');
     expect(asked).toBeGreaterThan(text.indexOf('</past-record'));
+  });
+
+  it('問いかけの前から待っていた別の会話の文や指示を、答えと取り違えない', async () => {
+    const parent = started(window());
+    letter(parent.info.id);
+    await patrolled();
+    parent.send('待ち行列に入れた指示', 'edit');
+    finish('1と2のどちらにしますか？');
+    for (const text of ['別の頼みを済ませた。', '指示を済ませた。']) {
+      finish(text);
+      cli.emit(LONG);
+      await settled();
+    }
+    expect(sends()).toHaveLength(3);
+    expect(cli.asked).toHaveLength(0);
+    parent.send('2で', 'edit');
+    finish();
+    cli.emit(LONG);
+    await settled();
+    expect(isMoved(parent)).toBe(true);
   });
 
   it('答えの前の問いかけが長くて切れるなら、理由を1回知らせて始めない', async () => {
@@ -578,6 +609,24 @@ describe('裏の作業を待つ', () => {
     expect(count()).toBe(1);
   });
 
+  it.each([
+    ['同じ作業が残っていれば、前から待った長さで知らせる', 'b1', 1],
+    ['別の作業に替わっていれば、数え直す', 'b2', 0],
+  ])('応答が挟まっても、%s', async (_, next, told) => {
+    [cli.background, cli.tasks] = [1, [task('b1')]];
+    const parent = long();
+    await vi.advanceTimersByTimeAsync(TELL_WAIT_MS / 2);
+    parent.send('続けて', 'edit');
+    cli.tasks = [task(next)];
+    finish();
+    cli.emit(LONG);
+    await vi.advanceTimersByTimeAsync(TELL_WAIT_MS / 2 + 2_000);
+    expect(notices(parent)).toHaveLength(told);
+    await vi.advanceTimersByTimeAsync(TELL_WAIT_MS / 2);
+    expect(notices(parent)).toHaveLength(1);
+    expect(notices(parent)[0]).toContain(`「${next}」`);
+  });
+
   it('時刻を決めた予約があって数が分からなければ、理由を1回知らせて始めない', async () => {
     cli.background = undefined;
     const parent = long();
@@ -700,6 +749,27 @@ describe('続けて引き継ぐ', () => {
     await chain(hub, parent, 1);
     expect(sends().at(-1)?.text).toContain('1と2のどちらにしますか？');
     expect(count()).toBe(3);
+  });
+
+  it('手の引き継ぎで切れた問いかけを受け取った会話は、利用者が次に言うまで自動では始めない', async () => {
+    isOn = false;
+    const hub = window();
+    const parent = started(hub);
+    finish(`${'説明。'.repeat(1_400)}\nどちらにしますか？`);
+    parent.send('2で', 'edit');
+    finish();
+    parent.handoff.reserve();
+    await settled();
+    isOn = true;
+    const child = heirOf(hub, parent);
+    finish(DOCUMENT);
+    await settled();
+    expect(child.info.handoff).toBeUndefined();
+    expect(notices(child).join()).toContain('尋ねた文が長く');
+    child.send('続けて', 'edit');
+    finish(DOCUMENT);
+    await settled();
+    expect(isMoved(child)).toBe(true);
   });
 
   it('前の引き継ぎの記録が読めなければ、始めずに知らせる', async () => {

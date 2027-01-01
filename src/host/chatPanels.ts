@@ -97,13 +97,14 @@ export class ChatPanels {
 
   /**
    * 引き継ぎ先を、引き継ぎ元のタブと同じ場所に開く。引き継ぎ元のタブは、書きかけの文があるかもしれないので残す。
-   * isAuto: 利用者が頼まずに始まった物か。書いている途中なら開かない。続きは、引き継ぎ元のタブの「続きを開く」で開ける。
+   * isAuto: 利用者が頼まずに始まった物か。書きかけの文があれば、タブを隠さないように開かない。
+   * 続きは、引き継ぎ元のタブの「続きを開く」で開ける。
    */
   follow(from: string, to: string, isAuto: boolean): void {
     const panel = this.open.get(from);
     // 引き継ぎ元のタブが無ければ、見ていない。続きは「いま」に出る
     if (panel === undefined) return;
-    if (isAuto && panel.active && this.tabs.get(panel)?.isDrafting() === true) return;
+    if (isAuto && this.tabs.get(panel)?.isDrafting() === true) return;
     this.reveal(to, panel.viewColumn, !panel.active);
   }
 

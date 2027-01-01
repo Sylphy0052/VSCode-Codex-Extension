@@ -9,14 +9,12 @@
  * 迷う場合は始めない。始まらなくても、手のコマンドで引き継げる。
  */
 import { toLabel } from '../label';
-import { voicesOf } from '../lineage/chain';
 import type { AgentProvider, BackgroundTask } from '../agent';
 import type { ConversationRecord } from '../record';
 import type { ConversationStore } from '../store';
 import type { Talk } from '../talk';
 import type { Handoff } from './handoff';
 import { JUDGE_MS, JUDGE_QUESTION, readJudgement, type Judged, type Judgement } from './judge';
-import { isAskedTooLong } from './opening';
 import { countUserActs, endsWithHandoff, isAsking } from './signs';
 
 /** 自動の要約が始まる量の、この割合に達したら始める。要約より先に、区切りで引き継ぐため。 */
@@ -56,6 +54,8 @@ export interface AutoHost {
   holdOwner(): boolean;
   /** 応答も、返事待ちも、待ち行列も、すぐ始まる応答も残っていないか。 */
   isAtBreak(): boolean;
+  /** 利用者が待ち行列に入れて、まだ送っていない指示の数。 */
+  queuedByUser(): number;
   /** 引き継ぎ先の動き方を決める、今の設定。判定を待つ間に変わったかを見る。 */
   settings(): unknown;
 }
@@ -63,6 +63,8 @@ export interface AutoHost {
 /** 裏の作業だけが理由で待っている間のこと。 */
 interface Wait {
   since: number;
+  /** 同じ作業を待ち始めた時刻。応答が挟まると、sinceより前になる。 */
+  from: number;
   tasks: readonly BackgroundTask[];
   isTold: boolean;
 }
@@ -78,6 +80,8 @@ export class AutoHandoff {
   /** 答えを待っている質問。別の質問か、応答か、停止で置き換わる。 */
   private judging: object | undefined;
   private wait: Wait | undefined;
+  /** 次の応答が始まって終えた、前の待ち。同じ作業が残っていれば、待った長さをつなぐ。 */
+  private lastWait: Wait | undefined;
   /** まだ判断していない引き継ぎ文が出た時の、利用者の発言の数。増えるまでは、ほかの応答が挟まってもきっかけになる。 */
   private documentAt: number | undefined;
   /** 裏の作業を待った記録を残せなかった理由。次の見回りで知らせる。 */
@@ -87,17 +91,23 @@ export class AutoHandoff {
 
   constructor(private readonly host: AutoHost) {}
 
+  /** 途中で止まらずに終わった応答の、問いかけと引き継ぎ文を覚える。待ち行列の次の指示を送る前に呼ぶ。 */
+  readWords(): void {
+    const { talk, record } = this.host;
+    const acts = countUserActs(talk.all);
+    // 引き継がない設定でも、会話の記録に残す。後でオンにしても、開き直しても、答えを待たずに始めないため。
+    // 待ち行列の指示は、問いを見る前に書いた物なので、送っても答えたとは数えない
+    if (isAsking(talk.lastText)) record.update({ askedAt: acts + this.host.queuedByUser() });
+    if (endsWithHandoff(talk.lastText)) this.documentAt = acts;
+  }
+
   /** 応答が、途中で止まらずに終わった。 */
   onEnd(): void {
-    const { turn, talk, record } = this.host;
+    const { turn, talk } = this.host;
     if (turn.isActive) return;
     this.finished = turn.number;
-    const acts = countUserActs(talk.all);
-    // 引き継がない設定でも、会話の記録に残す。後でオンにしても、開き直しても、答えを待たずに始めないため
-    if (isAsking(talk.lastText)) record.update({ askedAt: acts });
-    if (endsWithHandoff(talk.lastText)) this.documentAt = acts;
-    // 裏の作業の結果を読むだけの応答が挟まっても、引き継ぎ文のきっかけを失わない
-    if (this.documentAt === acts) this.arm('words');
+    // 裏の作業の結果や別の会話の文を読む応答が挟まっても、引き継ぎ文のきっかけを失わない
+    if (this.documentAt === countUserActs(talk.all)) this.arm('words');
   }
 
   /** 使っている量が届いた。応答の終わりより後に届くので、前の応答の量では決めない。 */
@@ -114,6 +124,7 @@ export class AutoHandoff {
   /** 作業を止めたか、失敗したか、この会話を手放した。次の応答が終わるまで、始めない。 */
   clear(): void {
     this.endWait('stopped');
+    this.lastWait = undefined;
     this.due = undefined;
     this.finished = undefined;
     this.documentAt = undefined;
@@ -186,12 +197,11 @@ export class AutoHandoff {
   }
   /** 応答の中身と前の引き継ぎから決まる、始めない理由と、その印。 */
   private whyNot(): [key: string, reason: string] | undefined {
-    const { talk, store, record, handoff } = this.host;
+    const { handoff } = this.host;
     if (handoff.autoRuns >= MAX_RUNS) {
       return ['runs', `利用者の発言が無いまま、自動の引き継ぎが${MAX_RUNS}回続いた`];
     }
-    const voices = talk.all.flatMap((item) => voicesOf(store, record.info.id, item));
-    return isAskedTooLong(voices) ? ['long', 'AIが尋ねた文が長く、切らずには渡せない'] : undefined;
+    return handoff.isAskedTooLong ? ['long', 'AIが尋ねた文が長く、切らずには渡せない'] : undefined;
   }
 
   private async judge(): Promise<void> {
@@ -262,10 +272,10 @@ export class AutoHandoff {
   }
 
   private waitFor(tasks: readonly BackgroundTask[]): void {
-    this.wait ??= { since: Date.now(), tasks, isTold: false };
+    this.wait ??= { since: Date.now(), from: this.startOf(tasks), tasks, isTold: false };
     const { wait } = this;
     wait.tasks = tasks;
-    if (wait.isTold || Date.now() - wait.since < TELL_WAIT_MS) return;
+    if (wait.isTold || Date.now() - wait.from < TELL_WAIT_MS) return;
     wait.isTold = true;
     const names = tasks.map(({ name }) => `「${toLabel(name, MAX_NAME)}」`).join('、');
     const key = `wait:${tasks.map(({ id }) => id).join()}`;
@@ -274,11 +284,18 @@ export class AutoHandoff {
       `${CAUSES[this.cause]}ので引き継ぎたいが、裏の作業が終わるのを待っている: ${names}。要らなければ、AIに止めさせるか、会話を閉じて開き直す`,
     );
   }
+  /** この作業を、いつから待っているか。 */
+  private startOf(tasks: readonly BackgroundTask[]): number {
+    const before = this.lastWait;
+    const isSame = tasks.some(({ id }) => before?.tasks.some((each) => each.id === id) === true);
+    return before !== undefined && isSame ? before.from : Date.now();
+  }
   /** 待った長さと終わり方を残す。待たずに引き継げる作業を増やすかを決める材料にする。 */
   private endWait(how: 'gone' | 'turn' | 'stopped'): void {
     const { wait } = this;
     if (wait === undefined) return;
     this.wait = undefined;
+    this.lastWait = wait;
     const { store, record, runner } = this.host;
     // ほかのウィンドウが引き取った会話の記録には書かない
     if (!this.host.holdOwner()) return;

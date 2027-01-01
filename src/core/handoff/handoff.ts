@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { CLI_NAMES, type Item } from '../../shared/model';
 import type { AgentProvider } from '../agent';
-import { voicesOf } from '../lineage/chain';
+import { voicesOf, type Voice } from '../lineage/chain';
 import { OTHER_OWNER } from '../owner';
 import type { ConversationRecord } from '../record';
 import { redact } from '../redact';
@@ -21,7 +21,7 @@ import type { ConversationStore } from '../store';
 import type { Talk } from '../talk';
 import type { Heir, Outcome } from './box';
 import type { Judged } from './judge';
-import { makeOpening, type Inheritance } from './opening';
+import { isAskedTooLong, makeOpening, type Inheritance } from './opening';
 import { countUserActs } from './signs';
 
 /** 会話の側に頼むこと。 */
@@ -95,6 +95,10 @@ export class Handoff {
   /** 利用者が何も言わないまま、自動の引き継ぎが続いた回数。 */
   get autoRuns(): number {
     return countUserActs(this.host.talk.all) > 0 ? 0 : (this.received?.autoRuns ?? 0);
+  }
+  /** 利用者の最後の答えの前にAIが尋ねた文が、切らないと渡せない長さか。 */
+  get isAskedTooLong(): boolean {
+    return isAskedTooLong({ voices: this.voices, before: this.received });
   }
 
   /**
@@ -269,6 +273,10 @@ export class Handoff {
     throw new Error('この会話が引き継いだ時の記録が見つからない');
   }
 
+  private get voices(): Voice[] {
+    const { store, talk } = this.host;
+    return talk.all.flatMap((item) => voicesOf(store, this.parentId, item));
+  }
   private inheritance(items: Item[]): Inheritance {
     const { store, record } = this.host;
     const { id, title, ended } = record.info;
@@ -279,7 +287,7 @@ export class Handoff {
       title,
       before: this.received,
       judged: this.judged,
-      voices: items.flatMap((item) => voicesOf(store, id, item)),
+      voices: this.voices,
       ...(plan === undefined
         ? {}
         : { plan: { ...plan, markdown: saved?.markdown ?? `${plan.summary}\n${NO_PLAN_FILE}` } }),

@@ -17,13 +17,13 @@ const RULES: [RegExp, string][] = [
     /((?:api[_-]?key|secret(?:accesskey)?|token|passw(?:or)?d|credentials?)(?:[_-][\w-]{0,40})?["']?\s{0,20}[:=]\s{0,20}["']?)(?=[^\s"',;]{0,500}\d)[^\s"',;]{8,}/gi,
     `$1${REDACTED}`,
   ],
-  // コマンドの引数で渡す物。`--token-limit 4096` や `--password-file` は残す
+  // コマンドの引数で渡す物。`--max-token 200000` や `--password-file` は残す
   [
-    /((?<![\w-])--?(?:[\w-]{0,40}-)?(?:api-?key|secret|token|passw(?:or)?d|credentials?)\s{1,20}["']?)(?=[^\s"',;]{0,500}\d)[^\s"',;]{6,}/gi,
+    /((?<![\w-])--?(?:[\w-]{0,40}-)?(?:api-?key|secret|token(?!\s{1,20}\d+(?:\s|$))|passw(?:or)?d|credentials?)\s{1,20}["']?)(?=[^\s"',;]{0,500}\d)[^\s"',;]{6,}/gi,
     `$1${REDACTED}`,
   ],
   [
-    /(\bcurl\s(?:[^\n]{0,500}?\s)?(?:-u|--user)[\s=]{0,5}["']?[^\s:"']{1,200}:)(?!\$)[^\s"']{1,500}/gi,
+    /(\bcurl\s(?:(?:[^\n]|\\\r?\n){0,500}?\s)?(?:-u|--user)[\s=]{0,5}["']?[^\s:"']{1,200}:)(?!\$)[^\s"']{1,500}/gi,
     `$1${REDACTED}`,
   ],
 ];
