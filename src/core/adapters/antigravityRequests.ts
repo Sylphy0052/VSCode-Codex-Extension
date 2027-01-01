@@ -3,7 +3,7 @@ import type { Mode } from '../../shared/model';
 import type { AgentStart } from '../agent';
 import { guardCall } from './antigravityGuard';
 import { describeCall } from './antigravityItems';
-import { toAction } from './antigravityTrust';
+import { toAsked } from './antigravityTrust';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
 import type { Rpc, RequestId } from './rpc';
 import { toSpeaking } from './speaking';
@@ -80,6 +80,12 @@ export class AntigravityRequests {
     this.pending.clear();
   }
 
+  /** 応答が終わった。続けて発言を送るときも、答えられない許可を画面に残さない。 */
+  withdrawAll(): void {
+    for (const requestId of this.pending.keys()) this.start.emit({ type: 'withdrawn', requestId });
+    this.pending.clear();
+  }
+
   onRequest(id: RequestId, method: string, params: Raw): void {
     if (method !== 'session/request_permission') {
       this.host.rpc().refuse(id, 'not supported');
@@ -119,7 +125,7 @@ export class AntigravityRequests {
     }
     const { title, detail, edits } = describeCall(name, args, this.start.cwd);
     const helpers = new Set([...this.helpers, this.host.ref() ?? '']);
-    const verdict = isTrusting ? reviewAll(this.start, [toAction(name, args, helpers)]) : undefined;
+    const verdict = isTrusting ? reviewAll(this.start, toAsked(name, args, helpers)) : undefined;
     if (verdict?.how === 'allow') {
       const shown = { title, detail: detail ?? showInput(args) };
       this.allow({ id, params }, shown, verdict.waived, agent.agent);

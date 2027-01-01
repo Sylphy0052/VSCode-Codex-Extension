@@ -21,7 +21,7 @@ import { pathsOf } from '../edits';
 import { describeCall, hasBadExit, outputOf, toQuestions } from './antigravityItems';
 import { AntigravityRequests } from './antigravityRequests';
 import { AntigravitySettings } from './antigravitySettings';
-import { environmentOf, toAction, TRUST_GUIDE, whyNoTrust } from './antigravityTrust';
+import { environmentOf, toAsked, TRUST_GUIDE, whyNoTrust } from './antigravityTrust';
 import { GuardWatch } from './antigravityWatch';
 import { findCommand, missingReason } from './command';
 import { list, record, text, type Raw } from './raw';
@@ -431,7 +431,7 @@ class AntigravitySession implements AgentSession {
 
   private onTurnEnd(stopReason: string): void {
     this.watch.endWatch();
-    this.requests.clear();
+    this.requests.withdrawAll();
     this.asked = undefined;
     const isInterrupted = stopReason === 'cancelled' || this.isInterrupting;
     // 中断したときは、読まれたか分からない
@@ -462,7 +462,12 @@ class AntigravitySession implements AgentSession {
       return;
     }
     const { rewrite } = this;
-    if (rewrite !== undefined && !isInterrupted && this.rewrites < MAX_REWRITES) {
+    if (rewrite !== undefined && !isInterrupted && !this.watch.isFrozen) {
+      if (this.rewrites >= MAX_REWRITES) {
+        const message = `Antigravity: 断った操作を直さずに繰り返したので、続けるのをやめた（${rewrite}）`;
+        this.start.emit({ type: 'failure', message, fatal: false });
+        return;
+      }
       this.rewrites += 1;
       void this.prompt(rewrite, false);
       return;
@@ -607,8 +612,9 @@ class AntigravitySession implements AgentSession {
   /** 「確認を省く」権限で、審査を通らずに動いた道具があれば止める。 */
   private isMissed({ id, name, args, status }: Call, isNew: boolean): boolean {
     if (isNew && !this.watch.requireGuard()) return true;
-    const action = toAction(name, args, new Set());
-    const isHarmless = action.kind === 'tool' && action.isReading;
+    const { actions, doubt } = toAsked(name, args, new Set());
+    const isHarmless =
+      doubt === undefined && actions.every((each) => each.kind === 'tool' && each.isReading);
     if (status !== 'completed' || isHarmless || this.requests.isAllowed(id)) return false;
     this.fail(new Error(`道具を使う前の審査を通らずに動いた操作があるので、止めた: ${name}`));
     return true;

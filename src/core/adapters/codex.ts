@@ -11,7 +11,13 @@ import { answerText } from './answerText';
 import { askCodex } from './codexAsk';
 import { greetCodex, listCodex, readCodex, wasDelivered } from './codexHistory';
 import { ReviewDoor } from './codexDoor';
-import { openedPermission, peerServer, permissionSettings } from './codexPermissions';
+import {
+  openedPermission,
+  peerServer,
+  permissionSettings,
+  requireTyping,
+  TRUST_ARGS,
+} from './codexPermissions';
 import { CodexRequests } from './codexRequests';
 import { CodexTitle } from './codexTitle';
 import { CodexWork } from './codexWork';
@@ -286,7 +292,11 @@ class CodexSession implements AgentSession {
         : undefined;
     this.rpc = new Rpc({
       command: findCommand(this.options.command()) ?? this.options.command(),
-      args: ['app-server', ...this.freezer.args(this.door === undefined ? [] : [this.door.hook])],
+      args: [
+        'app-server',
+        ...(this.door === undefined ? [] : TRUST_ARGS),
+        ...this.freezer.args(this.door === undefined ? [] : [this.door.hook]),
+      ],
       cwd: this.start.cwd,
       ...(this.options.connect === undefined ? {} : { connect: this.options.connect }),
       onNotification: (method, params) => {
@@ -309,6 +319,7 @@ class CodexSession implements AgentSession {
     const { door } = this;
     await door?.open();
     await greetCodex(rpc);
+    if (door !== undefined) await requireTyping(rpc);
     const { cwd } = this.start;
     const config = record((await rpc.call('config/read', { cwd, includeLayers: false }))['config']);
     const compactAt = config['model_auto_compact_token_limit'];

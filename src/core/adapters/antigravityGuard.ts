@@ -154,11 +154,11 @@ export function respond(input: string, folder: string, deniesAll = false): Raw {
   }
   const call = record(hook['toolCall']);
   if (touches(call['args'], folder)) return { decision: 'deny', reason: OWN_REASON };
-  if (conversation !== '' && existsSync(releasedFile(folder, conversation))) return {};
   if (conversation !== '' && existsSync(trustedFile(folder, conversation))) {
     // 質問は、許可を求めずに画面へ出す
     return call['name'] === 'ask_question' ? {} : { decision: 'force_ask', reason: TRUST_REASON };
   }
+  if (conversation !== '' && existsSync(releasedFile(folder, conversation))) return {};
   const decision = guardCall(
     text(call['name']),
     record(call['args']),

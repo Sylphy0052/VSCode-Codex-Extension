@@ -33,9 +33,8 @@ export interface RequestsHost {
 }
 
 interface Waiting {
+  /** 待っている会話。道具を使う前のフックなら空。 */
   threadId: string;
-  /** 道具を使う前のフックを、利用者が答えるまで待たせているか。 */
-  isHeld?: true;
   reply(answer: Exclude<AgentAnswer, { kind: 'plan' }>): boolean;
   refuse(reason: string): void;
 }
@@ -53,9 +52,8 @@ export class CodexRequests {
     this.review = new CodexReview(start);
   }
 
-  /** プロセスを作り直すときに忘れる。 */
+  /** プロセスを作り直すときに忘れる。待っているフックは、受け口を閉じると自分で断る。 */
   reset(): void {
-    this.refuseHeld();
     this.pending.clear();
     this.changes.clear();
     this.review.reset();
@@ -75,16 +73,10 @@ export class CodexRequests {
     this.pending.clear();
   }
 
-  private refuseHeld(): void {
-    for (const waiting of this.pending.values()) {
-      if (waiting.isHeld === true) waiting.refuse('応答が終わった。');
-    }
-  }
-
   /** 応答が終わった。下位のエージェントの要求とフックは、ここで応えないと待ち続ける。 */
   endTurn(ref: string | undefined): void {
     for (const waiting of this.pending.values()) {
-      if (waiting.isHeld === true || waiting.threadId !== ref) waiting.refuse('応答が終わった。');
+      if (waiting.threadId !== ref) waiting.refuse('応答が終わった。');
     }
     this.pending.clear();
     this.changes.clear();
@@ -129,7 +121,8 @@ export class CodexRequests {
       const key = `${this.host.run()}:hook:${id}`;
       const refuse = (reason: string): void => resolve(toDenial(reason));
       this.pending.set(key, {
-        ...{ threadId: text(hook['agent_id']), isHeld: true, refuse },
+        threadId: '',
+        refuse,
         reply: (answer) => {
           if (answer.kind !== 'permission' || !answer.allow) {
             refuse('利用者がこの操作を許可しなかった。');

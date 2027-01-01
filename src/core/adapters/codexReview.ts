@@ -9,7 +9,7 @@ import type { Verdict } from '../review/review';
 import { toActions, toAsked, toItem, type HookCall } from './codexActions';
 import { describeItem } from './codexItems';
 import { record, text, type Raw } from './raw';
-import { noteWaived, reviewAll, type Shown } from './trust';
+import { noteWaived, reviewAll, type Asked, type Shown } from './trust';
 
 /** 必ずフックに届く物。届かないまま動いていれば、見張りが効いていない。 */
 const GUARDED = new Set(['commandExecution', 'fileChange', 'mcpToolCall']);
@@ -51,7 +51,7 @@ export class CodexReview {
 
   /** フックに届いた呼び出しを審査する。 */
   judge(id: string, call: HookCall, agent?: string): Verdict {
-    const verdict = reviewAll(this.start, toActions(call));
+    const verdict = reviewAll(this.start, { actions: toActions(call, this.start.cwd) });
     if (verdict.how !== 'allow') return verdict;
     this.pass(id, call, verdict.waived);
     if (verdict.waived !== undefined) {
@@ -76,12 +76,14 @@ export class CodexReview {
       agent,
     }: { change?: Raw | undefined; shown: Shown; agent?: string | undefined },
   ): Verdict | undefined {
-    if (method === 'mcpServer/elicitation/request') return this.requestTool(params);
     const id = text(params['itemId']);
     const command = this.commands.get(id);
-    const asked = toAsked(method, params, { change, command, cwd: this.start.cwd });
+    const asked =
+      method === 'mcpServer/elicitation/request'
+        ? this.takeTool(params)
+        : toAsked(method, params, { change, command, cwd: this.start.cwd });
     if (asked === undefined) return undefined;
-    const verdict = reviewAll(this.start, asked.actions, asked.doubt);
+    const verdict = reviewAll(this.start, asked);
     const reason = verdict.how === 'allow' ? verdict.waived : verdict.reason;
     // 同じ理由で1度通した物は、もう聞かず、記録も重ねない
     if (verdict.how !== 'deny' && reason !== undefined && reason === this.passed.get(id)) {
@@ -93,14 +95,15 @@ export class CodexReview {
     return verdict;
   }
 
-  private requestTool(params: Raw): Verdict {
+  /** フックで通したMCPの呼び出しなら、1回分だけ使う。 */
+  private takeTool(params: Raw): Asked {
     const meta = record(params['_meta']);
     const name = plainName(text(params['serverName']), text(meta['tool_name']));
     const input = record(meta['tool_params']);
     const at = this.tools.indexOf(mcpKey(name, input));
-    if (at < 0) return { how: 'ask', reason: '審査を通っていない道具' };
+    if (at < 0) return { actions: [], doubt: '審査を通っていない道具' };
     this.tools.splice(at, 1);
-    return { how: 'allow' };
+    return { actions: [{ kind: 'tool', name, isReading: true }] };
   }
 
   /** 審査を通らずに動いたか。 */

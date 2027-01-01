@@ -5,9 +5,9 @@
  * そのため、囲いの中のコマンドも、外で動く物と同じ厳しさで審査する。
  */
 import type { Action } from '../review/review';
-import { text, type Raw } from './raw';
+import { list, text, type Raw } from './raw';
 import { isReadTool } from './readOnly';
-import { HIDDEN_NAMES } from './trust';
+import { HIDDEN_NAMES, inPlace, toTyping, type Asked } from './trust';
 
 /** 会話を開いた後の、最初の発言に添える決まり。囲いの中では作業場所にも書けない（1.6.6で確かめた）。 */
 export const TRUST_GUIDE =
@@ -26,21 +26,29 @@ const LOCAL = new Set(
 );
 const WRITERS = /^(?:write|edit|create|append|replace|patch)_/;
 
+/** 触る場所。1回で何か所も直す道具は、場所ごとに書くことがある。 */
+const placesIn = (args: Raw): string[] =>
+  [args, ...list(args['Edits'])]
+    .flatMap((each) => [each['Path'], each['TargetFile'], each['AbsolutePath']])
+    .map(text)
+    .filter(Boolean);
+
 /** helpers: この会話と、下位のエージェントの会話の番号。 */
-export function toAction(name: string, args: Raw, helpers: ReadonlySet<string>): Action {
-  const unknown: Action = { kind: 'tool', name, isReading: false };
-  const path = text(args['Path'] ?? args['TargetFile'] ?? args['AbsolutePath']);
-  if (name === 'run_command') {
-    const [command, place] = [text(args['CommandLine']), text(args['Cwd'])];
-    const moved = place === '' ? '' : `cd '${place.replaceAll("'", `'\\''`)}' && `;
-    return { kind: 'command', command: `${moved}${command}`, isContained: false };
+export function toAsked(name: string, args: Raw, helpers: ReadonlySet<string>): Asked {
+  // 動いているコマンドへ、後から文字を渡せる
+  if (name === 'manage_task') return toTyping(text(args['Input']));
+  const places = placesIn(args);
+  const isWriting = WRITERS.test(name);
+  if ((isWriting || READERS.has(name)) && places.length > 0) {
+    return { actions: places.map((path) => ({ kind: 'file', path, isWriting })) };
   }
-  if (name === 'manage_task') {
-    // 動いているコマンドへ、後から文字を渡せる
-    const input = text(args['Input']);
-    return input === ''
-      ? { kind: 'tool', name, isReading: true }
-      : { kind: 'command', command: input, isContained: false };
+  return { actions: [toAction(name, args, helpers)] };
+}
+
+function toAction(name: string, args: Raw, helpers: ReadonlySet<string>): Action {
+  if (name === 'run_command') {
+    const command = inPlace(text(args['CommandLine']), text(args['Cwd']));
+    return { kind: 'command', command, isContained: false };
   }
   if (name === 'send_message') {
     return helpers.has(text(args['Recipient']))
@@ -51,13 +59,11 @@ export function toAction(name: string, args: Raw, helpers: ReadonlySet<string>):
     const [server, tool] = [text(args['ServerName']), text(args['ToolName'])];
     return { kind: 'tool', name: `${server}: ${tool}`, isReading: isReadTool(server, tool) };
   }
-  if (READERS.has(name)) return path === '' ? unknown : { kind: 'file', path, isWriting: false };
   if (SEARCHERS.has(name)) {
     const isSearching = name === 'grep_search' || name === 'codebase_search';
-    const place = path || text(args['SearchPath'] ?? args['DirectoryPath']) || '.';
+    const place = placesIn(args)[0] ?? (text(args['SearchPath'] ?? args['DirectoryPath']) || '.');
     return { kind: 'file', path: place, isWriting: false, isSearching };
   }
-  if (WRITERS.test(name)) return path === '' ? unknown : { kind: 'file', path, isWriting: true };
   return { kind: 'tool', name, isReading: LOCAL.has(name) };
 }
 

@@ -453,6 +453,10 @@ describe('審査の結果', () => {
     expect(file(join(homedir(), '.claude/settings.json'), false)).toBe('allow');
     expect(file(join(homedir(), '.claude/settings.json'), true)).toBe('ask');
     expect(file('/mnt/c/Users/a/AppData/Roaming/Code/User/settings.json', true)).toBe('ask');
+    // 入れた拡張機能のフォルダーには、版が付く
+    const own =
+      '.vscode-server/extensions/sylphy0052.vscode-codex-extension-2.0.41/dist/codexHook.js';
+    expect(file(join(homedir(), own), true)).toBe('ask');
   });
 
   it('外部の道具と別の会話への送信は、読むだけの物を除いて聞く', () => {

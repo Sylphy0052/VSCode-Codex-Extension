@@ -72,7 +72,7 @@ const GUARDS: readonly RegExp[] = [
   // sshとgitが、つなぐ途中で動かす物
   /\/\.ssh\/config$/i,
   /\/\.(?:husky|githooks)(?:\/|$)/i,
-  /\/sylphy0052\.vscode-codex-extension(?:\/|$)/i,
+  /\/sylphy0052\.vscode-codex-extension(?:-[^/]+)?(?:\/|$)/i,
   /\/(?:systemd\/user|autostart|LaunchAgents)\//i,
   /^\/etc\//,
 ];

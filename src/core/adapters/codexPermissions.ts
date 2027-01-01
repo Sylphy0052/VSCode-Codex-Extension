@@ -1,12 +1,13 @@
 /** Codexの権限。選んだ権限を会話を開くときの設定にし、その通りになったかを確かめる。 */
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Mode } from '../../shared/model';
 import type { AgentStart } from '../agent';
 import { PLAN_ALTERNATIVE, PLAN_ONLY_ELSEWHERE } from '../plan/guide';
 import type { Freezer, Hook } from './codexFreeze';
 import { codexHome } from './codexHistory';
 import { list, record, text, type Raw } from './raw';
+import type { Rpc } from './rpc';
 import { SEND } from './speaking';
 import { HIDDEN_FILES, HIDDEN_NAMES } from './trust';
 
@@ -104,6 +105,22 @@ function trustSettings(
   };
 }
 
+/** 囲いの外で動いているコマンドへ文字を渡すたびに、こちらへ聞かせる機能。切れていると、Codexは聞かずに渡す。 */
+const TYPING_FEATURE = 'write_stdin_approval';
+export const TRUST_ARGS = ['-c', `features.${TYPING_FEATURE}=true`];
+/** 機能は200個を超える。1回で全部を読む。 */
+const MAX_FEATURES = 10_000;
+
+/** 後から渡す文字を、こちらへ聞かせられなければ投げる。 */
+export async function requireTyping(rpc: Rpc): Promise<void> {
+  const { data } = await rpc.call('experimentalFeature/list', { limit: MAX_FEATURES });
+  const found = list(data).find(({ name }) => name === TYPING_FEATURE);
+  if (found?.['enabled'] === true) return;
+  throw new Error(
+    '動いているコマンドへ後から渡す文字を、Codexが聞かずに通すので、「確認を省く」を始められない。Codexを更新するか、ほかの権限を選ぶ',
+  );
+}
+
 /** 許可を代わりに返せるフックの番号。止められない物があれば、始めない。 */
 function approversOf(found: Raw | undefined, mode: 'plan' | 'trust'): string[] {
   const [subject, harm, other] =
@@ -168,7 +185,7 @@ interface Permitted {
   mode: Mode;
   freezer: Freezer;
   cwd: string;
-  /** 「確認を省く」の審査の入口。pathは、囲いの中から見せないファイル。 */
+  /** 「確認を省く」の審査の入口。pathを置いた場所は、囲いの中から見せない。 */
   door?: { hook: Hook; path: string } | undefined;
 }
 
@@ -186,7 +203,7 @@ export function permissionSettings(
     if (door === undefined || !known.some((each) => each['command'] === door.hook.command)) {
       throw new Error('道具を使う前の審査を、Codexに入れられなかった。ほかの権限を選ぶ');
     }
-    return trustSettings(config, approvers, { hooks, cwd, secrets: [door.path] });
+    return trustSettings(config, approvers, { hooks, cwd, secrets: [dirname(door.path)] });
   }
   return { approvalPolicy: ASK, sandbox: RANGES[mode], config: { hooks } };
 }
