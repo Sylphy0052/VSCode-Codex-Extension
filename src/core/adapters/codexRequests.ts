@@ -227,7 +227,11 @@ export class CodexRequests {
       return;
     }
     const requestId = this.wait(id, method, params);
-    this.start.emit({ type: 'question', requestId, questions: toQuestions(questions) });
+    const agent = this.host.nameOf(text(params['threadId']));
+    this.start.emit({
+      ...{ type: 'question', requestId, questions: toQuestions(questions) },
+      ...(agent === undefined ? {} : { agent }),
+    });
   }
 
   /** 会話間のツールの要求なら、応えるか聞いて、trueを返す。 */

@@ -90,34 +90,6 @@
   color: var(--err-text);
 }
 
-.markdown > * {
-  margin: 0 0 10px;
-}
-
-.markdown > :last-child {
-  margin-bottom: 0;
-}
-
-.markdown a {
-  color: var(--accent);
-}
-
-.markdown table {
-  display: block;
-  overflow-x: auto;
-  border-collapse: collapse;
-}
-
-.markdown th,
-.markdown td {
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-}
-
-.markdown code {
-  font-family: var(--mono);
-}
-
 summary,
 .tool-line {
   display: flex;

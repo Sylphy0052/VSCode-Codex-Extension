@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  CLI_NAMES,
   MODE_NAMES,
   STALL_MS,
   type FromNow,
@@ -11,7 +10,10 @@ import {
 import { lengthSince, useNow } from '../common/ago';
 import { KINDS } from '../common/names';
 import { PlanFrame } from '../common/PlanFrame';
-import { EMPTY_DRAFT, PermissionBody, QuestionBody, type AnswerDraft } from '../common/requests';
+import { EMPTY_DRAFT, type AnswerDraft } from '../common/requests';
+import { Band, Place } from './Band';
+import { Permission } from './Permission';
+import { Question } from './Question';
 import { ReplySteps } from './ReplySteps';
 
 /** 1件への書きかけ。 */
@@ -259,25 +261,18 @@ function Body({ card, draft, isBusy, setDraft, post, send }: CardProps) {
   if (item?.kind === 'permission' || item?.kind === 'question') {
     const onAnswer = (answer: Extract<FromNow, { type: 'answer' }>['answer']): void =>
       send({ type: 'answer', key, itemId: item.id, answer });
-    return (
-      <section>
-        {item.kind === 'permission' && isCut(card) && <pre>{item.title}</pre>}
-        {item.kind === 'permission' ? (
-          <PermissionBody
-            {...{ item, isBusy, onAnswer }}
-            onDiff={(index) => post({ type: 'openEdit', key, itemId: item.id, index })}
-          />
-        ) : (
-          <QuestionBody
-            item={item}
-            isBusy={isBusy}
-            draft={draft.answer ?? EMPTY_DRAFT}
-            onDraft={(answer) => setDraft({ ...draft, answer })}
-            onAnswer={onAnswer}
-          />
-        )}
-        <Place card={card} />
-      </section>
+    return item.kind === 'permission' ? (
+      <Permission
+        {...{ card, item, isBusy, onAnswer }}
+        title={isCut(card) ? item.title : undefined}
+        onDiff={(index) => post({ type: 'openEdit', key, itemId: item.id, index })}
+      />
+    ) : (
+      <Question
+        {...{ card, item, isBusy, onAnswer }}
+        draft={draft.answer ?? EMPTY_DRAFT}
+        onDraft={(answer) => setDraft({ ...draft, answer })}
+      />
     );
   }
   const text = draft.text ?? '';
@@ -315,24 +310,41 @@ function Body({ card, draft, isBusy, setDraft, post, send }: CardProps) {
       </>
     );
   }
+  return <Stop {...{ card, text, write, isBusy, post, send }} />;
+}
+
+interface StopProps extends Pick<CardProps, 'card' | 'isBusy' | 'post' | 'send'> {
+  text: string;
+  write(event: { currentTarget: HTMLTextAreaElement }): void;
+}
+
+/** 止まったか、応答の無い会話。 */
+function Stop({ card, text, write, isBusy, post, send }: StopProps) {
+  const { row } = card;
+  const { key } = row;
   return (
-    <section>
-      {card.error !== undefined && <pre class="refused">{card.error}</pre>}
-      {card.lastText !== undefined && (
-        <>
-          <p class="small muted">最後の応答</p>
-          <pre>{card.lastText}</pre>
-        </>
-      )}
-      {row.kind === 'stopped' ? (
-        <>
+    <>
+      <section class="material">
+        {card.error !== undefined && <pre class="refused">{card.error}</pre>}
+        {card.lastText !== undefined && (
+          <>
+            <p class="small muted">最後の応答</p>
+            <pre>{card.lastText}</pre>
+          </>
+        )}
+        {row.kind === 'stopped' && (
           <textarea
             aria-label="続けるときに伝えること"
-            placeholder="続けるときに伝えること。空のままなら「続けて」と送る"
+            aria-describedby="resume-hint"
+            placeholder="続けるときに伝えること"
             value={text}
             onInput={write}
           />
-          <div class="row">
+        )}
+      </section>
+      <Band card={card}>
+        {row.kind === 'stopped' ? (
+          <>
             <button
               class="primary"
               disabled={isBusy}
@@ -345,21 +357,17 @@ function Body({ card, draft, isBusy, setDraft, post, send }: CardProps) {
                 会話を閉じる
               </button>
             )}
-          </div>
-        </>
-      ) : (
-        <div class="row">
-          <button onClick={() => post({ type: 'interrupt', key })}>中断する</button>
-          <span class="small muted">待つときは「後にする」を押す</span>
-        </div>
-      )}
-      <Place card={card} />
-    </section>
+            <span id="resume-hint" class="small muted">
+              空のままなら「続けて」と送る
+            </span>
+          </>
+        ) : (
+          <>
+            <button onClick={() => post({ type: 'interrupt', key })}>中断する</button>
+            <span class="small muted">待つときは「後にする」を押す</span>
+          </>
+        )}
+      </Band>
+    </>
   );
-}
-
-/** 返事の送り先。 */
-function Place({ card: { row, branch } }: { card: NowCard }) {
-  const parts = [row.folder, branch, CLI_NAMES[row.cli], row.title];
-  return <p class="small muted dest">送り先: {parts.filter((p) => p !== undefined).join('｜')}</p>;
 }

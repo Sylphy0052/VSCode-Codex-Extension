@@ -39,6 +39,7 @@ export class Asks {
       ...(isPlanning === true ? { isPlanning } : {}),
       ...(isSpeaking === true ? { isSpeaking } : {}),
       ...(files === undefined ? {} : { files }),
+      turnId: this.talk.turnId,
       state: 'waiting',
     });
   }
@@ -59,10 +60,15 @@ export class Asks {
     });
   }
 
-  addQuestion({ requestId, questions }: Extract<AgentEvent, { type: 'question' }>): void {
+  addQuestion(event: Extract<AgentEvent, { type: 'question' }>): void {
+    const { requestId, questions, agent } = event;
     const id = randomUUID();
     const shown = this.questions.add(id, questions);
-    this.add(requestId, { id, kind: 'question', questions: shown, state: 'waiting' });
+    const { turnId } = this.talk;
+    this.add(requestId, {
+      ...{ id, kind: 'question', questions: shown, turnId, state: 'waiting' },
+      ...(agent === undefined ? {} : { agent: redact(agent) }),
+    });
   }
 
   add(requestId: string, item: ItemOf<'permission' | 'question' | 'plan'>): void {

@@ -224,12 +224,18 @@ export type Item =
       /** 聞かずに通したか。waivedToは、利用者が事前に許した公開の行き先。無ければ、Autoモードで通した。 */
       isWaived?: boolean;
       waivedTo?: string;
+      /** どの応答で出た要求か（src/core/talk.tsのturnId）。この番号が無い古い記録もある。 */
+      turnId?: string;
       state: 'waiting' | 'allowed' | 'denied' | 'expired';
     }
   | {
       id: string;
       kind: 'question';
       questions: Question[];
+      /** 聞いた、下位のエージェントの名前。 */
+      agent?: string;
+      /** どの応答で出た要求か（src/core/talk.tsのturnId）。この番号が無い古い記録もある。 */
+      turnId?: string;
       state: 'waiting' | 'answered' | 'expired';
       answers?: Record<string, string[]>;
     }
@@ -446,6 +452,8 @@ export interface NowCard {
   branch?: string;
   /** 頼んだこと。 */
   asked?: string;
+  /** 質問か許可を求めるすぐ前に、AIが書いた文。 */
+  before?: string;
   /** 答える相手。止まった物には無い。 */
   item?: ItemOf<'permission' | 'question' | 'plan'>;
   /** 計画の全文。 */

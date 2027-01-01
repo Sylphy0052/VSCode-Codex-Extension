@@ -40,6 +40,110 @@
   padding-top: 12px;
 }
 
+/* 幅が広ければ、計画の返事の欄を右の列へ移す。欄を作り直さないよう、置き場所だけを変える */
+@media (min-width: 1000px) {
+  .now.tall {
+    display: grid;
+    grid-template-rows: auto auto minmax(200px, 1fr);
+    grid-template-columns: minmax(0, 1fr) 360px;
+    column-gap: 24px;
+    max-width: none;
+    padding: 0 0 0 24px;
+  }
+
+  .now.tall > header {
+    grid-area: 1 / 1;
+    padding-top: 24px;
+  }
+
+  .now.tall > .refused {
+    grid-area: 2 / 1;
+  }
+
+  .now.tall > iframe {
+    grid-area: 3 / 1;
+    /* 下の余白の分を引く */
+    height: calc(100% - 16px);
+  }
+
+  .now.tall > footer {
+    grid-area: 1 / 2 / span 3;
+    align-content: start;
+    padding: 24px;
+    overflow: auto;
+    border-left: 1px solid var(--border);
+  }
+}
+
+/* 子の余白も含めて高さを測れるようにする */
+.material {
+  display: flow-root;
+}
+
+.before {
+  margin-bottom: 16px;
+}
+
+.before > h2 {
+  font-weight: normal;
+}
+
+/* 許すか決める材料は、枠の中に隠さず全部を出す */
+.command,
+.before pre {
+  max-height: none;
+  overflow-wrap: anywhere;
+}
+
+.many {
+  counter-reset: question;
+}
+
+.many legend::before {
+  content: counter(question) '問目: ';
+  counter-increment: question;
+}
+
+.tail {
+  padding: 8px 0 24px;
+}
+
+.tail .row {
+  margin-top: 8px;
+}
+
+.now:has(> .band) {
+  padding-bottom: 0;
+}
+
+/* 材料が短ければ材料のすぐ後ろに、長ければ画面の下に出る */
+.band {
+  position: sticky;
+  bottom: 0;
+  margin: 0 -24px;
+  padding: 10px 24px 12px;
+  background: var(--bg);
+  border-top: 1px solid transparent;
+}
+
+/* scroll-padding-bottomにすると、帯の中のボタンへ移ったときにも動いてしまう */
+.material :is(button, textarea),
+.tail button {
+  scroll-margin-bottom: var(--band, 0);
+}
+
+.band.stuck {
+  border-top-color: var(--border);
+}
+
+.chosen {
+  flex: 1 1 0;
+  min-width: 8em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 h1 {
   margin: 12px 0 8px;
   font-size: 20px;

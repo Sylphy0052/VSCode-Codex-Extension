@@ -417,7 +417,7 @@ export class ClaudeRequests {
       this.start.emit({ type: 'plan', requestId: id, markdown: text(input['plan']) });
     } else if (name === 'AskUserQuestion') {
       const questions = list(input['questions']).map(toQuestion);
-      this.start.emit({ type: 'question', requestId: id, questions });
+      this.start.emit({ type: 'question', requestId: id, questions, ...by });
     } else {
       const why = verdict?.how === 'ask' ? { reason: verdict.reason } : toReason(reason, type);
       const about = text(request['description']) || undefined;

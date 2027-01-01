@@ -2,9 +2,9 @@ import { useMemo } from 'preact/hooks';
 import { htmlPaths } from '../../shared/htmlPaths';
 import { numberImages } from '../../shared/images';
 import { CLI_NAMES, type AgentStatus, type FromChat, type Item } from '../../shared/model';
+import { renderMarkdown } from '../common/markdown';
 import { EMPTY_DRAFT, PermissionBody, QuestionBody, type AnswerDraft } from '../common/requests';
 import { Images } from './Images';
-import { renderMarkdown } from './markdown';
 import type { ImageState } from './state';
 
 type Post = (message: FromChat) => void;

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AttentionRow, FromNow, NowCard, NowView, ToNow } from '../../src/shared/model';
 import { App, type Saved } from '../../src/webview/now/App';
 
@@ -68,7 +68,40 @@ async function write(value: string) {
   });
 }
 
+/** jsdomは大きさを測れないので、試験が決めた高さを返す。 */
+let materialHeight: number;
+let resized: (() => void)[];
+const resize = (height: number) =>
+  act(() => {
+    materialHeight = height;
+    for (const notify of resized) notify();
+  });
+class FakeResizeObserver {
+  constructor(private readonly notify: () => void) {}
+  observe() {
+    resized.push(this.notify);
+  }
+  disconnect() {
+    resized = resized.filter((notify) => notify !== this.notify);
+  }
+}
+const labels = (selector: string) =>
+  [...document.querySelectorAll(`${selector} button`)].map((b) => b.textContent);
+const TALL = window.innerHeight * 3;
+
+afterEach(() => void vi.restoreAllMocks());
+/** jsdomに無い。 */
+const scrollIntoView = vi.fn();
 beforeEach(() => {
+  scrollIntoView.mockClear();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  materialHeight = 0;
+  resized = [];
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const isMaterial = this.matches('.material');
+    return new DOMRect(0, isMaterial ? -window.scrollY : 0, 0, isMaterial ? materialHeight : 0);
+  });
   render(null, document.body);
   posted = [];
   saved = {};
@@ -284,4 +317,209 @@ it('計画には、承認の後の権限を出す', async () => {
   expect(text()).toContain('承認の後の権限: 編集は任せる');
   await show(permission);
   expect(text()).not.toContain('承認の後の権限');
+});
+
+describe('許可の帯', () => {
+  const ask = (change: object = {}): NowCard => ({
+    ...permission,
+    item: {
+      ...{ id: '1', kind: 'permission', title: 'Bash', detail: 'a\nb\n\nc', state: 'waiting' },
+      ...change,
+    },
+  });
+
+  it('材料が収まれば、全部の返事と送り先を帯に並べる', async () => {
+    await open();
+    await show(ask({ isSpeaking: true }));
+    expect(labels('.band')).toEqual(['許可する', 'この会話の間は許可する', '許可しない']);
+    expect(document.querySelector('.band')?.textContent).toContain('送り先: repo');
+    await click('この会話の間は許可する');
+    expect(posted.at(-1)).toMatchObject({ answer: { allow: true, isForAll: true } });
+  });
+
+  it('材料が収まらなければ、許すボタンだけを材料の後へ移す', async () => {
+    materialHeight = TALL;
+    await open();
+    await show(ask({ isSpeaking: true }));
+    expect(labels('.tail')).toEqual(['許可する', 'この会話の間は許可する']);
+    expect(labels('.band')).toEqual(['許可しない', '続きを見る']);
+    await click('許可しない');
+    expect(posted.at(-1)).toMatchObject({ answer: { kind: 'permission', allow: false } });
+  });
+
+  it('計画の承認を待つ間は、断る返事を先に目立たせ、収まらなくても注意を出す', async () => {
+    await open();
+    await show(ask({ isPlanning: true }));
+    expect(labels('.band')).toEqual(['許可しない', '許可する']);
+    expect(button('許可しない')?.className).toBe('primary');
+    await resize(TALL);
+    expect(labels('.tail')).toEqual(['許可する']);
+    expect(labels('.band')).toEqual(['許可しない', '続きを見る']);
+    expect(document.querySelector('.material')?.textContent).toContain('承認の前に動きます');
+  });
+
+  it('大きさが変わったら判定し直し、押そうとしていたボタンの焦点を保つ', async () => {
+    await open();
+    await show(ask());
+    button('許可する')?.focus();
+    await resize(TALL);
+    expect(document.activeElement?.textContent).toBe('許可する');
+    expect(document.activeElement?.closest('.tail')).not.toBeNull();
+    await resize(0);
+    expect(document.activeElement?.closest('.band')).not.toBeNull();
+    await resize(TALL);
+    // 無くなるボタンに焦点があれば、見出しへ移す
+    button('続きを見る')?.focus();
+    await resize(0);
+    expect(document.activeElement?.tagName).toBe('H1');
+  });
+
+  it('「続きを見る」は、帯の分と重なりを除いた1画面ぶん進み、動きを減らす設定では滑らかにしない', async () => {
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => undefined);
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    materialHeight = TALL;
+    await open();
+    await show(ask());
+    await click('続きを見る');
+    const [{ top = 0, behavior }] = scrollBy.mock.calls[0] as unknown as [ScrollToOptions];
+    expect(behavior).toBe('smooth');
+    expect(top).toBeGreaterThan(window.innerHeight / 2);
+    expect(top).toBeLessThan(window.innerHeight);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    await click('続きを見る');
+    expect(scrollBy.mock.calls[1]?.[0]).toMatchObject({ behavior: 'auto' });
+  });
+
+  it('2行以上なら行数を出し、コマンドには余計な字を足さない', async () => {
+    await open();
+    await show(ask());
+    expect(text()).toContain('全4行');
+    expect(document.querySelector('pre')?.textContent).toBe('a\nb\n\nc');
+    await show(ask({ detail: 'npm test\n' }));
+    expect(text()).not.toContain('全1行');
+  });
+
+  it('本体が続きを省いた内容を、全部とは言わない', async () => {
+    materialHeight = TALL;
+    await open();
+    await show(ask({ detail: 'a\nb\n…（残り9文字を省いた）' }));
+    expect(text()).toContain('初めの2行');
+    expect(text()).not.toContain('全3行');
+    expect(text()).not.toContain('ここまでが全部');
+    expect(document.querySelector('.band')?.textContent).toContain('〜2行目を表示');
+  });
+
+  it('下まで送った後に大きさが変わっても、長い許可の「許可する」を帯へ戻さない', async () => {
+    materialHeight = TALL;
+    await open();
+    await show(ask());
+    vi.stubGlobal('scrollY', TALL - 1);
+    await resize(TALL);
+    expect(labels('.tail')).toEqual(['許可する']);
+    vi.stubGlobal('scrollY', 0);
+  });
+
+  it('別の許可に替わったら、押そうとしていた「許可する」の焦点を引き継がない', async () => {
+    await open();
+    await show(ask());
+    button('許可する')?.focus();
+    expect(document.activeElement?.textContent).toBe('許可する');
+    const other = ask({ id: '9', detail: 'rm -r old' });
+    await show({ ...other, row: { ...row, key: 'b:9', itemId: '9' } });
+    expect(text()).toContain('rm -r old');
+    expect(document.activeElement?.tagName).not.toBe('BUTTON');
+  });
+});
+
+describe('直前の説明', () => {
+  const before = '|置き場|検索|\n|-|-|\n|ファイル|0.3秒|\n\n**比べた**';
+  const question: NowCard = {
+    row: { ...row, kind: 'question' },
+    item: {
+      ...{ id: '1', kind: 'question', state: 'waiting' },
+      questions: [{ id: 'q', text: '色', options: [{ label: '赤' }], multiple: false }],
+    },
+  };
+
+  it.each([
+    ['許可', permission],
+    ['質問', question],
+  ])('%sに、表を表として出し、無ければ見出しも出さない', async (_, card) => {
+    await open();
+    await show({ ...card, before });
+    expect(text()).toContain('AIが直前に書いた説明');
+    expect([...document.querySelectorAll('td')].map((td) => td.textContent)).toEqual([
+      ...['ファイル', '0.3秒'],
+    ]);
+    expect(document.querySelector('.before strong')?.textContent).toBe('比べた');
+    await show(card);
+    expect(text()).not.toContain('AIが直前に書いた説明');
+  });
+
+  it('リンク・HTML・外部の画像は、効かない文字として出す', async () => {
+    await open();
+    const parts = [
+      '[資料](https://example.com/a)',
+      'https://example.com/b',
+      '<https://example.com/c>',
+      '<button>許可する</button>',
+    ];
+    await show({ ...permission, before: [...parts, '![図](https://example.com/d)'].join('\n\n') });
+    const box = document.querySelector('.before');
+    for (const part of parts) expect(box?.textContent).toContain(part);
+    expect(box?.textContent).toContain('［画像: 図］');
+    expect(box?.querySelector('a, button, img')).toBeNull();
+  });
+});
+
+describe('質問の帯', () => {
+  const ask = (count: number): NowCard => ({
+    row: { ...row, kind: 'question' },
+    item: {
+      ...{ id: '1', kind: 'question', state: 'waiting' },
+      questions: Array.from({ length: count }, (_, at) => ({
+        ...{ id: `q${at}`, text: `問${at}`, multiple: false },
+        options: [{ label: `甲${at}` }, { label: `乙${at}` }],
+      })),
+    },
+  });
+  const band = () => document.querySelector('.band')?.textContent;
+
+  it('1問なら、選ぶまで答えられず、選んだ答えを出して送る', async () => {
+    await open();
+    await show(ask(1));
+    expect(band()).toContain('まだ選んでいない');
+    expect(button('答える')?.disabled).toBe(true);
+    await click('乙0');
+    expect(band()).toContain('選んだ答え: 乙0');
+    await click('答える');
+    expect(posted.at(-1)).toMatchObject({ answer: { kind: 'question', answers: { q0: ['乙0'] } } });
+  });
+
+  it('残っている問を出し、押すとその問の最初の選択肢へ移る', async () => {
+    await open();
+    await show(ask(3));
+    await click('甲1');
+    expect(labels('.band')).toEqual(['答える', '1問目', '3問目']);
+    await click('3問目');
+    expect(document.activeElement?.textContent).toBe('甲2');
+    expect(scrollIntoView.mock.contexts[0]).toBe(document.querySelectorAll('fieldset')[2]);
+    await click('甲2');
+    // 自分で書いた答えも、答えに数える
+    await write('書いた答え');
+    expect(band()).toContain('選んだ答え: 書いた答え、甲1、甲2');
+    expect(button('答える')?.disabled).toBe(false);
+  });
+});
+
+it('止まった会話と応答なしの返事と送り先は、帯に出す', async () => {
+  await open();
+  await show(stopped);
+  expect(labels('.band')).toEqual(['続ける', '会話を閉じる']);
+  expect(document.querySelector('.band')?.textContent).toContain('送り先: repo');
+  expect(document.querySelector('.material')?.textContent).toContain('途中まで');
+  await show({ row: { ...row, kind: 'stalled' } });
+  expect(labels('.band')).toEqual(['中断する']);
+  expect(document.querySelector('.band')?.textContent).toContain('待つときは「後にする」を押す');
+  expect(document.querySelector('.band')?.textContent).toContain('送り先: repo');
 });
