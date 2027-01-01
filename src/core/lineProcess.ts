@@ -22,6 +22,8 @@ export interface LineProcessOptions {
   cwd: string;
   /** 渡さなければ、拡張機能と同じ環境変数で動かす。 */
   environment?: NodeJS.ProcessEnv;
+  /** シェルに起動させる。Windowsの`.cmd`に要る。引数を引用符で囲まないので、決まった形の物だけを渡す。 */
+  shell?: boolean;
   onMessage(message: unknown): void;
   /** 自分で止めたとき以外の終了で、1回だけ呼ぶ。 */
   onExit(exit: ProcessExit): void;
@@ -40,6 +42,7 @@ export class LineProcess {
       cwd: options.cwd,
       env: options.environment,
       stdio: 'pipe',
+      shell: options.shell === true,
       // 止めるときに、CLIが起動した子もまとめて止める
       detached: process.platform !== 'win32',
     });
