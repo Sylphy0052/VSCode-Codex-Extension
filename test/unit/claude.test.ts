@@ -144,12 +144,19 @@ describe('Claude Codeの応答', () => {
       },
       ...[ran('1'), ran('2', 'agent'), ran(undefined)],
     );
-    expect(reply()).toEqual({});
-    expect(session.background?.().map(({ command }) => command)).toEqual([
-      'npm test',
-      undefined,
-      undefined,
+    // 返事が無いと、CLIが待ち続ける
+    const replies = sent.filter(({ type }) => type === 'control_response');
+    expect(replies.slice(-3).map(({ response }) => (response as Raw)['response'])).toEqual([
+      ...[{}, {}, {}],
     ]);
+    const commands = () => session.background?.().map(({ command }) => command);
+    expect(commands()).toEqual(['npm test', undefined, undefined]);
+    // 一覧が届き直しても、知らせのほうが先に届いても、文は消えない
+    receive(ran('4'), {
+      ...{ type: 'system', subtype: 'background_tasks_changed' },
+      tasks: ['1', '4'].map((task_id) => ({ task_id, description: 'CIを待つ' })),
+    });
+    expect(commands()).toEqual(['npm test', 'npm test']);
   });
 
   it('裏の作業の種類と名前を答え、終わった後は、結果を読む応答が始まるか3秒たつまで落ち着かない', () => {
