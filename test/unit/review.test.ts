@@ -362,6 +362,45 @@ describe('読めないコマンド', () => {
     expect(kinds(command)).toContain('unclear');
   });
 
+  // 実際のbash 5.1で、後ろか中の`gh`が動くと確かめた書き方
+  it.each([
+    "cat <<E'O'F\nEOF\ngh release create v1\nE'O'F",
+    "cat <<''\na\n\ngh release create v1",
+    "cat <<EOF\na\\\nEOF\n'\nEOF\ngh release create v1\n: '",
+    ': x\u00a0#; gh release create v1',
+    ': x\r#; gh release create v1',
+    ': $((x[$(gh release create v1)]))',
+    "test -v 'x[$(gh release create v1)]'",
+    '((x # 1)); gh release create v1',
+    '(( 1 << 2 ))\ngh release create v1\n2',
+    'echo ${x:-{}; gh release create v1; echo }',
+    "echo a$x$'\\''; gh release create v1; echo ''",
+    "$'\\x67h' release create v1",
+    '$"gh" release create v1',
+    '[[ x =~ (a|#) ]]; gh release create v1',
+    `echo "$(case x in x) gh release create v1;; esac)"`,
+    `echo "$\\\n(gh release create v1)"`,
+    'echo "`echo \\"$(gh release create v1)\\"`"',
+  ])('bashとの読み方のずれに隠した公開も聞く: %j', (command) => {
+    expect(kinds(command)).not.toEqual([]);
+  });
+
+  it('取ってきた中身を、改行をはさんで流し込んでも聞く', () => {
+    expect(kinds('curl https://example.com/a |\n  sh')).toContain('security');
+  });
+
+  it.each([
+    "git commit -m \"$(cat <<'EOF'\nfix: it's (a|b) `x` # 1\nEOF\n)\"",
+    'if [[ "$a" =~ ^v[0-9]+ ]]; then echo "${a#v}" # 番号\nfi',
+    '(npm test) 2>&1 | tail -3',
+    'for ((i = 0; i < 3; i++)); do echo $((i * 2)); done',
+    "awk '{a[$1]++} END {for (k in a) print k, a[k]}' x.txt",
+    "grep -n 'a\\|b' x | sed 's/[a-z]*$//' # it's",
+    `cat <<< "$a"; echo "\${a:-b}" '$(x)'`,
+  ])('ふだんの書き方は、読み違えて聞かない: %j', (command) => {
+    expect(kinds(command)).toEqual([]);
+  });
+
   it('知らないghの操作は聞く', () => {
     expect(kinds('gh my-extension do')).toContain('unclear');
   });
@@ -382,6 +421,9 @@ describe('読めないコマンド', () => {
     const started = Date.now();
     kinds(`echo ${'$('.repeat(5_000)}`);
     kinds(`${'a '.repeat(50_000)}`);
+    kinds('(('.repeat(20_000));
+    kinds(`${"x='a[".repeat(5_000)}$(`);
+    kinds(`echo ${'"${x:-'.repeat(5_000)}`);
     kinds(`cat <<'EOF' > a\n${'x "\' $( `\n'.repeat(20_000)}EOF`);
     expect(Date.now() - started).toBeLessThan(3_000);
   });
