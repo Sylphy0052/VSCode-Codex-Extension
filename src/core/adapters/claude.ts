@@ -151,6 +151,7 @@ class ClaudeSession implements AgentSession {
     this.requests = new ClaudeRequests(start, this.agents, {
       send: (message) => this.process.send(message),
       isFrozen: () => this.isFrozen,
+      isInterrupting: () => this.isInterrupting,
       mode: () => this.mode,
       isTrusting: () => this.mode === 'trust' && this.isBoxed,
       outside: () => this.outside,

@@ -28,6 +28,8 @@ export interface RequestsHost {
   mode(): Mode;
   /** 計画への返事を待つ間、道具を全部断っているか。 */
   isFrozen(): boolean;
+  /** 利用者が止めて、CLIが止まるのを待っているか。 */
+  isInterrupting(): boolean;
   /** 下位のエージェントの名前。この会話ならundefined。 */
   nameOf(threadId: string): string | undefined;
 }
@@ -154,8 +156,9 @@ export class CodexRequests {
       void verdict.confirm().then((found) => {
         if (this.pending.get(key) !== checking) return;
         this.pending.delete(key);
-        // 待つ間に権限を変えたら、確かめた結果では通さない
-        const isStill = this.host.mode() === 'trust' && !this.host.isFrozen();
+        // 待つ間に権限を変えるか止めるかしたら、確かめた結果では通さない
+        const isStopping = this.host.isFrozen() || this.host.isInterrupting();
+        const isStill = this.host.mode() === 'trust' && !isStopping;
         if (found.how === 'deny') refuse(found.reason);
         else if (found.how === 'ask') ask(found.reason);
         else if (!isStill) ask(verdict.reason);

@@ -84,6 +84,8 @@ export interface RequestsHost {
   send(message: Raw): boolean;
   /** 計画への返事を待つ間、道具を全部断っているか。 */
   isFrozen(): boolean;
+  /** 利用者が止めて、CLIが止まるのを待っているか。 */
+  isInterrupting(): boolean;
   mode(): Mode;
   /** 「確認を省く」権限で動き、囲いが効いているか。 */
   isTrusting(): boolean;
@@ -267,8 +269,9 @@ export class ClaudeRequests {
     const verdict = await confirm();
     if (this.pending.get(call.id) !== waiting) return;
     this.pending.delete(call.id);
-    // 待つ間に権限を変えたら、確かめた結果では通さない
-    const isStill = this.host.isTrusting() && !this.host.isFrozen();
+    // 待つ間に権限を変えるか止めるかしたら、確かめた結果では通さない
+    const isStopping = this.host.isFrozen() || this.host.isInterrupting();
+    const isStill = this.host.isTrusting() && !isStopping;
     this.conclude(call, verdict.how === 'allow' && !isStill ? asking : verdict);
   }
 

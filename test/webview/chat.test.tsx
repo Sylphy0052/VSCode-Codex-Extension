@@ -715,6 +715,13 @@ describe('権限・モデル・深さ', () => {
     expect(waived).toContain('聞かずに通した');
     expect(allowed).toBe('許可した');
     expect(text()).toContain('ふだんなら聞く理由: リポジトリへ送る');
+    expect(waived).toContain('Autoモード');
+    await show([
+      { ...base, id: 'p', reason: '送る', isWaived: true, waivedTo: 'github.com/me/appのmain' },
+    ]);
+    const checked = document.querySelector('.result')?.textContent;
+    expect(checked).toContain('github.com/me/appのmain');
+    expect(checked).not.toContain('Autoモード');
   });
 });
 

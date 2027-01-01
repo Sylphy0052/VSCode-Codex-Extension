@@ -15,7 +15,7 @@ import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { review } from '../../src/core/review/review';
 import type { Mode } from '../../src/shared/model';
-import { FakeTools, temporaryDir } from './helpers';
+import { CHECKED, FakeCheck, FakeTools, temporaryDir } from './helpers';
 
 // やり取りの形は、Antigravity CLI 1.6.6の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -23,6 +23,8 @@ let sent: Raw[];
 let events: AgentEvent[];
 let lines: LineProcessOptions[];
 let isAuto: boolean;
+/** 事前に許した公開の確かめ。無ければ、確かめずに聞く。 */
+let check: FakeCheck | undefined;
 /** 見張りが動いて、印を置くか。 */
 let isGuardAlive: boolean;
 /** CLIが、会話を開いたときに選んでいる聞き方。 */
@@ -32,7 +34,7 @@ let session: AgentSession;
 
 beforeEach(() => {
   [sent, events, lines, isAuto, isGuardAlive] = [[], [], [], false, true];
-  [folder, cliMode] = [join(temporaryDir(), 'guard'), 'default'];
+  [folder, cliMode, check] = [join(temporaryDir(), 'guard'), 'default', undefined];
 });
 afterEach(() => {
   session.stop();
@@ -62,7 +64,10 @@ async function begin(mode: Mode, tools?: FakeTools, message = '頼む'): Promise
   }).start({
     ...{ cwd: '/work', mode, onSession: () => undefined },
     ...(tools === undefined ? {} : { tools }),
-    review: (action, doubt) => review(action, '/work', isAuto, doubt),
+    review: (action, doubt) => {
+      const verdict = review(action, '/work', isAuto, doubt);
+      return check?.offer(action, verdict) ?? verdict;
+    },
     emit: (event) => {
       if (event.type !== 'profile') events.push(event);
     },
@@ -245,6 +250,61 @@ describe('Antigravityの「確認を省く」', () => {
     run(7, 'rm -rf "$NONE/x"');
     await finish();
     expect(prompts()).toHaveLength(7);
+  });
+
+  describe('事前に許した公開の確かめ', () => {
+    let checking: FakeCheck;
+    beforeEach(async () => {
+      await begin('trust');
+      check = checking = new FakeCheck();
+    });
+
+    it('通すと決まるまで待たせ、行き先を残す', async () => {
+      run(1, 'git push origin main', { Cwd: '/work/sub' });
+      expect(chosen(1)).toBeUndefined();
+      expect(checking.asked).toMatchObject([{ at: '/work/sub' }]);
+      await checking.settle(CHECKED);
+      expect(chosen(1)).toBe('yes');
+      expect(events).toMatchObject([{ type: 'waived', to: 'lab.example/me/appのmain' }]);
+    });
+
+    it('聞くと決まれば、その理由で聞く', async () => {
+      run(1, 'git push origin main');
+      await checking.settle({ how: 'ask', reason: '許した行き先ではない（main）' });
+      expect(chosen(1)).toBeUndefined();
+      expect(events).toMatchObject([
+        { type: 'permission', reason: '許した行き先ではない（main）' },
+      ]);
+      const { requestId } = events.at(-1) as { requestId: string };
+      session.answer(requestId, { kind: 'permission', allow: true });
+      expect(chosen(1)).toBe('yes');
+    });
+
+    it('並んだ物を続けて断っても、直し方を全部、次に送る', async () => {
+      run(1, 'git push origin main');
+      run(2, 'gh pr merge 1');
+      await checking.settle(
+        { how: 'deny', reason: '分けて実行する' },
+        { how: 'deny', reason: '指定を外す' },
+      );
+      expect([1, 2].map(chosen)).toEqual(['no', 'no']);
+      await finish();
+      expect(prompts().at(-1)?.[0]).toContain('分けて実行する');
+      expect(prompts().at(-1)?.[0]).toContain('指定を外す');
+    });
+
+    it.each([
+      ['計画の返事を待つために止めた', () => session.freeze()],
+      ['利用者が止めた', () => session.interrupt()],
+    ])('待つ間に%sら、後から出た答えでは通さない', async (_, stop) => {
+      run(1, 'git push origin main');
+      stop();
+      const count = sent.length;
+      expect(chosen(1)).not.toBe('yes');
+      await checking.settle(CHECKED);
+      expect(sent).toHaveLength(count);
+      expect(events.map((e) => e.type)).not.toContain('waived');
+    });
   });
 
   it('計画の返事を待ち始めたら、書き直しを頼まない', async () => {

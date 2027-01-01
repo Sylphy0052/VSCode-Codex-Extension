@@ -11,6 +11,7 @@ import type {
   SpeechReview,
   ToolLink,
 } from '../../src/core/agent';
+import type { Action, Verdict } from '../../src/core/review/review';
 import { newestItems, newestSessions, type PastItem, type PastSession } from '../../src/core/past';
 import type { Catalog, Choice, CliId, Item, Usage, Mode } from '../../src/shared/model';
 
@@ -209,6 +210,31 @@ export function itemsOf<K extends Item['kind']>(
 ): Extract<Item, { kind: K }>[] {
   return items.filter((item): item is Extract<Item, { kind: K }> => item.kind === kind);
 }
+
+/** 公開の確かめの代わり。答えは、テストの側が決めて渡す。 */
+export class FakeCheck {
+  /** 確かめに回した操作。 */
+  readonly asked: Action[] = [];
+  private readonly waiting: ((verdict: Verdict) => void)[] = [];
+
+  offer(action: Action, verdict: Verdict): Verdict {
+    if (verdict.how !== 'ask' || verdict.publishing !== 'only') return verdict;
+    const confirm = (): Promise<Verdict> => {
+      this.asked.push(action);
+      return new Promise((done) => this.waiting.push(done));
+    };
+    return { ...verdict, confirm };
+  }
+  /** 待っている物へ、古い順に答える。 */
+  async settle(...verdicts: Verdict[]): Promise<void> {
+    for (const verdict of verdicts) this.waiting.shift()?.(verdict);
+    await new Promise((done) => setTimeout(done, 0));
+  }
+}
+export const CHECKED: Verdict = {
+  ...{ how: 'allow', publishing: 'only', waived: 'リポジトリへ送る（git push）' },
+  to: 'lab.example/me/appのmain',
+};
 
 /** 本物ではない認証情報。検査に引っ掛からないよう、つないで作る。 */
 export const FAKE_KEY = ['sk', 'ant', 'fake0123456789abcdefghij'].join('-');
