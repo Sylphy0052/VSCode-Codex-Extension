@@ -19,7 +19,7 @@ const RULES: [RegExp, string][] = [
   ],
   // コマンドの引数で渡す物。`--max-token 200000` や `--password-file` は残す
   [
-    /((?<![\w-])--?(?:[\w-]{0,40}-)?(?:api-?key|secret|token(?!\s{1,20}\d+(?:\s|$))|passw(?:or)?d|credentials?)\s{1,20}["']?)(?=[^\s"',;]{0,500}\d)[^\s"',;]{6,}/gi,
+    /((?<![\w-])--?(?:[\w-]{0,40}-)?(?:api-?key|secret|token(?!\s{1,20}\d{1,7}(?:\s|$))|passw(?:or)?d|credentials?)\s{1,20}["']?)(?=[^\s"',;]{0,500}\d)[^\s"',;]{6,}/gi,
     `$1${REDACTED}`,
   ],
   [

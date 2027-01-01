@@ -117,10 +117,9 @@ export class SendQueue {
   get count(): number {
     return this.saved.entries.length;
   }
-  /** 利用者が書いた指示の数。別の会話の文と、引き継いだ始めの文は数えない。 */
+  /** 利用者が書いた指示の数。別の会話の文は数えない。 */
   get countOfUser(): number {
-    const isOfUser = (entry: Entry): boolean => entry.from === undefined && !isOpeningEntry(entry);
-    return this.saved.entries.filter(isOfUser).length;
+    return this.saved.entries.filter(({ from }) => from === undefined).length;
   }
   /** 止めていない指示が残っているか。応答が終わると、続けて送る。 */
   get isMoving(): boolean {

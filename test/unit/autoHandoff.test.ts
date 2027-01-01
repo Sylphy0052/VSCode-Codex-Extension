@@ -627,6 +627,22 @@ describe('裏の作業を待つ', () => {
     expect(notices(parent)[0]).toContain(`「${next}」`);
   });
 
+  it('中断した後は、同じ作業が残っていても、待った長さを数え直す', async () => {
+    [cli.background, cli.tasks, cli.endsAtOnce] = [1, [task('b1')], true];
+    const parent = long();
+    await vi.advanceTimersByTimeAsync(TELL_WAIT_MS / 2);
+    parent.send('続けて', 'edit');
+    await patrolled();
+    parent.interrupt();
+    parent.send('やり直して', 'edit');
+    finish();
+    cli.emit(LONG);
+    await vi.advanceTimersByTimeAsync(TELL_WAIT_MS / 2 + 2_000);
+    expect(notices(parent).join()).not.toContain('待っている');
+    await vi.advanceTimersByTimeAsync(TELL_WAIT_MS / 2);
+    expect(notices(parent).join()).toContain('待っている');
+  });
+
   it('時刻を決めた予約があって数が分からなければ、理由を1回知らせて始めない', async () => {
     cli.background = undefined;
     const parent = long();

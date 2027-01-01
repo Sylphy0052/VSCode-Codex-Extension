@@ -46,6 +46,10 @@ describe('認証情報を伏せる', () => {
     expect(redact(text)).toBe(text);
   });
 
+  it('数だけの値は、量の指定より長ければ伏せる', () => {
+    expect(redact('login --token 1234567890')).toBe(`login --token ${REDACTED}`);
+  });
+
   it('切る位置をまたぐ認証情報も、伏せてから切る', () => {
     const out = redactAndCut(`${'あ'.repeat(10)}${FAKE_KEY}${'い'.repeat(100)}`, 16);
     expect(out).not.toContain('sk-');
