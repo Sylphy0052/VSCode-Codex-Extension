@@ -231,7 +231,9 @@ describe('会話の画面', () => {
     start();
     const panel = openChat();
     send(panel, '頼む', 'trust');
-    const push = { kind: 'command', command: 'git push', isContained: false } as const;
+    // ほかの操作が混ざるpushは、許した範囲があるときだけ確かめて、分けさせる
+    const command = 'git status && git push';
+    const push = { kind: 'command', command, isContained: false } as const;
     expect(cli.starts[0]?.review?.(push)).not.toHaveProperty('confirm');
     mock.settings.set('allowedPublishing', [{ repository: 'github.com/me/app', allow: ['push'] }]);
     expect(cli.starts[0]?.review?.(push)).toHaveProperty('confirm');

@@ -1130,8 +1130,12 @@ describe('確認を省く権限', () => {
     );
     conversation.send('頼む', 'trust');
     const review = (command: string) => cli.starts[0]?.review?.({ ...PUSH, command });
-    expect(review('git push')).not.toHaveProperty('confirm');
+    // ほかの操作が混ざるpushは、許した範囲があるときだけ確かめて、分けさせる
+    expect(review('git status && git push')).not.toHaveProperty('confirm');
+    // pushだけなら、範囲が空でも、リポジトリの設定で別のコマンドが動かないかを確かめる
+    expect(review('git push')).toHaveProperty('confirm');
     allowed = [{ repository: 'github.com/me/app', allow: ['push'], mergeInto: [], pushTo: [] }];
+    expect(review('git status && git push')).toHaveProperty('confirm');
     expect(review('git push')).toHaveProperty('confirm');
     expect(review('git reset --hard')).not.toHaveProperty('confirm');
     expect(review('git push --force')).not.toHaveProperty('confirm');
