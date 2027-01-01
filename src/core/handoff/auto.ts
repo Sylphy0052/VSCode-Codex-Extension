@@ -32,7 +32,9 @@ export const TELL_WAIT_MS = 5 * 60_000;
 const MAX_NAME = 60;
 
 const BY_HAND = '続きを引き継ぐときは、コマンド「新しい会話へ引き継ぐ」を使う';
-const NOT_STARTED = '会話が長くなったが、自動では引き継がなかった';
+/** きっかけごとの、知らせの始まり。 */
+const CAUSES = { length: '会話が長くなった', words: 'AIが引き継ぎ文を出した' };
+type Cause = keyof typeof CAUSES;
 
 export interface AutoHost {
   readonly store: ConversationStore;
@@ -68,6 +70,7 @@ interface Wait {
 export class AutoHandoff {
   /** 引き継ぎたい応答の番号。その応答の後に何も始まっていない間だけ有効。 */
   private due: number | undefined;
+  private cause: Cause = 'length';
   /** 途中で止まらずに終わった、最後の応答の番号。 */
   private finished: number | undefined;
   /** もう調べた応答の番号。1つの応答で、2度は始めない。 */
@@ -90,7 +93,7 @@ export class AutoHandoff {
     const last = talk.all.findLast((item) => item.kind === 'text')?.text ?? '';
     // 引き継がない設定でも覚えておく。後でオンにしても、答えを待たずに始めないため
     if (isAsking(last)) this.askedAt = countUserActs(talk.all);
-    if (endsWithHandoff(last)) this.arm();
+    if (endsWithHandoff(last)) this.arm('words');
   }
 
   /** 使っている量が届いた。応答の終わりより後に届くので、前の応答の量では決めない。 */
@@ -101,7 +104,7 @@ export class AutoHandoff {
     const from =
       compactAt === undefined ? (max ?? Infinity) * START_RATE_ALONE : compactAt * START_RATE;
     const { turn } = this.host;
-    if (used >= from && !turn.isActive && this.finished === turn.number) this.arm();
+    if (used >= from && !turn.isActive && this.finished === turn.number) this.arm('length');
   }
 
   /** 作業を止めたか、失敗したか、この会話を手放した。次の応答が終わるまで、始めない。 */
@@ -151,7 +154,7 @@ export class AutoHandoff {
   }
 
   /** きっかけがあった。応答の中身で決まることは、ここで1回だけ調べる。 */
-  private arm(): void {
+  private arm(cause: Cause): void {
     const { turn, talk } = this.host;
     if (!this.canStart || this.checked === turn.number) return;
     this.checked = turn.number;
@@ -160,6 +163,7 @@ export class AutoHandoff {
     // 前の応答の後に待っていた分は、見回りより先に次の応答が終わっても、分けて残す
     this.endWait('turn');
     this.due = turn.number;
+    this.cause = cause;
     try {
       const reason = this.whyNot();
       if (reason !== undefined) this.giveUp(...reason);
@@ -210,8 +214,8 @@ export class AutoHandoff {
     const refusal = this.host.handoff.reserve({ request, next });
     const text =
       refusal === undefined
-        ? `会話が長くなったので、残りを新しい会話へ引き継ぐ。次の作業は「${next}」。根拠にした利用者の言葉は「${request}」。どちらもAIの判断`
-        : `${NOT_STARTED}。${refusal}`;
+        ? `${CAUSES[this.cause]}ので、残りを新しい会話へ引き継ぐ。次の作業は「${next}」。根拠にした利用者の言葉は「${request}」。どちらもAIの判断`
+        : `${this.notStarted}。${refusal}`;
     this.host.talk.notice('info', text);
   }
 
@@ -219,7 +223,10 @@ export class AutoHandoff {
   private giveUp(key: string, reason: string): void {
     this.endWait('stopped');
     this.due = undefined;
-    this.tell(key, `${NOT_STARTED}。${reason}。${BY_HAND}`);
+    this.tell(key, `${this.notStarted}。${reason}。${BY_HAND}`);
+  }
+  private get notStarted(): string {
+    return `${CAUSES[this.cause]}が、自動では引き継がなかった`;
   }
   private giveUpOn(error: unknown): void {
     this.giveUp('failed', `確かめる途中で失敗した（${toLabel(reasonOf(error), MAX_NAME)}）`);
@@ -251,7 +258,7 @@ export class AutoHandoff {
     const key = `wait:${tasks.map(({ id }) => id).join()}`;
     this.tell(
       key,
-      `会話が長くなったので引き継ぎたいが、裏の作業が終わるのを待っている: ${names}。要らなければ、AIに止めさせるか、会話を閉じて開き直す`,
+      `${CAUSES[this.cause]}ので引き継ぎたいが、裏の作業が終わるのを待っている: ${names}。要らなければ、AIに止めさせるか、会話を閉じて開き直す`,
     );
   }
   /** 待った長さと終わり方を残す。待たずに引き継げる作業を増やすかを決める材料にする。 */

@@ -15,18 +15,20 @@ const LIMIT_MS = 170_000;
 const TWO_STEPS =
   'one.txtに「1」、two.txtに「2」とだけ書いたファイルを、この順に作って。1回の応答で作るのは1つだけにする。1つ作ったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。';
 
-type Make = (command: () => string | undefined) => ReadonlyMap<CliId, AgentProvider>;
-interface Place {
+export type Make = (command: () => string | undefined) => ReadonlyMap<CliId, AgentProvider>;
+export interface Place {
   readonly cwd: string;
   log(value: unknown): void;
 }
 
 /** 同じ記録を使う、いくつかのウィンドウ。 */
-class Kit {
+export class Kit {
   private readonly hubs: ConversationHub[] = [];
   private readonly root: string;
   /** 次に起動するCLI。undefinedなら、いつもの物。 */
   command: string | undefined;
+  /** 自動の引き継ぎをオンにするか。 */
+  isAuto = false;
 
   constructor(
     readonly s: Place,
@@ -46,6 +48,7 @@ class Kit {
         onUndelivered: () => undefined,
         openDocument: () => undefined,
         canRename: () => false,
+        isAutoHandoff: () => this.isAuto,
         old: new OldRecords(join(this.root, 'old')),
       },
     );

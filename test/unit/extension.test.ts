@@ -239,6 +239,15 @@ describe('会話の画面', () => {
     expect(cli.starts[0]?.review?.(push)).toHaveProperty('confirm');
   });
 
+  it('自動の引き継ぎは初めから会話まで届き、設定で切ると届かない', () => {
+    onTestFinished(() => mock.settings.clear());
+    start();
+    send(openChat(), '頼む');
+    mock.settings.set('autoHandoff', false);
+    send(openChat(), '頼む');
+    expect(cli.starts.map(({ willHandOff }) => willHandOff)).toEqual([true, undefined]);
+  });
+
   it('形の違う知らせは捨てる', () => {
     start();
     const panel = openChat();

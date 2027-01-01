@@ -168,6 +168,7 @@ describe('自動の引き継ぎのきっかけ', () => {
     await settled();
     expect(isMoved(parent)).toBe(true);
     expect(sends()[1]?.text).toContain('schema: handoff/v1');
+    expect(notices(parent).join()).toContain('AIが引き継ぎ文を出したので');
   });
 
   it('1つの応答では、2度聞かない', async () => {
