@@ -118,6 +118,23 @@ describe('CLIが起動した物も含めて、いなくなったことの確認'
     expect(family.left()).toEqual([]);
   });
 
+  it('控える時に1度読めなくても、読み直して控える', () => {
+    let count = 0;
+    let now = running([
+      [NOBODY, 1, 'a'],
+      [NOBODY + 1, NOBODY, 'b'],
+    ]);
+    const family = new Family(NOBODY, () => {
+      count += 1;
+      if (count === 1) throw new Error('読めない');
+      return now;
+    });
+    now = running([[NOBODY + 1, 1, 'b']]);
+    expect(family.left()).toEqual([NOBODY + 1]);
+    now = new Map();
+    expect(family.left()).toEqual([]);
+  });
+
   it('控えられず、印も付いていないCLIは、いなくなったとしない', () => {
     let isBroken = true;
     const family = new Family(NOBODY, () => {
@@ -138,9 +155,12 @@ describe('CLIが起動した物も含めて、いなくなったことの確認'
   });
 
   it('終わって、親に引き取られるのを待っている物は、残っているとみなさない', async () => {
-    const { pid = 0 } = alive('sh', ['-c', 'sleep 0.3 & exec sleep 60']);
+    const { pid = 0 } = alive('sh', ['-c', 'sleep 60 & exec sleep 60']);
     await vi.waitFor(() => expect(new Family(pid).left()).toHaveLength(2));
     const family = new Family(pid);
+    const child = family.left().find((each) => each !== pid) ?? 0;
+    // 親はsleepに替わっているので、終わった子を引き取らない
+    kill(child);
     await vi.waitFor(() => expect(family.left()).toEqual([pid]));
   });
 

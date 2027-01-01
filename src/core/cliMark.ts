@@ -24,9 +24,11 @@ export function spawnCli(
   return child;
 }
 
-/** そのCLIの印が付いた物を、pidsから選ぶ。印を読めなければundefined（macOSと、印を付けずに起動した物）。 */
-export function markedBy(cli: number, pids: Iterable<number>): number[] | undefined {
-  const mark = marks.get(cli);
+/** そのCLIに付けた印。番号は使い回されるので、CLIを手放す時に読む。 */
+export const markOf = (cli: number): string | undefined => marks.get(cli);
+
+/** 印が付いた物を、pidsから選ぶ。印を読めなければundefined（macOSと、印を付けずに起動した物）。 */
+export function markedWith(mark: string | undefined, pids: Iterable<number>): number[] | undefined {
   if (process.platform !== 'linux' || mark === undefined) return undefined;
   return [...pids].filter((pid) => {
     try {

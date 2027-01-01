@@ -1,14 +1,14 @@
 /** 止めたCLIが、起動した子も含めて、本当にいなくなったかを確かめる。 */
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
-import { markedBy } from './cliMark';
+import { markedWith, markOf } from './cliMark';
 import { KILL_AFTER_MS } from './lineProcess';
 
 /** 止めるよう頼んでから、いなくなるのを待つ長さ。強く止めるまでの時間より長くする。 */
 export const GONE_WITHIN_MS = KILL_AFTER_MS + 3_000;
 const LOOK_MS = 100;
 /** `ps`の答えを待つ長さ。待つ間は、拡張機能の全部が止まる。 */
-const PS_MS = 5_000;
+const PS_MS = 2_000;
 
 interface Running {
   parent: number;
@@ -30,13 +30,16 @@ export class Family {
   private readonly members = new Map<number, string>();
   /** CLIが起動した物を、木をたどって控えられなかったか。 */
   private readonly isLate: boolean;
+  private readonly mark: string | undefined;
 
   constructor(
     /** CLIの番号。自分の組を率いている。 */
     readonly pid: number,
     private readonly list: ListRunning = listRunning,
   ) {
-    const all = this.read();
+    this.mark = markOf(pid);
+    // CLIを止めた後では、もう控えられない。1度の失敗であきらめず、読み直す
+    const all = this.read() ?? this.read();
     const own = all?.get(pid);
     this.isLate = own === undefined;
     if (all === undefined || own === undefined) return;
@@ -63,7 +66,7 @@ export class Family {
   /** 印の付いた物を足す。印を読めない環境ならfalse。 */
   private addMarked(all: ReturnType<ListRunning>): boolean {
     if (process.platform === 'win32') return true;
-    const marked = markedBy(this.pid, all.keys());
+    const marked = markedWith(this.mark, all.keys());
     for (const pid of marked ?? []) this.members.set(pid, all.get(pid)?.started ?? '');
     return marked !== undefined;
   }
