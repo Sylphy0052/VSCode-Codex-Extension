@@ -913,6 +913,12 @@ describe('Codexの残量と下位のエージェント', () => {
     const params = { threadId: 'th2', itemId: 'c', command: 'touch a', cwd: '/work' };
     receive({ id: 9, method: 'item/commandExecution/requestApproval', params });
     expect(events.at(-1)).toMatchObject({ type: 'permission', agent: 'reader' });
+    const questions = [{ id: 'q', question: '色は?', isSecret: false, options: [] }];
+    receive({
+      ...{ id: 10, method: 'item/tool/requestUserInput' },
+      params: { threadId: 'th2', questions },
+    });
+    expect(events.at(-1)).toMatchObject({ type: 'question', agent: 'reader' });
   });
 
   it('権限を変えてCLIを開き直すと、動いていたエージェントは止めたと知らせる', async () => {

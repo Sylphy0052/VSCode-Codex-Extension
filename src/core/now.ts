@@ -75,7 +75,7 @@ function textOf(items: Item[], kind: 'user' | 'text'): string | undefined {
  */
 function beforeOf(items: Item[], request: ItemOf<'permission' | 'question'>): string | undefined {
   // 下位のエージェントの要求の前にあるのは、親が書いた文
-  if (request.kind === 'permission' && request.agent !== undefined) return undefined;
+  if (request.agent !== undefined) return undefined;
   for (const item of items.toReversed()) {
     switch (item.kind) {
       case 'text':

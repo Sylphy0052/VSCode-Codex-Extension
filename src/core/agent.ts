@@ -66,7 +66,7 @@ export type AgentEvent =
     }
   /** ふだんなら聞く操作を、聞かずに通した。toは、利用者が事前に許した公開の行き先。無ければ、Autoモードで通した。 */
   | { type: 'waived'; title: string; detail: string; agent?: string; reason: string; to?: string }
-  | { type: 'question'; requestId: string; questions: Question[] }
+  | { type: 'question'; requestId: string; questions: Question[]; agent?: string }
   | { type: 'plan'; requestId: string; markdown: string }
   | ({ type: 'profile' } & Profile)
   | ({ type: 'context' } & ContextUse)

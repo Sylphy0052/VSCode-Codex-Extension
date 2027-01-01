@@ -233,13 +233,16 @@ describe('要求の直前に、AIが書いた説明', () => {
     expect(card()?.before).toBe('試験で確かめる');
   });
 
-  it('下位のエージェントの要求には、親が書いた文を付けない', () => {
+  it.each([
+    { type: 'permission' as const, requestId: 'r', title: 'Bash', detail: 'ls', agent: 'Explore' },
+    { type: 'question' as const, requestId: 'q', questions: [], agent: 'Explore' },
+  ])('下位のエージェントの要求には、親が書いた文を付けない（$type）', (request) => {
     start();
     begin('作業');
     say('調べ物を任せる');
-    cli.emit({ type: 'permission', requestId: 'r', title: 'Bash', detail: 'ls', agent: 'Explore' });
+    cli.emit(request);
     openNow();
-    expect(card()?.item).toMatchObject({ kind: 'permission', agent: 'Explore' });
+    expect(card()?.item).toMatchObject({ kind: request.type, agent: 'Explore' });
     expect(card()?.before).toBeUndefined();
   });
 

@@ -232,6 +232,8 @@ export type Item =
       id: string;
       kind: 'question';
       questions: Question[];
+      /** 聞いた、下位のエージェントの名前。 */
+      agent?: string;
       /** どの応答で出た要求か（src/core/talk.tsのturnId）。この番号が無い古い記録もある。 */
       turnId?: string;
       state: 'waiting' | 'answered' | 'expired';

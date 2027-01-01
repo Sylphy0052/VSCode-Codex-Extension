@@ -822,6 +822,9 @@ describe('Claude Codeの残量と下位のエージェント', () => {
     const request = { ...(ask('Bash', { command: 'ls' })['request'] as Raw), agent_id: 'k1' };
     receive({ ...ask('Bash', {}), request });
     expect(events.at(-1)).toMatchObject({ type: 'permission', agent: '調べる' });
+    const question = ask('AskUserQuestion', { questions: [] });
+    receive({ ...question, request: { ...(question['request'] as Raw), agent_id: 'k1' } });
+    expect(events.at(-1)).toMatchObject({ type: 'question', agent: '調べる' });
   });
 
   it('応答が終わるたびに残量を聞き、要約が始まる量とモデルの上限を分けて返す', () => {
