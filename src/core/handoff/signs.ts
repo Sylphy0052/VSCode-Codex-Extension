@@ -3,7 +3,8 @@ import type { Item } from '../../shared/model';
 
 /** 問いかけを探す、終わりからの行の数。 */
 const ASKING_LINES = 3;
-const ASKING = /([？?]|(ます|です|よい|いい|ない|べき|どれ|どちら)か。?)\s*(\*\*|」|\))?\s*$/;
+const ASKING =
+  /([？?]|(ます|です|でしょう|ません|ましょう|よい|いい|ない|べき|どれ|どちら)か。?)\s*(\*\*|」|\)|）)?。?\s*$/;
 /** 引き継ぎ文の見出しを探す、囲いの始めからの行の数。 */
 const HEADING_LINES = 3;
 const HANDOFF_HEADING = /^schema:\s*handoff\/v1\s*$/;

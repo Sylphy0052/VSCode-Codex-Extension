@@ -36,6 +36,6 @@ export interface ConversationOptions {
   makeTools?(speaker: Speaker): ToolLink;
   /** 引き継ぎ先の会話を作り、始めの文を渡す（handoff/handoff.ts）。 */
   passOn?(heir: Heir, isLate: boolean): boolean;
-  /** 引き継ぎ先へ渡し終えた。 */
-  onPassed?(heirId: string): void;
+  /** 引き継ぎ先へ渡し終えた。isAuto: 利用者が頼まずに、自動で始めた物か。 */
+  onPassed?(heirId: string, isAuto: boolean): void;
 }

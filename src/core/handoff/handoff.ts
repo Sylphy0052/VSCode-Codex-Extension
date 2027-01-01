@@ -43,8 +43,8 @@ export interface HandoffHost {
    * isLate: 落ちた後のやり直しか。利用者が続けるまで送らない。別のウィンドウが作っている途中ならfalse。
    */
   passOn(heir: Heir, isLate: boolean): boolean;
-  /** 引き継ぎ先を、利用者に見せる。 */
-  show(heirId: string): void;
+  /** 引き継ぎ先を、利用者に見せる。isAuto: 利用者が頼まずに、自動で始めた物か。 */
+  show(heirId: string, isAuto: boolean): void;
 }
 
 const NOTHING = 'まだやり取りが無いので、引き継ぐ物が無い';
@@ -226,15 +226,15 @@ export class Handoff {
       this.failure = undefined;
       // 続きは引き継ぎ先にある。この会話を、返事や作業を待つ物に数えない
       this.host.record.update({ closed: true });
-      this.show(outcome.heir.id);
+      this.show(outcome.heir);
     } catch (error) {
       this.report(`新しい会話へ渡せない: ${reasonOf(error)}。渡せるまで、やり直す`);
     }
   }
   /** 開けなくても、続きはもう動いている。渡し直さない。 */
-  private show(heirId: string): void {
+  private show({ id, autoRuns }: Heir): void {
     try {
-      this.host.show(heirId);
+      this.host.show(id, autoRuns !== undefined);
     } catch (error) {
       this.report(`新しい会話のタブを開けない: ${reasonOf(error)}。「いま」から開く`);
     }

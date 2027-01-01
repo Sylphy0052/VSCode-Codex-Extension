@@ -11,7 +11,7 @@ const MAX_PURPOSE = 1_000;
 const MAX_SAID = 1_500;
 const MAX_ALL_SAID = 4_000;
 const MAX_ANSWER = 4_000;
-/** 引き継ぎ文で終わる応答の長さ。始めの見出しと前提を切らないよう、ふつうの応答より長く残す。 */
+/** 引き継ぎ文のある応答の長さ。始めの見出しと前提を切らないよう、ふつうの応答より長く残す。 */
 const MAX_HANDOFF = 12_000;
 /** 利用者の発言の前に、AIが尋ねた文の、合計の長さ。 */
 const MAX_ALL_ASKED = 12_000;
@@ -80,13 +80,9 @@ export const isAskedTooLong = (voices: readonly Voice[]): boolean =>
   (saidIn(voices).at(-1)?.asked?.length ?? 0) > MAX_ANSWER;
 
 /** 利用者の最後の発言より後の、AIの文。 */
-function lastAnswer(voices: readonly Voice[]): string {
+function lastAnswers(voices: readonly Voice[]): string[] {
   const from = voices.findLastIndex(({ who }) => who === 'user') + 1;
-  return voices
-    .slice(from)
-    .filter(({ who }) => who === 'ai')
-    .map(({ text }) => text)
-    .join('\n\n');
+  return voices.slice(from).flatMap(({ who, text }) => (who === 'ai' ? [text] : []));
 }
 
 const PLAN_NAMES: Record<PlanState, string> = {
@@ -116,7 +112,7 @@ export function makeOpening(from: Inheritance): Opening {
   const said = newest(all);
   const purpose = from.before?.purpose ?? head(own[0]?.text ?? '', MAX_PURPOSE);
   const skipped = all.length - said.length;
-  const answer = lastAnswer(from.voices);
+  const answers = lastAnswers(from.voices);
   const files = from.files.slice(-MAX_FILES);
   const part = (name: string, text: string): string[] =>
     text === '' ? [] : [`## ${name}\n${text}`];
@@ -137,7 +133,8 @@ export function makeOpening(from: Inheritance): Opening {
     ),
   ];
   const { judged } = from;
-  const maxAnswer = endsWithHandoff(answer) ? MAX_HANDOFF : MAX_ANSWER;
+  // 引き継ぎ文の後に、裏の作業の結果を読んだ応答が続くことがある
+  const maxAnswer = answers.some(endsWithHandoff) ? MAX_HANDOFF : MAX_ANSWER;
   const rest = [
     ...part('前の会話の題', line(from.title)),
     ...(judged === undefined
@@ -149,7 +146,7 @@ export function makeOpening(from: Inheritance): Opening {
     ...said.flatMap(({ asked = '' }, index) =>
       part(`利用者の発言${index + 1}の直前に、AIが尋ねた文`, toPast(asked)),
     ),
-    ...part('AIの最後の応答', toPast(tail(answer, maxAnswer))),
+    ...part('AIの最後の応答', toPast(tail(answers.join('\n\n'), maxAnswer))),
     ...part('最後の作業の終わり方', from.isCut ? '途中で止まった。どこまで済んだかを確かめる' : ''),
     ...(isApproved ? [] : planned),
     ...part(

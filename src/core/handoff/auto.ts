@@ -78,8 +78,10 @@ export class AutoHandoff {
   /** 答えを待っている質問。別の質問か、応答か、停止で置き換わる。 */
   private judging: object | undefined;
   private wait: Wait | undefined;
-  /** AIが尋ねた時の、利用者の発言の数。増えるまでは、ほかの応答が挟まっても返事待ち。 */
-  private askedAt: number | undefined;
+  /** まだ判断していない引き継ぎ文が出た時の、利用者の発言の数。増えるまでは、ほかの応答が挟まってもきっかけになる。 */
+  private documentAt: number | undefined;
+  /** 裏の作業を待った記録を残せなかった理由。次の見回りで知らせる。 */
+  private unwritten: string | undefined;
   /** もう知らせた理由。 */
   private readonly told = new Set<string>();
 
@@ -87,13 +89,15 @@ export class AutoHandoff {
 
   /** 応答が、途中で止まらずに終わった。 */
   onEnd(): void {
-    const { turn, talk } = this.host;
+    const { turn, talk, record } = this.host;
     if (turn.isActive) return;
     this.finished = turn.number;
-    const last = talk.all.findLast((item) => item.kind === 'text')?.text ?? '';
-    // 引き継がない設定でも覚えておく。後でオンにしても、答えを待たずに始めないため
-    if (isAsking(last)) this.askedAt = countUserActs(talk.all);
-    if (endsWithHandoff(last)) this.arm('words');
+    const acts = countUserActs(talk.all);
+    // 引き継がない設定でも、会話の記録に残す。後でオンにしても、開き直しても、答えを待たずに始めないため
+    if (isAsking(talk.lastText)) record.update({ askedAt: acts });
+    if (endsWithHandoff(talk.lastText)) this.documentAt = acts;
+    // 裏の作業の結果を読むだけの応答が挟まっても、引き継ぎ文のきっかけを失わない
+    if (this.documentAt === acts) this.arm('words');
   }
 
   /** 使っている量が届いた。応答の終わりより後に届くので、前の応答の量では決めない。 */
@@ -112,12 +116,14 @@ export class AutoHandoff {
     this.endWait('stopped');
     this.due = undefined;
     this.finished = undefined;
+    this.documentAt = undefined;
     this.judging = undefined;
   }
 
   /** 始められるなら始める。定期的に呼ぶ。 */
   check(): void {
     const { turn, runner } = this.host;
+    this.tellUnwritten();
     if (this.due === undefined) return;
     if (turn.isActive || turn.number !== this.due || !this.canStart) {
       this.endWait(this.canStart ? 'turn' : 'stopped');
@@ -127,6 +133,7 @@ export class AutoHandoff {
     }
     const count = runner.backgroundCount;
     if (count === undefined) {
+      if (!this.host.isAtBreak()) return;
       this.giveUp('unsure', '裏の作業や、時刻を決めた予約が残っているかを確かめられない');
       return;
     }
@@ -142,6 +149,11 @@ export class AutoHandoff {
     });
   }
 
+  /** AIが尋ねてから、利用者がまだ何も言っていないか。 */
+  private get isUnanswered(): boolean {
+    const { askedAt } = this.host.record.info;
+    return askedAt !== undefined && countUserActs(this.host.talk.all) <= askedAt;
+  }
   /** 設定・CLI・ウィンドウから見て、この会話を自動で引き継いでよいか。 */
   private get canStart(): boolean {
     const { provider, record } = this.host;
@@ -155,11 +167,11 @@ export class AutoHandoff {
 
   /** きっかけがあった。応答の中身で決まることは、ここで1回だけ調べる。 */
   private arm(cause: Cause): void {
-    const { turn, talk } = this.host;
+    const { turn } = this.host;
     if (!this.canStart || this.checked === turn.number) return;
     this.checked = turn.number;
     // AIの問いは見えているので、知らせない。利用者が答えた応答が終わると、また調べる
-    if (this.askedAt === countUserActs(talk.all)) return;
+    if (this.isUnanswered) return;
     // 前の応答の後に待っていた分は、見回りより先に次の応答が終わっても、分けて残す
     this.endWait('turn');
     this.due = turn.number;
@@ -201,6 +213,7 @@ export class AutoHandoff {
   }
 
   private decide(found: Judgement | string): void {
+    this.documentAt = undefined;
     if (typeof found === 'string') {
       this.giveUp('failed', `残りの作業を確かめられない（${toLabel(found, MAX_NAME)}）`);
     } else if (found.state === 'continue') this.begin(found);
@@ -272,12 +285,24 @@ export class AutoHandoff {
     const left = new Set(runner.background.map(({ id }) => id));
     // 作業の終わりを読む応答が、次の見回りより先に始まることがある
     const isGone = how === 'turn' && !wait.tasks.some(({ id }) => left.has(id));
-    store.handoffs.addWait(record.info.id, {
-      at: new Date(wait.since).toISOString(),
-      ms: Date.now() - wait.since,
-      how: isGone ? 'gone' : how,
-      tasks: wait.tasks.map(({ kind, name }) => ({ kind, name: toLabel(name, MAX_NAME) })),
-    });
+    try {
+      store.handoffs.addWait(record.info.id, {
+        at: new Date(wait.since).toISOString(),
+        ms: Date.now() - wait.since,
+        how: isGone ? 'gone' : how,
+        tasks: wait.tasks.map(({ kind, name }) => ({ kind, name: toLabel(name, MAX_NAME) })),
+      });
+    } catch (error) {
+      // 作業を止める途中にも通る。数えるための記録が書けないだけで、止める処理をやめない
+      this.unwritten = reasonOf(error);
+    }
+  }
+  private tellUnwritten(): void {
+    const { unwritten } = this;
+    if (unwritten === undefined) return;
+    this.unwritten = undefined;
+    const reason = toLabel(unwritten, MAX_NAME);
+    this.tell('unwritten', `裏の作業を待った時間を、記録に残せなかった（${reason}）`);
   }
 
   /** 判定を待つ間に変わると、答えを捨てる物。 */

@@ -160,6 +160,10 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
     }
     case 'openLink':
       return isText(raw['href']) ? { type: 'openLink', href: raw['href'] } : undefined;
+    case 'drafting': {
+      const { isDrafting } = raw;
+      return typeof isDrafting === 'boolean' ? { type: 'drafting', isDrafting } : undefined;
+    }
     case 'handoff': {
       const op = HANDOFF_OPS.find((each) => each === raw['op']);
       return op === undefined ? undefined : { type: 'handoff', op };

@@ -123,6 +123,10 @@ export function App({ saved, post, save }: AppProps) {
     ...[conversationId, draft, cli, mode, choice, answers, editing, isShowingChanges],
   ]);
 
+  // 自動の引き継ぎが、書いている途中のタブを替えないように知らせる
+  const isDrafting = draft.trim() !== '';
+  useEffect(() => post({ type: 'drafting', isDrafting }), [isDrafting]);
+
   // 直している間に、ほかのウィンドウが送ったか消した
   const queued = view?.meta.queue?.entries;
   useEffect(() => {

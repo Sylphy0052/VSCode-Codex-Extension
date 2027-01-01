@@ -1,9 +1,9 @@
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Conversation } from '../../src/core/conversation';
 import { MAX_RUNS, TELL_WAIT_MS } from '../../src/core/handoff/auto';
-import type { HandoffWait } from '../../src/core/handoff/box';
+import { HandoffBox, type HandoffWait } from '../../src/core/handoff/box';
 import { JUDGE_MS, readJudgement } from '../../src/core/handoff/judge';
 import { endsWithHandoff, isAsking } from '../../src/core/handoff/signs';
 import { OldRecords } from '../../src/core/lineage/old';
@@ -20,12 +20,14 @@ const DOCUMENT = '````\n# 継続 2027-01-02 main\nschema: handoff/v1\n次:\n1. �
 let root: string;
 let cli: FakeProvider;
 let isOn: boolean;
+let isAuto: boolean;
 let allowed: Allowed[];
 beforeEach(() => {
   vi.useFakeTimers();
   root = temporaryDir();
   cli = new FakeProvider();
   isOn = true;
+  isAuto = false;
   allowed = [];
   answer('continue');
 });
@@ -40,6 +42,7 @@ function window(): ConversationHub {
     onUndelivered: () => undefined,
     openDocument: () => undefined,
     isAutoHandoff: () => isOn,
+    isAuto: () => isAuto,
     allowedPublishing: () => allowed,
     old: new OldRecords(join(root, 'old')),
   });
@@ -75,6 +78,22 @@ function long(hub = window(), text?: string): Conversation {
   return parent;
 }
 const settled = () => vi.advanceTimersByTimeAsync(100);
+/** 見回りが1回は通る長さ。 */
+const patrolled = () => vi.advanceTimersByTimeAsync(3_000);
+/** 別の会話から文が届いた。 */
+function letter(to: string): void {
+  new ConversationStore(root).requests.post(to, {
+    ...{ id: 'r1', createdAt: new Date().toISOString(), kind: 'message', text: '別の頼み' },
+    from: { id: 'other', title: '別の会話', cli: 'claude' },
+    expectReply: false,
+  });
+}
+/** 別のウィンドウが、この会話を引き取った。戻り値は、そのウィンドウがいなくなったことにする。 */
+function takeAway({ info }: Conversation): () => void {
+  const path = join(root, 'conversations', info.id, 'owner.json');
+  writeFileSync(path, JSON.stringify({ owner: 'other', pid: process.pid }));
+  return () => rmSync(path);
+}
 const count = () => new ConversationStore(root).list().conversations.length;
 const sends = () => cli.sent.flatMap((each) => (each.type === 'send' ? [each] : []));
 const notices = (conversation: Conversation) =>
@@ -169,6 +188,59 @@ describe('自動の引き継ぎのきっかけ', () => {
     expect(isMoved(parent)).toBe(true);
     expect(sends()[1]?.text).toContain('schema: handoff/v1');
     expect(notices(parent).join()).toContain('AIが引き継ぎ文を出したので');
+  });
+
+  it('引き継ぎ文の後に、裏の作業の結果を読む応答が挟まっても、文を切らずに引き継ぐ', async () => {
+    const task = { id: 'b1', kind: 'local_bash', name: 'npm test' };
+    [cli.background, cli.tasks] = [1, [task]];
+    const parent = started(window());
+    finish(DOCUMENT.replace('次:', `${'前提の説明。'.repeat(900)}\n次:`));
+    await patrolled();
+    expect(cli.asked).toHaveLength(0);
+    [cli.background, cli.tasks] = [0, []];
+    cli.emit({ type: 'begin' });
+    finish('試験は通った。');
+    await settled();
+    expect(isMoved(parent)).toBe(true);
+    expect(sends()[1]?.text).toContain('schema: handoff/v1');
+    expect(sends()[1]?.text).toContain('試験は通った。');
+  });
+
+  it('引き継ぎ文は、判断した後と、利用者の次の発言の後には、きっかけにしない', async () => {
+    answer('done');
+    const parent = started(window());
+    finish(DOCUMENT);
+    await settled();
+    cli.emit({ type: 'begin' });
+    finish('試験は通った。');
+    await patrolled();
+    expect(cli.asked).toHaveLength(1);
+    cli.background = 1;
+    parent.send('続けて', 'edit');
+    finish(DOCUMENT);
+    cli.background = 0;
+    parent.send('先に直して', 'edit');
+    finish();
+    await patrolled();
+    expect(cli.asked).toHaveLength(1);
+  });
+
+  it('文の無い応答の後は、前の応答の問いかけも引き継ぎ文も読まない', async () => {
+    const parent = started(window());
+    finish('どちらにしますか？');
+    parent.send('2で', 'edit');
+    cli.emit({ type: 'end', interrupted: false }, LONG);
+    await settled();
+    expect(isMoved(parent)).toBe(true);
+    answer('done');
+    const other = started(window());
+    finish(DOCUMENT);
+    await settled();
+    const before = cli.asked.length;
+    other.send('直して', 'edit');
+    cli.emit({ type: 'end', interrupted: false });
+    await patrolled();
+    expect(cli.asked).toHaveLength(before);
   });
 
   it('1つの応答では、2度聞かない', async () => {
@@ -322,6 +394,27 @@ describe('自動では始めない', () => {
     expect(isMoved(again)).toBe(true);
   });
 
+  it('問いかけの後に開き直しても、利用者が答えるまでは、別の会話の文への応答の後に始めない', async () => {
+    const first = window();
+    const { id } = long(first, 'どちらにしますか？').info;
+    first.dispose();
+    const hub = window();
+    hub.open(id);
+    hub.listen(id, { onChange: () => undefined, onClose: () => undefined });
+    letter(id);
+    await patrolled();
+    expect(sends().at(-1)?.text).toContain('別の頼み');
+    finish('別の頼みを済ませた。');
+    cli.emit(LONG);
+    await patrolled();
+    expect(cli.asked).toHaveLength(0);
+    hub.open(id)?.send('2で', 'edit');
+    finish();
+    cli.emit(LONG);
+    await settled();
+    expect(count()).toBe(2);
+  });
+
   it('待ち行列に指示が残っていれば、それを送った応答が終わってから始める', async () => {
     const parent = started(window());
     parent.send('次へ', 'edit');
@@ -344,6 +437,10 @@ describe('判定を待つ間の変化', () => {
     ['全部を止めること', (parent) => parent.halt()],
     ['自動の引き継ぎのオフ', () => void (isOn = false)],
     ['裏の作業', () => void (cli.background = 1)],
+    ['会話を閉じること', (parent) => void parent.close()],
+    ['失敗', () => cli.emit({ type: 'failure', message: '混んでいる', fatal: false })],
+    ['別の会話からの文', (parent) => letter(parent.info.id)],
+    ['ほかのウィンドウの引き取り', (parent) => void takeAway(parent)],
   ];
   it.each(during)('%sがあれば、答えを捨てる', async (_, change) => {
     const reply = answerLater();
@@ -354,6 +451,35 @@ describe('判定を待つ間の変化', () => {
     expect(count()).toBe(1);
     expect(parent.info.handoff).toBeUndefined();
     expect(notices(parent).join()).not.toContain('自動では');
+  });
+
+  it('ほかのウィンドウが引き取り、いなくなった後に戻っても、前の答えでは始めない', async () => {
+    const reply = answerLater();
+    const hub = window();
+    const parent = long(hub);
+    hub.listen(parent.info.id, { onChange: () => undefined, onClose: () => undefined });
+    const leave = takeAway(parent);
+    await patrolled();
+    expect(parent.isRemote).toBe(true);
+    leave();
+    await patrolled();
+    expect(parent.isRemote).toBe(false);
+    reply('continue');
+    await patrolled();
+    expect([count(), cli.asked.length]).toEqual([1, 1]);
+    expect(notices(parent).join()).not.toContain('引き継ぐ');
+  });
+
+  it('ほかのウィンドウから届いた発言をまだ読んでいなければ、先に引き継がず、1回だけ届ける', async () => {
+    const reply = answerLater();
+    const parent = long();
+    expect(window().open(parent.info.id)?.send('先に直して', 'edit')).toBeUndefined();
+    reply('continue');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(parent.info.handoff).toBeUndefined();
+    await patrolled();
+    expect(sends().filter(({ text }) => text.startsWith('先に直して'))).toHaveLength(1);
+    expect([sends().length, count()]).toEqual([2, 1]);
   });
 
   it('発言は元の会話に1回だけ届き、その応答が終わってから、もう一度確かめる', async () => {
@@ -374,6 +500,7 @@ describe('判定を待つ間の変化', () => {
   it.each([
     ['権限', (parent: Conversation) => parent.choose('trust')],
     ['モデル', (parent: Conversation) => parent.choose('edit', { model: 'opus' })],
+    ['Autoモード', () => void (isAuto = true)],
     [
       '公開の範囲',
       () => {
@@ -464,6 +591,61 @@ describe('裏の作業を待つ', () => {
     expect(notices(parent)[0]).toContain('予約');
   });
 
+  it('数が分からなくても、計画の返事を待つ間は知らせない', async () => {
+    cli.background = undefined;
+    const parent = started(window());
+    cli.emit({ type: 'plan', requestId: 'p1', markdown: '## 結論\n索引を作る。' });
+    finish();
+    cli.emit(LONG);
+    await patrolled();
+    expect(parent.status).toBe('waiting');
+    expect(notices(parent)).toEqual([]);
+  });
+
+  it.each<[string, (parent: Conversation) => unknown, Conversation['status']]>([
+    ['全部を止めること', (parent) => parent.halt(), 'idle'],
+    ['会話を閉じること', (parent) => parent.close(), 'idle'],
+    [
+      'CLIごとの失敗',
+      () => cli.emit({ type: 'failure', message: '落ちた', fatal: true }),
+      'failed',
+    ],
+  ])('待った記録を書けなくても、%sは最後まで進む', async (_, stop, status) => {
+    [cli.background, cli.tasks] = [1, [task('b1')]];
+    vi.spyOn(HandoffBox.prototype, 'addWait').mockImplementation(() => {
+      throw new Error('空きが無い');
+    });
+    const parent = long();
+    await patrolled();
+    expect(() => stop(parent)).not.toThrow();
+    expect([cli.stops, parent.status]).toEqual([1, status]);
+    [cli.background, cli.tasks] = [0, []];
+    await patrolled();
+    expect([count(), cli.asked.length]).toEqual([1, 0]);
+  });
+
+  it('待った記録を書けなければ、1回知らせて、引き継ぎは続ける', async () => {
+    [cli.background, cli.tasks] = [1, [task('b1')]];
+    vi.spyOn(HandoffBox.prototype, 'addWait').mockImplementation(() => {
+      throw new Error('空きが無い');
+    });
+    const parent = long();
+    await patrolled();
+    [cli.background, cli.tasks] = [0, []];
+    await patrolled();
+    expect(isMoved(parent)).toBe(true);
+    expect(notices(parent).filter((text) => text.includes('空きが無い'))).toHaveLength(1);
+  });
+
+  it('待っている間にウィンドウを閉じたら、そこまで待った時間を残す', async () => {
+    [cli.background, cli.tasks] = [1, [task('b1')]];
+    const hub = window();
+    const parent = long(hub);
+    await patrolled();
+    hub.dispose();
+    expect(waits(parent)).toMatchObject([{ how: 'stopped', tasks: [{ name: 'b1' }] }]);
+  });
+
   it('手で予約した引き継ぎも、終わった作業の結果を読む応答を待つ', async () => {
     isOn = false;
     const parent = started(window());
@@ -538,6 +720,10 @@ describe('応答から読む印', () => {
   it.each([
     '1と2のどちらにしますか？',
     '進めてよいですか。',
+    'この順で進めてよろしいでしょうか。',
+    '案は2つある。いかがでしょうか（推奨は1）\n1か2か、いかがでしょうか',
+    '先に直しませんか。',
+    '「続けましょうか」。',
     '**この計画で進めてよいか**',
     'どちらにするか決めてほしい。\n- 1\n- 2\n「どれか」',
     '作った。\n\n次に進みますか?\n\n```sh\nnpm test\n```',
@@ -548,6 +734,8 @@ describe('応答から読む印', () => {
     '索引を作った。次は測る。',
     '直した。\n```\nどちらにしますか？\n```',
     'なぜ遅いのか？\n1行目\n2行目\n3行目',
+    '原因は索引が無いことでしょう。',
+    '直すところはもうありません。',
     '',
   ])('問いかけと読まない: %s', (text) => {
     expect(isAsking(text)).toBe(false);

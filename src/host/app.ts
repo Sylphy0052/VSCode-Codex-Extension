@@ -50,7 +50,7 @@ export function startApp(
     onUndelivered: (...notice) => void warnUndelivered(...notice),
     ...(takeBase === undefined ? {} : { takeBase }),
     openDocument: (id, path) => viewers.show(path, id, true),
-    onPassed: (from, to) => chats.follow(from, to),
+    onPassed: (from, to, isAuto) => chats.follow(from, to, isAuto),
     canRename: isAutoTitleOn,
     isAuto: isAutoOn,
     isAutoHandoff: isAutoHandoffOn,

@@ -62,8 +62,8 @@ export interface HubHooks {
   takeBase?: NonNullable<ConversationOptions['takeBase']>;
   /** AIが、HTMLの資料を会話の隣に開くよう頼んだ。 */
   openDocument(id: string, path: string): void;
-  /** 会話を、新しい会話へ引き継いだ。 */
-  onPassed?(from: string, to: string): void;
+  /** 会話を、新しい会話へ引き継いだ。isAuto: 利用者が頼まずに、自動で始めた物か。 */
+  onPassed?(from: string, to: string, isAuto: boolean): void;
   /** 旧版が残した引き継ぎの記録。 */
   readonly old: OldRecords;
 }
@@ -389,9 +389,9 @@ export class ConversationHub {
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
       passOn: (heir, isLate) => this.passOn(heir, isLate),
-      onPassed: (heirId) => {
+      onPassed: (heirId, isAuto) => {
         const from = id();
-        if (from !== undefined) this.hooks.onPassed?.(from, heirId);
+        if (from !== undefined) this.hooks.onPassed?.(from, heirId, isAuto);
       },
       onReveal: () => {
         const opened = id();

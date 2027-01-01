@@ -227,14 +227,18 @@ export class Conversation {
       freeze: this.freeze,
       onPlan: (event) => this.onPlan(event),
     });
+    // ほかのウィンドウからの発言を読む前に移すと、その発言を断ることになる
     const isAtBreak = (): boolean =>
-      !this.isBusy && !this.sendQueue.hasOpening && !this.runner.isSettling;
+      !this.isBusy &&
+      !this.sendQueue.hasOpening &&
+      !this.runner.isSettling &&
+      !this.inbox.hasPending;
     this.handoff = new Handoff({
       ...{ store, record, talk, provider, holdOwner, isAtBreak },
       backgroundCount: () => this.runner.backgroundCount,
       stopCli: () => this.runner.stop(),
       passOn: (heir, isLate) => options.passOn?.(heir, isLate) ?? false,
-      show: (heirId) => options.onPassed?.(heirId),
+      show: (heirId, isAuto) => options.onPassed?.(heirId, isAuto),
     });
     this.autoHandoff = new AutoHandoff({
       ...{ store, record, talk, provider, holdOwner, isAtBreak },

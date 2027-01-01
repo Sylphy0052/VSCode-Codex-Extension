@@ -96,6 +96,8 @@ export interface ConversationMeta {
   planWork?: number | undefined;
   /** 最後の作業の終わり方と時刻。次の作業を始めると消える。 */
   ended?: { at: string; how: EndKind } | undefined;
+  /** AIの応答が問いかけで終わった時の、利用者の発言の数。増えるまでは、答えていない。 */
+  askedAt?: number | undefined;
   /** 利用者が、別の会話への送信を「この会話の間は許可」にしたか。閉じると消える。 */
   isSpeakAllowed?: boolean | undefined;
   /** 利用者が閉じたか、新しい会話へ引き継いだか。その後に、利用者かCLIが動くと戻る。 */

@@ -262,6 +262,7 @@ describe('会話の画面', () => {
       { type: 'choose', cli: 'claude', mode: 'default', choice: { effort: '' } },
       { type: 'choose', cli: 'claude', mode: 'bypass', choice: {} },
       { type: 'openPlan', version: '../1' },
+      { type: 'drafting', isDrafting: 'yes' },
     ]) {
       expect(() => panel.receive(bad)).not.toThrow();
     }
@@ -1051,6 +1052,40 @@ describe('会話の引き継ぎ', () => {
     parent.receive({ type: 'handoff', op: 'openNext' });
     expect(child.reveal).toHaveBeenCalledTimes(1);
     expect(mock.panels).toHaveLength(2);
+  });
+
+  it.each([
+    ['書きかけの文が無ければ、前に出ていたタブと同じ場所に開いて入力先を移す', [], [3]],
+    ['書いている途中なら、自動では開かず、「続きを開く」で開ける', [true], []],
+    ['書いた文を消した後なら開く', [true, false], [3]],
+  ])('自動の引き継ぎは、%s', async (_, drafting, opened) => {
+    cli.answerAside = () =>
+      Promise.resolve('{"state":"continue","request":"検索を速くして","next":"速さを測る"}');
+    start();
+    const parent = openChat();
+    [parent.active, parent.viewColumn] = [true, 3];
+    send(parent, '検索を速くして');
+    for (const isDrafting of drafting) parent.receive({ type: 'drafting', isDrafting });
+    const create = vi.mocked(vscode.window.createWebviewPanel);
+    create.mockClear();
+    cli.emit({ type: 'end', interrupted: false });
+    cli.emit({ type: 'context', used: 90_000, compactAt: 100_000 });
+    await vi.waitFor(() => expect(metaOf(parent)).toMatchObject({ handoff: 'moved' }));
+    expect(create.mock.calls.map(([, , column]) => column)).toEqual(opened);
+    if (opened.length > 0) return;
+    parent.receive({ type: 'handoff', op: 'openNext' });
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('手で引き継いだ時は、書きかけの文があっても、新しい会話のタブを開く', async () => {
+    start();
+    const parent = openChat();
+    send(parent, '検索を速くして');
+    cli.emit({ type: 'end', interrupted: false });
+    parent.active = true;
+    parent.receive({ type: 'drafting', isDrafting: true });
+    run('agentSessions.handOffChat');
+    await vi.waitFor(() => expect(mock.panels).toHaveLength(2));
   });
 
   it('作業中に予約し、画面から取りやめられる', () => {

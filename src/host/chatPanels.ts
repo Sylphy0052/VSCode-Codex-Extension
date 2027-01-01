@@ -42,6 +42,8 @@ interface Tab {
   /** 会話の番号。始める前の会話には無い。 */
   id(): string | undefined;
   folder(): string | undefined;
+  /** 入力欄に、書きかけの文があるか。 */
+  isDrafting(): boolean;
   /** 入力欄に入れる。 */
   insert(part: Insert): void;
   /** 今の状態を、全部送り直す。 */
@@ -93,11 +95,16 @@ export class ChatPanels {
     return this.open.get(id)?.visible === true;
   }
 
-  /** 引き継ぎ先を、引き継ぎ元のタブと同じ場所に開く。引き継ぎ元のタブは、書きかけの文があるかもしれないので残す。 */
-  follow(from: string, to: string): void {
+  /**
+   * 引き継ぎ先を、引き継ぎ元のタブと同じ場所に開く。引き継ぎ元のタブは、書きかけの文があるかもしれないので残す。
+   * isAuto: 利用者が頼まずに始まった物か。書いている途中なら開かない。続きは、引き継ぎ元のタブの「続きを開く」で開ける。
+   */
+  follow(from: string, to: string, isAuto: boolean): void {
     const panel = this.open.get(from);
     // 引き継ぎ元のタブが無ければ、見ていない。続きは「いま」に出る
-    if (panel !== undefined) this.reveal(to, panel.viewColumn, !panel.active);
+    if (panel === undefined) return;
+    if (isAuto && panel.active && this.tabs.get(panel)?.isDrafting() === true) return;
+    this.reveal(to, panel.viewColumn, !panel.active);
   }
 
   /** 前に出ている会話を、新しい会話へ引き継ぐ。作業中なら、区切りまで待つ。 */
@@ -194,6 +201,7 @@ export class ChatPanels {
     let timer: NodeJS.Timeout | undefined;
     let isReady = false;
     let isClosed = false;
+    let isDrafting = false;
     const pending = new Map<string, Item>();
     /** 画面が隠れている間に、送れなかったと分かった文。 */
     const held: { text: string; draft?: string }[] = [];
@@ -442,6 +450,9 @@ export class ChatPanels {
           if (refusal !== undefined) post({ type: 'refused', text: refusal });
           break;
         }
+        case 'drafting':
+          isDrafting = message.isDrafting;
+          break;
         case 'handoff':
           handoff(message.op);
           break;
@@ -488,7 +499,10 @@ export class ChatPanels {
       if (conversation !== undefined) this.open.delete(conversation.info.id);
       stopListening?.();
     });
-    this.tabs.set(panel, { id: () => conversation?.info.id, folder: cwd, insert, refresh });
+    this.tabs.set(panel, {
+      ...{ id: () => conversation?.info.id, folder: cwd, insert, refresh },
+      isDrafting: () => isDrafting,
+    });
     if (panel.active) this.lastActive = panel;
     panel.onDidChangeViewState(() => {
       if (panel.active) this.lastActive = panel;
