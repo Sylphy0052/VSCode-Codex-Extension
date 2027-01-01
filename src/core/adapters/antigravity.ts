@@ -2,12 +2,18 @@
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type { Choice, Mode, Question } from '../../shared/model';
-import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
+import type {
+  AgentAnswer,
+  AgentProvider,
+  AgentSession,
+  AgentStart,
+  BackgroundTask,
+} from '../agent';
 import { base64Of, type ImageFile } from '../images';
 import { PLAN_GUIDE } from '../plan/guide';
 import { commandOf, COMPACTED } from '../speech';
 import { answerText } from './answerText';
-import { answeredModel, catalogAntigravity } from './antigravityModels';
+import { answeredModel, catalogAntigravity, compactAtOf } from './antigravityModels';
 import { askAntigravity } from './antigravityAsk';
 import { guardCall, isArtifact, writeHooks } from './antigravityGuard';
 import {
@@ -18,7 +24,7 @@ import {
   wasDelivered,
 } from './antigravityHistory';
 import { pathsOf } from '../edits';
-import { describeCall, hasBadExit, outputOf, toQuestions } from './antigravityItems';
+import { describeCall, hasBadExit, outputOf, taskNameOf, toQuestions } from './antigravityItems';
 import { AntigravityRequests } from './antigravityRequests';
 import { AntigravitySettings } from './antigravitySettings';
 import { environmentOf, toAsked, TRUST_GUIDE, whyNoTrust } from './antigravityTrust';
@@ -57,6 +63,8 @@ const MAX_REWRITES = 3;
 export function antigravityProvider(options: AntigravityOptions): AgentProvider {
   return {
     id: 'antigravity',
+    canHandOff: process.platform !== 'win32',
+    measuresWithin: true,
     blocked: () => missingReason(options.command()),
     trustBlocked: () => whyNoTrust(),
     start: (start) => new AntigravitySession(start, options),
@@ -137,8 +145,11 @@ class AntigravitySession implements AgentSession {
   /** 届いた道具の番号と、始まった発言。次の発言が始まった後にも、終わったという知らせが届くことがある。 */
   private readonly known = new Map<string, number>();
   /** 終わっていない道具。裏のコマンドは、本文の後も残る。 */
-  private readonly working = new Set<string>();
-  /** 下位のエージェントか予約を使ったか。どちらも、終わったという知らせが届かない。 */
+  private readonly working = new Map<string, BackgroundTask>();
+  /**
+   * 下位のエージェントか予約を使って、まだ応答がふつうに終わっていないか。どちらも、終わったという知らせが届かない。
+   * CLIは、どちらも終わるまで応答を閉じない（1.5.15から）。閉じた後に残る繰り返しの予約は、終わっていない道具として残る。
+   */
   private hasUntrackable = false;
   /** CLIが付けた題と、それを待っている相手。 */
   private named = '';
@@ -189,6 +200,7 @@ class AntigravitySession implements AgentSession {
     this.choice = choice;
     if (isReopened) {
       // 同じ会話を開き直す
+      if (this.pid !== undefined) this.start.onLeave?.(this.pid);
       this.rpc.stop();
       this.opened = this.open();
     } else if (!isSame) {
@@ -285,11 +297,18 @@ class AntigravitySession implements AgentSession {
     this.watch.forget();
   }
 
+  get pid(): number | undefined {
+    return this.rpc.pid;
+  }
+
   isWorking(): boolean {
     return this.asked !== undefined || this.working.size > 0;
   }
   backgroundCount(): number | undefined {
     return this.hasUntrackable ? undefined : this.working.size;
+  }
+  background(): readonly BackgroundTask[] {
+    return [...this.working.values()];
   }
 
   /** CLIが自分で付けた題を使う。別に頼むと、その会話がCLIの一覧に残る。 */
@@ -445,7 +464,8 @@ class AntigravitySession implements AgentSession {
     this.told.clear();
     // 中断すると裏のコマンドも止まるが、終わったという知らせは届かないことがある
     if (isInterrupted) this.working.clear();
-    else if (this.isCompacting && stopReason === 'end_turn') {
+    else if (stopReason === 'end_turn') this.hasUntrackable = false;
+    if (!isInterrupted && this.isCompacting && stopReason === 'end_turn') {
       // 要約したことは、CLIが何も知らせない
       this.start.emit({
         type: 'tool',
@@ -549,7 +569,8 @@ class AntigravitySession implements AgentSession {
         // 会話を開いた直後は、続きからでも0で届く
         if (typeof used !== 'number' || used === 0) break;
         const limit = typeof max === 'number' && max > 0 ? { max } : {};
-        this.start.emit({ type: 'context', used, ...limit });
+        const compactAt = compactAtOf(this.settings.model, limit.max);
+        this.start.emit({ type: 'context', used, compactAt, ...limit });
         break;
       }
       case 'session_info_update':
@@ -575,7 +596,9 @@ class AntigravitySession implements AgentSession {
     const isNew = !this.known.has(id);
     if (isNew) this.known.set(id, this.turn);
     if (isDone) this.working.delete(id);
-    else this.working.add(id);
+    else if (!this.working.has(id)) {
+      this.working.set(id, { id, kind: name, name: taskNameOf(name, args) });
+    }
     if (/subagent|schedule/.test(name)) this.hasUntrackable = true;
     if (name === 'ask_question') {
       if (isNew && !isDone) {

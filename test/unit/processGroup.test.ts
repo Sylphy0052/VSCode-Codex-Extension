@@ -1,0 +1,91 @@
+import { spawn } from 'node:child_process';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Family, listByPs, waitGone, type ListRunning } from '../../src/core/processGroup';
+import { withDetachedChild } from './helpers';
+
+const kill = (pid: number): void => void process.kill(pid, 'SIGKILL');
+
+describe('CLIが起動した物も含めて、いなくなったことの確認', () => {
+  it('CLIが強く止められて、別の組の子だけが残ったら、その番号を返す', async () => {
+    const { pid, child } = await withDetachedChild();
+    const family = new Family(pid);
+    expect(family.left().sort()).toEqual([pid, child].sort());
+    kill(-pid);
+    await vi.waitFor(() => expect(family.left()).toEqual([child]));
+    kill(child);
+    expect(await waitGone([family])).toBe(true);
+  });
+
+  it('控えた後に生まれた、別の組の子も見つける', async () => {
+    const code = `process.on('SIGUSR2', () => {
+      const child = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+      console.log(child.pid);
+    });
+    console.log('ready'); setInterval(() => {}, 1000);`;
+    const cli = spawn(process.execPath, ['-e', code], {
+      detached: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const { pid = 0 } = cli;
+    onTestFinished(() => void cli.kill('SIGKILL'));
+    const heard = (): Promise<string> =>
+      new Promise((done) => cli.stdout.once('data', (data: Buffer) => done(String(data))));
+    await heard();
+    const family = new Family(pid);
+    expect(family.left()).toEqual([pid]);
+    const born = heard();
+    process.kill(pid, 'SIGUSR2');
+    const child = Number(await born);
+    onTestFinished(() => {
+      try {
+        kill(child);
+      } catch {
+        // もう止めた
+      }
+    });
+    // 見回りが1回通ってから、CLIが強く止められる
+    expect(family.left()).toContain(child);
+    kill(-pid);
+    await vi.waitFor(() => expect(family.left()).toEqual([child]));
+  });
+
+  /** 動いていない番号。組を確かめても見つからない。 */
+  const NOBODY = 2 ** 22 + 1;
+  const running = (rows: [number, number, string][]): ReturnType<ListRunning> =>
+    new Map(rows.map(([pid, parent, started]) => [pid, { parent, started }]));
+
+  it('孫まで控え、同じ番号を後から使う別の物は、残っているとみなさない', () => {
+    const before = running([
+      [NOBODY, 1, 'a'],
+      [NOBODY + 1, NOBODY, 'b'],
+      [NOBODY + 2, NOBODY + 1, 'c'],
+      [NOBODY + 3, 1, 'd'],
+    ]);
+    let now = before;
+    const family = new Family(NOBODY, () => now);
+    expect(family.left()).toEqual([NOBODY, NOBODY + 1, NOBODY + 2]);
+    now = running([
+      [NOBODY + 1, 1, '別の時刻'],
+      [NOBODY + 2, 1, 'c'],
+      [NOBODY + 4, NOBODY + 1, 'e'],
+    ]);
+    expect(family.left()).toEqual([NOBODY + 2]);
+  });
+
+  it('起動した物を1度でも読めなければ、いなくなったとしない', () => {
+    let isBroken = true;
+    const family = new Family(NOBODY, () => {
+      if (isBroken) throw new Error('読めない');
+      return new Map();
+    });
+    expect(family.left()).toEqual([NOBODY]);
+    isBroken = false;
+    expect(family.left()).toEqual([NOBODY]);
+  });
+
+  it('macOSで使うpsの読み方で、番号・親・起動時刻を読む', () => {
+    const own = listByPs().get(process.pid);
+    expect(own?.parent).toBe(process.ppid);
+    expect(own?.started).toMatch(/^\w{3} \w{3} +\d+ \d\d:\d\d:\d\d \d{4}$/);
+  });
+});

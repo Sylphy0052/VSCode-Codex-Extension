@@ -41,6 +41,12 @@ export function describeCall(
   return { title, detail: showInput(args) };
 }
 
+/** 応答の後に残った道具の、呼び名。コマンドか、予約の中身。 */
+export function taskNameOf(name: string, args: Raw): string {
+  const [command, prompt] = [text(args['CommandLine']), text(args['Prompt'])];
+  return command || (prompt === '' ? name : `${name}: ${prompt}`);
+}
+
 /** 置き換えは、`Edits`に並ぶときと、1か所だけを引数に直に書くときがある。読めない形を、変更なしに見せない。 */
 function replaced(args: Raw): Edit['change'] {
   const all = [...(typeof args['Target'] === 'string' ? [args] : []), ...list(args['Edits'])];

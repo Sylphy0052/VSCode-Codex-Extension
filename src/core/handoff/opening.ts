@@ -1,5 +1,6 @@
 /** 引き継ぎ先へ渡す始めの文。前の会話の記録だけから組み立て、AIには書かせない。 */
 import type { PlanState } from '../../shared/model';
+import type { FinishedTask } from '../agent';
 import type { Voice } from '../lineage/chain';
 import { toLine } from '../label';
 import { toPast, wrapHandoff } from '../peers/words';
@@ -18,6 +19,9 @@ const MAX_HANDOFF = 12_000;
 const MAX_ALL_ASKED = 12_000;
 const MAX_PLAN = 6_000;
 const MAX_FILES = 20;
+/** 読んでいない作業の、数と、1件の出力の長さ。 */
+const MAX_FINISHED = 5;
+const MAX_OUTPUT = 1_500;
 
 /** 前の会話から渡す物。発言は、認証情報と紛らわしい印を除いてある。題・計画・ファイル名は、まだ除いていない。 */
 export interface Inheritance {
@@ -34,6 +38,8 @@ export interface Inheritance {
   isCut: boolean;
   /** 自動で引き継いだなら、続きがあると答えたAIの判断。 */
   judged?: Judged | undefined;
+  /** 応答の外で終わって、前の会話のAIが結果を読んでいない作業。古い順。認証情報は除いてある。 */
+  finished?: readonly FinishedTask[];
   /** 前の会話と一緒に見張りを止めた、外のジョブ。 */
   watches?: readonly Watch[];
   /** 始めの文に続けて、送信待ちだった指示が届くか。 */
@@ -99,6 +105,21 @@ function lastAnswers(voices: readonly Voice[]): string[] {
   return voices.slice(from).flatMap(({ who, text }) => (who === 'ai' ? [text] : []));
 }
 
+const UNREAD = '応答の後に終わった裏の作業';
+/** 裏で終わった作業の、結果と出力の終わり。無ければ空。 */
+function unreadOf(finished: readonly FinishedTask[]): string {
+  if (finished.length === 0) return '';
+  const skipped = Math.max(finished.length - MAX_FINISHED, 0);
+  return [
+    ...(skipped === 0 ? [] : [`古い${skipped}件は省いた。`]),
+    ...finished.slice(-MAX_FINISHED).map(({ name, isFailed, output }) => {
+      const found = output.trim();
+      const shown = found === '' ? '出力は無い' : toPast(tail(found, MAX_OUTPUT));
+      return `- ${line(name)}: ${isFailed ? '失敗した' : '終わった'}\n${shown}`;
+    }),
+  ].join('\n');
+}
+
 const PLAN_NAMES: Record<PlanState, string> = {
   waiting: '返事待ち',
   approved: '利用者が承認した',
@@ -161,6 +182,7 @@ export function makeOpening(from: Inheritance): Opening {
       part(`利用者の発言${index + 1}の直前に、AIが尋ねた文`, toPast(asked)),
     ),
     ...part('AIの最後の応答', toPast(tail(answers.join('\n\n'), maxAnswer))),
+    ...part(UNREAD, unreadOf(from.finished ?? [])),
     ...part('最後の作業の終わり方', from.isCut ? '途中で止まった。どこまで済んだかを確かめる' : ''),
     ...(isApproved ? [] : planned),
     ...part(
@@ -174,6 +196,7 @@ export function makeOpening(from: Inheritance): Opening {
     rest: rest.join('\n\n'),
     watches: from.watches?.map(describeWatch) ?? [],
     hasNext: from.hasNext === true,
+    unread: from.finished === undefined || from.finished.length === 0 ? undefined : UNREAD,
   });
   return {
     ...{ text, purpose },

@@ -3,7 +3,8 @@ import { LineProcess, type LineProcessOptions } from '../lineProcess';
 import { findCommand } from './command';
 import { isRecord, record, text, type Raw } from './raw';
 
-export type Connect = (options: LineProcessOptions) => Pick<LineProcess, 'send' | 'stop'>;
+type Transport = Pick<LineProcess, 'send' | 'stop'> & Partial<Pick<LineProcess, 'pid'>>;
+export type Connect = (options: LineProcessOptions) => Transport;
 export type RequestId = string | number;
 
 export interface RpcOptions extends Pick<
@@ -17,7 +18,7 @@ export interface RpcOptions extends Pick<
 }
 
 export class Rpc {
-  private readonly process: Pick<LineProcess, 'send' | 'stop'>;
+  private readonly process: Transport;
   private readonly calls = new Map<
     number,
     { resolve: (result: Raw) => void; reject: (error: Error) => void }
@@ -39,6 +40,10 @@ export class Rpc {
         options.onExit(exit);
       },
     });
+  }
+
+  get pid(): number | undefined {
+    return this.process.pid;
   }
 
   call(method: string, params: Raw): Promise<Raw> {

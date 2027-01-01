@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import type {
   AgentSession,
   AgentStart,
   BackgroundTask,
+  FinishedTask,
   SpeechReview,
   ToolLink,
 } from '../../src/core/agent';
@@ -20,6 +22,29 @@ export function temporaryDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'agent-sessions-'));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+/** 自分の組を率いる物と、それが別の組で起動した子。コマンドを別の組で動かすCLIの形をまねる。 */
+export async function withDetachedChild(): Promise<{ pid: number; child: number }> {
+  const code = `const child = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+    console.log(child.pid); setInterval(() => {}, 1000);`;
+  const cli = spawn(process.execPath, ['-e', code], {
+    detached: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  const child = await new Promise<number>((done) => {
+    cli.stdout.once('data', (data: Buffer) => done(Number(String(data))));
+  });
+  onTestFinished(() => {
+    for (const pid of [cli.pid ?? 0, child]) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // もう止めた
+      }
+    }
+  });
+  return { pid: cli.pid ?? 0, child };
 }
 
 export type Sent =
@@ -48,6 +73,8 @@ export class FakeProvider implements AgentProvider {
   background: number | undefined = 0;
   /** その中身。数とは別に決める。 */
   tasks: BackgroundTask[] = [];
+  /** 応答の外で終わって、AIがまだ読んでいない作業。 */
+  unread: FinishedTask[] = [];
   /** 裏の作業の結果を読む応答が、すぐ始まるかもしれないか。 */
   isSettling = false;
   /** 応答か、裏の作業が残っているか。 */
@@ -58,6 +85,9 @@ export class FakeProvider implements AgentProvider {
   /** 起動しても、会話の番号をまだ知らせないか。 */
   hidesSession = false;
   canHandOff = true;
+  measuresWithin = false;
+  /** 止めるよう頼まれた時に、本物のプロセスも止める。 */
+  onStop = (): void => undefined;
   /** 動かしているCLIのプロセスの番号。 */
   pid: number | undefined;
   /** 渡せない文と、その理由。 */
@@ -102,6 +132,7 @@ export class FakeProvider implements AgentProvider {
       },
       stop: () => {
         this.stops += 1;
+        this.onStop();
         this.isWorking = false;
         this.open.clear();
       },
@@ -109,6 +140,7 @@ export class FakeProvider implements AgentProvider {
       hasUnread: () => this.hasUnread,
       backgroundCount: () => this.background,
       background: () => this.tasks,
+      finished: () => this.unread,
       isSettling: () => this.isSettling,
       isWorking: () => this.isWorking,
       title: (request) => {

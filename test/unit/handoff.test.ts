@@ -8,11 +8,11 @@ import { makeOpening, type Inheritance } from '../../src/core/handoff/opening';
 import { readLineage } from '../../src/core/lineage/chain';
 import { materialOf } from '../../src/core/now';
 import { OldRecords } from '../../src/core/lineage/old';
-import { GONE_WITHIN_MS, waitGone } from '../../src/core/processGroup';
+import { Family, GONE_WITHIN_MS, waitGone } from '../../src/core/processGroup';
 import { ConversationStore } from '../../src/core/store';
 import { ConversationHub } from '../../src/host/hub';
 import type { AttentionRow } from '../../src/shared/model';
-import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
+import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir, withDetachedChild } from './helpers';
 
 let root: string;
 let cli: FakeProvider;
@@ -215,6 +215,55 @@ describe('区切りでの引き継ぎ', () => {
     expect(notices(parent).join()).toMatch(
       /プロセスの番号.*見張りにも止めるよう.*gh run watch 123/,
     );
+  });
+
+  it('CLIが強く止められて、別の組で動かしていた子だけが残ったら、引き継がない', async () => {
+    vi.useRealTimers();
+    const { pid, child } = await withDetachedChild();
+    cli.pid = pid;
+    const parent = talked(window());
+    // CLIは、合図を聞かずに強く止められた
+    cli.onStop = () => process.kill(-pid, 'SIGKILL');
+    parent.handoff.reserve();
+    await vi.waitFor(() => expect(parent.info.handoff).toBeUndefined(), 9_000);
+    expect(countOfConversations()).toBe(1);
+    expect(notices(parent).join()).toContain(`プロセスの番号 ${child}）`);
+  }, 15_000);
+
+  it('権限を変えて作り直した、前のCLIが残っていても、引き継がない', async () => {
+    const alive = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+    onTestFinished(() => void alive.kill('SIGKILL'));
+    const parent = talked(window());
+    cli.starts[0]?.onLeave?.(alive.pid ?? 0);
+    parent.handoff.reserve();
+    await vi.advanceTimersByTimeAsync(GONE_WITHIN_MS + 1_000);
+    expect(countOfConversations()).toBe(1);
+    expect(notices(parent).join()).toContain(`プロセスの番号 ${alive.pid}）`);
+  });
+
+  it('応答の後に終わって、AIが読んでいない作業の結果を、認証情報を伏せて渡す', async () => {
+    const parent = talked(window());
+    const long = `出力の頭${'あ'.repeat(3_000)}${FAKE_KEY} 終わり`;
+    cli.unread = [
+      { name: 'npm test', isFailed: true, output: long },
+      { name: 'npm run build', isFailed: false, output: '' },
+    ];
+    parent.handoff.reserve();
+    await settled();
+    const text = sends().at(-1)?.text ?? '';
+    expect(text).toMatch(/「応答の後に終わった裏の作業」の結果は、前の会話のAIがまだ読んでいない/);
+    expect(text).toMatch(
+      /- npm test: 失敗した\n[^]* 終わり\n- npm run build: 終わった\n出力は無い/,
+    );
+    expect(text).not.toContain('出力の頭');
+    expect(text).not.toContain(FAKE_KEY);
+  });
+
+  it('読んでいない作業が無ければ、その案内を出さない', async () => {
+    const parent = talked(window());
+    parent.handoff.reserve();
+    await settled();
+    expect(sends().at(-1)?.text).not.toContain('応答の後に終わった裏の作業');
   });
 
   it('申し送りを作れずに引き継ぎをやめても、見張りを止めたことを知らせる', async () => {
@@ -974,7 +1023,7 @@ describe('いなくなったことの確認', () => {
     const child = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
     const { pid } = child;
     if (pid === undefined) throw new Error('起動できない');
-    const waiting = waitGone([pid]);
+    const waiting = waitGone([new Family(pid)]);
     setTimeout(() => child.kill('SIGKILL'), 100);
     expect(await waiting).toBe(true);
   });

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LineProcess, type ProcessExit } from '../../src/core/lineProcess';
-import { isGroupAlive, waitGone } from '../../src/core/processGroup';
+import { Family, isGroupAlive, waitGone } from '../../src/core/processGroup';
 import { FAKE_KEY, temporaryDir } from './helpers';
 
 function run(script: string, command = process.execPath) {
@@ -91,8 +91,9 @@ describe('CLIのプロセス', () => {
       setInterval(() => {}, 1000);`);
     await until(() => messages.length > 0);
     const { pid = 0 } = child;
+    const family = new Family(pid);
     child.stop();
-    const gone = waitGone([pid]);
+    const gone = waitGone([family]);
     await pause(500);
     // 親が先に終わっても、子が残っている間は、いなくなったとしない
     expect(isGroupAlive(pid)).toBe(true);

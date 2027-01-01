@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { antigravityProvider } from '../../src/core/adapters/antigravity';
+import { compactAtOf } from '../../src/core/adapters/antigravityModels';
 import { hasUserInput } from '../../src/core/adapters/antigravityHistory';
 import {
   askFolder,
@@ -37,11 +38,13 @@ let currentMode: string;
 let isGuardAlive: boolean;
 /** 会話に渡す、会話間のツール。 */
 let tools: FakeTools | undefined;
+/** 作り直すために止める、前のプロセス。 */
+let left: { pid: number; isStopped: boolean }[];
 
 beforeEach(() => {
   [runs, events, profiles, folder] = [[], [], [], join(temporaryDir(), "it's a guard")];
   script = '/ext/dist/hook.js';
-  tools = undefined;
+  [tools, left] = [undefined, []];
   [currentMode, isGuardAlive, brain] = ['default', true, temporaryDir()];
   mkdirSync(join(brain, 's1'));
 });
@@ -75,7 +78,7 @@ function open(mode: Mode, resume?: string): AgentSession {
         queueMicrotask(() => line.onMessage({ id, result }));
         return true;
       };
-      return { send, stop: () => void (it.isStopped = true) };
+      return { send, stop: () => void (it.isStopped = true), pid: 100 + runs.length };
     },
   }).start({
     cwd: '/work',
@@ -83,6 +86,7 @@ function open(mode: Mode, resume?: string): AgentSession {
     ...(tools === undefined ? {} : { tools }),
     ...(resume === undefined ? {} : { resume }),
     onSession: () => undefined,
+    onLeave: (pid) => void left.push({ pid, isStopped: run().isStopped }),
     emit: (event) => void (event.type === 'profile' ? profiles : events).push(event),
   });
 }
@@ -155,18 +159,69 @@ describe('Antigravityの裏の作業', () => {
   });
 
   it.each(['invoke_subagent', 'schedule_task'])(
-    '%sの後は、終わりが届かないので、分からないと答える',
+    '%sの後は、終わりが届かないので、応答がふつうに終わるまで、分からないと答える',
     async (name) => {
       const session = await begin('default');
-      receive(tool('t1', name, {}), tool('t1', name, {}, 'completed'));
-      receive(tool('t2', 'run_command', {}));
+      const use = (): void => receive(tool('t1', name, {}), tool('t1', name, {}, 'completed'));
+      use();
+      expect(session.backgroundCount()).toBeUndefined();
       await finish();
+      expect(session.backgroundCount()).toBe(0);
+      session.send('次', 'default');
+      await settle();
+      use();
+      await finish('cancelled');
       expect(session.backgroundCount()).toBeUndefined();
       // 開き直すと、前のCLIの作業は残っていない
       session.send('計画して', 'plan');
       expect(session.backgroundCount()).toBe(0);
     },
   );
+});
+
+describe('Antigravityの会話の引き継ぎに要る物', () => {
+  it('応答の後に残った物の中身を返す', async () => {
+    const session = await begin('default');
+    receive(tool('t1', 'run_command', { CommandLine: 'npm run dev', IsDaemon: true }));
+    receive(tool('t1', 'run_command', {}));
+    receive(tool('t2', 'schedule', { CronExpression: '0 * * * *', Prompt: '確認' }));
+    receive(tool('t3', 'watch_files', {}));
+    await finish();
+    expect(session.backgroundCount()).toBe(3);
+    expect(session.background?.()).toEqual([
+      { id: 't1', kind: 'run_command', name: 'npm run dev' },
+      { id: 't2', kind: 'schedule', name: 'schedule: 確認' },
+      { id: 't3', kind: 'watch_files', name: 'watch_files' },
+    ]);
+  });
+
+  it('作り直すときだけ、止める前に、前のプロセスの番号を知らせる', async () => {
+    const session = await begin('default');
+    expect(session.pid).toBe(101);
+    session.send('次', 'edit');
+    expect(left).toEqual([]);
+    session.send('計画して', 'plan');
+    expect(left).toEqual([{ pid: 101, isStopped: false }]);
+    expect(session.pid).toBe(102);
+  });
+
+  it.each([
+    ['gemini-4-neon', 1_048_576, '', 512_000],
+    ['claude-opus-5-5', 1_048_576, '', 838_860],
+    ['claude-opus-5-5', undefined, '', 840_000],
+    ['知らないモデル', 200_000, '', 160_000],
+    ['gemini-4-neon', 1_048_576, '700000', 700_000],
+    ['gemini-4-neon', 1_048_576, '0.5M', 500_000],
+    ['gemini-4-neon', 1_048_576, '800k', 800_000],
+    ['gemini-4-neon', 1_000_000, '80%', 800_000],
+    ['gemini-4-neon', 200_000, '700000', 200_000],
+    // 読めない値と、窓が分からない割合は、既定の量とみなす
+    ['gemini-4-neon', 1_048_576, '0', 512_000],
+    ['gemini-4-neon', 1_048_576, '多め', 512_000],
+    ['gemini-4-neon', undefined, '80%', 512_000],
+  ])('%sの窓が%s、環境変数が「%s」なら、要約の始まる量は%s', (model, max, written, expected) => {
+    expect(compactAtOf(model, max, written)).toBe(expected);
+  });
 });
 
 describe('Antigravityの見張り', () => {
@@ -738,8 +793,8 @@ describe('Antigravityの残量と下位のエージェント', () => {
     receive(update('usage_update', { used: 0, size: 100 }));
     receive(update('usage_update', { used: 40, size: 100 }), update('usage_update', { used: 50 }));
     expect(events.filter((e) => e.type === 'context')).toEqual([
-      { type: 'context', used: 40, max: 100 },
-      { type: 'context', used: 50 },
+      { type: 'context', used: 40, compactAt: 80, max: 100 },
+      { type: 'context', used: 50, compactAt: 512_000 },
     ]);
   });
 

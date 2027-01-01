@@ -39,6 +39,11 @@ export class AntigravitySettings {
     this.cliMode = text(record(opened['modes'])['currentModeId']);
   }
 
+  /** 今のモデル。開く前は空。 */
+  get model(): string {
+    return text(optionOf(this.settings, 'model')?.['currentValue']);
+  }
+
   /** 権限・モデル・深さを、頼まれた値にする。CLIが受け付けた値だけを知らせる。 */
   async apply(rpc: Rpc, { sessionId, mode, choice }: Wanted): Promise<void> {
     const permission = CLI_MODES[mode];

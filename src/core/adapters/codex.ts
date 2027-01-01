@@ -1,7 +1,14 @@
 /** Codex。`codex app-server`とJSON-RPCで話す（0.179.0で確かめた形）。 */
 import { randomUUID } from 'node:crypto';
 import type { Choice, Mode, Question } from '../../shared/model';
-import type { AgentAnswer, AgentProvider, AgentSession, AgentStart } from '../agent';
+import type {
+  AgentAnswer,
+  AgentProvider,
+  AgentSession,
+  AgentStart,
+  BackgroundTask,
+  FinishedTask,
+} from '../agent';
 import { pathsOf } from '../edits';
 import type { ImageFile } from '../images';
 import { PLAN_GUIDE } from '../plan/guide';
@@ -45,6 +52,12 @@ const TRUST_GUIDE =
 const MISSED =
   '道具を使う前の審査を通らずに動いた操作があるので、止めた。次に送る発言は、ほかの権限を選んで続ける';
 
+/**
+ * 自動の要約が始まる量の、知らせてくる窓（modelContextWindow）に対する割合。
+ * Codexは窓の90%で要約し、ふつうは窓の95%を知らせてくる（rust-v0.180.0の`ModelInfo`）。
+ */
+const COMPACT_RATE = 0.9 / 0.95;
+
 /** Windowsの囲いは別の作りで、隠す設定と止め方を確かめていない。 */
 const whyNoTrust = (platform: string = process.platform): string | undefined =>
   platform === 'win32' ? 'Windowsでは、囲いの効き方を確かめていない（WSLなら使える）' : undefined;
@@ -52,6 +65,8 @@ const whyNoTrust = (platform: string = process.platform): string | undefined =>
 export function codexProvider(options: CodexOptions): AgentProvider {
   return {
     id: 'codex',
+    canHandOff: process.platform !== 'win32',
+    measuresWithin: true,
     blocked: () => missingReason(options.command()),
     whyNotSay,
     trustBlocked: () => whyNoTrust(),
@@ -145,6 +160,7 @@ class CodexSession implements AgentSession {
     if (mode !== this.mode) {
       // 計画中だけの制限は会話を開くときに決まるので、同じ会話を開き直す
       this.mode = mode;
+      if (this.pid !== undefined) this.start.onLeave?.(this.pid);
       this.rpc.stop();
       this.opened = this.open();
     }
@@ -261,11 +277,21 @@ class CodexSession implements AgentSession {
     this.door?.close();
   }
 
+  get pid(): number | undefined {
+    return this.rpc.pid;
+  }
+
   isWorking(): boolean {
     return this.turnId !== undefined || this.work.size > 0;
   }
   backgroundCount(): number {
     return this.work.size;
+  }
+  background(): readonly BackgroundTask[] {
+    return this.work.tasks;
+  }
+  finished(): readonly FinishedTask[] {
+    return this.work.finished;
   }
 
   /** Codexは題を付けないので、残らない会話で軽いモデルに1回だけ頼む。 */
@@ -385,6 +411,7 @@ class CodexSession implements AgentSession {
 
   private onTurn(id: string): void {
     this.turnId = id;
+    this.work.onTurn();
     this.isUnsent = false;
     // 下位のエージェントの結果で、Codexが自分から続けることがある
     this.isHeld = false;
@@ -417,7 +444,7 @@ class CodexSession implements AgentSession {
       return;
     }
     this.freezer.watch(method, params);
-    this.work.watch(method, params, item);
+    this.work.watch(method, params, item, this.turnId === undefined);
     // 下位のエージェントは別の会話として届く。細かい経過は出さない
     if (params['threadId'] !== this.ref) return;
     switch (method) {
@@ -461,9 +488,12 @@ class CodexSession implements AgentSession {
     const used = record(usage['last'])['totalTokens'];
     const max = usage['modelContextWindow'];
     if (typeof used !== 'number') return;
+    // 利用者の設定は、Codexの決めた量より大きくはできない
+    const limits = [this.compactAt, typeof max === 'number' ? max * COMPACT_RATE : undefined];
+    const known = limits.filter((limit) => limit !== undefined);
     this.start.emit({
       ...{ type: 'context', used },
-      ...(this.compactAt === undefined ? {} : { compactAt: this.compactAt }),
+      ...(known.length === 0 ? {} : { compactAt: Math.floor(Math.min(...known)) }),
       ...(typeof max === 'number' ? { max } : {}),
     });
   }

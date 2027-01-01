@@ -27,8 +27,12 @@ let results: Record<string, Raw | Error>;
 /** 会話に渡す、会話間のツール。 */
 let tools: FakeTools | undefined;
 
+/** 作り直すために止める、前のプロセス。 */
+let left: { pid: number; isStopped: boolean }[];
+
 const PROFILE = 'agent-sessions-plan';
 beforeEach(() => {
+  left = [];
   begins = [];
   tools = undefined;
   [runs, events, profiles, refs] = [[], [], [], []];
@@ -83,7 +87,7 @@ function open(mode: Mode, resume?: string): AgentSession {
         });
         return true;
       };
-      return { send, stop: () => void (it.isStopped = true) };
+      return { send, stop: () => void (it.isStopped = true), pid: 100 + runs.length };
     },
   }).start({
     cwd: '/work',
@@ -91,6 +95,7 @@ function open(mode: Mode, resume?: string): AgentSession {
     ...(tools === undefined ? {} : { tools }),
     ...(resume === undefined ? {} : { resume }),
     onSession: (ref) => void refs.push(ref),
+    onLeave: (pid) => void left.push({ pid, isStopped: run().isStopped }),
     emit: (event) => {
       if (event.type === 'begin') begins.push(events.length);
       else (event.type === 'profile' ? profiles : events).push(event);
@@ -143,6 +148,83 @@ describe('Codexの裏の作業', () => {
     expect(session.backgroundCount()).toBe(1);
     session.send('計画して', 'plan');
     expect(session.backgroundCount()).toBe(0);
+  });
+});
+
+describe('Codexの会話の引き継ぎに要る物', () => {
+  const command = (id: string, more: Raw = {}): Raw => ({
+    ...{ type: 'commandExecution', id, command: `/bin/bash -lc 'npm test'` },
+    ...more,
+  });
+  const ofChild = (method: string, more: Raw): Raw => ({
+    method,
+    params: { threadId: 'th2', ...more },
+  });
+  const started = (): Raw =>
+    item('started', {
+      ...{ type: 'subAgentActivity', kind: 'started' },
+      ...{ agentThreadId: 'th2', agentPath: '/root/reader' },
+    });
+
+  it('裏に残った物の中身を返す。この会話のコマンドだけ、シェルの文を付ける', async () => {
+    const session = await begin('default');
+    receive(started(), ofChild('thread/status/changed', { status: { type: 'active' } }));
+    receive(item('started', command('c1')));
+    receive(ofChild('item/started', { item: command('c2') }), end('completed'));
+    expect(session.background?.()).toEqual([
+      { id: 'th2', kind: 'agent', name: 'reader' },
+      { id: 'c1', kind: 'command', name: 'npm test', command: 'npm test' },
+      { id: 'c2', kind: 'command', name: 'npm test' },
+    ]);
+  });
+
+  it('応答の後に終わったコマンドの結果を、次の応答が始まるまで残す', async () => {
+    const session = await begin('default');
+    receive(item('started', command('c0')), item('completed', command('c0', { exitCode: 0 })));
+    receive(item('started', command('c1')), item('started', command('c2')), end('completed'));
+    expect(session.finished?.()).toEqual([]);
+    receive(item('completed', command('c1', { exitCode: 1, aggregatedOutput: '1件失敗' })));
+    receive(ofChild('item/completed', { item: command('c3') }));
+    expect(session.finished?.()).toEqual([{ name: 'npm test', isFailed: true, output: '1件失敗' }]);
+    session.send('続けて', 'default');
+    await settle();
+    expect(session.finished?.()).toEqual([]);
+    receive(end('completed'), item('completed', command('c2')));
+    expect(session.finished?.()).toHaveLength(1);
+    session.send('計画して', 'plan');
+    expect(session.finished?.()).toEqual([]);
+  });
+
+  it('応答の後に終わった下位のエージェントの、最後の答えを残す', async () => {
+    const session = await begin('default');
+    const said = (text: string): Raw =>
+      ofChild('item/completed', { item: { type: 'agentMessage', id: text, text } });
+    const turn = (status: string): Raw => ofChild('turn/completed', { turn: { id: 'x', status } });
+    receive(started(), said('途中'), turn('completed'), end('completed'));
+    expect(session.finished?.()).toEqual([]);
+    receive(said('見つけた'), turn('completed'));
+    expect(session.finished?.()).toEqual([
+      { name: '下位のエージェント「reader」', isFailed: false, output: '見つけた' },
+    ]);
+  });
+
+  it('権限を変えて作り直すとき、止める前に、前のプロセスの番号を知らせる', async () => {
+    const session = await begin('default');
+    expect(session.pid).toBe(101);
+    session.send('計画して', 'plan');
+    expect(left).toEqual([{ pid: 101, isStopped: false }]);
+    expect(session.pid).toBe(102);
+  });
+
+  it('利用者が要約の量を決めていなければ、Codexの既定の量を返す。決めた量が大きくても同じ', async () => {
+    const tokenUsage = { last: { totalTokens: 40 }, modelContextWindow: 258_400 };
+    for (const config of [{}, { model_auto_compact_token_limit: 270_000 }]) {
+      results['config/read'] = { config };
+      await begin('default');
+      receive(note('thread/tokenUsage/updated', { tokenUsage }));
+      // 窓272,000の90%（rust-v0.180.0のModelInfoの試験と同じ値）
+      expect(events.at(-1)).toMatchObject({ compactAt: 244_800, max: 258_400 });
+    }
   });
 });
 

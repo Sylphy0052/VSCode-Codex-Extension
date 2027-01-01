@@ -104,6 +104,14 @@ export interface BackgroundTask {
   command?: string;
 }
 
+/** 応答の外で終わって、AIがまだ結果を読んでいない作業。認証情報は伏せていない。 */
+export interface FinishedTask {
+  name: string;
+  isFailed: boolean;
+  /** 出力か、下位のエージェントの答え。無ければ空。 */
+  output: string;
+}
+
 export interface AgentSession {
   /** 権限とモデルが前と違えば、変えてから送る。choiceが無ければ、CLIが使っている物のままにする。 */
   send(text: string, mode: Mode, choice?: Choice, images?: ImageFile[]): void;
@@ -129,6 +137,8 @@ export interface AgentSession {
   backgroundCount(): number | undefined;
   /** その中身。分からないCLIには無い。 */
   background?(): readonly BackgroundTask[];
+  /** 応答の外で終わって、AIがまだ読んでいない作業。終わるとすぐ読みに行くCLIには無い。 */
+  finished?(): readonly FinishedTask[];
   /** 裏の作業が終わったばかりで、その結果を読む応答が、すぐ始まるかもしれないか。 */
   isSettling?(): boolean;
   /** 応答か、数えられる裏の作業が残っているか。 */
@@ -179,12 +189,16 @@ export interface AgentStart {
   review?(action: Action, doubt?: string): Verdict;
   onSession(ref: string): void;
   emit(event: AgentEvent): void;
+  /** CLIのプロセスを作り直すときに、今の物を止める直前に呼ぶ。pidは、止める物の番号。 */
+  onLeave?(pid: number): void;
 }
 
 export interface AgentProvider {
   id: CliId;
   /** 止めたCLIがいなくなったことを確かめて、会話を引き継げるか。 */
   canHandOff?: boolean;
+  /** 使った量を、応答の終わりより前に知らせるか。後に知らせるCLIでは、終わりの時点の量は前の応答の物。 */
+  measuresWithin?: boolean;
   /** 使えないときの理由。画面を開くたびに確かめる。 */
   blocked?(): string | undefined;
   /** 計画モードを使えないときの理由。 */
