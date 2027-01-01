@@ -4,6 +4,7 @@ import { OldRecords } from '../core/lineage/old';
 import { withoutLinks } from '../core/notices';
 import { redact } from '../core/redact';
 import { ConversationStore } from '../core/store';
+import { WebGptDesk } from '../core/webgpt/desk';
 import type { CliId } from '../shared/model';
 import { BoardWatch } from './boardWatch';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
@@ -28,6 +29,7 @@ import { commandOf } from './providers';
 import { createStatusBar } from './statusBar';
 import { TIMELINE_VIEW_TYPE, TimelinePanel } from './timelinePanel';
 import { VIEWER_VIEW_TYPE, ViewerPanels } from './viewerPanels';
+import { webGptHost } from './webGptPrompts';
 
 /** 旧版と同じ保存先なので、専用のフォルダーだけへ書き、旧版のファイルには触れない。 */
 const STORE_FOLDER = 'v2';
@@ -56,6 +58,7 @@ export function startApp(
     isAutoHandoff: isAutoHandoffOn,
     allowedPublishing: () => publishingSetting().allowed,
     old: new OldRecords(globalStorageUri.fsPath),
+    webGpt: new WebGptDesk(webGptHost),
   });
   sweepImages(store);
   let focusedAt = vscode.window.state.focused ? Date.now() : undefined;

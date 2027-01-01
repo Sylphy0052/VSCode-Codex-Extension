@@ -166,6 +166,9 @@ export function openedPermission(opened: Raw, mode: Mode): string {
   return permission;
 }
 
+/** 会話間のツールの1回を待つ長さ。WebGPTとの議論の、確認の画面と接続の上限を足した物より長くする。 */
+const TOOL_LIMIT_S = 300;
+
 /** 会話間のツールの受け口。設定ファイルには書かず、この会話を開くときだけ渡す。 */
 export async function peerServer(tools: AgentStart['tools']): Promise<Raw | undefined> {
   if (tools === undefined) return undefined;
@@ -176,6 +179,8 @@ export async function peerServer(tools: AgentStart['tools']): Promise<Raw | unde
       http_headers: { Authorization: `Bearer ${token}` },
       // 送信だけは、いつもこちらへ聞かせる。ほかは相手の会話を変えない
       default_tools_approval_mode: 'approve',
+      // 既定では、利用者の確認やブラウザーの起動を待つ間に打ち切られる
+      tool_timeout_sec: TOOL_LIMIT_S,
       tools: { [SEND]: { approval_mode: 'prompt' } },
     },
   };

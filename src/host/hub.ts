@@ -11,6 +11,7 @@ import { createTools } from '../core/peers/tools';
 import { OverviewWatch, readOverview, type Overview } from '../core/overview';
 import type { Undelivered } from '../core/requests';
 import type { ConversationStore } from '../core/store';
+import type { WebGptDesk } from '../core/webgpt/desk';
 import type { WindowPlace } from '../core/windows';
 import { imageIds } from '../shared/images';
 import {
@@ -66,6 +67,8 @@ export interface HubHooks {
   onPassed?(from: string, to: string, isAuto: boolean): void;
   /** 旧版が残した引き継ぎの記録。 */
   readonly old: OldRecords;
+  /** WebGPTとの議論の受付。無ければ、そのツールを出さない。 */
+  readonly webGpt?: WebGptDesk;
 }
 
 /** このウィンドウで開いている会話。同じ会話を2つ作らない。画面を閉じても、動かした会話は続ける。 */
@@ -316,6 +319,7 @@ export class ConversationHub {
   close(id: string): string | undefined {
     const refusal = this.live.get(id)?.close();
     if (refusal !== undefined) return refusal;
+    this.hooks.webGpt?.close(id);
     // 画面より先に外す。画面が閉じるときの後始末で、もう一度手放さないため
     this.live.delete(id);
     for (const listener of [...(this.listeners.get(id) ?? [])]) listener.onClose();
@@ -328,6 +332,7 @@ export class ConversationHub {
     this.signal.dispose();
     for (const conversation of this.live.values()) conversation.dispose();
     this.live.clear();
+    this.hooks.webGpt?.dispose();
     this.toolServer.dispose();
     this.store.windows.remove(this.owner);
   }
@@ -337,6 +342,7 @@ export class ConversationHub {
     const conversation = this.live.get(id);
     if (conversation === undefined || conversation.isKept || this.listeners.has(id)) return;
     conversation.dispose();
+    this.hooks.webGpt?.close(id);
     this.live.delete(id);
   }
 
@@ -385,6 +391,7 @@ export class ConversationHub {
           catalog: (each, cwd) => this.catalog(each, cwd),
           blocked: (each) => this.limits(each).blocked,
           openDocument: (from, path) => this.hooks.openDocument(from, path),
+          webGpt: this.hooks.webGpt,
         }),
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
