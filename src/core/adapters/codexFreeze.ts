@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isOwnerAlive } from './antigravityGuard';
+import { DOOR_MARK } from './codexDoor';
 import { list, record, text, type Raw } from './raw';
 import { REPLY_WAIT_MS, STILL_WORKING, STOP_WAIT_MS, SWEEP_MS, UNGUARDED } from './speaking';
 
@@ -27,7 +28,8 @@ const OLD_MS = 24 * 60 * 60 * 1000;
 
 /** ウィンドウが落ちて残った印を片付ける。動いているウィンドウの印と、新しい印は残す。 */
 function sweepMarks(folder: string): void {
-  for (const name of readdirSync(folder).filter((each) => each.startsWith(MARK))) {
+  const isMark = (name: string): boolean => name.startsWith(MARK) || name.startsWith(DOOR_MARK);
+  for (const name of readdirSync(folder).filter(isMark)) {
     const path = join(folder, name);
     try {
       const isOld = Date.now() - statSync(path).mtimeMs > OLD_MS;
@@ -37,6 +39,12 @@ function sweepMarks(folder: string): void {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
+}
+
+/** 道具を使う前に動かすコマンドと、待つ長さ。 */
+export interface Hook {
+  command: string;
+  limitS: number;
 }
 
 export interface FreezerHost {
@@ -52,7 +60,7 @@ export interface FreezerHost {
 
 export class Freezer {
   private readonly mark: string;
-  private readonly command: string;
+  private readonly own: Hook;
   private isFrozen = false;
   /** 会話を開くとき、フックがCodexの一覧に無かった。 */
   private isMissing = false;
@@ -70,28 +78,37 @@ export class Freezer {
     sweepMarks(folder);
     this.mark = join(folder, `${MARK}${randomUUID()}`);
     const path = `'${this.mark.replaceAll("'", `'\\''`)}'`;
-    this.command = `cat >/dev/null; if [ -e ${path} ]; then printf '%s' '${DENIAL}'; fi`;
+    const command = `cat >/dev/null; if [ -e ${path} ]; then printf '%s' '${DENIAL}'; fi`;
+    this.own = { command, limitS: HOOK_LIMIT_S };
   }
 
   get isOn(): boolean {
     return this.isFrozen;
   }
-  /** 起動の引数。信頼の印に要る番号とハッシュを、Codexに計算させるために渡す。 */
-  get args(): string[] {
-    const command = JSON.stringify(this.command);
-    const handler = `{type="command",command=${command},timeout=${HOOK_LIMIT_S}}`;
-    return ['-c', `hooks.PreToolUse=[{hooks=[${handler}]}]`];
+  /** 起動の引数。信頼の印に要る番号とハッシュを、Codexに計算させるために渡す。moreは、一緒に動かすフック。 */
+  args(more: readonly Hook[] = []): string[] {
+    const groups = [this.own, ...more].map(
+      ({ command, limitS }) =>
+        `{hooks=[{type="command",command=${JSON.stringify(command)},timeout=${limitS}}]}`,
+    );
+    return ['-c', `hooks.PreToolUse=[${groups.join(',')}]`];
   }
 
   /** 会話を開くときに渡す、フックの設定。利用者の設定ファイルは変えない。見つからなければ渡さない。 */
-  hooks(found: readonly Raw[]): Raw {
-    const own = found.find((hook) => hook['command'] === this.command);
-    this.isMissing = own === undefined;
-    if (own === undefined) return {};
-    const handler = { type: 'command', command: this.command, timeout: HOOK_LIMIT_S };
+  hooks(found: readonly Raw[], more: readonly Hook[] = []): Raw {
+    const known = [this.own, ...more].flatMap((hook) => {
+      const listed = found.find((each) => each['command'] === hook.command);
+      return listed === undefined ? [] : [{ hook, listed }];
+    });
+    this.isMissing = !known.some(({ hook }) => hook === this.own);
+    if (known.length === 0) return {};
     return {
-      PreToolUse: [{ hooks: [handler] }],
-      state: { [text(own['key'])]: { trusted_hash: own['currentHash'] } },
+      PreToolUse: known.map(({ hook: { command, limitS } }) => ({
+        hooks: [{ type: 'command', command, timeout: limitS }],
+      })),
+      state: Object.fromEntries(
+        known.map(({ listed }) => [text(listed['key']), { trusted_hash: listed['currentHash'] }]),
+      ),
     };
   }
 

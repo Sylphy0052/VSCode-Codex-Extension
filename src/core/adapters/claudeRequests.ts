@@ -7,6 +7,7 @@ import { toAction } from './claudeTrust';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
 import type { Verdict } from '../review/review';
 import { FROZEN_REASON, SEND, toSpeaking } from './speaking';
+import { noteWaived } from './trust';
 
 export const GUARD = 'plan-guard';
 /** Claude Code同士で文を送る、CLIの本体の道具。許可を聞かずに送る。 */
@@ -168,9 +169,7 @@ export class ClaudeRequests {
   }
 
   private noteWaived(name: string, input: Input, reason: string, agent?: string): void {
-    const { title, detail } = describeTool(name, input, this.start.cwd);
-    const by = agent === undefined ? {} : { agent };
-    this.start.emit({ type: 'waived', title, detail: detail ?? showInput(input), reason, ...by });
+    noteWaived(this.start, describeTool(name, input, this.start.cwd), input, reason, agent);
   }
 
   /**

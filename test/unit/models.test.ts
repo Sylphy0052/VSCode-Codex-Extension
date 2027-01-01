@@ -369,6 +369,7 @@ describe('Codex', () => {
   ];
   const provider = codexProvider({
     command: () => 'codex',
+    hook: '',
     connect,
     get folder() {
       return temporaryDir();

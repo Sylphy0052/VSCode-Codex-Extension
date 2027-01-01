@@ -3,9 +3,11 @@ import type { Mode } from '../../shared/model';
 import type { AgentStart } from '../agent';
 import { guardCall } from './antigravityGuard';
 import { describeCall } from './antigravityItems';
+import { toAction } from './antigravityTrust';
 import { list, record, showInput, text, toReason, type Raw } from './raw';
 import type { Rpc, RequestId } from './rpc';
 import { toSpeaking } from './speaking';
+import { noteWaived, reviewAll, type Shown } from './trust';
 
 export interface RequestsHost {
   /** 今のプロセスとの接続。 */
@@ -17,6 +19,10 @@ export interface RequestsHost {
   isRefusing(): boolean;
   /** 見張りが受け取った、成果物を置く場所。 */
   artifacts(): string;
+  /** この会話の番号。 */
+  ref(): string | undefined;
+  /** 断った操作を、書き直させる。CLIは断ると応答を終え、理由も受け取らない。 */
+  rewrite(reason: string): void;
 }
 
 /** speech: 別の会話への送信なら、その中身。 */
@@ -28,8 +34,10 @@ interface Waiting {
 
 export class AntigravityRequests {
   private readonly pending = new Map<string, Waiting>();
-  /** 利用者が許可した道具の番号。 */
+  /** 利用者か審査が許可した道具の番号。 */
   private readonly allowed = new Set<string>();
+  /** 道具を使ったことのある、下位のエージェントの会話の番号。 */
+  private readonly helpers = new Set<string>();
 
   constructor(
     private readonly start: AgentStart,
@@ -85,7 +93,10 @@ export class AntigravityRequests {
     const [name, args] = [text(call['name']), record(call['args'])];
     const key = `${this.host.run()}:${JSON.stringify(id)}`;
     // 下位のエージェントの道具の番号は「<会話の番号>:<道具の番号>」。どれのことかは、CLIが知らせない
-    const agent = text(call['toolCallId']).includes(':') ? { agent: '名前は不明' } : {};
+    const [helper = '', own] = text(call['toolCallId']).split(':');
+    const agent = own === undefined ? {} : { agent: '名前は不明' };
+    if (own !== undefined) this.helpers.add(helper);
+    const isTrusting = this.host.mode() === 'trust';
     const { tools } = this.start;
     if (tools !== undefined && name === 'call_mcp_tool' && args['ServerName'] === tools.name) {
       const speech = record(args['Arguments']);
@@ -96,17 +107,37 @@ export class AntigravityRequests {
         this.choose({ id, params }, true);
         return;
       }
+      const spoken = isTrusting ? this.start.review?.({ kind: 'speak' }) : undefined;
+      if (spoken?.how === 'allow') {
+        tools.permit(speech);
+        this.allow({ id, params }, speaking, spoken.waived, agent.agent);
+        return;
+      }
       this.pending.set(key, { id, params, speech });
       this.start.emit({ ...{ type: 'permission', requestId: key }, ...speaking, ...agent });
       return;
     }
     const { title, detail, edits } = describeCall(name, args, this.start.cwd);
+    const helpers = new Set([...this.helpers, this.host.ref() ?? '']);
+    const verdict = isTrusting ? reviewAll(this.start, [toAction(name, args, helpers)]) : undefined;
+    if (verdict?.how === 'allow') {
+      const shown = { title, detail: detail ?? showInput(args) };
+      this.allow({ id, params }, shown, verdict.waived, agent.agent);
+      return;
+    }
+    if (verdict?.how === 'deny') {
+      this.choose({ id, params }, false);
+      this.host.rewrite(verdict.reason);
+      return;
+    }
     this.pending.set(key, { id, params });
     const shown = detail ?? showInput(args);
     const isPlanning = this.host.mode() === 'plan';
     // CLIは理由を送ってこない。計画中は、見張りが聞かせた物だと分かる
     const isGuarded = isPlanning && guardCall(name, args, this.host.artifacts()) !== undefined;
-    const reason = isGuarded ? toReason('計画を承認する前の操作', 'hook') : {};
+    const reason = isGuarded
+      ? toReason('計画を承認する前の操作', 'hook')
+      : toReason(verdict?.reason ?? '');
     const planning = isPlanning ? { isPlanning: true } : {};
     this.start.emit({
       type: 'permission',
@@ -118,6 +149,16 @@ export class AntigravityRequests {
       ...planning,
       ...(edits === undefined ? {} : { edits }),
     });
+  }
+
+  /** 審査を通った。 */
+  private allow(asked: Waiting, shown: Shown, waived?: string, agent?: string): void {
+    const call = record(asked.params['toolCall']);
+    if (waived !== undefined) {
+      noteWaived(this.start, shown, record(call['args']), waived, agent);
+    }
+    this.allowed.add(text(call['toolCallId']));
+    this.choose(asked, true);
   }
 
   private choose({ id, params }: Waiting, allow: boolean): boolean {

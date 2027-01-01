@@ -22,6 +22,7 @@ const FROZEN_REASON =
   'The user has not answered the plan yet. Do not retry or use other tools. End your turn and wait.';
 /** 置き場は、CLIには作業場所の1つに見える。「編集は任せる」では、書き換えが聞かれずに通る（1.6.6で確かめた）。 */
 const OWN_REASON = 'This folder belongs to the extension. Do not use it.';
+const TRUST_REASON = 'The extension reviews this before it runs.';
 const ASK_REASON = 'Answer only from the conversation so far. Tools are not available.';
 
 /** 計画などの成果物の置き場の中か。 */
@@ -72,6 +73,8 @@ const fileOf =
 export const seenFile = fileOf('seen');
 /** 計画の制限を外した印。CLIは会話の作業場所を覚えていて、計画の後に開き直しても見張りを呼ぶ。 */
 export const releasedFile = fileOf('released');
+/** 「確認を省く」の印。全部の道具を、拡張機能の審査へ回す。 */
+export const trustedFile = fileOf('trusted');
 /** 計画への返事を待つ間の印。中に、拡張機能のプロセスの番号を書く。 */
 export const frozenFile = fileOf('frozen');
 /**
@@ -152,6 +155,10 @@ export function respond(input: string, folder: string, deniesAll = false): Raw {
   const call = record(hook['toolCall']);
   if (touches(call['args'], folder)) return { decision: 'deny', reason: OWN_REASON };
   if (conversation !== '' && existsSync(releasedFile(folder, conversation))) return {};
+  if (conversation !== '' && existsSync(trustedFile(folder, conversation))) {
+    // 質問は、許可を求めずに画面へ出す
+    return call['name'] === 'ask_question' ? {} : { decision: 'force_ask', reason: TRUST_REASON };
+  }
   const decision = guardCall(
     text(call['name']),
     record(call['args']),

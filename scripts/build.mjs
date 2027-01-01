@@ -12,6 +12,7 @@ const targets = [
     entryPoints: {
       extension: 'src/extension.ts',
       antigravityHook: 'src/core/adapters/antigravityHook.ts',
+      codexHook: 'src/core/adapters/codexHook.ts',
     },
     outdir: 'dist',
     external: ['vscode'],

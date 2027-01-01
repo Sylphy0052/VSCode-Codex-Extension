@@ -54,6 +54,7 @@ function open(mode: Mode, resume?: string): AgentSession {
   return codexProvider({
     command: () => 'codex',
     folder: temporaryDir(),
+    hook: '/ext/codexHook.js',
     connect: (line) => {
       const it: Run = { line, sent: [], isStopped: false };
       runs.push(it);
@@ -658,7 +659,7 @@ it('Codexの記録から、送った文が残っているかを確かめる', as
     });
   const log = [line('user', 'はい［印］'), line('assistant', '［別］'), '{"type":"resp［切］'];
   writeFileSync(join(folder, 'rollout-2026-12-30T00-00-00-th1.jsonl'), log.join('\n'));
-  const provider = codexProvider({ command: () => 'codex', folder: '' });
+  const provider = codexProvider({ command: () => 'codex', folder: '', hook: '' });
   const ask = (ref: string, marker: string) =>
     provider.wasDelivered({ cwd: '/work', ref, marker, requestId: 'x' });
   expect(await ask('th1', '［印］')).toBe('delivered');
@@ -846,7 +847,7 @@ describe('Codexの画像と`/`コマンド', () => {
   });
 
   it('`/compact`に付けた文と画像は消えるので、送る前に断る', () => {
-    const { whyNotSay } = codexProvider({ command: () => 'codex', folder: '' });
+    const { whyNotSay } = codexProvider({ command: () => 'codex', folder: '', hook: '' });
     expect(whyNotSay?.('/compact', 0)).toBeUndefined();
     expect(whyNotSay?.('/compact 要点', 0)).toContain('付けられない');
     expect(whyNotSay?.('/compact', 1)).toContain('付けられない');
@@ -1002,7 +1003,12 @@ describe('会話間のツール', () => {
       },
       stop: () => undefined,
     });
-    const provider = codexProvider({ folder: temporaryDir(), command: () => 'codex', connect });
+    const provider = codexProvider({
+      folder: temporaryDir(),
+      hook: '',
+      command: () => 'codex',
+      connect,
+    });
     const query = { cwd: '/work', ref: 'th1', question: '型は？' };
     await expect(provider.ask?.(query)).rejects.toThrow(reason);
   });
@@ -1034,7 +1040,12 @@ describe('会話間のツール', () => {
       };
       return { send, stop: () => void (it.isStopped = true) };
     };
-    const provider = codexProvider({ folder: temporaryDir(), command: () => 'codex', connect });
+    const provider = codexProvider({
+      folder: temporaryDir(),
+      hook: '',
+      command: () => 'codex',
+      connect,
+    });
     expect(await provider.ask?.({ cwd: '/work', ref: 'th1', question: '型は？' })).toBe('Peer型');
     expect(params('thread/fork')).toMatchObject({
       ...{ threadId: 'th1', ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only' },

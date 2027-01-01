@@ -30,8 +30,13 @@ function cli(reply: Reply) {
     stop: () => void (stops += 1),
   });
   const guard = { folder: temporaryDir(), script: 'hook.js' };
+  const hook = 'codexHook.js';
   const { folder } = guard;
-  return { calls, stops: () => stops, options: { command: () => 'cli', connect, guard, folder } };
+  return {
+    calls,
+    stops: () => stops,
+    options: { command: () => 'cli', connect, guard, hook, folder },
+  };
 }
 
 describe('Codexの前の会話', () => {

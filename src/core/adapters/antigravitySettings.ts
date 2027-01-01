@@ -9,8 +9,8 @@ import type { Rpc } from './rpc';
 const CLI_MODES: Record<Mode, string> = {
   default: 'default',
   edit: 'accept-edits',
-  // まだ作っていない（選べない）。選ばれても、聞く側の範囲で動かす
-  trust: 'accept-edits',
+  // 聞くかは見張りと審査で決めるので、CLIにはいちばん聞く側で動かせる
+  trust: 'default',
   plan: 'plan',
 };
 

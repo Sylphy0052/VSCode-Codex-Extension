@@ -8,7 +8,7 @@ export type RequestId = string | number;
 
 export interface RpcOptions extends Pick<
   LineProcessOptions,
-  'command' | 'args' | 'cwd' | 'onExit'
+  'command' | 'args' | 'cwd' | 'environment' | 'onExit'
 > {
   connect?: Connect;
   onNotification(method: string, params: Raw): void;
@@ -30,6 +30,7 @@ export class Rpc {
       command: options.command,
       args: options.args,
       cwd: options.cwd,
+      ...(options.environment === undefined ? {} : { environment: options.environment }),
       onMessage: (message) => {
         if (isRecord(message)) this.receive(message);
       },

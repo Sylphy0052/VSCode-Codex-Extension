@@ -10,15 +10,17 @@ import { missingReason, findCommand } from './command';
 import { answerText } from './answerText';
 import { askCodex } from './codexAsk';
 import { greetCodex, listCodex, readCodex, wasDelivered } from './codexHistory';
+import { ReviewDoor } from './codexDoor';
 import { openedPermission, peerServer, permissionSettings } from './codexPermissions';
+import { CodexRequests } from './codexRequests';
 import { CodexTitle } from './codexTitle';
 import { CodexWork } from './codexWork';
 import { COMPACT, inputOf, toInput, whyNotSay } from './codexInput';
 import { catalogCodex, pickModel, readModels, type CodexModels } from './codexModels';
-import { decision, describeItem, refusal, toAsides, toPermission, toQuestions } from './codexItems';
-import { list, record, text, toReason, type Raw } from './raw';
+import { describeItem, toAsides } from './codexItems';
+import { list, record, text, type Raw } from './raw';
 import { Freezer } from './codexFreeze';
-import { APPROVE, toSpeaking } from './speaking';
+import { APPROVE } from './speaking';
 import { Rpc, type Connect, type RequestId } from './rpc';
 import { usageCodex } from './usage';
 
@@ -27,19 +29,26 @@ export interface CodexOptions {
   connect?: Connect;
   /** 計画への返事を待つ間の印を置く場所。 */
   folder: string;
+  /** 道具を使う前の審査の、入口のスクリプト。 */
+  hook: string;
 }
 
-/** 計画中は聞かずに断る要求。作業場所を変えるか、読むだけの範囲を広げる物。 */
-const REFUSED_IN_PLAN = new Set([
-  'item/fileChange/requestApproval',
-  'item/permissions/requestApproval',
-]);
+/** 「確認を省く」の会話に渡す決まり。囲いの中で必ず失敗する物を、初めから外で動かさせる。 */
+const TRUST_GUIDE =
+  'コマンドは、作業場所と一時フォルダーだけに書けて、通信のできない囲いの中で動く。囲いの外が要る物（git add・git commit・git push、依存の取得、作業場所の外への書き込みなど）は、初めからsandbox_permissionsをrequire_escalatedにして実行する。聞くべき操作かは拡張機能が見分けるので、許可を気にして別の方法を探さない。';
+const MISSED =
+  '道具を使う前の審査を通らずに動いた操作があるので、止めた。次に送る発言は、ほかの権限を選んで続ける';
+
+/** Windowsの囲いは別の作りで、隠す設定と止め方を確かめていない。 */
+const whyNoTrust = (platform: string = process.platform): string | undefined =>
+  platform === 'win32' ? 'Windowsでは、囲いの効き方を確かめていない（WSLなら使える）' : undefined;
 
 export function codexProvider(options: CodexOptions): AgentProvider {
   return {
     id: 'codex',
     blocked: () => missingReason(options.command()),
     whyNotSay,
+    trustBlocked: () => whyNoTrust(),
     start: (start) => new CodexSession(start, options),
     catalog: (cwd) => catalogCodex(options, cwd),
     usage: (cwd) => usageCodex(options, cwd),
@@ -48,14 +57,6 @@ export function codexProvider(options: CodexOptions): AgentProvider {
     readPast: (past) => readCodex(options, past),
     ask: (query) => askCodex(options, query),
   };
-}
-
-interface Waiting {
-  id: RequestId;
-  method: string;
-  params: Raw;
-  /** 別の会話への送信なら、その中身。 */
-  speech?: Raw;
 }
 
 class CodexSession implements AgentSession {
@@ -78,7 +79,6 @@ class CodexSession implements AgentSession {
   private isInterrupting = false;
   /** Codexがまだ受け付けていない発言があるか。 */
   private isUnsent = false;
-  private readonly pending = new Map<string, Waiting>();
   /** 作業を続けたまま聞いてきた質問。答えは、作業の途中への発言か、次の発言として送る。 */
   private readonly asides = new Map<string, Question[]>();
   /** 応答の途中へ伝えて、Codexがまだ読んでいない指示。 */
@@ -92,11 +92,12 @@ class CodexSession implements AgentSession {
   private hasSession = false;
   /** 利用者の設定で、自動の要約が始まる量。 */
   private compactAt: number | undefined;
-  /** 変更の中身。許可の要求には番号しか無い。 */
-  private readonly changes = new Map<string, Raw>();
   /** 計画への返事を待つ間、道具を断り、作業を止める物。 */
   private readonly freezer: Freezer;
   private readonly work: CodexWork;
+  private readonly requests: CodexRequests;
+  /** 「確認を省く」の、道具を使う前の審査の入口。 */
+  private door: ReviewDoor | undefined;
   private readonly naming = new CodexTitle();
 
   constructor(
@@ -106,6 +107,13 @@ class CodexSession implements AgentSession {
     this.mode = start.mode;
     this.ref = start.resume;
     this.work = new CodexWork(start, () => this.ref);
+    this.requests = new CodexRequests(start, {
+      rpc: () => this.rpc,
+      run: () => this.run,
+      mode: () => this.mode,
+      isFrozen: () => this.freezer.isOn,
+      nameOf: (threadId) => this.work.nameOf(threadId),
+    });
     this.freezer = new Freezer(options.folder, {
       call: (method, params) => this.rpc.call(method, params),
       threads: () => [...(this.ref === undefined ? [] : [this.ref]), ...this.work.threads()],
@@ -143,22 +151,8 @@ class CodexSession implements AgentSession {
       this.asides.delete(requestId);
       return this.steer(answerText(asides, answer.answers));
     }
-    const waiting = this.pending.get(requestId);
     // 計画は作業の終わりに出るので、返事は次の発言として送る
-    if (waiting === undefined || answer.kind === 'plan') return false;
-    this.pending.delete(requestId);
-    const { id, method, params, speech } = waiting;
-    if (speech !== undefined && answer.kind === 'permission' && answer.allow) {
-      this.start.tools?.permit(speech);
-    }
-    if (answer.kind === 'question') {
-      const answers = Object.entries(answer.answers).map(([key, values]) => [
-        key,
-        { answers: values },
-      ]);
-      return this.rpc.respond(id, { answers: Object.fromEntries(answers) as Raw });
-    }
-    return this.rpc.respond(id, decision(method, params, answer.allow));
+    return answer.kind === 'plan' ? false : this.requests.answer(requestId, answer);
   }
 
   /** 応答が始まる前と終わった後は渡せない。 */
@@ -248,10 +242,7 @@ class CodexSession implements AgentSession {
   }
 
   freeze(): void {
-    for (const { id, method, params } of this.pending.values()) {
-      this.rpc.respond(id, refusal(method, params));
-    }
-    this.pending.clear();
+    this.requests.refuseAll();
     this.freezer.begin();
   }
 
@@ -259,6 +250,8 @@ class CodexSession implements AgentSession {
     this.run += 1;
     this.freezer.stop();
     this.rpc.stop();
+    this.requests.reset();
+    this.door?.close();
   }
 
   isWorking(): boolean {
@@ -278,15 +271,22 @@ class CodexSession implements AgentSession {
     const run = this.run;
     const isCurrent = (): boolean => run === this.run;
     this.turnId = undefined;
-    this.pending.clear();
+    this.requests.reset();
     this.work.reset();
     this.dropAsides();
     this.told.clear();
     this.steering = 0;
     this.freezer.reset();
+    this.door?.close();
+    this.door =
+      this.mode === 'trust'
+        ? new ReviewDoor(this.options.folder, this.options.hook, (message, signal) =>
+            this.requests.onHook(message, signal),
+          )
+        : undefined;
     this.rpc = new Rpc({
       command: findCommand(this.options.command()) ?? this.options.command(),
-      args: ['app-server', ...this.freezer.args],
+      args: ['app-server', ...this.freezer.args(this.door === undefined ? [] : [this.door.hook])],
       cwd: this.start.cwd,
       ...(this.options.connect === undefined ? {} : { connect: this.options.connect }),
       onNotification: (method, params) => {
@@ -306,6 +306,8 @@ class CodexSession implements AgentSession {
   }
 
   private async openThread(rpc: Rpc): Promise<void> {
+    const { door } = this;
+    await door?.open();
     await greetCodex(rpc);
     const { cwd } = this.start;
     const config = record((await rpc.call('config/read', { cwd, includeLayers: false }))['config']);
@@ -317,8 +319,8 @@ class CodexSession implements AgentSession {
       cwd,
       // 既定ではAIが代わりに許可することがある。許可はいつも利用者がする
       approvalsReviewer: 'user',
-      developerInstructions: `${own === '' ? '' : `${own}\n\n`}計画モードでの決まり:\n${PLAN_GUIDE}`,
-      ...permissionSettings(config, found, { mode: this.mode, freezer: this.freezer }),
+      developerInstructions: `${own === '' ? '' : `${own}\n\n`}計画モードでの決まり:\n${PLAN_GUIDE}${this.mode === 'trust' ? `\n\n${TRUST_GUIDE}` : ''}`,
+      ...permissionSettings(config, found, { mode: this.mode, freezer: this.freezer, cwd, door }),
     };
     const peers = await peerServer(this.start.tools);
     if (peers !== undefined) {
@@ -390,8 +392,7 @@ class CodexSession implements AgentSession {
 
   private onNotification(method: string, params: Raw): void {
     if (method === 'serverRequest/resolved') {
-      const key = this.keyOf(params['requestId'] as RequestId);
-      if (this.pending.delete(key)) this.start.emit({ type: 'withdrawn', requestId: key });
+      this.requests.withdraw(params['requestId'] as RequestId);
       return;
     }
     const item = record(params['item']);
@@ -399,8 +400,10 @@ class CodexSession implements AgentSession {
       this.naming.watch(method, item);
       return;
     }
-    // 許可の要求には中身が無い。下位のエージェントの変更も、見せられるように覚える
-    if (item['type'] === 'fileChange') this.changes.set(text(item['id']), item);
+    if (this.requests.watch(item)) {
+      this.fail(new Error(MISSED));
+      return;
+    }
     this.freezer.watch(method, params);
     this.work.watch(method, params, item);
     // 下位のエージェントは別の会話として届く。細かい経過は出さない
@@ -503,12 +506,7 @@ class CodexSession implements AgentSession {
     const id = text(turn['id']);
     if (id !== this.turnId) return;
     this.turnId = undefined;
-    // 下位のエージェントの要求は、ここで応えないと待ち続ける
-    for (const { id: asked, method, params } of this.pending.values()) {
-      if (params['threadId'] !== this.ref) this.rpc.respond(asked, decision(method, params, false));
-    }
-    this.pending.clear();
-    this.changes.clear();
+    this.requests.endTurn(this.ref);
     const [plan, isInterrupted] = [this.plan, turn['status'] === 'interrupted'];
     this.plan = undefined;
     if (turn['status'] === 'failed') {
@@ -532,67 +530,11 @@ class CodexSession implements AgentSession {
     this.start.emit({ type: 'end', interrupted: isInterrupted });
   }
 
-  private keyOf(id: RequestId): string {
-    return `${this.run}:${JSON.stringify(id)}`;
-  }
-
   private onRequest(id: RequestId, method: string, params: Raw): void {
     if (this.naming.owns(params['threadId'])) {
       this.rpc.refuse(id, 'not supported');
       return;
     }
-    if (this.freezer.isOn) {
-      this.rpc.respond(id, refusal(method, params));
-      return;
-    }
-    if (this.mode === 'plan' && REFUSED_IN_PLAN.has(method)) {
-      this.rpc.respond(id, decision(method, params, false));
-      return;
-    }
-    const key = this.keyOf(id);
-    if (method === 'item/tool/requestUserInput') {
-      const questions = list(params['questions']);
-      // 答えは会話の記録に残るので、秘密の入力は受けない
-      if (questions.some((q) => q['isSecret'] === true)) {
-        this.rpc.refuse(id, 'secret input is not supported');
-        return;
-      }
-      this.pending.set(key, { id, method, params });
-      this.start.emit({ type: 'question', requestId: key, questions: toQuestions(questions) });
-      return;
-    }
-    const name = this.work.nameOf(text(params['threadId']));
-    const agent = name === undefined ? {} : { agent: name };
-    const { tools } = this.start;
-    const meta = record(params['_meta']);
-    if (
-      tools !== undefined &&
-      method === 'mcpServer/elicitation/request' &&
-      params['serverName'] === tools.name &&
-      meta['codex_approval_kind'] === 'mcp_tool_call'
-    ) {
-      const speech = record(meta['tool_params']);
-      const speaking = toSpeaking(tools, text(meta['tool_name']), speech);
-      if (speaking === undefined) {
-        this.rpc.respond(id, decision(method, params, true));
-        return;
-      }
-      this.pending.set(key, { id, method, params, speech });
-      this.start.emit({ ...{ type: 'permission', requestId: key }, ...speaking, ...agent });
-      return;
-    }
-    const change = this.changes.get(text(params['itemId']));
-    const shown = toPermission(method, params, change, this.start.cwd);
-    if (shown === undefined) {
-      this.rpc.refuse(id, 'not supported');
-      return;
-    }
-    this.pending.set(key, { id, method, params });
-    const reason = toReason(text(params['reason']));
-    const planning = this.mode === 'plan' ? { isPlanning: true } : {};
-    this.start.emit({
-      ...{ type: 'permission', requestId: key, ...shown },
-      ...{ ...agent, ...reason, ...planning },
-    });
+    this.requests.onRequest(id, method, params);
   }
 }

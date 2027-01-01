@@ -266,7 +266,9 @@ describe('Codexを止める', () => {
         ...(method === 'turn/start' ? [started] : []),
       ];
     };
-    return begin(codexProvider({ command: () => 'codex', folder, connect: connectTo(reply) }));
+    return begin(
+      codexProvider({ command: () => 'codex', folder, hook: '', connect: connectTo(reply) }),
+    );
   };
 
   it('会話を開くとき、自分のフックだけを、Codexが計算したハッシュで信頼させる', async () => {
