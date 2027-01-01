@@ -42,6 +42,8 @@ export interface Inheritance {
   finished?: readonly FinishedTask[];
   /** 前の会話と一緒に見張りを止めた、外のジョブ。 */
   watches?: readonly Watch[];
+  /** 応答の外で見張りが終わっても、引き継ぎ先のAIは気付かないか。 */
+  leavesFinished?: boolean;
   /** 始めの文に続けて、送信待ちだった指示が届くか。 */
   hasNext?: boolean;
 }
@@ -196,6 +198,7 @@ export function makeOpening(from: Inheritance): Opening {
     rest: rest.join('\n\n'),
     watches: from.watches?.map(describeWatch) ?? [],
     hasNext: from.hasNext === true,
+    watchesWithin: from.leavesFinished === true,
     unread: from.finished === undefined || from.finished.length === 0 ? undefined : UNREAD,
   });
   return {

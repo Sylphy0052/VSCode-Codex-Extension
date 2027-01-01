@@ -203,6 +203,19 @@ describe('区切りでの引き継ぎ', () => {
     expect(sends().at(-1)?.text).not.toContain('gh run watch');
   });
 
+  it('終わっても自分から続けないCLIには、応答を終えずに見張り直させる', async () => {
+    for (const leavesFinished of [false, true]) {
+      cli.leavesFinished = leavesFinished;
+      const parent = talked(window());
+      [cli.background, cli.tasks] = [1, [watching]];
+      parent.handoff.reserve();
+      await settled();
+      const text = sends().at(-1)?.text ?? '';
+      expect(text.includes('まだなら裏で見張り直す')).toBe(!leavesFinished);
+      expect(text.includes('応答を終えずに、終わるまで見張り直す')).toBe(leavesFinished);
+    }
+  });
+
   it('CLIがいなくならずに引き継ぎをやめても、見張りを止めたことを知らせる', async () => {
     const alive = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
     onTestFinished(() => void alive.kill('SIGKILL'));

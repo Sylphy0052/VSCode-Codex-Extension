@@ -67,6 +67,7 @@ export function codexProvider(options: CodexOptions): AgentProvider {
     id: 'codex',
     canHandOff: process.platform !== 'win32',
     measuresWithin: true,
+    leavesFinished: true,
     blocked: () => missingReason(options.command()),
     whyNotSay,
     trustBlocked: () => whyNoTrust(),

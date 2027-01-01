@@ -86,6 +86,7 @@ export class FakeProvider implements AgentProvider {
   hidesSession = false;
   canHandOff = true;
   measuresWithin = false;
+  leavesFinished = false;
   /** 止めるよう頼まれた時に、本物のプロセスも止める。 */
   onStop = (): void => undefined;
   /** 動かしているCLIのプロセスの番号。 */

@@ -11,7 +11,7 @@
  * やめた   無い       dropped          送る          無い           何もしない
  */
 import { randomUUID } from 'node:crypto';
-import { CLI_NAMES, type Item } from '../../shared/model';
+import type { Item } from '../../shared/model';
 import type { AgentProvider, BackgroundTask, FinishedTask } from '../agent';
 import { voicesOf, type Voice } from '../lineage/chain';
 import { OTHER_OWNER } from '../owner';
@@ -332,6 +332,7 @@ export class Handoff {
       before: this.received,
       judged: this.auto?.judged,
       watches: this.watches,
+      leavesFinished: this.host.provider?.leavesFinished === true,
       finished: this.finished.map(({ name, isFailed, output }) => ({
         ...{ name: redact(name), isFailed, output: redact(output) },
       })),

@@ -199,6 +199,8 @@ export interface AgentProvider {
   canHandOff?: boolean;
   /** 使った量を、応答の終わりより前に知らせるか。後に知らせるCLIでは、終わりの時点の量は前の応答の物。 */
   measuresWithin?: boolean;
+  /** 応答の外で作業が終わっても、次に頼まれるまで、AIが結果を読まないか。 */
+  leavesFinished?: boolean;
   /** 使えないときの理由。画面を開くたびに確かめる。 */
   blocked?(): string | undefined;
   /** 計画モードを使えないときの理由。 */
