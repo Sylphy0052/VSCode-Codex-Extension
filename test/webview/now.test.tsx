@@ -497,5 +497,6 @@ it('止まった会話と応答なしの返事と送り先は、帯に出す', a
   expect(document.querySelector('.material')?.textContent).toContain('途中まで');
   await show({ row: { ...row, kind: 'stalled' } });
   expect(labels('.band')).toEqual(['中断する']);
+  expect(document.querySelector('.band')?.textContent).toContain('待つときは「後にする」を押す');
   expect(document.querySelector('.band')?.textContent).toContain('送り先: repo');
 });
