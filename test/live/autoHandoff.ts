@@ -266,7 +266,8 @@ export function autoHandoffScenes(
       assert.deepEqual(notices(parent), []);
       await stays(kit, parent, 60_000);
       assert.equal(notices(parent).length, 1);
-      assert.match(notices(parent)[0] ?? '', /sleep 900/);
+      // 名前は、AIがコマンドに付けた説明になる
+      assert.match(notices(parent)[0] ?? '', /待っている: 「.+」/);
     }),
   };
 }
