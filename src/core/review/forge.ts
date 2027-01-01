@@ -156,7 +156,9 @@ const SAME: Record<string, string> = { mr: 'pr', project: 'repo', snippet: 'gist
 export function reviewForge(name: string, args: readonly string[], isFed = false): ForgeReview {
   const [first = '', action = ''] = operands(args, TAKING);
   const topic = Object.hasOwn(SAME, first) ? (SAME[first] ?? first) : first;
-  if (isFed && (action === '' || topic === 'api')) return ask(unclear('渡される語が読めない'));
+  const isWriting = Object.hasOwn(TEXTS, topic) && TEXTS[topic]?.has(action) === true;
+  if (isFed && (action === '' || topic === 'api' || isWriting))
+    return ask(unclear('渡される語が読めない'));
   // 値としての`--help`（`--body --help`など）は、使い方を出さずに動く
   const isHelp = args.at(-1) === '--help' && args.slice(0, -1).every((arg) => !arg.startsWith('-'));
   if (topic === '' || READ_TOPICS.has(topic) || isHelp) return ask();

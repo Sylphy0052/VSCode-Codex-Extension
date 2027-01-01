@@ -10,6 +10,8 @@ export interface Word {
   isOpen: boolean;
   /** 変数が空なら止まる書き方（`${X:?}`）だけで出来ているか。 */
   isGuarded: boolean;
+  /** 引用符の外に`{`があるか。 */
+  isBraced?: boolean;
 }
 
 export interface Step {
@@ -18,6 +20,8 @@ export interface Step {
   source?: Step;
   /** 前のコマンドの結果しだいで動く（`&&`と`||`の後ろ）。 */
   joint?: 'and' | 'or';
+  /** 何番目の`( )`の中か。外側から並べる。中で決めた変数は、外へ伝わらない。 */
+  groups: readonly number[];
   /** 標準入力へ直に渡す文（`<<EOF`と`<<<`）。 */
   inputs: string[];
   /** 読む側と書く側の、向け替え先。 */
@@ -33,8 +37,8 @@ export interface Parsed {
   isBroken: boolean;
 }
 
-const newStep = (source?: Step): Step => ({
-  ...{ words: [], inputs: [], reads: [], writes: [], inner: [] },
+const newStep = (source?: Step, groups: readonly number[] = []): Step => ({
+  ...{ words: [], inputs: [], reads: [], writes: [], inner: [], groups },
   ...(source === undefined ? {} : { source }),
 });
 
@@ -79,6 +83,8 @@ class Reader {
   isBroken = false;
   private at = 0;
   private step = newStep();
+  private groups: readonly number[] = [];
+  private count = 0;
   private word: Word | undefined;
   /** 次の語を、向け替え先として受け取る所。 */
   private into: Word[] | undefined;
@@ -108,6 +114,7 @@ class Reader {
       text: before.text + text,
       isOpen: before.isOpen || isOpen,
       isGuarded: before.isGuarded && isGuarded,
+      ...(before.isBraced === true ? { isBraced: true } : {}),
     };
   }
 
@@ -123,9 +130,15 @@ class Reader {
     const isEmpty = step.words.length + step.reads.length + step.writes.length === 0;
     const isKept = !isEmpty || step.inner.length > 0;
     if (isKept) this.steps.push(step);
-    this.step = newStep(isPiped ? step : undefined);
+    this.step = newStep(isPiped ? step : undefined, this.groups);
     // `&&`の後ろで改行しても、つながりは続く
     if (!isKept && step.joint !== undefined) this.step.joint = step.joint;
+  }
+
+  private group(isOpening: boolean): void {
+    this.count += 1;
+    this.groups = isOpening ? [...this.groups, this.count] : this.groups.slice(0, -1);
+    this.endStep(false);
   }
 
   private join(how: 'and' | 'or'): void {
@@ -170,8 +183,12 @@ class Reader {
         if (text.charAt(this.at) === '&') this.at += 1;
         this.endStep(true);
       }
-    } else if (/[;&()]/.test(char)) this.endStep(false);
-    else this.add(char, /[*?[{~]/.test(char) ? { isOpen: char !== '~', isGuarded: true } : {});
+    } else if (char === '(' || char === ')') this.group(char === '(');
+    else if (/[;&]/.test(char)) this.endStep(false);
+    else {
+      this.add(char, /[*?[{~]/.test(char) ? { isOpen: char !== '~', isGuarded: true } : {});
+      if (char === '{' && this.word !== undefined) this.word = { ...this.word, isBraced: true };
+    }
   }
 
   private quoted(end: number): void {
@@ -345,7 +362,22 @@ export function parse(command: string): Parsed {
   return new Reader(command).read();
 }
 
-/** 中で先に動く物も含めて、全部のコマンドを並べる。 */
-export function flatten(steps: readonly Step[]): Step[] {
-  return steps.flatMap((step) => [...flatten(step.inner), step]);
+const LIST = /(?<!\$)\{([^{},]*(?:,[^{},]*)+)\}/;
+const MAX_EXPANDED = 64;
+
+/** `a/{b,c}`を、シェルと同じに`a/b`と`a/c`へ分ける。多すぎれば、元の語のまま返す。 */
+export function expand(given: Word): Word[] {
+  if (given.isBraced !== true) return [given];
+  let texts = [given.text];
+  while (texts.some((text) => LIST.test(text))) {
+    texts = texts.flatMap((text) => {
+      const found = LIST.exec(text);
+      if (found === null) return [text];
+      const [all, inside = ''] = found;
+      const [before, after] = [text.slice(0, found.index), text.slice(found.index + all.length)];
+      return inside.split(',').map((each) => `${before}${each}${after}`);
+    });
+    if (texts.length > MAX_EXPANDED) return [given];
+  }
+  return texts.map((text) => ({ ...given, text }));
 }

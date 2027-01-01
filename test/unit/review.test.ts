@@ -627,7 +627,7 @@ describe('レビューで見つけた抜け道', () => {
       export EDITOR=./x; git commit
       PAGER=./x git log
     `),
-  )('2巡目: 「%s」はセキュリティとして聞く', (command) => {
+  )('2巡目以降: 「%s」はセキュリティとして聞く', (command) => {
     expect(kinds(command)).toContain('security');
   });
 
@@ -648,7 +648,24 @@ describe('レビューで見つけた抜け道', () => {
     ['test -n "$x" && D=/tmp/a && bash -c ls; rm -rf $D/x', 'irreversible'],
     ['test -n "$x" ||\n D=/tmp/a; rm -rf $D/x', 'irreversible'],
     ['if test -n "$x"; then D=/tmp/a; fi; rm -rf $D/x', 'irreversible'],
-  ])('2巡目: 「%s」は%sとして聞く', (command, kind) => {
+    ['rm -rf {src,~/other}', 'irreversible'],
+    ['rm -rf dist/{a,../../../x}', 'irreversible'],
+    ['rm -rf {,a,{b}}', 'irreversible'],
+    [`rm -rf ${'{a,b}'.repeat(7)}`, 'irreversible'],
+    ['cat ~/.aws/{config,credentials}', 'security'],
+    ['rsync src dest --log-file=$HOME/.local/bin/x', 'security'],
+    ['git checkout src/{a,b}.ts', 'irreversible'],
+    ['(D=dist; make -C "$D"); rm -rf "$D"/*', 'irreversible'],
+    ['{ D=dist; make; } | tee log; rm -rf "$D"/*', 'irreversible'],
+    ['X=$(D=dist; make); rm -rf "$D"/*', 'irreversible'],
+    ['make | D=dist; rm -rf "$D"/*', 'irreversible'],
+    ['true || D=dist && rm -rf "$D"/*', 'irreversible'],
+    ['D=dist; for D in ~/projects/*; do rm -rf "$D"; done', 'irreversible'],
+    ['test -n "$x" && D=dist || (rm -rf "$D"/*)', 'irreversible'],
+    ['D=dist; read -r D; rm -rf "$D"', 'irreversible'],
+    ['D=dist; unset D; rm -rf "$D"/*', 'irreversible'],
+    ['echo /merge | xargs -0 glab mr note 5 -m', 'unclear'],
+  ])('2巡目以降: 「%s」は%sとして聞く', (command, kind) => {
     expect(kinds(command)).toContain(kind);
   });
 
@@ -671,8 +688,18 @@ describe('レビューで見つけた抜け道', () => {
       cd /tmp && D=/tmp/a && rm -rf "$D"/x
       if true; then D=/tmp/a; rm -rf "$D"/x; fi
       D=/tmp/a; if true; then rm -rf "$D"/x; fi
+      rm -rf {dist,build}
+      rm -rf dist/{a,b}/c /tmp/x{1..3}
+      echo '{"a":1,"b":2}' | jq .
+      awk '{print $1,$2}' a.txt
+      D=dist; (cd sub; rm -rf "$D"/*)
+      (D=dist; rm -rf "$D"/*)
+      D=dist; X=$(ls); rm -rf "$D"/*
+      export D=dist; rm -rf "$D"/*
+      for f in a b; do D=dist/$f; done
+      cp src/{a,b}.ts build
     `),
-  )('2巡目: 「%s」は聞かない', (command) => {
+  )('2巡目以降: 「%s」は聞かない', (command) => {
     expect(kinds(command)).toEqual([]);
   });
 

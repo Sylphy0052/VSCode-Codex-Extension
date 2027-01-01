@@ -80,7 +80,7 @@ function overwritesByCheckout(call: GitCall, exists: Exists): boolean {
     hasLong(args, '--theirs', '--th') ||
     hasLong(args, '--pathspec-from-file', '--pathspec-fr') ||
     // ブランチの名前に使えない字か、動かすまで決まらない物
-    operands(args).some((arg) => /^[.:]|[*?[$`]|\{\}/.test(arg)) ||
+    operands(args).some((arg) => /^[.:]|[*?[$`]|\{\}|\{[^{},]*,/.test(arg)) ||
     (after >= 0 && after < args.length - 1)
   );
 }

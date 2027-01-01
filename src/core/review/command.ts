@@ -20,7 +20,7 @@ import {
   type Place,
 } from './paths';
 import { erasesData, isRemote, isSqlClient, reviewRemote } from './remote';
-import { flatten, parse, type Step, type Word } from './shell';
+import { expand, parse, type Step, type Word } from './shell';
 
 export interface CommandReview {
   findings: Finding[];
@@ -65,8 +65,12 @@ const MAX_DEPTH = 6;
 /** 1つの並びの中で、コマンドの名前とみなして調べる語の数。 */
 const MAX_PROGRAMS = 100;
 /** 前の結果しだいで動く範囲の、始まりと終わり。 */
-const OPENERS = set('then do case');
-const CLOSERS = set('elif else fi done esac');
+const OPENERS = set('then do case {');
+const CLOSERS = set('elif else fi done esac }');
+/** 名前を書いた変数の中身を変える物。 */
+const SETTERS = set(
+  'for select read unset local declare typeset readonly export mapfile readarray getopts printf let',
+);
 const REMOVERS = set('rm rmdir unlink');
 /** この計算機そのものの状態を変えうる物。 */
 const MACHINE = set(
@@ -93,7 +97,8 @@ function isKnown(name: string): boolean {
 
 /** 消す対象が、作業場所か一時フォルダーの下に収まるか。読み切れない物は収まらないとみなす。 */
 function staysInside(target: Word, place: Place): boolean {
-  if (/[$`]|\{\}/.test(target.text)) return false;
+  // 分けきれなかった`{a,b}`も、どこを指すか分からない
+  if (/[$`]|\{\}|\{[^{},]*,/.test(target.text)) return false;
   const path = locate(target.text, place);
   if (path === undefined) return false;
   const parts = path.split('/');
@@ -122,8 +127,8 @@ interface Scope {
   /** `if`や`for`の、入れ子の深さ。 */
   blocks: number;
 }
-const newScope = (): Scope => ({
-  ...{ known: new Map(), chained: new Set(), enclosed: new Set() },
+const newScope = (known: ReadonlyMap<string, string> = new Map()): Scope => ({
+  ...{ known: new Map(known), chained: new Set(), enclosed: new Set() },
   blocks: 0,
 });
 
@@ -158,11 +163,33 @@ class Walk {
     const { isUnsure } = this;
     // `(cd x); rm y`や`cd x; rm y`では、`cd`の前の場所で消すことがある。`&&`だけなら、移れなければ動かない
     this.isUnsure = /[;\n(|`]|(?<!&)&(?!&)/.test(command.trim());
-    for (const top of steps) {
-      if (top.joint !== 'and') this.forget(this.scope.chained);
-      for (const step of flatten([top])) this.walk(step, depth);
+    // `( )`の中で決めた変数は、外へ出たら元に戻す
+    const open: { id: number; outer: Scope }[] = [];
+    for (const step of steps) {
+      while (open.length > 0 && !step.groups.includes(open.at(-1)?.id ?? 0)) {
+        this.scope = open.pop()?.outer ?? this.scope;
+      }
+      // 括弧の中へ持ち込まないよう、入る前に戻す
+      if (step.joint !== 'and') this.forget(this.scope.chained);
+      for (const id of step.groups.slice(open.length)) {
+        open.push({ id, outer: this.scope });
+        this.scope = newScope(this.scope.known);
+      }
+      this.visit(step, depth);
     }
+    this.scope = open[0]?.outer ?? this.scope;
     this.isUnsure = isUnsure;
+  }
+
+  /** 中で先に動く物（`$(…)`など）から読む。中で決めた変数は、外へ伝わらない。 */
+  private visit(step: Step, depth: number): void {
+    if (step.inner.length > 0) {
+      const { scope } = this;
+      this.scope = newScope(scope.known);
+      for (const inside of step.inner) this.visit(inside, depth);
+      this.scope = scope;
+    }
+    this.walk(step, depth);
   }
 
   /** 別のシェルで動く物を読む。中の`cd`と変数は外へ、外の変数は中へ、伝わらない。 */
@@ -193,7 +220,7 @@ class Walk {
   private enter(first: string): void {
     const { scope } = this;
     if (CLOSERS.has(first)) this.forget(scope.enclosed);
-    if (/^(?:elif|fi|done|esac)$/.test(first)) scope.blocks = Math.max(0, scope.blocks - 1);
+    if (/^(?:elif|fi|done|esac|\})$/.test(first)) scope.blocks = Math.max(0, scope.blocks - 1);
     if (OPENERS.has(first)) scope.blocks += 1;
   }
 
@@ -215,14 +242,16 @@ class Walk {
     for (const { text } of words.slice(0, isOnlyAssigning ? undefined : at)) {
       const [, name = '', value = ''] = /^(\w+)\+?=(.*)$/s.exec(text) ?? [];
       const isPlain = isOnlyAssigning && value !== '' && !/[$`*?[]/.test(value);
-      if (isPlain && !text.startsWith(`${name}+=`)) this.learn(name, value, step);
+      // `||`の後ろとパイプの中では、決まったとは限らないか、外へ伝わらない
+      const isSure = step.joint !== 'or' && step.source === undefined;
+      if (isPlain && isSure && !text.startsWith(`${name}+=`)) this.learn(name, value, step);
       else if (isOnlyAssigning) this.scope.known.delete(name);
     }
     return isOnlyAssigning ? [] : words.slice(at);
   }
 
   private walk(step: Step, depth: number): void {
-    const filled = step.words.map((given) => this.fill(given));
+    const filled = step.words.flatMap(expand).map((given) => this.fill(given));
     const isHijack = ({ text }: Word): boolean =>
       HIJACK.test(text) || (this.isForGit && GIT_HIJACK.test(text));
     if (!INERT.has(programOf(filled[0]?.text ?? '')) && filled.some(isHijack)) {
@@ -232,6 +261,9 @@ class Walk {
     let words = this.assign(filled, step);
     while (words[0] !== undefined && KEYWORDS.has(words[0].text))
       words = this.assign(words.slice(1), step);
+    if (SETTERS.has(words[0]?.text ?? '')) {
+      this.forget(new Set(words.slice(1).map(({ text }) => /^\w*/.exec(text)?.[0] ?? '')));
+    }
     if (words[0]?.text === 'export' && !words[1]?.text.startsWith('-')) {
       words = this.assign(words.slice(1), step);
     }
@@ -389,7 +421,14 @@ class Walk {
       if (!/^-(?:exec|execdir|ok|okdir)$/.test(arg)) return;
       const end = args.findIndex((a, j) => j > i && (a === ';' || a === '+'));
       const inside = args.slice(i + 1, end < 0 ? undefined : end);
-      const step = { words: inside.map(word), inputs: [], reads: [], writes: [], inner: [] };
+      const step = {
+        words: inside.map(word),
+        inputs: [],
+        reads: [],
+        writes: [],
+        inner: [],
+        groups: [],
+      };
       this.walk(step, MAX_DEPTH - 1);
     });
     this.place = place;
@@ -509,8 +548,10 @@ function destinations(args: readonly Word[]): readonly Word[] {
   const isFlag = ({ text }: Word): boolean => text.startsWith('-') && text !== '-';
   const plain = args.filter((arg) => !isFlag(arg));
   const from = args.findIndex((arg) => !isFlag(arg));
+  // `--log-file=場所`のように、写し先とは別に書く物もある
+  const named = args.filter((arg) => isFlag(arg) && arg.text.includes('='));
   // 場所より後ろに指定があると、最後の語は指定の値かもしれない
-  return args.slice(from).some(isFlag) ? plain.slice(1) : plain.slice(-1);
+  return [...named, ...(args.slice(from).some(isFlag) ? plain.slice(1) : plain.slice(-1))];
 }
 
 /** xargsなどが、書いてある語の後ろへ、読めない語を足すか。`-I`なら、足さずに置き換える。 */
