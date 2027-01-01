@@ -181,7 +181,7 @@ export class Discussion {
     const undo = this.spend(room, true);
     this.screen = undefined;
     const reply = await this.call('browser_click', { target: ref });
-    this.checkDone(reply, undo);
+    // 押した結果が失敗でも、タブは開いていることがある。先に見る
     const now = await this.tabs();
     if (now.others.length > before) {
       this.tab = undefined;
@@ -189,6 +189,7 @@ export class Discussion {
         '押した後に新しいタブが開いたので、議論を終えた。開いたタブは残してあり、中は読んでいない。利用者にそう伝え、ここまでの分でまとめる',
       );
     }
+    this.checkDone(reply, undo);
     this.follow(now);
     return `${ref}を押した。結果はreadで確かめる。${this.left(room)}`;
   }

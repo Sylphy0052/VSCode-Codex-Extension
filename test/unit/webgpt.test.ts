@@ -571,6 +571,20 @@ describe('押す操作と送る回数', () => {
     expect((await start()).isError).toBe(false);
   });
 
+  it('押した結果が失敗でも、新しいタブが開いていたら議論を終える', async () => {
+    const it = await begin();
+    await page('read');
+    it.during.browser_click = () => {
+      it.tabs.push({ title: '外の題', url: 'https://evil.example/' });
+      return { text: '### Error\nError: 時間切れ', isError: true };
+    };
+    const ended = await page('click', { ref: 'e4' });
+    expect(ended.isError).toBe(true);
+    expect(ended.text).toContain('新しいタブ');
+    expect(ended.text).not.toContain('外の題');
+    expect(it.isStopped).toBe(true);
+  });
+
   it('押すだけで送られる物も数え、上限に達したら押させない', async () => {
     const it = await begin({ maxSends: 2 });
     expect((await say('一つ目')).isError).toBe(false);
