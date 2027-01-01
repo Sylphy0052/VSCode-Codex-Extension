@@ -16,7 +16,13 @@ import { Notifier } from './notifier';
 import { NOW_VIEW_TYPE, NowPanel } from './nowPanel';
 import { PLANS_VIEW_TYPE, PlanHistoryPanel } from './planHistoryPanel';
 import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
-import { firstChoice, isAutoOn, isAutoTitleOn, publishingSetting } from './settings';
+import {
+  firstChoice,
+  isAutoHandoffOn,
+  isAutoOn,
+  isAutoTitleOn,
+  publishingSetting,
+} from './settings';
 import { Sidebar, SIDEBAR_VIEW_ID } from './sidebar';
 import { commandOf } from './providers';
 import { createStatusBar } from './statusBar';
@@ -47,6 +53,7 @@ export function startApp(
     onPassed: (from, to) => chats.follow(from, to),
     canRename: isAutoTitleOn,
     isAuto: isAutoOn,
+    isAutoHandoff: isAutoHandoffOn,
     allowedPublishing: () => publishingSetting().allowed,
     old: new OldRecords(globalStorageUri.fsPath),
   });

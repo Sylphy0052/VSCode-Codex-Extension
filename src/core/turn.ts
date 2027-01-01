@@ -22,6 +22,7 @@ export class Turn {
   private unasked = false;
   private current: Mode | undefined;
   private at = Date.now();
+  private index = 0;
   /** 今の応答を始めた、画面から直に送った発言。伏せる前の文を持つので、記録には残さない。 */
   private direct: Direct | undefined;
   private timer: NodeJS.Timeout | undefined;
@@ -39,6 +40,10 @@ export class Turn {
   /** 今の応答の権限。応答の途中で選び直した物は、次の発言まで効かない。 */
   get mode(): Mode | undefined {
     return this.current;
+  }
+  /** 始まった応答の数。変わっていなければ、次の応答は始まっていない。 */
+  get number(): number {
+    return this.index;
   }
   /** 今の応答が始まった時刻。 */
   get startedAt(): number {
@@ -104,6 +109,7 @@ export class Turn {
   private begin(isUnasked: boolean): void {
     this.host.talk.startTurn();
     this.at = Date.now();
+    this.index += 1;
     this.active = true;
     this.unasked = isUnasked;
   }

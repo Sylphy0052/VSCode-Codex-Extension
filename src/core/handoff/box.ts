@@ -3,8 +3,9 @@
  *
  * <番号>.json   どう決まったか。初めの1つだけが残るので、2つのウィンドウが別々に決めることが無い
  * <番号>.sent   引き継ぎ先が、始めの文を預かった印
+ * waits.jsonl   自動の引き継ぎが、裏の作業の終わりを待った記録
  */
-import { mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { isCliId, isMode, type Choice, type CliId, type Mode } from '../../shared/model';
 import { createOnce, readJson } from '../files';
 import { isId, LetterBox } from '../letters';
@@ -29,10 +30,24 @@ export interface Heir {
   purpose: string;
   /** 利用者の発言。引き継いだ後に発言が無いまま、また引き継いでも、頼みを失わないように渡す。 */
   said: string[];
+  /** saidと同じ並びの、その発言の前にAIが尋ねた文。無い発言はnull。 */
+  asked?: (string | null)[];
+  /** 利用者が何も言わないまま、自動の引き継ぎが続いた回数。手で引き継いだ物には無い。 */
+  autoRuns?: number;
 }
 /** moved: 引き継ぎ先へ移した。親はもう動かさない。dropped: やめた。親をそのまま使う。 */
 export type Outcome =
   { kind: 'moved'; at: string; heir: Heir } | { kind: 'dropped'; at: string; reason: string };
+
+/** 裏の作業だけが理由で、引き継ぎを待ったこと。 */
+export interface HandoffWait {
+  at: string;
+  ms: number;
+  /** gone: 作業が終わった。turn: 残ったまま、次の応答が始まった。stopped: 止めたか、引き継がないことになった。 */
+  how: 'gone' | 'turn' | 'stopped';
+  /** 待っていた作業。nameは、認証情報を伏せてある。 */
+  tasks: { kind: string; name: string }[];
+}
 
 export class HandoffBox extends LetterBox {
   /** 結果を決める。先に決まっていれば、何も変えずにそれを返す。 */
@@ -42,6 +57,12 @@ export class HandoffBox extends LetterBox {
     const first = this.read(conversationId, id);
     if (first === undefined) throw new Error(`引き継ぎの記録が消えた: ${id}`);
     return first;
+  }
+
+  addWait(conversationId: string, wait: HandoffWait): void {
+    const folder = this.folderOf(conversationId);
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    appendFileSync(`${folder}/waits.jsonl`, `\n${JSON.stringify(wait)}`, { mode: 0o600 });
   }
 
   /** まだ決まっていなければundefined。壊れていれば投げる。 */
@@ -63,6 +84,7 @@ function isOutcome(raw: unknown): raw is Outcome {
 function isHeir(raw: unknown): raw is Heir {
   const heir = (raw ?? {}) as Partial<Record<keyof Heir, unknown>>;
   const { id, openingId, text, title, cli, cwd, mode, workMode, purpose, said } = heir;
+  const { asked, autoRuns } = heir;
   const { conversationId, handoff } = (heir.origin ?? {}) as Record<string, unknown>;
   return (
     [id, openingId, conversationId, handoff].every((each) => isText(each) && isId(each)) &&
@@ -71,6 +93,9 @@ function isHeir(raw: unknown): raw is Heir {
     isMode(mode) &&
     (workMode === undefined || isMode(workMode)) &&
     Array.isArray(said) &&
-    said.every(isText)
+    said.every(isText) &&
+    (asked === undefined ||
+      (Array.isArray(asked) && asked.every((each) => each === null || isText(each)))) &&
+    (autoRuns === undefined || Number.isSafeInteger(autoRuns))
   );
 }

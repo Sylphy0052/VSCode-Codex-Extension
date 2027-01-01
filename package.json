@@ -166,6 +166,12 @@
           "scope": "application",
           "markdownDescription": "Autoモード。権限を「確認を省く」にした会話で、公開（pushやマージなど）、取り消せない操作、セキュリティに関わる操作も含めて、**全部を確認なしで実行する**。夜の間に任せるときなどに、自分でオンにする。利用者の設定に書いた値だけを使い、開いたリポジトリの設定は使わない。"
         },
+        "agentSessions.autoHandoff": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "長くなった会話の残りを、新しい会話へ自動で引き継ぐ。会話の自動の要約が始まる少し前か、AIが引き継ぎ文を出したときに、作業の区切りで始める。利用者の返事を待っている間と、裏の作業が動いている間は始めない。頼んだ作業の残りがあるかは、その会話のAIに聞いて確かめる。権限はそのまま渡る。今はClaude Codeの会話だけで働き、Windowsでは働かない。利用者の設定に書いた値だけを使う。"
+        },
         "agentSessions.allowedPublishing": {
           "type": "array",
           "default": [],

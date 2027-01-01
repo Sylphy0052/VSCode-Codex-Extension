@@ -28,6 +28,8 @@ export interface ConversationOptions {
   canRename?(): boolean;
   /** Autoモードか。無ければ、いつもオフとみなす。 */
   isAuto?(): boolean;
+  /** 長くなった会話を、自動で引き継ぐか。無ければ、引き継がない。 */
+  isAutoHandoff?(): boolean;
   /** 利用者が事前に許した公開の範囲。無ければ、何も許していないとみなす。 */
   allowedPublishing?(): readonly Allowed[];
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */

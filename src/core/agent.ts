@@ -93,6 +93,15 @@ export interface PlanAnswer {
   choice?: Choice | undefined;
 }
 
+/** 応答が終わっても動いている、裏の作業か下位のエージェント。 */
+export interface BackgroundTask {
+  id: string;
+  /** CLIの言い方での種類。 */
+  kind: string;
+  /** コマンドか、頼んだことの説明。認証情報は伏せていない。 */
+  name: string;
+}
+
 export interface AgentSession {
   /** 権限とモデルが前と違えば、変えてから送る。choiceが無ければ、CLIが使っている物のままにする。 */
   send(text: string, mode: Mode, choice?: Choice, images?: ImageFile[]): void;
@@ -116,6 +125,10 @@ export interface AgentSession {
   readonly pid?: number | undefined;
   /** 応答が終わっても動いている、裏の作業と下位のエージェントの数。分からなければundefined。 */
   backgroundCount(): number | undefined;
+  /** その中身。分からないCLIには無い。 */
+  background?(): readonly BackgroundTask[];
+  /** 裏の作業が終わったばかりで、その結果を読む応答が、すぐ始まるかもしれないか。 */
+  isSettling?(): boolean;
   /** 応答か、数えられる裏の作業が残っているか。 */
   isWorking(): boolean;
   /** 依頼に付ける短い題。会話の流れには残さない。作れなければundefined。 */
@@ -153,6 +166,8 @@ export interface AgentStart {
   resume?: string;
   /** AIが使う、会話間のツール。無ければ渡さない。 */
   tools?: ToolLink;
+  /** 長くなったら、拡張機能が自動で引き継ぐか。利用者のフックが、別に引き継ぎを求めないように知らせる。 */
+  willHandOff?: boolean;
   /**
    * 「確認を省く」権限で、この操作を聞かずに通してよいか。無ければ全部聞く。
    * doubtは、CLIの安全確認が止めた理由。審査で気づかなくても聞く。

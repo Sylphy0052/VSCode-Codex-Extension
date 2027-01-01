@@ -54,6 +54,8 @@ export interface HubHooks {
   canRename?(): boolean;
   /** Autoモードか。 */
   isAuto?(): boolean;
+  /** 長くなった会話を、自動で引き継ぐか。 */
+  isAutoHandoff?(): boolean;
   /** 利用者が事前に許した公開の範囲。 */
   allowedPublishing?: NonNullable<ConversationOptions['allowedPublishing']>;
   /** 会話の始めの、作業場所の控えを取る。 */
@@ -373,6 +375,7 @@ export class ConversationHub {
       canRename: () => this.hooks.canRename?.() ?? true,
       isAuto: () => this.hooks.isAuto?.() === true,
       allowedPublishing: () => this.hooks.allowedPublishing?.() ?? [],
+      isAutoHandoff: () => this.hooks.isAutoHandoff?.() === true,
       ...(takeBase === undefined ? {} : { takeBase }),
       makeTools: (speaker) =>
         createTools(speaker, {

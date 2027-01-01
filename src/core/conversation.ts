@@ -21,6 +21,7 @@ import { Naming } from './naming';
 import type { ConversationOptions, NewConversation } from './options';
 import { Outbox, type Settled } from './outbox';
 import { OTHER_OWNER, Owner } from './owner';
+import { AutoHandoff } from './handoff/auto';
 import { Handoff } from './handoff/handoff';
 import { Dispatch, type LetterItem } from './peers/dispatch';
 import type { Speaker } from './peers/tools';
@@ -68,6 +69,7 @@ export class Conversation {
   private readonly inbox: Inbox;
   private readonly outbox: Outbox;
   readonly handoff: Handoff;
+  private readonly autoHandoff: AutoHandoff;
 
   private constructor(
     meta: ConversationMeta,
@@ -109,6 +111,7 @@ export class Conversation {
       ...{ provider, store, record, talk, holdOwner },
       isAuto: () => options.isAuto?.() === true,
       allowedPublishing: () => options.allowedPublishing?.() ?? [],
+      isAutoHandoff: () => options.isAutoHandoff?.() === true,
       takeBase: options.takeBase,
       makeTools: () => options.makeTools?.(this.speaker),
       handle: (event) => this.handle(event),
@@ -224,13 +227,20 @@ export class Conversation {
       freeze: this.freeze,
       onPlan: (event) => this.onPlan(event),
     });
+    const isAtBreak = (): boolean =>
+      !this.isBusy && !this.sendQueue.hasOpening && !this.runner.isSettling;
     this.handoff = new Handoff({
-      ...{ store, record, talk, provider, holdOwner },
-      isAtBreak: () => !this.isBusy && !this.sendQueue.hasOpening,
+      ...{ store, record, talk, provider, holdOwner, isAtBreak },
       backgroundCount: () => this.runner.backgroundCount,
       stopCli: () => this.runner.stop(),
       passOn: (heir, isLate) => options.passOn?.(heir, isLate) ?? false,
       show: (heirId) => options.onPassed?.(heirId),
+    });
+    this.autoHandoff = new AutoHandoff({
+      ...{ store, record, talk, provider, holdOwner, isAtBreak },
+      ...{ handoff: this.handoff, turn: this.turn, runner: this.runner },
+      isOn: () => options.isAutoHandoff?.() === true,
+      settings: () => [options.isAuto?.() === true, options.allowedPublishing?.() ?? []],
     });
   }
 
@@ -404,6 +414,7 @@ export class Conversation {
     this.runner.restIfIdle(this.isBusy);
     this.noteBackground();
     this.handoff.advance();
+    this.autoHandoff.check();
   }
 
   /** 届いたか確かめられなかった物を、利用者の判断で送り直すか、届いた物として扱う。 */
@@ -439,6 +450,8 @@ export class Conversation {
       this.onEnd(true);
       return;
     }
+    // 応答の後に引き継ぎを始めるかを調べていれば、それもやめる
+    this.autoHandoff.clear();
     if (this.runner.session === undefined || !this.turn.isActive) return;
     if (this.freeze.isStopping) {
       this.talk.notice('info', refusals.ALREADY_STOPPING);
@@ -462,6 +475,7 @@ export class Conversation {
     onHalted?.(undefined);
   }
   private stopAll(): void {
+    this.autoHandoff.clear();
     this.handoff.cancel('作業を止めたので、引き継ぎをやめた');
     this.freeze.end();
     this.runner.drop();
@@ -488,6 +502,7 @@ export class Conversation {
 
   /** CLIを止めて手放す。残した記録から、また開ける。 */
   dispose(): void {
+    this.autoHandoff.clear();
     this.handoff.dispose();
     this.courier.stopChecking();
     this.turn.clearLimit();
@@ -498,6 +513,7 @@ export class Conversation {
 
   /** ほかのウィンドウに引き取られた。記録には書かずに、動かしている物を手放す。 */
   private letGo(): void {
+    this.autoHandoff.clear();
     this.courier.abandon();
     this.turn.stop();
     this.freeze.end();
@@ -690,6 +706,7 @@ export class Conversation {
         break;
       case 'context':
         this.record.setContext(event);
+        this.autoHandoff.onContext();
         break;
       case 'permission':
         this.asks.addPermission(event);
@@ -762,6 +779,7 @@ export class Conversation {
     if (!isCut) this.naming.start();
     this.sendQueue.next();
     this.handoff.advance();
+    if (!isInterrupted) this.autoHandoff.onEnd();
   }
 
   /** 発言を送った後の始まりなら、もう作業中にしてある。 */
@@ -775,6 +793,7 @@ export class Conversation {
 
   private onFailure(event: Extract<AgentEvent, { type: 'failure' }>): void {
     this.turn.stop();
+    this.autoHandoff.clear();
     this.talk.notice('error', redactAndCut(event.message, MAX_OUTPUT));
     if (event.fatal) this.runner.drop();
     this.asks.expire();

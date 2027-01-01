@@ -3,12 +3,18 @@ import type { PlanState } from '../../shared/model';
 import type { Voice } from '../lineage/chain';
 import { toLine } from '../label';
 import { toPast, wrapHandoff } from '../peers/words';
+import type { Judged } from './judge';
+import { endsWithHandoff, isAsking } from './signs';
 
 const MAX_PURPOSE = 1_000;
 /** 利用者の発言の、1件と合計の長さ。 */
 const MAX_SAID = 1_500;
 const MAX_ALL_SAID = 4_000;
 const MAX_ANSWER = 4_000;
+/** 引き継ぎ文で終わる応答の長さ。始めの見出しと前提を切らないよう、ふつうの応答より長く残す。 */
+const MAX_HANDOFF = 12_000;
+/** 利用者の発言の前に、AIが尋ねた文の、合計の長さ。 */
+const MAX_ALL_ASKED = 12_000;
 const MAX_PLAN = 6_000;
 const MAX_FILES = 20;
 
@@ -16,7 +22,7 @@ const MAX_FILES = 20;
 export interface Inheritance {
   title: string;
   /** 前の会話が、その前から受け取った物。 */
-  before?: { purpose: string; said: string[] } | undefined;
+  before?: { purpose: string; said: string[]; asked?: (string | null)[] } | undefined;
   /** 前の会話の発言。古い順。 */
   voices: readonly Voice[];
   /** 最後に届いた計画。 */
@@ -25,6 +31,13 @@ export interface Inheritance {
   files: readonly string[];
   /** 最後の作業が、途中で止まったか。 */
   isCut: boolean;
+  /** 自動で引き継いだなら、続きがあると答えたAIの判断。 */
+  judged?: Judged | undefined;
+}
+/** 利用者の発言と、その前にAIが尋ねた文。「2で」だけを渡しても、何の2かが分からない。 */
+interface Said {
+  text: string;
+  asked?: string | undefined;
 }
 
 /** 1行の文にする。題とファイル名で、囲いや見出しを偽れないようにする。 */
@@ -36,17 +49,35 @@ const head = (text: string, max: number): string =>
 const tail = (text: string, max: number): string =>
   text.length <= max ? text : `（前の${text.length - max}文字を省いた）…\n${text.slice(-max)}`;
 
-/** 新しい物から、合計の長さに収まるだけ残す。最後の1件は必ず残す。 */
-function newest(said: readonly string[]): string[] {
-  const kept: string[] = [];
-  let length = 0;
-  for (const text of [...said].reverse()) {
+/** 新しい物から、合計の長さに収まるだけ残す。最後の1件と、その前に尋ねた文は必ず残す。 */
+function newest(said: readonly Said[]): Said[] {
+  const kept: Said[] = [];
+  let [length, askedLength] = [0, 0];
+  for (const { text, asked } of [...said].reverse()) {
     length += text.length;
     if (kept.length > 0 && length > MAX_ALL_SAID) break;
-    kept.unshift(text);
+    askedLength += asked?.length ?? 0;
+    const isKept = kept.length === 0 || askedLength <= MAX_ALL_ASKED;
+    kept.unshift(isKept ? { text, asked } : { text });
   }
   return kept;
 }
+
+/** 利用者の発言と、前の発言との間でAIが最後に尋ねた文。長さは切っていない。 */
+function saidIn(voices: readonly Voice[]): Said[] {
+  const said: Said[] = [];
+  let asked: string | undefined;
+  for (const { who, text } of voices) {
+    if (who === 'ai' && isAsking(text)) asked = text;
+    if (who !== 'user') continue;
+    said.push({ text, asked });
+    asked = undefined;
+  }
+  return said;
+}
+/** 利用者の最後の発言の前にAIが尋ねた文が長く、切らないと渡せないか。切ると、答えの意味が変わりうる。 */
+export const isAskedTooLong = (voices: readonly Voice[]): boolean =>
+  (saidIn(voices).at(-1)?.asked?.length ?? 0) > MAX_ANSWER;
 
 /** 利用者の最後の発言より後の、AIの文。 */
 function lastAnswer(voices: readonly Voice[]): string {
@@ -65,11 +96,25 @@ const PLAN_NAMES: Record<PlanState, string> = {
   superseded: '新しい版に替わった',
 };
 
-export function makeOpening(from: Inheritance): { text: string; purpose: string; said: string[] } {
-  const own = from.voices.filter(({ who }) => who === 'user').map(({ text }) => text);
-  const all = [...(from.before?.said ?? []), ...own.map((text) => head(text, MAX_SAID))];
+/** 始めの文と、その次の引き継ぎにも渡す物。askedは、saidと同じ並びの、その発言の前にAIが尋ねた文。 */
+export interface Opening {
+  text: string;
+  purpose: string;
+  said: string[];
+  asked: (string | null)[];
+}
+export function makeOpening(from: Inheritance): Opening {
+  const own = saidIn(from.voices);
+  const { said: carried = [], asked: carriedAsked = [] } = from.before ?? {};
+  const all: Said[] = [
+    ...carried.map((text, index) => ({ text, asked: carriedAsked[index] ?? undefined })),
+    ...own.map(({ text, asked }) => ({
+      text: head(text, MAX_SAID),
+      asked: asked === undefined ? undefined : tail(asked, MAX_ANSWER),
+    })),
+  ];
   const said = newest(all);
-  const purpose = from.before?.purpose ?? head(own[0] ?? '', MAX_PURPOSE);
+  const purpose = from.before?.purpose ?? head(own[0]?.text ?? '', MAX_PURPOSE);
   const skipped = all.length - said.length;
   const answer = lastAnswer(from.voices);
   const files = from.files.slice(-MAX_FILES);
@@ -88,12 +133,23 @@ export function makeOpening(from: Inheritance): { text: string; purpose: string;
     ...part('いちばん始めの頼み', purpose),
     ...part(
       `利用者の発言（古い順${skipped === 0 ? '' : `。古い${skipped}件は省いた`}）`,
-      said.map((text, index) => `${index + 1}. ${text}`).join('\n'),
+      said.map(({ text }, index) => `${index + 1}. ${text}`).join('\n'),
     ),
   ];
+  const { judged } = from;
+  const maxAnswer = endsWithHandoff(answer) ? MAX_HANDOFF : MAX_ANSWER;
   const rest = [
     ...part('前の会話の題', line(from.title)),
-    ...part('AIの最後の応答', toPast(tail(answer, MAX_ANSWER))),
+    ...(judged === undefined
+      ? []
+      : part(
+          '次の作業（引き継ぐ前に、前の会話のAIが答えた判断）',
+          `- 次の作業: ${judged.next}\n- 根拠にしたという利用者の言葉: ${judged.request}`,
+        )),
+    ...said.flatMap(({ asked = '' }, index) =>
+      part(`利用者の発言${index + 1}の直前に、AIが尋ねた文`, toPast(asked)),
+    ),
+    ...part('AIの最後の応答', toPast(tail(answer, maxAnswer))),
     ...part('最後の作業の終わり方', from.isCut ? '途中で止まった。どこまで済んだかを確かめる' : ''),
     ...(isApproved ? [] : planned),
     ...part(
@@ -106,5 +162,9 @@ export function makeOpening(from: Inheritance): { text: string; purpose: string;
     approved: isApproved ? planned.join('\n\n') : undefined,
     rest: rest.join('\n\n'),
   });
-  return { text, purpose, said };
+  return {
+    ...{ text, purpose },
+    said: said.map((each) => each.text),
+    asked: said.map(({ asked }) => asked ?? null),
+  };
 }
