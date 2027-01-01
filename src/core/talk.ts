@@ -36,6 +36,10 @@ export class Talk {
     const last = this.all.slice(this.before).findLast((item) => item.kind === 'text');
     return last?.text ?? '';
   }
+  /** 今の応答の番号。この応答で出た項目の番号は、これで始まる。 */
+  get turnId(): string {
+    return `${this.run}:${this.turn}`;
+  }
   /** 返事を待っている要求があるか。 */
   get isWaiting(): boolean {
     return this.all.some((item) => 'state' in item && item.state === 'waiting');
@@ -147,6 +151,6 @@ export class Talk {
   }
 
   private itemId(id: string): string {
-    return `${this.run}:${this.turn}:${id}`;
+    return `${this.turnId}:${id}`;
   }
 }

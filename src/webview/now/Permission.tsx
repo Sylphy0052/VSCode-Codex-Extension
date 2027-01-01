@@ -30,7 +30,8 @@ export function Permission({ card, item, title, isBusy, onAnswer, onDiff }: Perm
   const [isLong, setIsLong] = useState(true);
   const [range, setRange] = useState('');
   const focused = useRef<string | undefined>(undefined);
-  const { lines, total, isWhole } = useMemo(() => split(item.detail), [item.detail]);
+  const { lines, count, isWhole } = useMemo(() => split(item.detail), [item.detail]);
+  const total = isWhole ? `全${count}行` : `初めの${count}行`;
 
   const readRange = (): void => {
     const top = band.current?.getBoundingClientRect().top ?? 0;
@@ -38,7 +39,7 @@ export function Permission({ card, item, title, isBusy, onAnswer, onDiff }: Perm
     setRange(
       seen === undefined
         ? total
-        : `${total}のうち${seen.first}〜${Math.min(seen.last, lines.length)}行目を表示`,
+        : `${total}のうち${Math.min(seen.first, count)}〜${Math.min(seen.last, count)}行目を表示`,
     );
   };
   useLayoutEffect(() => {
@@ -115,10 +116,11 @@ export function Permission({ card, item, title, isBusy, onAnswer, onDiff }: Perm
 }
 
 /** 行に分ける。写したときに元の文と同じになるよう、改行は行の終わりに残す。 */
-function split(detail: string): { lines: string[]; total: string; isWhole: boolean } {
+/** 行に分ける。countは、省いた印の行を除いた数。 */
+function split(detail: string): { lines: string[]; count: number; isWhole: boolean } {
   const lines = detail.split(/(?<=\n)/);
   const isWhole = !OMITTED.test(detail);
-  return { lines, isWhole, total: isWhole ? `全${lines.length}行` : `初めの${lines.length - 1}行` };
+  return { lines, isWhole, count: isWhole ? lines.length : lines.length - 1 };
 }
 
 interface CommandProps {

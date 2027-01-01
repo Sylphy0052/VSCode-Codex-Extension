@@ -99,7 +99,8 @@ beforeEach(() => {
   resized = [];
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-    return new DOMRect(0, 0, 0, this.matches('.material') ? materialHeight : 0);
+    const isMaterial = this.matches('.material');
+    return new DOMRect(0, isMaterial ? -window.scrollY : 0, 0, isMaterial ? materialHeight : 0);
   });
   render(null, document.body);
   posted = [];
@@ -405,6 +406,28 @@ describe('許可の帯', () => {
     expect(text()).toContain('初めの2行');
     expect(text()).not.toContain('全3行');
     expect(text()).not.toContain('ここまでが全部');
+    expect(document.querySelector('.band')?.textContent).toContain('〜2行目を表示');
+  });
+
+  it('下まで送った後に大きさが変わっても、長い許可の「許可する」を帯へ戻さない', async () => {
+    materialHeight = TALL;
+    await open();
+    await show(ask());
+    vi.stubGlobal('scrollY', TALL - 1);
+    await resize(TALL);
+    expect(labels('.tail')).toEqual(['許可する']);
+    vi.stubGlobal('scrollY', 0);
+  });
+
+  it('別の許可に替わったら、押そうとしていた「許可する」の焦点を引き継がない', async () => {
+    await open();
+    await show(ask());
+    button('許可する')?.focus();
+    expect(document.activeElement?.textContent).toBe('許可する');
+    const other = ask({ id: '9', detail: 'rm -r old' });
+    await show({ ...other, row: { ...row, key: 'b:9', itemId: '9' } });
+    expect(text()).toContain('rm -r old');
+    expect(document.activeElement?.tagName).not.toBe('BUTTON');
   });
 });
 

@@ -224,12 +224,16 @@ export type Item =
       /** 聞かずに通したか。waivedToは、利用者が事前に許した公開の行き先。無ければ、Autoモードで通した。 */
       isWaived?: boolean;
       waivedTo?: string;
+      /** どの応答で出た要求か（src/core/talk.tsのturnId）。この番号が無い古い記録もある。 */
+      turnId?: string;
       state: 'waiting' | 'allowed' | 'denied' | 'expired';
     }
   | {
       id: string;
       kind: 'question';
       questions: Question[];
+      /** どの応答で出た要求か（src/core/talk.tsのturnId）。この番号が無い古い記録もある。 */
+      turnId?: string;
       state: 'waiting' | 'answered' | 'expired';
       answers?: Record<string, string[]>;
     }

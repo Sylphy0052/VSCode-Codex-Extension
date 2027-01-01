@@ -335,6 +335,7 @@ function Stop({ card, text, write, isBusy, post, send }: StopProps) {
         {row.kind === 'stopped' && (
           <textarea
             aria-label="続けるときに伝えること"
+            aria-describedby="resume-hint"
             placeholder="続けるときに伝えること"
             value={text}
             onInput={write}
@@ -356,7 +357,9 @@ function Stop({ card, text, write, isBusy, post, send }: StopProps) {
                 会話を閉じる
               </button>
             )}
-            <span class="small muted">空のままなら「続けて」と送る</span>
+            <span id="resume-hint" class="small muted">
+              空のままなら「続けて」と送る
+            </span>
           </>
         ) : (
           <>

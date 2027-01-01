@@ -233,6 +233,16 @@ describe('要求の直前に、AIが書いた説明', () => {
     expect(card()?.before).toBe('試験で確かめる');
   });
 
+  it('下位のエージェントの要求には、親が書いた文を付けない', () => {
+    start();
+    begin('作業');
+    say('調べ物を任せる');
+    cli.emit({ type: 'permission', requestId: 'r', title: 'Bash', detail: 'ls', agent: 'Explore' });
+    openNow();
+    expect(card()?.item).toMatchObject({ kind: 'permission', agent: 'Explore' });
+    expect(card()?.before).toBeUndefined();
+  });
+
   it.each<[string, () => void]>([
     ['何も書いていない', () => undefined],
     [
@@ -268,6 +278,14 @@ describe('要求の直前に、AIが書いた説明', () => {
         cli.emit({ type: 'end', interrupted: false });
         cli.emit({ type: 'begin' });
         tool('running');
+      },
+    ],
+    [
+      '頼まれずに始まった、次の応答',
+      () => {
+        say('前の仕事は終わった');
+        cli.emit({ type: 'end', interrupted: false });
+        cli.emit({ type: 'begin' });
       },
     ],
   ])('間に挟まる物があれば出さない（%s）', (_, between) => {

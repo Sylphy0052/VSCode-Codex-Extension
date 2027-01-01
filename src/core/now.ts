@@ -1,6 +1,6 @@
 /** 「いま」に出す1件を選び、答える材料を集める。会話の持ち主にならないよう、記録を読むだけにする。 */
 import { numberImages } from '../shared/images';
-import type { AttentionRow, Item, NowCard, ReplyView } from '../shared/model';
+import type { AttentionRow, Item, ItemOf, NowCard, ReplyView } from '../shared/model';
 import type { Conversation } from './conversation';
 import { planHtml } from './plan/stored';
 import { nextMode, type ConversationMeta, type ConversationStore } from './store';
@@ -48,7 +48,7 @@ function shownOf(
   const item = items[at];
   const asked = given('asked', textOf(at < 0 ? items : items.slice(0, at), 'user'));
   if (item?.kind === 'permission' || item?.kind === 'question') {
-    return { ...asked, ...given('before', beforeOf(items.slice(0, at))), item };
+    return { ...asked, ...given('before', beforeOf(items.slice(0, at), item)), item };
   }
   const html = item?.kind === 'plan' ? planHtml(store, meta, item.version) : undefined;
   if (item?.kind !== 'plan' || html === undefined) {
@@ -71,15 +71,16 @@ function textOf(items: Item[], kind: 'user' | 'text'): string | undefined {
 
 /**
  * 要求のすぐ前に、AIが書いた文。itemsは、要求より前の項目。
- * 利用者の発言や済んだ操作を挟んだ文は、その要求の説明とは限らないので出さない。
+ * 別の応答の文と、利用者の発言や済んだ操作を挟んだ文は、その要求の説明とは限らないので出さない。
  */
-function beforeOf(items: Item[]): string | undefined {
-  let turn: string | undefined;
+function beforeOf(items: Item[], request: ItemOf<'permission' | 'question'>): string | undefined {
+  // 下位のエージェントの要求の前にあるのは、親が書いた文
+  if (request.kind === 'permission' && request.agent !== undefined) return undefined;
   for (const item of items.toReversed()) {
     switch (item.kind) {
       case 'text':
         if (item.text.trim() === '') break;
-        return turn === undefined || turn === turnOf(item.id) ? numberImages(item.text) : undefined;
+        return turnOf(item.id) === request.turnId ? numberImages(item.text) : undefined;
       case 'user':
         // 待ち行列に入れた指示は、まだ伝えていない
         if (item.delivery !== 'queued') return undefined;
@@ -89,7 +90,6 @@ function beforeOf(items: Item[]): string | undefined {
       case 'tool':
       case 'agent':
         if (item.status !== 'running') return undefined;
-        turn ??= turnOf(item.id);
         break;
       case 'permission':
       case 'question':
