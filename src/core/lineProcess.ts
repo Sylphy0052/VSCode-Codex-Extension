@@ -102,11 +102,21 @@ export class LineProcess {
     const { pid } = this.child;
     if (pid === undefined) return;
     try {
-      if (process.platform === 'win32') this.child.kill(signal);
+      if (process.platform === 'win32') this.killOnWindows(pid, signal);
       else process.kill(-pid, signal);
     } catch {
       // すでに終わっている
     }
+  }
+
+  /** シェルだけを止めると、その先の子が残り、後からは木をたどれない。子がいるうちに、まとめて止める。 */
+  private killOnWindows(pid: number, signal: NodeJS.Signals): void {
+    if (this.options.shell !== true) {
+      this.child.kill(signal);
+      return;
+    }
+    const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    killer.once('error', () => void this.child.kill(signal));
   }
 
   private read(text: string): void {

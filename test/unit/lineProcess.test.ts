@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LineProcess, type ProcessExit } from '../../src/core/lineProcess';
 import { isGroupAlive, waitGone } from '../../src/core/processGroup';
 import { FAKE_KEY, temporaryDir } from './helpers';
@@ -110,5 +110,28 @@ describe('CLIのプロセス', () => {
     const { messages, exits, until } = run(`process.stdout.write('{"last":1}')`);
     await until(() => exits.length > 0);
     expect(messages).toEqual([{ last: 1 }]);
+  });
+});
+
+describe('Windowsでシェルに起動させた物', () => {
+  it('シェルだけでなく、先の子まで、木ごと止める', async () => {
+    const folder = temporaryDir();
+    const [tool, log] = [join(folder, 'taskkill'), join(folder, 'log')];
+    writeFileSync(tool, `#!/bin/sh\necho "$@" > ${log}\n`);
+    chmodSync(tool, 0o755);
+    const child = new LineProcess({
+      ...{ command: 'cat', args: [], cwd: folder, shell: true },
+      ...{ onMessage: () => undefined, onExit: () => undefined },
+    });
+    const { pid } = child;
+    const platform = process.platform;
+    vi.stubEnv('PATH', `${folder}:${process.env['PATH']}`);
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    onTestFinished(() => {
+      Object.defineProperty(process, 'platform', { value: platform });
+      vi.unstubAllEnvs();
+    });
+    child.stop();
+    await vi.waitFor(() => expect(readFileSync(log, 'utf8')).toBe(`/pid ${pid} /T /F\n`));
   });
 });
