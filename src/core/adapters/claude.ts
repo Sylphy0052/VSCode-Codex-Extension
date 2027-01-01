@@ -18,7 +18,7 @@ import { answerIn, ASIDE, ASIDE_MS, ClaudeAsides } from './claudeAside';
 import { askClaude, catalogClaude } from './claudeCatalog';
 import { findRecord, listClaude, readClaude } from './claudeHistory';
 import { ClaudeOutput } from './claudeOutput';
-import { ClaudeRequests, GUARD, peerTool } from './claudeRequests';
+import { ClaudeRequests, GUARD, RAN, peerTool } from './claudeRequests';
 import { CLI_MODES, type Input } from './claudeTools';
 import { outsideOf, TRUST_OFF, TRUST_ON, whyNoBox, whyNotTrust } from './claudeTrust';
 import { claudeEnv, findCommand, missingReason } from './command';
@@ -110,9 +110,7 @@ class ClaudeSession implements AgentSession {
   private readonly controls = new Map<string, string>();
   /** 裏で動いている作業と、下位のエージェント。 */
   private tasks: BackgroundTask[] = [];
-  /** 結果がまだ届いていないシェルの道具と、その文。下位のエージェントの物は入らない。 */
-  private readonly shells = new Map<string, string>();
-  /** 裏で動いているシェルの作業と、その文。 */
+  /** 裏の作業の番号と、実際に動いた文。下位のエージェントの物は入らない。 */
   private readonly commands = new Map<string, string>();
   /** 裏の作業が終わった時刻。その結果を読む応答が始まったら消す。応答の途中なら、応答の終わりから数える。 */
   private clearedAt: number | undefined;
@@ -164,6 +162,7 @@ class ClaudeSession implements AgentSession {
     this.agents = new ClaudeAgents(start, this.output);
     this.requests = new ClaudeRequests(start, this.agents, {
       send: (message) => this.process.send(message),
+      onBackground: (taskId, command) => void this.commands.set(taskId, command),
       isFrozen: () => this.isFrozen,
       isInterrupting: () => this.isInterrupting,
       mode: () => this.mode,
@@ -187,7 +186,10 @@ class ClaudeSession implements AgentSession {
     });
     this.control({
       subtype: 'initialize',
-      hooks: { PreToolUse: [{ hookCallbackIds: [GUARD], timeout: GUARD_WAIT_S }] },
+      hooks: {
+        PreToolUse: [{ hookCallbackIds: [GUARD], timeout: GUARD_WAIT_S }],
+        PostToolUse: [{ matcher: 'Bash', hookCallbackIds: [RAN] }],
+      },
       ...(start.tools === undefined ? {} : { sdkMcpServers: [start.tools.name] }),
     });
     this.firstSettings = this.control({ subtype: 'get_settings' });
@@ -298,14 +300,12 @@ class ClaudeSession implements AgentSession {
 
   private onToolUse(id: string, name: string, input: Input): void {
     if (SCHEDULERS.has(name)) this.schedules.add(id);
-    if (name === 'Bash') this.shells.set(id, text(input['command']));
     if (name === 'Agent') this.agents.expect(id, text(input['name']));
     if (peerTool(this.start.tools, name) === APPROVE) this.approval = id;
   }
 
   private onToolResult(id: string, isError: boolean): void {
     if (isError) this.schedules.delete(id);
-    this.shells.delete(id);
     if (this.isFrozen && id === this.approval) this.halt();
   }
 
@@ -554,10 +554,6 @@ class ClaudeSession implements AgentSession {
       }));
       if (tasks.length < this.tasks.length) this.clearedAt = Date.now();
       this.tasks = tasks;
-    }
-    if (message['subtype'] === 'task_started') {
-      const command = this.shells.get(text(message['tool_use_id']));
-      if (command !== undefined) this.commands.set(text(message['task_id']), command);
     }
     this.agents.onTask(message);
     const mode = message['permissionMode'];

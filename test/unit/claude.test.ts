@@ -123,36 +123,33 @@ describe('Claude Codeの応答', () => {
     expect(session.backgroundCount()).toBeUndefined();
   });
 
-  it('裏の作業に、この会話のAIが動かした文を付け、下位のエージェントの物には付けない', () => {
-    const begin = (task_id: string, tool_use_id: string, isSub = false): Raw[] => [
-      {
-        ...assistant('m1', {
-          ...{ type: 'tool_use', id: tool_use_id, name: 'Bash' },
-          input: { command: `gh run watch ${task_id}` },
-        }),
-        ...(isSub ? { parent_tool_use_id: 'agent' } : {}),
+  it('裏の作業に、実際に動いた文を付け、下位のエージェントの物と、知らせの無い物には付けない', () => {
+    const ran = (backgroundTaskId: string | undefined, agent_id?: string): Raw => ({
+      ...{ type: 'control_request', request_id: 'r1' },
+      request: {
+        ...{ subtype: 'hook_callback', callback_id: 'command-ran' },
+        input: {
+          ...{ hook_event_name: 'PostToolUse', tool_name: 'Bash', agent_id },
+          ...{ tool_input: { command: 'npm test' }, tool_response: { backgroundTaskId } },
+        },
       },
+    });
+    // 道具の呼び出しに書いてあるのは、利用者のフックが書き換える前の文
+    const input = { command: 'gh run watch 1' };
+    receive(
+      assistant('m1', { type: 'tool_use', id: 't1', name: 'Bash', input }),
       {
         ...{ type: 'system', subtype: 'background_tasks_changed' },
-        tasks: [{ task_id, task_type: 'local_bash', description: 'CIを待つ' }],
+        tasks: ['1', '2', '3'].map((task_id) => ({ task_id, description: 'CIを待つ' })),
       },
-      { type: 'system', subtype: 'task_started', task_type: 'local_bash', task_id, tool_use_id },
-    ];
-    const shown = { kind: 'local_bash', name: 'CIを待つ' };
-    receive(...begin('1', 't1'));
-    expect(session.background?.()).toEqual([{ ...shown, id: '1', command: 'gh run watch 1' }]);
-    receive(...begin('2', 't2', true));
-    expect(session.background?.()).toEqual([{ ...shown, id: '2' }]);
-    // 本物は、始まりの知らせ、道具の結果の順に届く。逆なら文が分からず、終わりを待つ側になる
-    const result = (tool_use_id: string): Raw => ({
-      type: 'user',
-      message: { content: [{ type: 'tool_result', tool_use_id, content: '' }] },
-    });
-    receive(...begin('3', 't3'), result('t3'));
-    expect(session.background?.()).toEqual([{ ...shown, id: '3', command: 'gh run watch 3' }]);
-    const [use = {}, changed = {}, started = {}] = begin('4', 't4');
-    receive(use, result('t4'), changed, started);
-    expect(session.background?.()).toEqual([{ ...shown, id: '4' }]);
+      ...[ran('1'), ran('2', 'agent'), ran(undefined)],
+    );
+    expect(reply()).toEqual({});
+    expect(session.background?.().map(({ command }) => command)).toEqual([
+      'npm test',
+      undefined,
+      undefined,
+    ]);
   });
 
   it('裏の作業の種類と名前を答え、終わった後は、結果を読む応答が始まるか3秒たつまで落ち着かない', () => {
@@ -362,7 +359,10 @@ describe('計画中の制限', () => {
       type: 'control_request',
       request: {
         subtype: 'initialize',
-        hooks: { PreToolUse: [{ hookCallbackIds: ['plan-guard'] }] },
+        hooks: {
+          PreToolUse: [{ hookCallbackIds: ['plan-guard'] }],
+          PostToolUse: [{ matcher: 'Bash', hookCallbackIds: ['command-ran'] }],
+        },
       },
     });
   });
