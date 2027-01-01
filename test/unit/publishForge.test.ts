@@ -332,13 +332,33 @@ describe('どのリポジトリか', () => {
     await passes(GH_MERGE);
   });
 
-  it.each(['GH_REPO', 'GH_HOST', 'GITLAB_HOST', 'GIT_DIR'])(
-    '環境変数で行き先が変わりうるなら聞く: %s',
-    async (name) => {
-      vi.stubEnv(name, 'lab.example');
-      await asks(GH_MERGE, new RegExp(`環境変数${name}で`));
-    },
-  );
+  it.each([
+    [GH_MERGE, 'GH_REPO', REPOSITORY],
+    [GH_MERGE, 'GH_HOST', 'other.example'],
+    [GH_CREATE, 'GIT_DIR', '.git'],
+    [GLAB_MERGE, 'GITLAB_REPO', REPOSITORY],
+    [GLAB_MERGE, 'GITLAB_HOST', 'other.example'],
+    [GLAB_MERGE, 'GITLAB_HOST', 'http://lab.example'],
+    [GLAB_MERGE, 'GL_HOST', 'other.example'],
+    [GLAB_MERGE, 'GITLAB_API_HOST', 'other.example'],
+    [GLAB_CREATE, 'GITLAB_HEAD_REPO', 'you/app'],
+    [GLAB_CREATE, 'GLAB_REMOTE_ALIAS', 'upstream'],
+    [GLAB_CREATE, 'GIT_REMOTE_URL_VAR', 'upstream'],
+  ])('環境変数で行き先が変わりうるなら聞く: %s %s=%s', async (command, name, value) => {
+    vi.stubEnv(name, value);
+    await asks(command, new RegExp(`環境変数${name}で`));
+  });
+  it.each([
+    [GH_MERGE, 'GITLAB_HOST', 'other.example'],
+    [GH_MERGE, 'GH_HOST', 'lab.example'],
+    [GLAB_MERGE, 'GITLAB_HOST', 'lab.example'],
+    [GLAB_MERGE, 'GITLAB_HOST', 'https://Lab.example/'],
+    [GLAB_MERGE, 'GH_REPO', 'you/app'],
+    [GLAB_MERGE, 'GITLAB_REPO', ''],
+  ])('同じホストか、ほかの道具の環境変数なら通す: %s %s=%s', async (command, name, value) => {
+    vi.stubEnv(name, value);
+    await passes(command);
+  });
 
   it('ghが失敗するか、答えを読めなければ聞く', async () => {
     lab.says('gh', 'pr-view', 'text');

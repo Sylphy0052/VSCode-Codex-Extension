@@ -14,16 +14,34 @@ export const MAX_OUTPUT = 20 * 1024 * 1024;
 /** gitの動く場所か送り先を、外から変える環境変数。こちらの問い合わせでは外すので、答えがずれる。 */
 const GIT_MOVERS =
   /^GIT_(?:DIR|COMMON_DIR|WORK_TREE|NAMESPACE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG\w*|SSH\w*|PROXY_COMMAND|EXEC_PATH)$/;
-/** ghとglabの相手を、外から変える環境変数。 */
-const FORGE_MOVERS =
-  /^(?:GH_(?:REPO|HOST)|GITLAB_(?:REPO|HOST|URI|GROUP)|GL_HOST|GLAB_(?:REPO|HOST)|REMOTE_ALIAS|GIT_REMOTE_URL_VAR)$/;
+/**
+ * ghとglabの相手を、外から変える環境変数。hostsは、許したリポジトリと同じホストなら相手を変えない。
+ * 名前は、ghの`gh help environment`と、glabの公式文書の一覧（1.117.0）から取った。
+ */
+const FORGE_MOVERS = {
+  gh: { hosts: /^GH_HOST$/, others: /^GH_REPO$/ },
+  glab: {
+    hosts: /^(?:GITLAB_(?:HOST|URI|API_HOST)|GL_HOST)$/,
+    others:
+      /^(?:GITLAB_(?:REPO|HEAD_REPO|GROUP|SUBFOLDER|SSH_HOST)|(?:GLAB_|GIT_)?REMOTE_ALIAS|(?:GIT_)?REMOTE_NICKNAME|GIT_REMOTE_URL_VAR)$/,
+  },
+};
+const hostIn = (value: string): string =>
+  value
+    .toLowerCase()
+    .replace(/^https:\/\//, '')
+    .replace(/\/+$/, '');
 
-/** 環境変数で、行き先が変わりうるか。 */
-export function refuseMovers(tool: 'git' | 'gh' | 'glab'): void {
-  const movers = tool === 'git' ? [GIT_MOVERS] : [GIT_MOVERS, FORGE_MOVERS];
-  const found = Object.entries(hostEnv).find(
-    ([name, value]) => value !== '' && movers.some((pattern) => pattern.test(name)),
-  );
+/** 環境変数で、行き先が変わりうるなら断る。hostは、許したリポジトリのホスト。 */
+export function refuseMovers(tool: 'git' | 'gh' | 'glab', host = ''): void {
+  const isMoving = (name: string, value: string): boolean => {
+    if (value === '') return false;
+    if (GIT_MOVERS.test(name)) return true;
+    if (tool === 'git') return false;
+    const { hosts, others } = FORGE_MOVERS[tool];
+    return others.test(name) || (hosts.test(name) && hostIn(value) !== host);
+  };
+  const found = Object.entries(hostEnv).find(([name, value = '']) => isMoving(name, value));
   if (found !== undefined) throw new Unsure(`環境変数${found[0]}で、行き先が変わりうる`);
 }
 

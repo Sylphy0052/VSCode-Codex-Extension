@@ -13,6 +13,8 @@ export const isForgeDeal = (deal: Deal): deal is ForgeDeal => deal.tool !== 'git
 export const flagsOf = ({ tool, deed, args }: ForgeDeal): Flags =>
   readFlags(`${tool} ${deed}`, args);
 
+const hostOf = (repository: string): string => repository.slice(0, repository.indexOf('/'));
+
 /** 手元のリモートが全部同じリポジトリなら、その名前。違う物があると、どれが使われるかを言えない。 */
 async function ownRepository(desk: Desk): Promise<string> {
   const urls = (await desk.git(['remote', '-v']))
@@ -197,10 +199,9 @@ async function inspectMerge(
   const fields = isGitHub
     ? ['--json', 'url,state,isCrossRepository,baseRefName,headRefName,author']
     : ['-F', 'json'];
-  const host = repository.slice(0, repository.indexOf('/'));
   const [said, me] = await Promise.all([
     desk.json(tool, [isGitHub ? 'pr' : 'mr', 'view', ...name, ...fields]),
-    desk.json(tool, ['api', 'user', '--hostname', host]),
+    desk.json(tool, ['api', 'user', '--hostname', hostOf(repository)]),
   ]);
   const request = isGitHub ? fromGitHub(said) : fromGitLab(said);
   const mine = text(me[isGitHub ? 'login' : 'username']);
@@ -225,7 +226,7 @@ export function inspectForge(
   flags: Flags,
   repository: string,
 ): Promise<Facts[]> {
-  refuseMovers(deal.tool);
+  refuseMovers(deal.tool, hostOf(repository));
   refuseTexts(deal, flags);
   const inspect = deal.deed === 'create' ? inspectCreate : inspectMerge;
   return inspect(desk, deal, flags, repository);
