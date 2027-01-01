@@ -44,6 +44,8 @@ interface Tab {
   folder(): string | undefined;
   /** 入力欄に、書きかけの文があるか。 */
   isDrafting(): boolean;
+  /** 閉じると失われる文があるか。書きかけの文のほか、画面が隠れていて、まだ見せていない物も含む。 */
+  hasUnsaved(): boolean;
   /** 入力欄に入れる。 */
   insert(part: Insert): void;
   /** 今の状態を、全部送り直す。 */
@@ -96,7 +98,8 @@ export class ChatPanels {
   }
 
   /**
-   * 引き継ぎ先を、引き継ぎ元のタブと同じ場所に開く。引き継ぎ元のタブは、書きかけの文があるかもしれないので残す。
+   * 引き継ぎ先を、引き継ぎ元のタブと同じ場所に開き、引き継ぎ元のタブを閉じる。閉じると失われる文があれば、閉じない。
+   * 引き継ぎ元は、引き継ぎ先のタブの「前の会話を開く」で開き直せる。
    * isAuto: 利用者が頼まずに始まった物か。書きかけの文があれば、タブを隠さないように開かない。
    * 続きは、引き継ぎ元のタブの「続きを開く」で開ける。
    */
@@ -104,8 +107,10 @@ export class ChatPanels {
     const panel = this.open.get(from);
     // 引き継ぎ元のタブが無ければ、見ていない。続きは「いま」に出る
     if (panel === undefined) return;
-    if (isAuto && this.tabs.get(panel)?.isDrafting() === true) return;
+    const tab = this.tabs.get(panel);
+    if (isAuto && tab?.isDrafting() === true) return;
     this.reveal(to, panel.viewColumn, !panel.active);
+    if (this.open.has(to) && tab?.hasUnsaved() === false) panel.dispose();
   }
 
   /** 前に出ている会話を、新しい会話へ引き継ぐ。作業中なら、区切りまで待つ。 */
@@ -503,6 +508,7 @@ export class ChatPanels {
     this.tabs.set(panel, {
       ...{ id: () => conversation?.info.id, folder: cwd, insert, refresh },
       isDrafting: () => isDrafting,
+      hasUnsaved: () => isDrafting || held.length > 0 || inserts.length > 0,
     });
     if (panel.active) this.lastActive = panel;
     panel.onDidChangeViewState(() => {
