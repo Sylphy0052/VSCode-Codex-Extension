@@ -90,7 +90,6 @@ function interrupted(hub: ConversationHub): Conversation {
 }
 /** 待ち行列の記録へ書けないようにする。返した関数を呼ぶと、書けるように戻る。 */
 function failToWrite(isTarget: (id: string, queue: { entries: unknown[] }) => boolean): () => void {
-  // eslint-disable-next-line @typescript-eslint/unbound-method -- 下でthisを渡して呼ぶ
   const write = ConversationStore.prototype.writeQueue;
   const spy = vi.spyOn(ConversationStore.prototype, 'writeQueue');
   spy.mockImplementation(function (this: ConversationStore, id, queue) {
@@ -367,6 +366,62 @@ describe('手で引き継ぐとき', () => {
     expect(countOf('測るのも頼む')).toBe(1);
   });
 
+  it('止めている間に会話を閉じたら、開き直しても、残りの指示を続けるまで送らない', async () => {
+    const hub = window();
+    const parent = working(hub);
+    parent.send('測るのも頼む', 'edit');
+    parent.handoff.reserve();
+    finish();
+    hub.close(parent.info.id);
+    hub.open(parent.info.id);
+    await patrolled();
+    const again = hub.open(parent.info.id);
+    expect(again?.info.handoff).toBeUndefined();
+    expect(again?.queue).toMatchObject({ held: 'interrupted' });
+    expect(countOf('測るのも頼む')).toBe(0);
+    expect(countOfConversations()).toBe(1);
+  });
+
+  it('移すと決めた後、渡す前に全部止めたら、引き継ぎ先でも、続けるまで何も送らない', async () => {
+    const hub = window();
+    const parent = working(hub);
+    parent.send('測るのも頼む', 'edit');
+    const mend = failToWrite((id) => id !== parent.info.id);
+    parent.handoff.reserve();
+    finish();
+    await patrolled();
+    expect(parent.info.handoff?.step).toBe('moved');
+    const count = sends().length;
+    parent.halt();
+    mend();
+    await patrolled();
+    expect(sends()).toHaveLength(count);
+    expect(heirOf(hub, parent).queue).toMatchObject({ held: 'reopened' });
+    heirOf(hub, parent).editQueue({ op: 'resume' });
+    expect(last()).toContain('前の会話の続き');
+  });
+
+  it('渡し直している間に引き継ぎ先を中断したら、始めの文を送り直さない', async () => {
+    const hub = window();
+    const parent = working(hub);
+    parent.send('測るのも頼む', 'edit');
+    const mend = failToWrite((id, { entries }) => id === parent.info.id && entries.length === 0);
+    parent.handoff.reserve();
+    finish();
+    await settled();
+    const child = heirOf(hub, parent);
+    child.interrupt();
+    cli.emit({ type: 'unread' });
+    cli.emit({ type: 'end', interrupted: true });
+    expect(waiting(child)).toHaveLength(2);
+    const count = sends().length;
+    await patrolled();
+    mend();
+    await patrolled();
+    expect(sends()).toHaveLength(count);
+    expect(child.queue?.held).toBe('interrupted');
+  });
+
   it('2つの画面で別の指示を直していれば、両方が終わるまで引き継がない', async () => {
     const hub = window();
     const parent = interrupted(hub);
@@ -481,7 +536,6 @@ describe('手で引き継ぐとき', () => {
   it('引き継ぎ先をほかのウィンドウが動かしていれば、そこで続けるまで何も送らない', async () => {
     const parent = working(window());
     parent.send('測るのも頼む', 'edit');
-    // eslint-disable-next-line @typescript-eslint/unbound-method -- 下でthisを渡して呼ぶ
     const create = ConversationStore.prototype.create;
     const [other, count] = [window(), sends().length];
     vi.spyOn(ConversationStore.prototype, 'create').mockImplementationOnce(function (

@@ -48,7 +48,7 @@ export interface HandoffHost {
   stopCli(): Promise<readonly number[]>;
   /**
    * 引き継ぎ先の会話を作り、始めの文を渡す。何度呼んでも、2つは作らず、2度は渡さない。
-   * isLate: 落ちた後のやり直しか。利用者が続けるまで送らない。別のウィンドウが作っている途中ならfalse。
+   * isLate: 落ちたか止めた後に渡すか。利用者が続けるまで送らない。別のウィンドウが作っている途中ならfalse。
    */
   passOn(heir: Heir, isLate: boolean): boolean;
   /** 引き継ぎ先を、利用者に見せる。isAuto: 利用者が頼まずに、自動で始めた物か。 */
@@ -76,7 +76,7 @@ export class Handoff {
   private isMoving = false;
   /** 止めている間に、やめるよう頼まれた理由。 */
   private canceled: string | undefined;
-  /** 落ちた後のやり直しか。渡し終えるまで変えない。 */
+  /** 利用者が続けるまで送らせないか。落ちた後か、止めた後。渡し終えるまで変えない。 */
   private isLate = false;
   private isDisposed = false;
   /** 渡せなかった理由。同じ理由を、照合のたびに出さないため。 */
@@ -144,6 +144,8 @@ export class Handoff {
   cancel(reason: string): string | undefined {
     if (this.isReserved && !this.host.holdOwner()) return OTHER_OWNER;
     const { current } = this;
+    // 移すと決めた後は、取り消せない。まだ渡していなければ、利用者が続けるまで送らない
+    if (current?.step === 'moved') this.isLate = true;
     if (current?.step === 'reserved') this.drop(current.id, reason);
     else if (this.isMoving) {
       this.canceled = reason;

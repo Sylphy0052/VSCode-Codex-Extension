@@ -285,9 +285,12 @@ export interface QueueView {
   entries: QueueEntry[];
   held?: HoldReason;
 }
-/** 待ち行列への操作。editで止めて直し始め、saveかcancelで戻す。tellは、応答の途中へ今すぐ伝える。 */
+/**
+ * 待ち行列への操作。editで止めて直し始め、saveかcancelで戻す。tellは、応答の途中へ今すぐ伝える。
+ * leave: 直している途中で、タブを閉じた。続けて送らず、止めたままにする。画面からは届かない。
+ */
 export type QueueOp =
-  | { op: 'edit' | 'cancel' | 'remove' | 'up' | 'down' | 'tell'; id: string }
+  | { op: 'edit' | 'cancel' | 'leave' | 'remove' | 'up' | 'down' | 'tell'; id: string }
   | { op: 'save'; id: string; text: string }
   | { op: 'resume' };
 

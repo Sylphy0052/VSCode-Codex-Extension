@@ -68,8 +68,8 @@ export class SendQueue {
   private readonly raw = new Map<string, string>();
   /** この応答で渡して、届いたとまだ分からない物。 */
   private readonly open = new Set<string>();
-  /** 利用者が直している指示。画面ごとに、別の指示を直していることがある。 */
-  private readonly editing = new Set<string>();
+  /** 利用者が直している指示と、それを直している画面の数。 */
+  private readonly editing = new Map<string, number>();
   /** 記録を読めなかったか。上書きすると、残っていた指示を取り戻せなくなる。 */
   private isUnreadable = false;
 
@@ -257,7 +257,10 @@ export class SendQueue {
       this.release();
       return undefined;
     }
-    if (op.op === 'cancel') {
+    if (op.op === 'cancel' || op.op === 'leave') {
+      // 直しかけのまま送り始めない。印は外すので、引き継ぎは止まらない
+      const isLeft = op.op === 'leave' && this.editing.has(op.id);
+      if (isLeft && this.saved.held === 'editing') this.save({ held: 'reopened' });
       this.endEdit(op.id);
       return undefined;
     }
@@ -274,7 +277,7 @@ export class SendQueue {
     const others = entries.filter((other) => other !== entry);
     switch (op.op) {
       case 'edit':
-        this.editing.add(entry.id);
+        this.editing.set(entry.id, (this.editing.get(entry.id) ?? 0) + 1);
         if (held === undefined) this.save({ held: 'editing' });
         return undefined;
       case 'save': {
@@ -287,6 +290,8 @@ export class SendQueue {
         this.raw.delete(entry.id);
         this.refuse(entry);
         this.save({ entries: others, ...(others.length === 0 ? { held: undefined } : {}) });
+        // ほかの画面で直していた物を消した。待つ相手は、もういない
+        if (this.editing.delete(entry.id)) this.settleEdit();
         return undefined;
       case 'up':
       case 'down': {
@@ -439,9 +444,14 @@ export class SendQueue {
     this.save({ held: undefined });
     this.next();
   }
-  /** ほかの指示をまだ直していれば、止めたままにする。 */
   private endEdit(id: string): void {
-    this.editing.delete(id);
+    const rest = (this.editing.get(id) ?? 0) - 1;
+    if (rest > 0) this.editing.set(id, rest);
+    else this.editing.delete(id);
+    this.settleEdit();
+  }
+  /** 直している画面がもう無ければ、続けて送る。 */
+  private settleEdit(): void {
     if (this.saved.held === 'editing' && !this.hasEditing) this.release();
   }
 

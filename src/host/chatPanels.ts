@@ -512,11 +512,8 @@ export class ChatPanels {
       if (this.lastActive === panel) this.lastActive = undefined;
       clearTimeout(timer);
       if (conversation !== undefined) this.open.delete(conversation.info.id);
-      // 前から止めてあった待ち行列では、直す途中で閉じたことが画面に出ない。残すと、引き継ぎが始まらなくなる
-      const held = conversation?.queue?.held;
-      if (editingId !== undefined && held !== 'editing') {
-        conversation?.editQueue({ op: 'cancel', id: editingId });
-      }
+      // 直している印を残すと、引き継ぎが始まらなくなる
+      if (editingId !== undefined) conversation?.editQueue({ op: 'leave', id: editingId });
       stopListening?.();
     });
     this.tabs.set(panel, {

@@ -113,6 +113,30 @@ describe('待ち行列', () => {
     expect(texts()).toEqual(['1つ目', 'a2']);
   });
 
+  it('2つの画面で同じ指示を直していれば、片方がやめても送らない', () => {
+    const chat = working();
+    chat.send('a', 'default');
+    const id = idOf(chat, 'a');
+    chat.editQueue({ op: 'edit', id });
+    chat.editQueue({ op: 'edit', id });
+    end();
+    chat.editQueue({ op: 'cancel', id });
+    expect(texts()).toEqual(['1つ目']);
+    chat.editQueue({ op: 'save', id, text: 'a2' });
+    expect(texts()).toEqual(['1つ目', 'a2']);
+  });
+
+  it('直している指示をほかの画面で消したら、残りを続けて送る', () => {
+    const chat = working();
+    for (const text of ['a', 'b', 'c']) chat.send(text, 'default');
+    chat.editQueue({ op: 'edit', id: idOf(chat, 'a') });
+    end();
+    chat.editQueue({ op: 'remove', id: idOf(chat, 'b') });
+    expect(texts()).toEqual(['1つ目']);
+    chat.editQueue({ op: 'remove', id: idOf(chat, 'a') });
+    expect(texts()).toEqual(['1つ目', 'c']);
+  });
+
   it('中断すると送らずに残し、利用者が続けると送る', () => {
     const chat = working();
     chat.send('2つ目', 'default');
