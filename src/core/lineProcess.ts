@@ -22,6 +22,8 @@ export interface LineProcessOptions {
   cwd: string;
   /** 渡さなければ、拡張機能と同じ環境変数で動かす。 */
   environment?: NodeJS.ProcessEnv;
+  /** シェルに起動させる。Windowsの`.cmd`に要る。引数を引用符で囲まないので、決まった形の物だけを渡す。 */
+  shell?: boolean;
   onMessage(message: unknown): void;
   /** 自分で止めたとき以外の終了で、1回だけ呼ぶ。 */
   onExit(exit: ProcessExit): void;
@@ -40,6 +42,7 @@ export class LineProcess {
       cwd: options.cwd,
       env: options.environment,
       stdio: 'pipe',
+      shell: options.shell === true,
       // 止めるときに、CLIが起動した子もまとめて止める
       detached: process.platform !== 'win32',
     });
@@ -99,11 +102,21 @@ export class LineProcess {
     const { pid } = this.child;
     if (pid === undefined) return;
     try {
-      if (process.platform === 'win32') this.child.kill(signal);
+      if (process.platform === 'win32') this.killOnWindows(pid, signal);
       else process.kill(-pid, signal);
     } catch {
       // すでに終わっている
     }
+  }
+
+  /** シェルだけを止めると、その先の子が残り、後からは木をたどれない。子がいるうちに、まとめて止める。 */
+  private killOnWindows(pid: number, signal: NodeJS.Signals): void {
+    if (this.options.shell !== true) {
+      this.child.kill(signal);
+      return;
+    }
+    const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    killer.once('error', () => void this.child.kill(signal));
   }
 
   private read(text: string): void {

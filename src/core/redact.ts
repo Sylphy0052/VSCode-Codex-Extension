@@ -1,5 +1,7 @@
 /** 認証情報を伏せる。保存・切り詰め・HTML化の前の、切っていない全文に掛ける。 */
 export const REDACTED = '[伏せた認証情報]';
+/** 見えない文字と、文の向きを変える文字。前後の文と違う意味に見せられ、挟むと認証情報も見落とす。 */
+export const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 
 // 届くたびに全文へ掛ける。繰り返しに上限を付け、長い文でも時間が文の長さに比例するようにする
 const RULES: [RegExp, string][] = [
@@ -30,6 +32,11 @@ const RULES: [RegExp, string][] = [
 
 export function redact(text: string): string {
   return RULES.reduce((out, [pattern, to]) => out.replace(pattern, to), text);
+}
+
+/** 伏せる物があるか。伏せると意味が変わるので、送らずに断る所で使う。 */
+export function hasSecret(text: string): boolean {
+  return [text, text.replace(INVISIBLE, '')].some((each) => redact(each) !== each);
 }
 
 /** 値の中の文を、1つずつ伏せる。JSONの文字列にしてからでは、改行や引用符の形が変わって当たらない。 */

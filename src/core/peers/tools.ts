@@ -8,18 +8,20 @@ import {
   type CliId,
   type Peer,
 } from '../../shared/model';
-import { text, type Raw } from '../adapters/raw';
+import { record, text, type Raw } from '../adapters/raw';
 import { APPROVE } from '../adapters/speaking';
 import type { SpeechReview, ToolLink } from '../agent';
 import { toLabel } from '../label';
 import { isId } from '../letters';
-import { LocalOnly, readLineage } from '../lineage/chain';
+import { LocalOnly, readLineage, type Lineage } from '../lineage/chain';
 import type { OldRecords } from '../lineage/old';
 import { listLineage, searchLineage, showGeneration } from '../lineage/recall';
 import { readOverview, type SeenConversation } from '../overview';
 import { PLAN_GUIDE } from '../plan/guide';
 import type { ConversationMeta, ConversationStore } from '../store';
 import { findDocument } from '../viewer/document';
+import type { WebGptDesk } from '../webgpt/desk';
+import { webGptTools } from '../webgpt/tools';
 import { Dispatch, type LetterItem } from './dispatch';
 import { answerMcp, Refusal, type Tool } from './mcp';
 import type { ToolServer } from './server';
@@ -61,6 +63,8 @@ export interface Office {
   blocked(cli: CliId): string | undefined;
   /** HTMLの資料を、会話の隣に開く。 */
   openDocument(conversationId: string, path: string): void;
+  /** WebGPTとの議論の受付。無ければ、ツールを出さない。 */
+  readonly webGpt?: WebGptDesk | undefined;
 }
 
 const INSTRUCTIONS =
@@ -95,6 +99,8 @@ class PeerTools implements ToolLink {
   /** 利用者が許可して、まだ送っていない文と、その時刻。 */
   private permits: { key: string; at: number }[] = [];
   private readonly tools: readonly Tool[];
+  /** 動いている呼び出しと、その番号。番号は、つなぎが違えば重なることがある。 */
+  private readonly calls = new Map<AbortController, unknown>();
 
   constructor(
     private readonly speaker: Speaker,
@@ -109,14 +115,30 @@ class PeerTools implements ToolLink {
     this.tools = this.define();
   }
 
-  handle(message: unknown, signal?: AbortSignal): Promise<Raw | undefined> {
-    const all = signal === undefined ? [] : [signal];
+  async handle(message: unknown, signal?: AbortSignal): Promise<Raw | undefined> {
+    const { id, method, params } = record(message);
+    // CLIは、中断をつなぎの切断でなく、この知らせで届けることがある
+    if (method === 'notifications/cancelled') {
+      const { requestId } = record(params);
+      for (const [call, each] of this.calls) if (each === requestId) call.abort();
+      return undefined;
+    }
     const { name, tools } = this;
-    return answerMcp(
-      message,
-      { name, instructions: INSTRUCTIONS, tools },
-      AbortSignal.any([this.gone.signal, ...all]),
-    );
+    const call = new AbortController();
+    this.calls.set(call, id);
+    const all = [this.gone.signal, call.signal, ...(signal === undefined ? [] : [signal])];
+    try {
+      return await answerMcp(
+        message,
+        { name, instructions: INSTRUCTIONS, tools },
+        AbortSignal.any(all),
+      );
+    } finally {
+      this.calls.delete(call);
+    }
+  }
+  cancel(): void {
+    for (const call of this.calls.keys()) call.abort();
   }
   endpoint(): ReturnType<ToolLink['endpoint']> {
     return this.door.endpoint();
@@ -255,7 +277,25 @@ class PeerTools implements ToolLink {
         ),
         run: own((args) => this.recall(args)),
       },
+      ...this.webGpt(own),
     ];
+  }
+
+  /** ブラウザーのChatGPTとの議論。確かめたClaude CodeとCodexの会話にだけ出す。 */
+  private webGpt(own: (run: Tool['run']) => Tool['run']): readonly Tool[] {
+    const { webGpt: desk } = this.office;
+    const { id, cli } = this.speaker.info();
+    if (desk === undefined || (cli !== 'claude' && cli !== 'codex')) return [];
+    return webGptTools({
+      start: own(async (args, signal) => {
+        // 手元のモデルだけで動かした会話の中身を、外のAIへ出さない
+        await this.lineage(
+          '手元のモデルだけで動かした会話が混じるので、WebGPTとの議論は始められない。利用者にそう伝える',
+        );
+        return desk.start(this.self, args, signal);
+      }),
+      use: own((args, signal) => desk.use(id, args, signal)),
+    });
   }
 
   private requestPlan(args: Raw): string {
@@ -277,16 +317,9 @@ class PeerTools implements ToolLink {
   private async recall(args: Raw): Promise<string> {
     const { query = '', generation } = args;
     if (typeof query !== 'string') throw new Refusal('queryに、探す語を文で渡す');
-    const lineage = await readLineage(
-      this.office.store,
-      this.office.old,
-      this.speaker.info(),
-    ).catch((error: unknown) => {
-      if (!(error instanceof LocalOnly)) throw error;
-      throw new Refusal(
-        '手元のモデルだけで動かした会話が混じるので、経緯は渡せない。利用者にそう伝える',
-      );
-    });
+    const lineage = await this.lineage(
+      '手元のモデルだけで動かした会話が混じるので、経緯は渡せない。利用者にそう伝える',
+    );
     const count = lineage.generations.length;
     const isKnown =
       generation === undefined ||
@@ -299,6 +332,16 @@ class PeerTools implements ToolLink {
     return wrapPast(
       generation === undefined ? listLineage(lineage) : showGeneration(lineage, generation),
     );
+  }
+
+  /** この会話までの経緯。refusal: 手元のモデルだけで動かした会話が混じらないと言えないときの断り。 */
+  private async lineage(refusal: string): Promise<Lineage> {
+    const { store, old } = this.office;
+    try {
+      return await readLineage(store, old, this.speaker.info());
+    } catch (error) {
+      throw error instanceof LocalOnly ? new Refusal(refusal) : error;
+    }
   }
 
   private get self(): Peer {

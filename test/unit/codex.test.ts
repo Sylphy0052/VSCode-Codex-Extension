@@ -946,6 +946,8 @@ describe('会話間のツール', () => {
       url: 'http://127.0.0.1:1/mcp',
       http_headers: { Authorization: 'Bearer fake' },
       default_tools_approval_mode: 'approve',
+      // 利用者の確認を待つ間に、CLIの側で打ち切らせない
+      tool_timeout_sec: 300,
       tools: { send_message: { approval_mode: 'prompt' } },
     });
     // 計画中に利用者のMCPへ掛ける制限は、そのまま残る
