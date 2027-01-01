@@ -11,8 +11,8 @@
  * やめた   無い       dropped          送る          無い           何もしない
  */
 import { randomUUID } from 'node:crypto';
-import { CLI_NAMES, type Item } from '../../shared/model';
-import type { AgentProvider, BackgroundTask } from '../agent';
+import type { Item } from '../../shared/model';
+import type { AgentProvider, BackgroundTask, FinishedTask } from '../agent';
 import { voicesOf, type Voice } from '../lineage/chain';
 import { OTHER_OWNER } from '../owner';
 import type { ConversationRecord } from '../record';
@@ -40,6 +40,8 @@ export interface HandoffHost {
   backgroundCount(): number | undefined;
   /** その中身。分からないCLIでは、残っていても空。 */
   background(): readonly BackgroundTask[];
+  /** 終わったことがAIへ届いていない作業。 */
+  finished(): readonly FinishedTask[];
   /** 引き継ぎ先へ移す、送信待ちの指示。 */
   queue(): Carried | undefined;
   /** 引き継ぎ先が預かった指示を、この会話から消す。 */
@@ -57,14 +59,16 @@ export interface HandoffHost {
 
 const NOTHING = 'まだやり取りが無いので、引き継ぐ物が無い';
 const STOPPING = '引き継ぎのために、前の作業を止めている。終わったら、新しい会話へ送る';
+const NO_WINDOWS =
+  'Windowsでは、まだ引き継げない。前の作業を動かしていたCLIが、全部止まったことを確かめられないため';
 const MOVED = 'この会話は、新しい会話へ引き継いだ。続きは、新しい会話へ送る';
 const NO_PLAN_FILE = '（計画の本文が残っていない。上は要約だけ）';
 const REOPENED = '引き継ぎの途中で会話が閉じたので、引き継がなかった。この会話をそのまま使える';
 const UNSURE =
   '裏の作業が残っているかを確かめられないので、引き継がない。会話を閉じて開き直すと、裏の作業を止めて引き継げる';
 const stillAlive = (pids: readonly number[]): string =>
-  '前の作業を動かしていたCLIが、止まったと確かめられない。同じ作業が2つ動かないよう、引き継がなかった。' +
-  `残ったCLI（プロセスの番号 ${pids.join('、')}）を終わらせてから、この会話を続ける`;
+  '前の作業を動かしていたCLIと、CLIが動かしたコマンドが、全部止まったと確かめられない。同じ作業が2つ動かないよう、引き継がなかった。' +
+  `プロセスの番号 ${pids.join('、')} が残っていれば、終わらせてから引き継ぎ直す。残っていなければ、ウィンドウを開き直すと引き継げる`;
 
 /** 自動で始めた理由。judged: 続きがあると答えたAIの判断。送信待ちの発言が理由なら、AIには聞いていない。 */
 export interface AutoStart {
@@ -129,9 +133,7 @@ export class Handoff {
     if (this.refusal !== undefined) return this.refusal;
     if (!this.host.holdOwner()) return OTHER_OWNER;
     if (this.isReserved) return undefined;
-    if (provider?.canHandOff !== true) {
-      return `${CLI_NAMES[record.info.cli]}の会話は、まだ引き継げない`;
-    }
+    if (provider?.canHandOff !== true) return NO_WINDOWS;
     if (!talk.all.some(({ kind }) => kind === 'user')) return NOTHING;
     if (this.host.backgroundCount() === undefined) return UNSURE;
     this.auto = auto;
@@ -327,6 +329,8 @@ export class Handoff {
       before: this.received,
       judged: this.auto?.judged,
       watches: this.watches,
+      canMissFinish: this.host.provider?.canMissFinish === true,
+      finished: this.host.finished().map((task) => ({ ...task, output: redact(task.output) })),
       hasNext: queue !== undefined && bringsWords(queue),
       voices: this.voices,
       ...(plan === undefined

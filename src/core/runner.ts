@@ -2,8 +2,16 @@
 import { randomUUID } from 'node:crypto';
 import { imageIds } from '../shared/images';
 import { CLI_NAMES, type Mode } from '../shared/model';
-import type { AgentEvent, AgentProvider, AgentSession, BackgroundTask, ToolLink } from './agent';
-import { isGroupAlive, waitGone } from './processGroup';
+import {
+  MAX_FINISHED_KEPT,
+  type AgentEvent,
+  type AgentProvider,
+  type AgentSession,
+  type BackgroundTask,
+  type FinishedTask,
+  type ToolLink,
+} from './agent';
+import { Family, waitGone } from './processGroup';
 import type { Allowed } from './publish/allowed';
 import { Publishing } from './publish/publishing';
 import type { ConversationRecord } from './record';
@@ -50,7 +58,9 @@ export class Runner {
   private preparing = false;
   private worked = false;
   /** 手放したCLIのうち、いなくなったとまだ確かめていない物。 */
-  private readonly leaving = new Set<number>();
+  private readonly leaving = new Set<Family>();
+  /** 手放したCLIが持っていた、終わったことがAIへ届いていない作業。 */
+  private left: readonly FinishedTask[] = [];
   /** 何かが動いているか、返事を待っていた最後の時刻。 */
   private busyAt = 0;
   private readonly publishing: Publishing;
@@ -81,6 +91,10 @@ export class Runner {
   /** その中身。分からないCLIでは、残っていても空。 */
   get background(): readonly BackgroundTask[] {
     return this.running?.background?.() ?? [];
+  }
+  /** 終わったことがAIへ届いていない作業。CLIを手放した後も持つ。 */
+  get finished(): readonly FinishedTask[] {
+    return [...this.left, ...(this.running?.finished?.() ?? [])].slice(-MAX_FINISHED_KEPT);
   }
   /** 裏の作業の結果を読む応答が、すぐ始まるかもしれないか。 */
   get isSettling(): boolean {
@@ -151,8 +165,9 @@ export class Runner {
     this.preparing = false;
     if (this.running !== undefined && this.host.holdOwner()) this.host.talk.stopAgents();
     this.run = '';
-    this.running?.stop();
+    this.left = this.finished;
     this.watchLeaving(this.running?.pid);
+    this.running?.stop();
     this.running = undefined;
     this.tools?.close();
     this.tools = undefined;
@@ -162,15 +177,17 @@ export class Runner {
   /** CLIを止め、いなくなるのを待つ。前に手放した物も含めて、残ったプロセスの番号を返す。 */
   async stop(): Promise<number[]> {
     this.drop();
-    const pids = [...this.leaving];
-    return (await waitGone(pids)) ? [] : pids.filter(isGroupAlive);
+    const families = [...this.leaving];
+    return (await waitGone(families)) ? [] : families.flatMap((family) => family.left());
   }
+  /** 止める直前に呼ぶ。止めた後では、CLIが起動した物をたどれない。 */
   private watchLeaving(pid: number | undefined): void {
     if (pid === undefined) return;
-    this.leaving.add(pid);
-    void waitGone([pid]).then((isGone) => {
+    const family = new Family(pid);
+    this.leaving.add(family);
+    void waitGone([family]).then((isGone) => {
       // 残しておくと、後で同じ番号を使う別の物と取り違える
-      if (isGone) this.leaving.delete(pid);
+      if (isGone) this.leaving.delete(family);
     });
   }
 
@@ -231,6 +248,7 @@ export class Runner {
       emit: (event) => {
         if (isCurrent()) this.host.handle(event);
       },
+      onLeave: (pid) => this.watchLeaving(pid),
     });
     return this.running;
   }

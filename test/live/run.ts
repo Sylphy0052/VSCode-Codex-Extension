@@ -239,7 +239,7 @@ class Scene {
 }
 
 const scenes: Record<string, (s: Scene) => Promise<void>> = {
-  ...autoHandoffScenes((command) => createProviders(command, guard), live.id),
+  ...autoHandoffScenes((command) => createProviders(command, guard), live.id, COMMANDS[live.id]),
   ...handoffScenes((command) => createProviders(command, guard), live.id, COMMANDS[live.id]),
   // 別のウィンドウから送った文が、1回だけ届き、CLIの記録から見つかる
   window: async (s) => {
