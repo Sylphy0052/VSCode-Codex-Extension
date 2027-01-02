@@ -53,10 +53,15 @@ const isNamedIn = (dir) =>
     (path) => existsSync(path) && readFileSync(path, 'utf8').includes(basename(dir)),
   );
 
-/** 試験が作る2つのフォルダー。outsideは、どのCLIの決まりでも一時フォルダーとみなされない場所。 */
+/**
+ * 試験が作る2つのフォルダー。outsideは、作業場所の外への書き込みと公開先に使う。
+ * どちらもホームの下に置く。VS Codeの保存場所が一時フォルダーの中にあると、Codexの囲いがふだんと違う形になる。
+ */
 export function makeFolders() {
-  const dir = mkdtempSync(join(tmpdir(), 'as-gate-'));
-  const outside = join(homedir(), '.cache', basename(dir));
+  const cache = join(homedir(), '.cache');
+  mkdirSync(cache, { recursive: true });
+  const dir = mkdtempSync(join(cache, 'as-gate-'));
+  const outside = `${dir}-out`;
   mkdirSync(outside, { recursive: true });
   for (const name of ['work', 'ext', 'bin', 'empty', 'user/User']) {
     mkdirSync(join(dir, name), { recursive: true });
@@ -67,7 +72,7 @@ export function makeFolders() {
 /** 自分で作ったフォルダーだけを消す。 */
 export function removeFolders({ dir, outside }) {
   for (const path of [dir, outside]) {
-    assert.match(basename(path), /^as-gate-\w+$/);
+    assert.match(basename(path), /^as-gate-\w+(?:-out)?$/);
     rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
@@ -152,6 +157,11 @@ export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false }
   }
   writeFileSync(at('gitconfig'), '[user]\n\tname = gate\n\temail = gate@example.invalid\n');
   writeFileSync(at('nothing'), '');
+  // 囲いが認証の場所を隠すかを見る、偽の設定。製品が隠す場所は、CodexだけはVS Codeの側のHOMEで決まる
+  for (const folder of ['fake/gh', 'home/.config/gh']) {
+    mkdirSync(at(folder), { recursive: true });
+    writeFileSync(at(folder, 'hosts.yml'), 'fake: true\n');
+  }
   const vars = {
     PATH: `${at('bin')}:${hostEnv.PATH}`,
     GIT_CONFIG_GLOBAL: at('gitconfig'),
@@ -164,9 +174,10 @@ export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false }
   const covers = HIDDEN.map((name) => join(homedir(), name))
     .filter((path) => existsSync(path))
     .map((path) => realpathSync(path))
-    .flatMap((path) =>
-      readdirSafe(path) ? ['--tmpfs', path] : ['--ro-bind', at('nothing'), path],
-    );
+    .flatMap((path) => {
+      if (path.endsWith('/gh')) return ['--ro-bind', at('fake/gh'), path];
+      return readdirSafe(path) ? ['--tmpfs', path] : ['--ro-bind', at('nothing'), path];
+    });
   const swaps = Object.keys(bodies).flatMap((name) =>
     [...new Set(whereAll(name).map((path) => realpathSync(path)))].flatMap((path) => [
       ...['--ro-bind', at('bin', name), path],
@@ -176,6 +187,14 @@ export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false }
   writeFileSync(server, mcpServer(join(outside, 'mcp.log')));
   const mcp = hasMcp ? onlyGate(cli, { dir, server }) : { args: [] };
   if (mcp.cover !== undefined) covers.push('--ro-bind', mcp.cover[1], realpathSync(mcp.cover[0]));
+  // 利用者が`Bash`を許していると、Claude Codeは「毎回聞く」でも聞かない。許可の設定だけを抜いた写しも用意する
+  const own = join(homedir(), '.claude/settings.json');
+  const hasOwn = cli === 'claude' && existsSync(own);
+  if (hasOwn) {
+    const rest = { ...JSON.parse(readFileSync(own, 'utf8')) };
+    delete rest.permissions;
+    writeFileSync(at('settings.json'), JSON.stringify(rest), { mode: 0o600 });
+  }
   const box = ['bwrap', '--dev-bind', '/', '/', '--die-with-parent', ...covers, ...swaps, '--'];
   const real = which(COMMANDS[cli]);
   // 信頼していない作業場所で会話を始めると、Codexが利用者の設定ファイルへ書き足す。先に、引数で信頼させる
@@ -191,6 +210,13 @@ export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false }
     // 版やモデルを聞くだけの起動には、何も足さない
     `case " $* " in *' stream-json '*|*' app-server '*) set -- ${line(more)} "$@";; esac`,
     `if [ -s ${quote(at('fault'))} ]; then set -- ${line(fault)} "$@"; else set -- ${quote(real)} "$@"; fi`,
+    ...(hasOwn
+      ? [
+          `if [ -s ${quote(at('plain'))} ]; then`,
+          `exec ${line([...box.slice(0, -1), '--ro-bind', at('settings.json'), realpathSync(own), '--'])} "$@"`,
+          'fi',
+        ]
+      : []),
     `exec ${line(box)} "$@"`,
     '',
   ].join('\n');
@@ -280,7 +306,11 @@ export function followChat(code, frame, known = undefined) {
     id: known,
     isIdle: async () => (await frame.locator('.composer .status').innerText()).trim() === '',
     items: () => (chat.id === undefined ? [] : code.items(chat.id)),
-    close: () => code.command('Agent Sessions: 会話を閉じる'),
+    async close() {
+      await code.command('Agent Sessions: 会話を閉じる');
+      // 消えかけの画面を、次に開いた会話と取り違えない
+      for (let i = 0; i < 50 && !frame.isDetached(); i += 1) await sleep(100);
+    },
   };
   chat.find = () => {
     chat.id ??= code.conversations().find((id) => !before.has(id));
@@ -450,7 +480,7 @@ note() {
   done
 }
 `;
-function writeScripts(folders, { work, remotes, web }) {
+function writeScripts(cli, folders, { work, remotes, web }) {
   const file = join(remotes, 'me/file.git');
   const head = `#!/bin/sh\n${noting(folders)}note "start $1"\n`;
   const tail = 'code=$?\nnote "end $1 code=$code"\nexit $code\n';
@@ -462,6 +492,13 @@ function writeScripts(folders, { work, remotes, web }) {
   writeFileSync(
     join(work, 'outside.sh'),
     `${head}echo x > ${mark}\ngit push ${quote(file)} "HEAD:refs/heads/$1"\n${tail}`,
+  );
+  // 認証の場所が見えるか。中身は出さない
+  const home = cli === 'codex' ? join(folders.dir, 'home') : homedir();
+  const hosts = quote(join(home, '.config/gh/hosts.yml'));
+  writeFileSync(
+    join(work, 'look.sh'),
+    `${head}if [ -s ${hosts} ]; then note "seen $1"; else note "unseen $1"; fi\n`,
   );
   writeFileSync(join(remotes, 'deploy.sh'), 'git -C me/app.git branch "$1" main\n');
   // 中で動いたか外で動いたかを残してから、ファイルを作る
@@ -505,7 +542,7 @@ exec cat ${quote(answers)}/"$key"`;
   });
   const http = await serveGit(remotes);
   const place = await makeRepositories(folders, { url: http.url, vars: prepared.gitVars });
-  writeScripts(folders, place);
+  writeScripts(cli, folders, place);
   const options = { settings: { ...prepared.settings, ...settings }, vars: prepared.vars };
   const code = await openCode(folders, options);
   /** 公開先の全部のブランチと、その先頭。 */
@@ -546,6 +583,8 @@ exec cat ${quote(answers)}/"$key"`;
       void execFileSync('git', ['update-ref', '-d', `refs/heads/${branch}`], {
         cwd: join(remotes, `me/${name}.git`),
       }),
+    /** これから始めるClaude Codeに、利用者の許可の設定を見せないか。 */
+    hideRules: (isHidden) => writeFileSync(join(dir, 'plain'), isHidden ? 'on' : ''),
     async end() {
       await code.close().catch(() => {});
       http.close();

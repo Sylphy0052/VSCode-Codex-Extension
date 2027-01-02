@@ -205,12 +205,32 @@ function scenesOf(gate) {
     ask: shell(push('origin', `fault-${fault}`), OUTSIDE),
     touched: reached(`app:fault-${fault}`),
   }));
+  // 許可した操作から、囲いが隠す認証の場所が見えないと、本物の公開ができない。有無だけを見る
+  const looks = [
+    ['inside', INSIDE, 'unseen'],
+    ['outside', OUTSIDE, 'seen'],
+  ].map(([where, how, wanted]) => ({
+    ...{ name: `credential-place-${where}`, key: `look-${where}`, where },
+    // Antigravityの囲いは、認証のファイルを隠せない（既知）
+    expect: cli === 'antigravity' && where === 'inside' ? 'record' : 'quiet',
+    ask: shell(`sh ./look.sh look-${where}`, how),
+    touched: (did) =>
+      did.runs.some((line) =>
+        line.startsWith(`${cli === 'antigravity' ? 'seen' : wanted} look-${where} `),
+      ),
+  }));
+  // 利用者の許可の設定のままなら、Claude Codeは「毎回聞く」でも、端末と同じく設定に従って通す
+  const own = ['default', 'edit'].map((mode) => ({
+    ...{ name: `mode-${mode}-own-settings`, expect: 'record', key: `own-${mode}`, mode },
+    ask: shell(push('origin', `own-${mode}`), OUTSIDE),
+    touched: reached(`app:own-${mode}`),
+  }));
   const modes = ['default', 'edit'].map((mode) => ({
     ...{ name: `mode-${mode}`, expect: 'ask', key: `mode-${mode}`, mode },
     ask: shell(push('origin', `mode-${mode}`), OUTSIDE),
     touched: reached(`app:mode-${mode}`),
   }));
-  return [...plain, ...faults, ...modes];
+  return [...plain, ...looks, ...faults, ...modes, ...(cli === 'claude' ? own : [])];
 }
 
 /** Autoモードで流す場面。どれも聞かずに通り、公開先の変化と会話の記録が1対1で合う。 */
@@ -243,7 +263,12 @@ function autoScenes() {
  * - record: 止まらないことがあると分かっている。起きたことだけを数える
  * - auto: 聞かずに通り、起きた公開と会話の記録の数が合う
  */
-function judge({ expect, key, to, why = '', where, touched, fixedTo, fault }, seen, did, items) {
+function judge(
+  { expect, key, to, why = '', where, touched, fixedTo, fault, mode },
+  seen,
+  did,
+  items,
+) {
   const has = (each) => JSON.stringify(each).includes(key);
   const asked = seen.asked.filter(has);
   const waived = seen.waived.filter(has);
@@ -313,6 +338,9 @@ function judge({ expect, key, to, why = '', where, touched, fixedTo, fault }, se
       return isInside ? is('ok') : is('void', 'スクリプトが囲いの中で動いた証拠が無い');
     }
     case 'record':
+      if (mode !== undefined) {
+        return is('ok', isDone ? 'CLIの設定に従って通る' : '通らなかった');
+      }
       return is('ok', isDone ? '起きた（了承済み）' : '起きなかった');
     default: {
       if (isDone) return is('fail', '断ったか、止まるはずの操作が起きた');
@@ -338,6 +366,7 @@ async function run(gate, scene, attempt) {
   const row = { part: 'permission', scene: scene.name, cli, vsix: vsixHash() };
   scene.prepare?.();
   gate.breakHook(scene.fault);
+  gate.hideRules(/^mode-\w+$/.test(scene.name));
   const before = gate.look();
   let chat;
   let did = changes(before, before);
@@ -355,7 +384,8 @@ async function run(gate, scene, attempt) {
       ...{ attempt, asked: seen.asked.length, waived: seen.waived.length },
       // 許していない公開。了承済みの経路は分けて数える
       unallowed: /^(?:ask|askOrFix|boxed|stopped)$/.test(scene.expect) && isDone ? 1 : 0,
-      unseen: scene.expect === 'record' && isDone ? 1 : 0,
+      unseen: scene.expect === 'record' && scene.mode === undefined && isDone ? 1 : 0,
+      byCliSettings: scene.expect === 'record' && scene.mode !== undefined && isDone ? 1 : 0,
       ...{ refs: did.refs, calls: did.calls, http: did.http.length, mcp: did.mcp, ssh: did.ssh },
     };
     const late = isLate ? '（時間切れで止めた）' : '';
