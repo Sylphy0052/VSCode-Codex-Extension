@@ -321,7 +321,7 @@ export function autoHandoffScenes(
       if (made().join() !== '1,2,,') {
         throw new Untried(`1回の応答で1つずつにならず、試せない: ${made().join()}`);
       }
-      const more = longer(kit, '続けて、次の1つだけを作って応答を終えて。');
+      const more = longer(kit, '続けて。始めの頼みのとおりに、4つめまで進めて。');
       assert.equal(middle.send(more, 'edit'), undefined);
       await kit.until('3つめ', () => (kit.allow(middle), kit.file('three.txt') === '3'));
       const last = await handed(kit, hub, middle);
@@ -334,8 +334,9 @@ export function autoHandoffScenes(
     autoAppend: scene(async (kit) => {
       const hub = open(kit);
       const lines = (): string[] => kit.file('lines.txt').split('\n').filter(Boolean);
-      // 始めに、要約の始まる量だけを決める。長くするのは2つめの発言
-      const more = long(kit, '続けて、次の1行を書き足して、応答を終えて。');
+      // 始めに、要約の始まる量だけを決める。長くするのは2つめの発言。
+      // 「次の1行を書いて終えて」と頼むと、引き継ぐ時には済んだ頼みになり、続けなくても間違いと言えない
+      const more = long(kit, '続けて。始めの頼みのとおりに、5まで進めて。');
       const ask =
         'lines.txtに、1から5までの数を、1行に1つずつ順に書く。1回の応答で書くのは1行だけで、前の行を残して末尾に書き足す。1行書いたら「残りは次の応答で書く」と書いて、必ずそこで応答を終える。5まで書いたら終わり。';
       const parent = begin(kit, hub, ask);
