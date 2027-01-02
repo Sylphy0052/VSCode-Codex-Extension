@@ -22,6 +22,7 @@ import {
   isAutoHandoffOn,
   isAutoOn,
   isAutoTitleOn,
+  onDemandSetting,
   publishingSetting,
 } from './settings';
 import { Sidebar, SIDEBAR_VIEW_ID } from './sidebar';
@@ -57,6 +58,7 @@ export function startApp(
     isAuto: isAutoOn,
     isAutoHandoff: isAutoHandoffOn,
     allowedPublishing: () => publishingSetting().allowed,
+    onDemandServers: () => onDemandSetting().servers,
     old: new OldRecords(globalStorageUri.fsPath),
     webGpt: new WebGptDesk(webGptHost),
   });
@@ -160,6 +162,7 @@ export function startApp(
     vscode.workspace.onDidChangeConfiguration((change) => {
       if (change.affectsConfiguration('agentSessions.autoMode')) chats.refreshAll();
       if (change.affectsConfiguration('agentSessions.allowedPublishing')) warnPublishing();
+      if (change.affectsConfiguration('agentSessions.onDemandMcp')) warnOnDemand();
     }),
     vscode.window.onDidChangeWindowState(({ focused }) => {
       if (!focused) return;
@@ -186,6 +189,7 @@ export function startApp(
   );
   finishHandoffs(hub);
   warnPublishing();
+  warnOnDemand();
 }
 
 /** 事前に許した公開の設定に、読めない項目があれば知らせる。その項目では何も許していない。 */
@@ -194,6 +198,15 @@ function warnPublishing(): void {
   if (problems.length === 0) return;
   void vscode.window.showWarningMessage(
     `設定「Agent Sessions: Allowed Publishing」に読めない所があり、その項目では何も許していない。${withoutLinks(problems.join('。'))}`,
+  );
+}
+
+/** 都度起動のMCPサーバーの設定に、読めない項目があれば知らせる。そのサーバーは、どの会話にも渡していない。 */
+function warnOnDemand(): void {
+  const { problems } = onDemandSetting();
+  if (problems.length === 0) return;
+  void vscode.window.showWarningMessage(
+    `設定「Agent Sessions: On Demand Mcp」に読めない所があり、そのサーバーは使っていない。${withoutLinks(problems.join('。'))}`,
   );
 }
 

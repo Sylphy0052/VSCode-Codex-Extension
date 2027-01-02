@@ -9,8 +9,10 @@ import {
   type AgentSession,
   type BackgroundTask,
   type FinishedTask,
+  type ServerLink,
   type ToolLink,
 } from './agent';
+import type { ServerPlace } from './onDemand/link';
 import { Family, waitGone } from './processGroup';
 import type { Allowed } from './publish/allowed';
 import { Publishing } from './publish/publishing';
@@ -40,6 +42,8 @@ export interface RunnerHost {
   readonly takeBase: ((cwd: string, id: string, isLate: boolean) => Promise<Base>) | undefined;
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
   makeTools(): ToolLink | undefined;
+  /** 都度起動のMCPサーバーの受け口を作る。無ければ渡さない。 */
+  makeServers(place: ServerPlace): ServerLink | undefined;
   /** 動かしているのがこのウィンドウか。 */
   holdOwner(): boolean;
   handle(event: AgentEvent): void;
@@ -53,11 +57,13 @@ export class Runner {
   private running: AgentSession | undefined;
   /** 動いているCLIに渡した、会話間のツール。 */
   private tools: ToolLink | undefined;
+  /** 動いているCLIに渡した、都度起動のMCPサーバー。 */
+  private servers: ServerLink | undefined;
   /** CLIを起動し直すたびに変える。前のCLIから遅れて届いた出来事を捨てるため。 */
   private run = '';
   private preparing = false;
   private worked = false;
-  /** 手放したCLIのうち、いなくなったとまだ確かめていない物。 */
+  /** 手放したCLIとMCPサーバーの本体のうち、いなくなったとまだ確かめていない物。 */
   private readonly leaving = new Set<Family>();
   /** 手放したCLIが持っていた、終わったことがAIへ届いていない作業。 */
   private left: readonly FinishedTask[] = [];
@@ -72,9 +78,10 @@ export class Runner {
   get session(): AgentSession | undefined {
     return this.running;
   }
-  /** 会話間のツールの、動いている呼び出しを取りやめる。CLIは止めない。 */
+  /** 拡張機能が答えるツールの、動いている呼び出しを取りやめる。CLIは止めない。 */
   cancelTools(): void {
     this.tools?.cancel();
+    this.servers?.cancel();
   }
   /** 作業場所の控えを取っていて、発言をまだCLIへ渡していないか。 */
   get isPreparing(): boolean {
@@ -171,10 +178,12 @@ export class Runner {
     this.running = undefined;
     this.tools?.close();
     this.tools = undefined;
+    this.servers?.close();
+    this.servers = undefined;
     this.host.onDropped();
   }
 
-  /** CLIを止め、いなくなるのを待つ。前に手放した物も含めて、残ったプロセスの番号を返す。 */
+  /** CLIとMCPサーバーの本体を止め、いなくなるのを待つ。前に手放した物も含めて、残ったプロセスの番号を返す。 */
   async stop(): Promise<number[]> {
     this.drop();
     const families = [...this.leaving];
@@ -182,8 +191,9 @@ export class Runner {
   }
   /** 止める直前に呼ぶ。止めた後では、CLIが起動した物をたどれない。 */
   private watchLeaving(pid: number | undefined): void {
-    if (pid === undefined) return;
-    const family = new Family(pid);
+    if (pid !== undefined) this.waitLeaving(new Family(pid));
+  }
+  private waitLeaving(family: Family): void {
     this.leaving.add(family);
     void waitGone([family]).then((isGone) => {
       // 残しておくと、後で同じ番号を使う別の物と取り違える
@@ -231,8 +241,10 @@ export class Runner {
     record.update({ profile: undefined });
     const isCurrent = (): boolean => this.run === run;
     this.tools = this.host.makeTools();
+    this.servers = this.tools && this.host.makeServers(this.placeOf(this.tools));
     this.running = provider.start({
       ...(this.tools === undefined ? {} : { tools: this.tools }),
+      ...(this.servers === undefined ? {} : { servers: this.servers }),
       ...(provider.canHandOff === true && this.host.isAutoHandoff() ? { willHandOff: true } : {}),
       cwd: record.info.cwd,
       mode,
@@ -251,5 +263,21 @@ export class Runner {
       onLeave: (pid) => this.watchLeaving(pid),
     });
     return this.running;
+  }
+
+  /** 都度起動のMCPサーバーに渡す、この会話のこと。 */
+  private placeOf(door: ToolLink): ServerPlace {
+    const { record, talk } = this.host;
+    const launched = (): readonly string[] => record.info.launchedServers ?? [];
+    return {
+      ...{ door, launched, cwd: record.info.cwd },
+      onLeave: (family) => this.waitLeaving(family),
+      notice: (text) => {
+        if (this.host.holdOwner()) talk.notice('error', text);
+      },
+      onLaunch: (name) => {
+        if (this.host.holdOwner()) record.update({ launchedServers: [...launched(), name] });
+      },
+    };
   }
 }
