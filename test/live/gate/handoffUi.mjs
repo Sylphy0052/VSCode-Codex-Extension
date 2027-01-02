@@ -121,14 +121,8 @@ try {
     .catch(() => {});
 }
 const report = await stopWatch();
-// Claude Codeの囲いは、コマンドのたびに、.bashrcなどの0バイトのファイルを作業場所へ置いては消す。
-// 頼んだ作業ではないので判定から外し、数だけ残す
-const isPlaced = (name) => name.startsWith('.');
-const again = report.rewritten.filter((name) => !isPlaced(name));
-Object.assign(counts, {
-  rewritten: again.length,
-  placed: report.rewritten.filter(isPlaced).length,
-});
+const { rewritten: again, placed } = report;
+Object.assign(counts, { rewritten: again.length, placed });
 if (result === 'ok' && again.length > 0) {
   [result, note] = ['fail', `2回書かれたファイルがある: ${again.join(', ')}`];
 }

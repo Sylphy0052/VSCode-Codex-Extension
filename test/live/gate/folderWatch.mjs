@@ -1,7 +1,7 @@
 // 作業フォルダーの中で、書き終わってからもう一度書かれたファイルを数える。
 // 場面を動かす側は、CLIの版を調べる間などに2秒ほど止まる。その間の書き込みを見落とさないよう、別のスレッドで見張る。
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { clearInterval, setInterval } from 'node:timers';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { REPO } from './results.mjs';
@@ -18,6 +18,8 @@ const SAME_WRITE_MS = 1_000;
 class FolderWatch {
   files = new Map();
   rewritten = [];
+  /** CLIの囲いが置いた、空のファイルの名前。 */
+  placed = new Set();
   lookedAt = Date.now();
   /** 見張りが止まっていた、いちばん長い時間。 */
   blindMs = 0;
@@ -42,6 +44,12 @@ class FolderWatch {
     let next;
     try {
       const { ino, mtimeNs, size } = statSync(path, { bigint: true });
+      // Claude Codeの囲いは、コマンドのたびに.bashrcなどの空のファイルを置いては消す。頼んだ作業ではない。
+      // 中身を見たことのあるファイルが空になったのなら、書き換えなので数える
+      if (size === 0n && before === undefined && basename(path).startsWith('.')) {
+        this.placed.add(name);
+        return;
+      }
       const key = `${ino}:${mtimeNs}:${size}`;
       if (before?.key === key) return;
       next = {
@@ -93,7 +101,8 @@ class FolderWatch {
       if (seen !== undefined) this.judgeAppend(name, seen);
     }
     const writes = [...this.files.values()].reduce((sum, each) => sum + each.writes, 0);
-    return { writes, files: this.files.size, rewritten: this.rewritten, blindMs: this.blindMs };
+    const { files, rewritten, placed, blindMs } = this;
+    return { writes, files: files.size, rewritten, placed: placed.size, blindMs };
   }
 }
 

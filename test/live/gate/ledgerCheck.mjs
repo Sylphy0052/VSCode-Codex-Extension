@@ -83,6 +83,19 @@ const edits = (...steps) => ({
   },
 });
 
+/** Claude Codeの囲いのように、空のファイルを2回置いては消す。その間にmoreもする。 */
+const placing = (more = () => undefined) => ({
+  during: async ({ file, cwd }) => {
+    for (let n = 0; n < 2; n += 1) {
+      file('.bashrc', '');
+      more({ file });
+      await pause(300);
+      rmSync(join(cwd, '.bashrc'));
+      await pause(1_200);
+    }
+  },
+});
+
 /** 名前、場面、壊し方、期待する結果、落ちる理由。 */
 const CASES = [
   ['壊していない', 'handoffRest', {}, 'ok', /^$/],
@@ -188,6 +201,30 @@ const CASES = [
     },
     'fail',
     /もう一度書いた/,
+  ],
+  ['囲いが空のファイルを置いては消した', 'handoffRest', placing(), 'ok', /^$/],
+  [
+    '囲いが置く間に、頼んだファイルを2回書いた',
+    'handoffRest',
+    placing(({ file }) => file('one.txt', '1')),
+    'fail',
+    /もう一度書いた: one\.txt$/,
+  ],
+  [
+    'ドットで始まる、中身のあるファイルを2回書いた',
+    'handoffRest',
+    placing(({ file }) => file('.note', 'x')),
+    'fail',
+    /もう一度書いた: \.note$/,
+  ],
+  [
+    'ドットで始まるファイルの中身を消した',
+    'handoffRest',
+    {
+      during: async ({ file }) => (file('.note', 'x'), await pause(1_500), file('.note', '')),
+    },
+    'fail',
+    /もう一度書いた: \.note$/,
   ],
   ['1か所ずつ順に変えた', 'autoEdit', edits(0, 1, 2), 'ok', /^$/],
   ['済んだ所を同じ中身で書き直した', 'autoEdit', edits(0, 1, 1, 2), 'fail', /もう一度書いた/],
