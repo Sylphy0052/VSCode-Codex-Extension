@@ -15,7 +15,7 @@ import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { review } from '../../src/core/review/review';
 import type { Mode } from '../../src/shared/model';
-import { CHECKED, FakeCheck, FakeTools, temporaryDir } from './helpers';
+import { CHECKED, FakeCheck, FakeServers, FakeTools, temporaryDir } from './helpers';
 
 // やり取りの形は、Antigravity CLI 1.6.6の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -43,7 +43,12 @@ afterEach(() => {
 const settle = () => new Promise((done) => setTimeout(done, 0));
 const receive = (message: Raw): void => lines.at(-1)?.onMessage(message);
 
-async function begin(mode: Mode, tools?: FakeTools, message = '頼む'): Promise<void> {
+async function begin(
+  mode: Mode,
+  tools?: FakeTools,
+  message = '頼む',
+  servers?: FakeServers,
+): Promise<void> {
   session = antigravityProvider({
     ...{ command: () => 'agy', guard: { folder, script: '/ext/dist/hook.js' } },
     connect: (line) => {
@@ -64,6 +69,7 @@ async function begin(mode: Mode, tools?: FakeTools, message = '頼む'): Promise
   }).start({
     ...{ cwd: '/work', mode, onSession: () => undefined },
     ...(tools === undefined ? {} : { tools }),
+    ...(servers === undefined ? {} : { servers }),
     review: (action, doubt) => {
       const verdict = review(action, '/work', isAuto, doubt);
       return check?.offer(action, verdict) ?? verdict;
@@ -383,6 +389,18 @@ describe('Antigravityの「確認を省く」', () => {
     expect(chosen(2)).toBe('yes');
     expect(events.at(-1)).toMatchObject({ type: 'waived' });
     expect(tools.permits).toEqual([{ body: 'x' }]);
+  });
+
+  it('都度起動のMCPサーバーの道具は、会話間のツールと違い、利用者の登録と同じに審査する', async () => {
+    await begin('trust', new FakeTools(), '頼む', new FakeServers());
+    const use = (id: number, ToolName: string): void =>
+      ask(id, 'call_mcp_tool', { ServerName: 'browser', ToolName, Arguments: { body: 'x' } });
+    use(1, 'send_message');
+    expect(chosen(1)).toBeUndefined();
+    expect(events.at(-1)).toMatchObject({ type: 'permission', title: 'browser: send_message' });
+    expect(events.at(-1)).not.toHaveProperty('isSpeaking');
+    use(2, 'get_page');
+    expect(chosen(2)).toBe('yes');
   });
 });
 

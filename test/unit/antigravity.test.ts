@@ -16,7 +16,7 @@ import {
 import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import type { Mode } from '../../src/shared/model';
-import { FakeTools, onPlatform, temporaryDir } from './helpers';
+import { FakeServers, FakeTools, onPlatform, temporaryDir } from './helpers';
 
 // やり取りの形は、Antigravity CLI 1.6.4の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -38,13 +38,14 @@ let currentMode: string;
 let isGuardAlive: boolean;
 /** 会話に渡す、会話間のツール。 */
 let tools: FakeTools | undefined;
+let servers: FakeServers | undefined;
 /** 作り直すために止める、前のプロセス。 */
 let left: { pid: number; isStopped: boolean }[];
 
 beforeEach(() => {
   [runs, events, profiles, folder] = [[], [], [], join(temporaryDir(), "it's a guard")];
   script = '/ext/dist/hook.js';
-  [tools, left] = [undefined, []];
+  [tools, servers, left] = [undefined, undefined, []];
   [currentMode, isGuardAlive, brain] = ['default', true, temporaryDir()];
   mkdirSync(join(brain, 's1'));
 });
@@ -84,6 +85,7 @@ function open(mode: Mode, resume?: string, willHandOff?: boolean): AgentSession 
     cwd: '/work',
     mode,
     ...(tools === undefined ? {} : { tools }),
+    ...(servers === undefined ? {} : { servers }),
     ...(resume === undefined ? {} : { resume }),
     ...(willHandOff === undefined ? {} : { willHandOff }),
     onSession: () => undefined,
@@ -868,6 +870,32 @@ describe('会話間のツール', () => {
     expect(paramsOf(calls(method)[0])['mcpServers']).toEqual([
       { type: 'http', name: 'task-messaging', url: 'http://127.0.0.1:1/mcp', headers },
     ]);
+  });
+
+  it.each([
+    ['session/new', undefined],
+    ['session/load', 's1'],
+  ])('会話を開くたびに（%s）、都度起動のMCPサーバーの受け口も渡す', async (method, ref) => {
+    [tools, servers] = [new FakeTools(), new FakeServers(['browser', 'graph'])];
+    open('default', ref);
+    await settle();
+    const headers = [{ name: 'Authorization', value: 'Bearer fake' }];
+    const at = (name: string) => ({
+      ...{ type: 'http', name, url: `http://127.0.0.1:1/mcp/${name}`, headers },
+    });
+    expect(paramsOf(calls(method)[0])['mcpServers']).toEqual([
+      expect.objectContaining({ name: 'task-messaging' }),
+      at('browser'),
+      at('graph'),
+    ]);
+  });
+
+  it('計画中の都度起動のMCPサーバーの道具は、利用者の登録と同じに聞く', async () => {
+    [tools, servers] = [new FakeTools(), new FakeServers()];
+    await begin('plan');
+    receive(use('browser_click', 'browser'));
+    expect(events.at(-1)).toMatchObject({ type: 'permission', title: 'browser: browser_click' });
+    expect(answerTo(9)).toBeUndefined();
   });
 
   it('送信は利用者に聞き、許可したときだけ1回分を通す', async () => {
