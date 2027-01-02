@@ -262,6 +262,8 @@ export class FakeTools implements ToolLink {
 /** 都度起動のMCPサーバーの代わり。届いた要求を残す。 */
 export class FakeServers implements ServerLink {
   readonly handled: { name: string; message: unknown }[] = [];
+  /** 利用者に知らせた文。 */
+  readonly told: string[] = [];
   constructor(readonly names: readonly string[] = ['browser']) {}
   handle(name: string, message: unknown): Promise<Record<string, unknown> | undefined> {
     this.handled.push({ name, message });
@@ -270,6 +272,9 @@ export class FakeServers implements ServerLink {
   }
   endpoint(name: string): Promise<{ url: string; token: string }> {
     return Promise.resolve({ url: `http://127.0.0.1:1/mcp/${name}`, token: 'fake' });
+  }
+  tellOnce(text: string): void {
+    this.told.push(text);
   }
   cancel(): void {
     // 待っている物が無い

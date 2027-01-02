@@ -1,4 +1,11 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -23,6 +30,9 @@ interface Place {
 // 本物のプロセスを動かす
 vi.setConfig({ testTimeout: 20_000 });
 
+/** 偽の本体が持つ道具の数。 */
+const TOOLS = 9;
+
 let folder: string;
 let cwd: string;
 let fake: FakeMcp;
@@ -46,15 +56,20 @@ const serverOf = (mode: FakeMode = {}, more: Partial<OnDemandServer> = {}): OnDe
   ...more,
 });
 /** 会話の1つ。launchedを渡すと、CLIを動かし直した同じ会話になる。 */
-function placeWith(servers: OnDemandServer[], launched: string[] = []): Place {
+function placeWith(
+  servers: OnDemandServer[],
+  launched: string[] = [],
+  onLaunch = (name: string): void => void launched.push(name),
+): Place {
   const door = server.open(() => Promise.resolve({ own: true }));
   const place = { leaving: [] as Family[], notices: [] as string[], launched };
   const link = new OnDemandLink(servers, listings, {
     ...{ cwd, door },
     onLeave: (family) => void place.leaving.push(family),
     notice: (text) => void place.notices.push(text),
+    tellOnce: (text) => void place.notices.push(text),
     launched: () => launched,
-    onLaunch: (name) => void launched.push(name),
+    onLaunch,
   });
   onTestFinished(() => link.close());
   return { ...place, link, endpoint: () => door.endpoint() };
@@ -140,16 +155,74 @@ describe('設定', () => {
 });
 
 describe('一覧の控え', () => {
-  it('起動の仕方のどれかを変えると別の物になり、名前と環境変数の順では変わらない', () => {
+  it('起動の仕方か作業場所を変えると別の物になり、環境変数の順では変わらない', () => {
     const base = { command: 'x', args: ['a'], env: { A: '1', B: '2' } };
-    const key = keyOf(base);
-    expect(keyOf({ ...base, env: { B: '2', A: '1' } })).toBe(key);
+    const key = keyOf(base, '/one');
+    expect(keyOf({ ...base, env: { B: '2', A: '1' } }, '/one')).toBe(key);
     const others = [
-      { ...base, command: 'y' },
-      { ...base, args: ['a', ''] },
-      { ...base, env: { A: '1', B: '3' } },
-    ].map(keyOf);
-    expect(new Set([key, ...others]).size).toBe(4);
+      keyOf(base, '/two'),
+      ...[
+        { ...base, command: 'y' },
+        { ...base, args: ['a', ''] },
+        { ...base, env: { A: '1', B: '3' } },
+      ].map((each) => keyOf(each, '/one')),
+    ];
+    expect(new Set([key, ...others]).size).toBe(5);
+  });
+
+  it('別の作業場所で取った一覧は使わず、その場所で起動して取る', async () => {
+    await ask(placeWith([serverOf()]), 'tools/list');
+    const first = cwd;
+    cwd = temporaryDir();
+    await ask(placeWith([serverOf()]), 'tools/list');
+    expect(fake.starts.map((start) => start['cwd'])).toEqual([first, cwd]);
+  });
+
+  it('道具が0個の一覧は残さず、残っていても使わずに取り直す', async () => {
+    const empty = serverOf({ isEmpty: true });
+    const answer = await ask(placeWith([empty]), 'tools/list');
+    expect(answer['result']).toEqual({ tools: [] });
+    expect(listings.known(empty, cwd)).toBeUndefined();
+    expect(existsSync(join(folder, 'mcp'))).toBe(false);
+
+    const server = serverOf();
+    mkdirSync(join(folder, 'mcp'));
+    writeFileSync(join(folder, 'mcp', `${keyOf(server, cwd)}.json`), '{"tools":[]}');
+    const { tools } = (await ask(placeWith([server]), 'tools/list'))['result'] as { tools: Raw[] };
+    expect(tools).toHaveLength(TOOLS);
+  });
+
+  it('控えを書くときに、30日使っていない控えだけを消す', () => {
+    const inside = join(folder, 'mcp');
+    const tools = [{ name: 'a' }];
+    const [old, used, fresh] = ['old', 'used', 'fresh'].map((command) => serverOf({}, { command }));
+    if (old === undefined || used === undefined || fresh === undefined) throw new Error('無い');
+    const pathOf = (server: OnDemandServer): string => join(inside, `${keyOf(server, cwd)}.json`);
+    for (const each of [old, used]) listings.keep(each, cwd, { tools });
+    writeFileSync(join(inside, 'note.json'), '{}');
+    const daysAgo = (path: string, days: number): void => {
+      const at = new Date(Date.now() - days * 24 * 60 * 60_000);
+      utimesSync(path, at, at);
+    };
+    for (const path of [pathOf(old), pathOf(used), join(inside, 'note.json')]) daysAgo(path, 31);
+    // 読むと、使ったことになる
+    expect(listings.known(used, cwd)).toEqual({ tools });
+    listings.keep(fresh, cwd, { tools });
+    expect([old, used, fresh].map((each) => existsSync(pathOf(each)))).toEqual([false, true, true]);
+    expect(existsSync(join(inside, 'note.json'))).toBe(true);
+    daysAgo(pathOf(used), 29);
+    listings.keep(fresh, cwd, { tools });
+    expect(existsSync(pathOf(used))).toBe(true);
+  });
+
+  it('控えを書けなくても、取れた一覧を答え、道具も使える', async () => {
+    // フォルダーの場所に、ファイルがある
+    writeFileSync(join(folder, 'mcp'), '');
+    const place = placeWith([serverOf()]);
+    const { tools } = (await ask(place, 'tools/list'))['result'] as { tools: Raw[] };
+    expect(tools).toHaveLength(TOOLS);
+    expect(textsOf(await use(place, 'count_calls'))).toEqual(['calls: 1']);
+    expect(place.notices).toEqual([]);
   });
 
   it('無ければ1回起動して取り、すぐ止める。次からは起動せずに、そのままの定義を答える', async () => {
@@ -162,7 +235,7 @@ describe('一覧の控え', () => {
     expect(tools.map(({ name }) => name)).toEqual(
       expect.arrayContaining(['count_calls', 'mark_file']),
     );
-    expect(tools).toHaveLength(8);
+    expect(tools).toHaveLength(TOOLS);
     expect(tools[0]).toMatchObject({ 'x-unknown': { kept: true }, annotations: {} });
     await until(() => fake.alive.length === 0);
     expect(place.leaving).toHaveLength(1);
@@ -180,23 +253,23 @@ describe('一覧の控え', () => {
     await ask(placeWith([server]), 'tools/list');
     expect(fake.starts[0]).toMatchObject({ word: 'hidden-word' });
     const files = readdirSync(join(folder, 'mcp'));
-    expect(files).toEqual([`${keyOf(server)}.json`]);
+    expect(files).toEqual([`${keyOf(server, cwd)}.json`]);
     expect(readFileSync(join(folder, 'mcp', files[0] ?? ''), 'utf8')).not.toContain('hidden-word');
   });
 
   it.each(['{', '[]', '{"tools":[{"x":1}]}'])('壊れていれば（%s）、取り直す', async (text) => {
     const server = serverOf();
     mkdirSync(join(folder, 'mcp'));
-    writeFileSync(join(folder, 'mcp', `${keyOf(server)}.json`), text);
+    writeFileSync(join(folder, 'mcp', `${keyOf(server, cwd)}.json`), text);
     const { tools } = (await ask(placeWith([server]), 'tools/list'))['result'] as { tools: Raw[] };
-    expect(tools).toHaveLength(8);
-    expect(listings.known(server)?.tools).toEqual(tools);
+    expect(tools).toHaveLength(TOOLS);
+    expect(listings.known(server, cwd)?.tools).toEqual(tools);
   });
 
   it('同時に頼まれても、起動は1回にまとめる', async () => {
     const places = [0, 1, 2].map(() => placeWith([serverOf({ delayMs: 100 })]));
     const all = await Promise.all(places.map((place) => ask(place, 'tools/list')));
-    for (const { result } of all) expect((result as { tools: Raw[] }).tools).toHaveLength(8);
+    for (const { result } of all) expect((result as { tools: Raw[] }).tools).toHaveLength(TOOLS);
     expect(fake.starts).toHaveLength(1);
   });
 
@@ -260,7 +333,7 @@ describe('一覧の控え', () => {
 describe('呼び出し', () => {
   it('一覧を答えるまでは起動せず、初めて呼ばれたときに会話の作業場所で起動し、使い続ける', async () => {
     const server = serverOf();
-    listings.keep(server, { tools: [{ name: 'old' }] });
+    listings.keep(server, cwd, { tools: [{ name: 'old' }] });
     const place = placeWith([server]);
     await ask(place, 'initialize');
     expect((await ask(place, 'tools/list'))['result']).toEqual({ tools: [{ name: 'old' }] });
@@ -270,7 +343,7 @@ describe('呼び出し', () => {
     expect(textsOf(await use(place, 'count_calls'))).toEqual(['calls: 2']);
     expect(fake.starts).toHaveLength(1);
     // 起動するたびに、控えを新しくする
-    expect(listings.known(server)?.tools).toHaveLength(8);
+    expect(listings.known(server, cwd)?.tools).toHaveLength(TOOLS);
     expect(received('notifications/initialized')).toHaveLength(1);
     expect(place.launched).toEqual(['fake']);
   });
@@ -374,6 +447,15 @@ describe('呼び出し', () => {
   });
 });
 
+it('起動したことを記録できなくても、道具は使え、利用者に知らせる', async () => {
+  const place = placeWith([serverOf()], [], () => {
+    throw new Error('ENOSPC: no space');
+  });
+  expect(textsOf(await use(place, 'count_calls'))).toEqual(['calls: 1']);
+  await until(() => place.notices.length > 0);
+  expect(place.notices).toEqual([expect.stringMatching(/「fake」.*記録できない.*ENOSPC/)]);
+});
+
 describe('本体の終わり', () => {
   it('CLIを手放すと、別の組で動く子孫まで止め、もう起動しない', async () => {
     const place = placeWith([{ ...serverOf(), ...fake.shelled() }]);
@@ -404,7 +486,10 @@ describe('本体の終わり', () => {
     await use(place, 'spawn_child');
     expect(fake.alive).toHaveLength(2);
     await use(place, 'crash');
-    await until(() => fake.alive.length === 0);
+    // すぐ後の引き継ぎも、残った子がいなくなるのを待つ
+    expect(place.leaving).toHaveLength(1);
+    expect(await waitGone(place.leaving)).toBe(true);
+    expect(fake.alive).toEqual([]);
   });
 
   it('CLIを動かし直した同じ会話では、初めの結果に、起動し直したと添える', async () => {

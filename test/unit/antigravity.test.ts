@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { antigravityProvider } from '../../src/core/adapters/antigravity';
+import { UnreadableServers } from '../../src/core/adapters/antigravityServers';
 import { compactAtOf } from '../../src/core/adapters/antigravityModels';
 import { hasUserInput } from '../../src/core/adapters/antigravityHistory';
 import {
@@ -39,6 +40,8 @@ let isGuardAlive: boolean;
 /** 会話に渡す、会話間のツール。 */
 let tools: FakeTools | undefined;
 let servers: FakeServers | undefined;
+/** 利用者がCLIに登録したMCPサーバーの名前。 */
+let registered: (cwd: string) => ReadonlySet<string>;
 /** 作り直すために止める、前のプロセス。 */
 let left: { pid: number; isStopped: boolean }[];
 
@@ -46,6 +49,7 @@ beforeEach(() => {
   [runs, events, profiles, folder] = [[], [], [], join(temporaryDir(), "it's a guard")];
   script = '/ext/dist/hook.js';
   [tools, servers, left] = [undefined, undefined, []];
+  registered = () => new Set();
   [currentMode, isGuardAlive, brain] = ['default', true, temporaryDir()];
   mkdirSync(join(brain, 's1'));
 });
@@ -64,6 +68,7 @@ function open(mode: Mode, resume?: string, willHandOff?: boolean): AgentSession 
   return antigravityProvider({
     command: () => 'agy',
     guard: { folder, script },
+    registered: (cwd) => registered(cwd),
     connect: (line) => {
       const it: Run = { line, sent: [], isStopped: false };
       runs.push(it);
@@ -887,6 +892,33 @@ describe('会話間のツール', () => {
       expect.objectContaining({ name: 'task-messaging' }),
       at('browser'),
       at('graph'),
+    ]);
+  });
+
+  const namesGiven = (): unknown[] =>
+    (paramsOf(calls('session/new')[0])['mcpServers'] as Raw[]).map(({ name }) => name);
+
+  it('登録に同じ名前があるサーバーは渡さず、そう知らせる', async () => {
+    servers = new FakeServers(['browser', 'graph']);
+    registered = () => new Set(['graph', 'other']);
+    open('default');
+    await settle();
+    expect(namesGiven()).toEqual(['browser']);
+    expect(servers.told).toEqual([
+      expect.stringMatching(/（graph）.*都度起動にしない.*登録を消す/),
+    ]);
+  });
+
+  it('登録を確かめられなければ、都度起動のサーバーを1つも渡さず、そう知らせる', async () => {
+    servers = new FakeServers(['browser', 'graph']);
+    registered = () => {
+      throw new UnreadableServers('/home/me/mcp_config.json');
+    };
+    open('default');
+    await settle();
+    expect(namesGiven()).toEqual([]);
+    expect(servers.told).toEqual([
+      expect.stringMatching(/\/home\/me\/mcp_config\.json.*渡していない/),
     ]);
   });
 

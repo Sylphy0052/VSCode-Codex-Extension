@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { spawnCli } from '../../src/core/cliMark';
-import { Family, listByPs, waitGone, type ListRunning } from '../../src/core/processGroup';
+import { Family, listByPs, settle, waitGone, type ListRunning } from '../../src/core/processGroup';
 import { withDetachedChild } from './helpers';
 
 const kill = (pid: number): void => void process.kill(pid, 'SIGKILL');
@@ -11,6 +11,22 @@ const alive = (command: string, args: string[]) => {
   onTestFinished(() => void started.kill('SIGKILL'));
   return started;
 };
+
+describe('手放した物の全部を待つ', () => {
+  it('いなくなるまで待ち、いなくならなければ、決めた長さで戻る', async () => {
+    const { pid, child } = await withDetachedChild();
+    void waitGone([new Family(pid)]);
+    const from = performance.now();
+    await settle(300);
+    expect(performance.now() - from).toBeGreaterThan(250);
+    setTimeout(() => [-pid, child].forEach(kill), 200);
+    await settle(10_000);
+    expect(() => process.kill(child, 0)).toThrow();
+    expect(performance.now() - from).toBeLessThan(5_000);
+    await settle(10_000);
+    expect(performance.now() - from).toBeLessThan(5_000);
+  });
+});
 
 describe('CLIが起動した物も含めて、いなくなったことの確認', () => {
   it('CLIが強く止められて、別の組の子だけが残ったら、その番号を返す', async () => {

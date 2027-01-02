@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildSync } from 'esbuild';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -190,6 +191,35 @@ describe('会話に渡す都度起動のMCPサーバー', () => {
     await given().handle('fake', { id: 1, method: 'tools/list' });
     const told = itemsOf(chat.allItems, 'notice').map(({ text }) => text);
     expect(told).toEqual([expect.stringMatching(/MCP「fake」.*no browser/)]);
+  });
+
+  it('サーバーのお知らせは、CLIを動かし直しても、同じ会話では1度だけ出す', () => {
+    const chat = talked(window());
+    given().tellOnce('登録がある');
+    given().tellOnce('登録がある');
+    chat.halt();
+    chat.send('続けて', 'edit');
+    given().tellOnce('登録がある');
+    given().tellOnce('別の登録がある');
+    const told = itemsOf(chat.allItems, 'notice').map(({ level, text }) => `${level}: ${text}`);
+    expect(told).toEqual(['info: 登録がある', 'info: 別の登録がある']);
+  });
+
+  it('記録に書けないと、本体を起動したことを残せないと、画面に知らせる', async () => {
+    const hub = window();
+    const chat = talked(hub);
+    const shown: string[] = [];
+    hub.listen(chat.info.id, {
+      onChange: (items) => shown.push(...itemsOf(items, 'notice').map(({ text }) => text)),
+      onClose: () => undefined,
+    });
+    const link = given();
+    rmSync(root, { recursive: true });
+    writeFileSync(root, '');
+    onTestFinished(() => rmSync(root));
+    expect(await use('count_calls', link)).toEqual(['calls: 1']);
+    await until(() => shown.length > 0);
+    expect(shown).toEqual([expect.stringMatching(/MCP「fake」を起動したことを記録できない/)]);
   });
 });
 

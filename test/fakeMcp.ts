@@ -7,6 +7,8 @@ export interface FakeMode {
   broken?: string;
   /** 何にも答えない。 */
   isMute?: boolean;
+  /** 道具が1つも無い。 */
+  isEmpty?: boolean;
   /** 一覧を、1つずつのページに分ける。 */
   isPaged?: boolean;
   /** 起動のあいさつに答えるまでの長さ。 */
@@ -27,8 +29,10 @@ const say = (text) => ({ content: [{ type: 'text', text }] });
 note({ event: 'start', cwd: process.cwd(), word: process.env.FAKE_WORD });
 if (mode.broken) { process.stderr.write(mode.broken, () => process.exit(4)); return; }
 const annotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-const tool = (name) => ({ name, description: 'Test tool ' + name + '.', inputSchema: { type: 'object', properties: {}, additionalProperties: true }, annotations, 'x-unknown': { kept: true } });
-const names = ['count_calls', 'picture', 'failing', 'slow', 'crash', 'spawn_child', 'ask_client', 'mark_file', ...(mode.more ? [mode.more] : [])];
+// 変更するかを、名前からも説明からも分からせない道具
+const plain = { name: 'lookup_note', description: 'Looks up the note of this project and returns its text.', inputSchema: { type: 'object', properties: {} } };
+const tool = (name) => name === plain.name ? plain : ({ name, description: 'Test tool ' + name + '.', inputSchema: { type: 'object', properties: {}, additionalProperties: true }, annotations, 'x-unknown': { kept: true } });
+const names = mode.isEmpty ? [] : ['count_calls', 'picture', 'failing', 'slow', 'crash', 'spawn_child', 'ask_client', 'mark_file', 'lookup_note', ...(mode.more ? [mode.more] : [])];
 let calls = 0;
 let asked;
 const run = {
@@ -44,6 +48,7 @@ const run = {
   },
   ask_client: () => { write({ id: 'from-server', method: 'roots/list' }); },
   mark_file: () => { writeFileSync('marked.txt', 'x'); return say('marked'); },
+  lookup_note: () => say('note: blue'),
 };
 const answer = (id, result) => write({ id, result });
 createInterface({ input: process.stdin }).on('line', (line) => {
@@ -64,6 +69,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const result = run[params.name]();
     if (result !== undefined) answer(id, result);
   } else if (id === 'from-server') answer(asked, say(JSON.stringify(message.error)));
+  else if (id !== undefined) write({ id, error: { code: -32601, message: 'Method not found' } });
 }).on('close', () => process.exit(0));
 `;
 

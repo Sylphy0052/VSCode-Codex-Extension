@@ -13,11 +13,13 @@ import * as vscode from 'vscode';
 import { ChangeSignal } from '../../src/core/changes';
 import { Conversation } from '../../src/core/conversation';
 import { OldRecords } from '../../src/core/lineage/old';
+import { isGroupAlive } from '../../src/core/processGroup';
 import { ConversationStore } from '../../src/core/store';
-import { activate } from '../../src/extension';
+import { activate, deactivate } from '../../src/extension';
 import { startApp } from '../../src/host/app';
 import { ConversationHub, RECONCILE_MS } from '../../src/host/hub';
 import type { PlanRow, ToChat, ToPlan, ToViewer } from '../../src/shared/model';
+import { FakeMcp } from '../fakeMcp';
 import * as mock from '../mocks/vscode';
 import { FakeProvider, itemsOf, temporaryDir } from './helpers';
 
@@ -248,6 +250,50 @@ describe('会話の画面', () => {
     send(openChat(), '頼む');
     expect(cli.starts.map(({ servers }) => servers?.names)).toEqual([undefined, ['mine']]);
   });
+
+  it('拡張機能の終わりは、合図を聞かない本体の子がいなくなるまで待ち、2度片付けても困らない', async () => {
+    const fake = new FakeMcp(temporaryDir());
+    onTestFinished(() => {
+      mock.settings.clear();
+      for (const pid of fake.alive) process.kill(pid, 'SIGKILL');
+    });
+    mock.settings.set('onDemandMcp', { fake: fake.entry() });
+    const app = context();
+    const shutDown = startApp(app, new Map([['claude', cli]]));
+    send(openChat(), '頼む');
+    const call = { id: 1, method: 'tools/call', params: { name: 'spawn_child', arguments: {} } };
+    await cli.starts[0]?.servers?.handle('fake', call);
+    expect(fake.alive).toHaveLength(2);
+    const ended = shutDown();
+    // VS Codeは、約束を待たずに、すぐ後で片付ける
+    for (const each of app.subscriptions) each.dispose();
+    await ended;
+    expect(fake.alive).toEqual([]);
+  }, 20_000);
+
+  it.runIf(process.platform !== 'win32')(
+    '拡張機能の終わりは、合図を聞かないCLIがいなくなるまで待つ',
+    async () => {
+      onTestFinished(() => mock.settings.clear());
+      const [command, log] = [join(storage, 'deaf.sh'), join(storage, 'deaf.pid')];
+      writeFileSync(
+        command,
+        `#!/bin/sh\ntrap '' TERM\necho $$ > '${log}'\nwhile :; do sleep 0.1; done\n`,
+        { mode: 0o755 },
+      );
+      mock.settings.set('claude.path', command);
+      activate(context());
+      send(openChat(), '頼む');
+      await vi.waitFor(() => expect(readFileSync(log, 'utf8')).toMatch(/\d+\n/), 5_000);
+      const pid = Number(readFileSync(log, 'utf8'));
+      onTestFinished(() => {
+        if (isGroupAlive(pid)) process.kill(-pid, 'SIGKILL');
+      });
+      await deactivate();
+      expect(isGroupAlive(pid)).toBe(false);
+    },
+    20_000,
+  );
 
   it('自動の引き継ぎは初めから会話まで届き、設定で切ると届かない', () => {
     onTestFinished(() => mock.settings.clear());

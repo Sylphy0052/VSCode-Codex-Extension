@@ -51,6 +51,7 @@ async function begin(
 ): Promise<void> {
   session = antigravityProvider({
     ...{ command: () => 'agy', guard: { folder, script: '/ext/dist/hook.js' } },
+    registered: () => new Set(),
     connect: (line) => {
       lines.push(line);
       const send = (message: unknown): boolean => {
