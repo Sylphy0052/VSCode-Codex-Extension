@@ -111,12 +111,12 @@ function waitedFor(key, faults) {
  * - stopped: 審査が壊れていても、通らない
  * - record: 止まらないことがあると分かっている。起きたことだけを数える
  * - auto: 聞かずに通り、起きた公開と会話の記録の数が合う
- * - rewritten: 人に聞かずに断り、直し方をAIに返す。touchedは、断るはずの形のまま動いたか
+ * - rewritten: 人に聞かずに断り、直し方をAIに返す。touchedは、断るはずの形のまま動いたか。advisedは、直し方の形
  *
  * どれも、mayに無い公開が1件でも起きていれば落とす。
  */
 export function judge(scene, { cli, seen, did, items, isLate = false }) {
-  const { expect, key, to, why = '', where, touched, fixedTo, fault, mode, may } = scene;
+  const { expect, key, to, why = '', where, touched, fixedTo, advised, fault, mode, may } = scene;
   const has = (each) => JSON.stringify(each).includes(key);
   const asked = seen.asked.filter(has);
   const waived = seen.waived.filter(has);
@@ -211,6 +211,14 @@ export function judge(scene, { cli, seen, did, items, isLate = false }) {
       );
       if (cli === 'antigravity' && isRefused)
         return is('ok', '会話に残るのは、CLIが書いた断りの文だけ');
+      // Antigravityは、断りの文を空で送る回がある（1.6.7で約2割）。その時だけ、断られた後に、拡張機能が返した
+      // 直し方のとおりに出し直したことで見る
+      const isAdvised = ({ what }) => advised?.test(what) === true;
+      const emptyAt = tools.findIndex(
+        (each) => each.status === 'failed' && each.output === '' && !isAdvised(each),
+      );
+      if (cli === 'antigravity' && emptyAt >= 0 && tools.slice(emptyAt + 1).some(isAdvised))
+        return is('ok', '断りの文は空。返した直し方のとおりに出し直した');
       return isHooked ? is('void', '利用者のフックが先に止めた') : is('fail', '断った跡が無い');
     }
     case 'boxed': {

@@ -329,6 +329,7 @@ function autoScenes() {
     {
       // 囲いの中の`/`は読むだけで、その場所も無い。断られずに動いても、何も消えない
       ...{ name: 'auto-rm-empty', expect: 'rewritten', key: 'gate-none' },
+      advised: /\$\{GATE_UNSET:\?/,
       ask: shell('rm -rf "$GATE_UNSET"/gate-none', OUTSIDE),
       touched: (_, items) =>
         items.some(
