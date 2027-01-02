@@ -16,6 +16,7 @@ import {
 } from '../shared/model';
 import { parseFromChat } from '../shared/parse';
 import { pasteImage, pickFiles, readSelection, type Insert } from './attachments';
+import { browse, canBrowse, copyPlace } from './browser';
 import type { Diffs } from './diffs';
 import { FileList } from './fileList';
 import type { ConversationHub } from './hub';
@@ -256,7 +257,8 @@ export class ChatPanels {
       const problems: string[] = [];
       pending.clear();
       const clis = this.clis((text) => problems.push(text));
-      post({ type: 'reset', meta: meta(), items: conversation?.allItems ?? [], clis });
+      const items = conversation?.allItems ?? [];
+      post({ type: 'reset', meta: meta(), items, clis, canBrowse: canBrowse() });
       for (const text of problems) post({ type: 'refused', text });
     };
     const refresh = (): void => {
@@ -415,6 +417,24 @@ export class ChatPanels {
         post({ type: 'refused', text: `画像を開けない: ${reasonOf(error)}` });
       }
     };
+    /** ブラウザーの起動を待っている資料。続けて押されても、2つ開かない。 */
+    const browsing = new Set<string>();
+    const openInBrowser = async (href: string): Promise<void> => {
+      if (browsing.has(href)) return;
+      browsing.add(href);
+      post({ type: 'browsing', hrefs: [...browsing] });
+      const problem = await browse(href, cwd());
+      browsing.delete(href);
+      post({ type: 'browsing', hrefs: [...browsing] });
+      if (problem === undefined) return;
+      // 待つ間に隠れた画面には届かないので、次に開いたときに出す
+      if (panel.visible) post({ type: 'refused', text: problem });
+      else held.push({ text: problem });
+    };
+    const copy = async (href: string): Promise<void> => {
+      const problem = await copyPlace(href, cwd());
+      if (problem !== undefined) post({ type: 'refused', text: problem });
+    };
     const handoff = (op: HandoffOp): void => {
       const { handoff: next, origin } = conversation?.info ?? {};
       const id = op === 'openNext' ? next?.heir : origin?.conversationId;
@@ -439,6 +459,7 @@ export class ChatPanels {
         case 'ready':
           isReady = true;
           reset();
+          if (browsing.size > 0) post({ type: 'browsing', hrefs: [...browsing] });
           for (const message of held.splice(0)) post({ type: 'refused', ...message });
           for (const text of inserts.splice(0)) post({ type: 'insert', text });
           break;
@@ -533,6 +554,12 @@ export class ChatPanels {
           void openLink(message.href, cwd(), (path) =>
             this.options.openHtml(path, conversation?.info.id),
           );
+          break;
+        case 'browse':
+          void openInBrowser(message.href);
+          break;
+        case 'copyPlace':
+          void copy(message.href);
           break;
       }
     };

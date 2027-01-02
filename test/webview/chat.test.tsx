@@ -253,6 +253,54 @@ describe('経過', () => {
     expect(leaked).not.toHaveBeenCalled();
   });
 
+  describe('応答に出た資料', () => {
+    const long = `/mnt/c/reports/${'長いフォルダー/'.repeat(20)}report.html`;
+    const text = `\`${long}\` と \`C:\\out\\b.html\` に書いた`;
+    const items: Item[] = [{ id: 'a', kind: 'text', text, done: true }];
+    const button = (name: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('.documents button')].find(
+        (each) => each.getAttribute('aria-label') === name,
+      );
+    const open = async (canBrowse: boolean) => {
+      await show(items);
+      await receive({ type: 'reset', meta, items, clis, canBrowse });
+    };
+
+    it('場所を省かずに出し、3つのボタンは、書いてあるままの場所を渡す', async () => {
+      await open(true);
+      const places = [...document.querySelectorAll('.documents .place')];
+      expect(places.map((each) => each.textContent)).toEqual([long, 'C:\\out\\b.html']);
+      expect(posted.filter(({ type: kind }) => kind !== 'ready')).toEqual([]);
+      for (const label of ['資料を開く', 'ブラウザーで開く', 'パスをコピー']) {
+        await act(() => button(`${label}: b.html`)?.click());
+      }
+      const href = 'C:\\out\\b.html';
+      expect(posted.slice(-3)).toEqual([
+        { type: 'openLink', href },
+        { type: 'browse', href },
+        { type: 'copyPlace', href },
+      ]);
+      expect(button('資料を開く: report.html')).toBeDefined();
+      expect(button('ブラウザーで開く: b.html')?.title).toMatch(/スクリプトと通信が動く/);
+    });
+
+    it('起動を待つ間だけ、その資料のボタンを押せなくする', async () => {
+      await open(true);
+      await receive({ type: 'browsing', hrefs: ['C:\\out\\b.html'] });
+      expect(button('ブラウザーで開く: b.html')?.disabled).toBe(true);
+      expect(button('ブラウザーで開く: report.html')?.disabled).toBe(false);
+      await receive({ type: 'browsing', hrefs: [] });
+      expect(button('ブラウザーで開く: b.html')?.disabled).toBe(false);
+    });
+
+    it('手元のブラウザーを起動できない環境では、そのボタンだけを出さない', async () => {
+      await open(false);
+      expect(button('ブラウザーで開く: b.html')).toBeUndefined();
+      expect(button('資料を開く: b.html')).toBeDefined();
+      expect(button('パスをコピー: b.html')).toBeDefined();
+    });
+  });
+
   it.each([
     ['許可する', true],
     ['許可しない', false],

@@ -7,6 +7,7 @@ import {
   watch,
   writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
@@ -1069,6 +1070,94 @@ describe('HTMLの資料の画面', () => {
     chat.receive({ type: 'openLink', href: 'a.ts:3' });
     expect(viewers()).toHaveLength(1);
     expect(vscode.window.showTextDocument).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['C:\\out\\a.html', '/mnt/c/out/a.html'],
+    ['~/out/a.html', join(homedir(), 'out/a.html')],
+    ['/work/100%.html#risk', '/work/100%.html'],
+    ['/work/%E5%A0%B1%E5%91%8A%201.html', '/work/報告 1.html'],
+  ])('会話からも、資料の中のリンクからも、%sを同じ場所として開く', async (href, expected) => {
+    mock.env.remoteName = 'wsl';
+    onTestFinished(() => void (mock.env.remoteName = undefined));
+    /** 最後に開いた資料の場所。無いファイルでも、読もうとした場所を知らせる。 */
+    const shown = async (): Promise<string | undefined> => {
+      const panel = viewers().at(-1);
+      panel?.receive({ type: 'ready' });
+      await vi.waitFor(() => expect(posted(panel)).not.toHaveLength(0));
+      const last = posted(panel).at(-1);
+      return last?.type === 'failed' ? last.path : undefined;
+    };
+    const chat = await openFromChat();
+    const report = viewers().at(-1);
+    chat.receive({ type: 'openLink', href });
+    expect(viewers()).toHaveLength(2);
+    expect(await shown()).toBe(expected);
+    viewers().at(-1)?.dispose();
+    report?.receive({ type: 'openLink', href });
+    expect(viewers()).toHaveLength(3);
+    expect(await shown()).toBe(expected);
+  });
+
+  describe('ブラウザーで開くボタンと、パスをコピーするボタン', () => {
+    const told = (chat: mock.FakePanel) => chat.posted as ToChat[];
+    const browsing = (chat: mock.FakePanel) =>
+      told(chat).flatMap((m) => (m.type === 'browsing' ? [m.hrefs] : []));
+    const refused = (chat: mock.FakePanel) =>
+      told(chat).flatMap((m) => (m.type === 'refused' ? m.text : []));
+    beforeEach(() => {
+      vi.stubEnv('WSL_DISTRO_NAME', '');
+      onTestFinished(() => void vi.unstubAllEnvs());
+    });
+
+    it('押したときだけブラウザーで開き、待つ間は2つ目を開かない', async () => {
+      const chat = await openFromChat();
+      expect(vscode.env.openExternal).not.toHaveBeenCalled();
+      const href = 'report.html';
+      chat.receive({ type: 'browse', href });
+      chat.receive({ type: 'browse', href });
+      await vi.waitFor(() => expect(browsing(chat)).toEqual([[href], []]));
+      expect(mock.openExternal.mock.calls).toEqual([[vscode.Uri.file(path)]]);
+      expect(refused(chat)).toEqual([]);
+    });
+
+    it('開けなければ理由を会話に出し、ボタンを戻す。画面が隠れていれば、次に開いたときに出す', async () => {
+      const chat = await openFromChat();
+      chat.receive({ type: 'browse', href: 'none.html' });
+      await vi.waitFor(() => expect(refused(chat)).toHaveLength(1));
+      expect(refused(chat)[0]).toContain('ファイルが無い');
+      expect(browsing(chat).at(-1)).toEqual([]);
+      chat.setView({ active: false, visible: false });
+      chat.receive({ type: 'browse', href: 'none.html' });
+      await vi.waitFor(() => expect(browsing(chat)).toHaveLength(4));
+      expect(refused(chat)).toHaveLength(1);
+      chat.setView({ active: true, visible: true });
+      chat.receive({ type: 'ready' });
+      expect(refused(chat)).toHaveLength(2);
+    });
+
+    it('会話の作業場から見た場所を写し、写せなければ理由を出す', async () => {
+      const chat = await openFromChat();
+      chat.receive({ type: 'copyPlace', href: 'report.html#risk' });
+      await vi.waitFor(() => expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith(path));
+      vi.mocked(vscode.env.clipboard.writeText).mockRejectedValueOnce(new Error('使えない'));
+      chat.receive({ type: 'copyPlace', href: 'report.html' });
+      await vi.waitFor(() => expect(refused(chat)).toHaveLength(1));
+      expect(refused(chat)[0]).toContain('コピーできなかった');
+    });
+
+    it.each([
+      [undefined, true],
+      ['wsl', true],
+      ['ssh-remote', false],
+      ['dev-container', false],
+    ])('つなぎ先が%sなら、ブラウザーで開けるかを%sと画面へ伝える', (name, expected) => {
+      mock.env.remoteName = name;
+      onTestFinished(() => void (mock.env.remoteName = undefined));
+      start();
+      const reset = told(openChat()).find((m) => m.type === 'reset');
+      expect(reset).toMatchObject({ canBrowse: expected });
+    });
   });
 
   it('資料の画面だけが、資料のスクリプトを動かせる。通信はどこへも許さない', async () => {

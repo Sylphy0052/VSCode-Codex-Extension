@@ -31,6 +31,10 @@ export interface ChatView {
   images: Readonly<Record<string, ImageState>>;
   /** 鍵は、項目の番号。 */
   pictures: Readonly<Record<string, PictureState>>;
+  /** 資料を、利用者の手元のブラウザーで開ける環境か。 */
+  canBrowse: boolean;
+  /** ブラウザーの起動を待っている資料。 */
+  browsing: readonly string[];
   /** できなかった理由。次に何かを送るまで出す。 */
   refused?: string | undefined;
 }
@@ -38,9 +42,10 @@ export interface ChatView {
 /** 届いた知らせで画面の中身を作り直す。初めの全体が届くまでは何も出さない。 */
 export function reduce(view: ChatView | undefined, message: ToChat): ChatView | undefined {
   if (message.type === 'reset') {
-    const { meta, items, clis } = message;
-    const { catalogs = {}, usages = {}, images = {}, pictures = {} } = view ?? {};
-    return { meta, items, clis, catalogs, usages, images, pictures };
+    const { meta, items, clis, canBrowse = false } = message;
+    const { catalogs = {}, usages = {}, images = {}, pictures = {}, browsing = [] } = view ?? {};
+    const kept = { catalogs, usages, images, pictures, browsing };
+    return { meta, items, clis, canBrowse, ...kept };
   }
   if (view === undefined) return view;
   if (message.type === 'catalog') {
@@ -55,6 +60,7 @@ export function reduce(view: ChatView | undefined, message: ToChat): ChatView | 
     return { ...view, usages: { ...view.usages, [cli]: state } };
   }
   if (message.type === 'files') return { ...view, files: message };
+  if (message.type === 'browsing') return { ...view, browsing: message.hrefs };
   if (message.type === 'changes') return { ...view, changes: message };
   if (message.type === 'image') {
     return { ...view, images: { ...view.images, [message.id]: message } };
