@@ -64,8 +64,8 @@ describe('CLIが作った画像', () => {
 
   it('同じ画像は、もう1度届いても1回だけ出す', () => {
     made();
-    made();
-    cli.emit({ type: 'image', id: 'i2', source: { data: picture('png', 'b') } });
+    cli.emit({ type: 'image', id: 'i2', source: { data: picture() } });
+    cli.emit({ type: 'image', id: 'i3', source: { data: picture('png', 'b') } });
     expect(pictures()).toHaveLength(2);
     expect(readdirSync(dirname(pictures()[0]?.path ?? ''))).toHaveLength(2);
   });
@@ -89,7 +89,8 @@ describe('CLIが作った画像', () => {
     const [{ data, ...rest } = { data: undefined }] = told('picture');
     expect(rest).toEqual({ type: 'picture', itemId, mime: 'image/png' });
     // Bufferのままだと、VS Codeが1バイトずつのJSONにする
-    expect(Object.getPrototypeOf(data)).toBe(Uint8Array.prototype);
+    const read = await store().pictures.read(idOf(), item?.path ?? '');
+    expect(Buffer.isBuffer(read.data)).toBe(false);
     expect(Buffer.from(data ?? [])).toEqual(picture());
     panel.receive({ type: 'openPicture', itemId });
     const { calls } = vi.mocked(vscode.commands.executeCommand).mock;
@@ -151,6 +152,7 @@ describe('Antigravityの文から、作った画像の場所を拾う', () => {
     ['コードの囲い', SPACED, (path) => `\`${path}\` に保存した`],
     ['file://', PLAIN, (path) => `画像は file://${path} にある`],
     ['file://の、文字の番号', SPACED, (path) => `画像は ${pathToFileURL(path).href} にある`],
+    ['file://の、名前の中の%20', 'a%20b_1.png', (path) => `file://${path}`],
     ['Markdownの画像', SPACED, (path) => `![猫 a.png](${pathToFileURL(path).href})`],
     ['Markdownの画像の、囲んだ場所', SPACED, (path) => `![猫](<${path}>)`],
     ['Markdownのリンク', PLAIN, (path) => `[見る](${path})`],

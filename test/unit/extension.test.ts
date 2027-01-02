@@ -164,8 +164,8 @@ describe('拡張機能の起動', () => {
     const nonce = /script-src 'nonce-([^']+)'(;|$)/.exec(csp)?.[1];
     expect(csp).toContain("default-src 'none'");
     expect(csp).not.toMatch(/connect-src|frame-src/);
-    // 付けた画像は本体から文字で受け取るので、読み込み先は要らない
-    expect(csp.match(/img-src[^;]*/g)).toEqual(['img-src data:']);
+    // 画像の中身は本体から受け取る。blob:は、画面が自分で作った物だけを指す
+    expect(csp.match(/img-src[^;]*/g)).toEqual(['img-src data: blob:']);
     expect(nonce).toBeTruthy();
     expect(html.match(/<script[^>]*>/g)).toEqual([
       `<script nonce="${nonce}" src="https://webview.test/ext/dist/webview/chat.js">`,

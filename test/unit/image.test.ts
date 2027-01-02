@@ -248,6 +248,9 @@ describe('送る前に断る', () => {
     const path = file('a.png', picture());
     truncateSync(path, 30 * MB + 1);
     await refused({ images: [path] }, '30MBまで');
+    // 読み込む前に、大きさで断る
+    truncateSync(path, 3_000 * MB);
+    await refused({ images: [path] }, '30MBまで');
     truncateSync(path, 30 * MB);
     expect((await draw({ images: [path] })).isError).toBe(false);
   });
@@ -323,6 +326,11 @@ describe('作れなかった理由を返し、頼み直さない', () => {
     codex.items = [done({ result: Buffer.from('text').toString('base64') })];
     await failed('中身が画像ではない');
   });
+  it('届いた画像が大きすぎる', async () => {
+    const large = Buffer.concat([picture(), Buffer.alloc(30 * MB)]);
+    codex.items = [done({ result: large.toString('base64') })];
+    await failed('30MBまで');
+  });
   it('画像を作らずに終えたら、認証情報を伏せてから、500字まで返事を返す', async () => {
     // 先に500字で切ると、途中で切れた認証情報が残る
     const text = `${'あ'.repeat(490)}${FAKE_KEY}${'い'.repeat(500)}`;
@@ -369,6 +377,25 @@ describe('止める', () => {
 });
 
 describe('同時に頼まれた画像', () => {
+  it('待っている1件だけを取りやめたら、すぐ返し、動いている物は続ける', async () => {
+    open();
+    codex.items = [];
+    const first = draw();
+    await sent();
+    const gone = new AbortController();
+    const params = { name: TOOL, arguments: { prompt: '赤い丸' } };
+    const message = { jsonrpc: '2.0', id: 2, method: 'tools/call', params };
+    const second = clis.claude.starts.at(-1)?.tools?.handle(message, gone.signal);
+    gone.abort();
+    expect(JSON.stringify(await second)).toContain('中断された');
+    expect(codex.run.isStopped).toBe(false);
+    await settle();
+    codex.item(done());
+    expect((await first).isError).toBe(false);
+    await settle();
+    expect(codex.runs).toHaveLength(1);
+  });
+
   it('会話ごとに1件ずつ作る。前が失敗しても次を作る', async () => {
     open();
     codex.items = [];
