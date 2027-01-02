@@ -342,6 +342,8 @@ const OLD_SAY_MS = 60_000;
 async function sayInOld(window, text) {
   await window.command('Agent: 新しい会話（Codex）');
   const chat = await window.frame('#composer #input', FRAME_MS);
+  // 旧版は、Codexの会話ができる前の送信を断り、文を入力欄に残す。できるとモデルの名前が出る
+  await chat.getByText('実測 ').first().waitFor({ state: 'attached', timeout: OLD_SAY_MS });
   await chat.locator('#composer #input').fill(text);
   await chat.locator('#composer #send').click();
   await until(`旧版の日報の行: ${text}`, () => logged(text) > 0, OLD_SAY_MS);
