@@ -41,6 +41,7 @@ import { Runner } from './runner';
 import { isCutOff, nextMode, type ConversationMeta } from './store';
 import { Talk } from './talk';
 import { Turn } from './turn';
+import { WorkNotes } from './workNotes';
 
 export type { ConversationOptions, NewConversation } from './options';
 export { REST_MS } from './runner';
@@ -68,6 +69,8 @@ export class Conversation {
   private readonly sendQueue: SendQueue;
   private readonly inbox: Inbox;
   private readonly outbox: Outbox;
+  /** 日報の記録。 */
+  private readonly notes: WorkNotes;
   readonly handoff: Handoff;
   private readonly autoHandoff: AutoHandoff;
 
@@ -84,7 +87,10 @@ export class Conversation {
       store,
       items: () => this.allItems,
       isActive: () => this.turn.isActive,
-      onChange: () => onChange([]),
+      onChange: () => {
+        onChange([]);
+        this.notes.flush();
+      },
     });
     const { record } = this;
     this.talk = new Talk({
@@ -92,6 +98,7 @@ export class Conversation {
       onChange,
     });
     const { talk } = this;
+    this.notes = new WorkNotes({ talk, info, write: (line) => options.log?.(line) });
     this.asks = new Asks(talk, (itemId, edits) => this.askDelivery.keepEdits(itemId, edits));
     const { asks } = this;
     this.askDelivery = new AskDelivery({ store, record, talk, asks, session });
@@ -209,7 +216,10 @@ export class Conversation {
       courier: this.courier,
       info,
       plans: () => this.allItems.filter((item) => item.kind === 'plan'),
-      put: (item) => this.talk.put(item),
+      put: (item) => {
+        this.notes.onPlan(item);
+        this.talk.put(item);
+      },
       notice: (level, text) => this.talk.notice(level, text),
       reply: (itemId, answer) => this.replyToPlan(itemId, answer),
       forget: (itemId) => void this.asks.take(itemId),
@@ -708,7 +718,10 @@ export class Conversation {
     // これより長く確かめていないと、ほかのウィンドウが引き取っていることがある
     if (!this.owner.holdIfStale()) return;
     this.record.touch();
-    if (isReply(event) && this.runner.session?.hasUnread?.() !== true) this.courier.onReply();
+    if (isReply(event) && this.runner.session?.hasUnread?.() !== true) {
+      this.courier.onReply();
+      this.notes.onReply();
+    }
     switch (event.type) {
       case 'begin':
         this.onBegin();
@@ -789,6 +802,7 @@ export class Conversation {
     this.turn.stop();
     this.asks.expire();
     this.talk.finish(isInterrupted ? 'failed' : 'done');
+    this.notes.onEnd();
     // 計画への返事を待つために止めた物は、利用者の中断とは分ける
     const isCut = isInterrupted && !this.freeze.isOn;
     if (isCut) {
@@ -832,6 +846,7 @@ export class Conversation {
 
   private onFailure(event: Extract<AgentEvent, { type: 'failure' }>): void {
     this.turn.stop();
+    this.notes.onFailure();
     this.autoHandoff.clear();
     this.talk.notice('error', redactAndCut(event.message, MAX_OUTPUT));
     if (event.fatal) this.runner.drop();
@@ -856,6 +871,7 @@ export class Conversation {
   /** 利用者の発言を足す。初めの発言は、会話の題にもなる。別の会話から届いた文は、題にしない。 */
   private putUser(item: ItemOf<'user'>): void {
     this.naming.onUser(item);
+    this.notes.onUser(item);
     this.talk.put(item);
   }
 }

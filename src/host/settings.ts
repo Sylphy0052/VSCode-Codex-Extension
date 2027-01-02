@@ -6,10 +6,12 @@
  * 旧版と同じ範囲で package.json に載せる。載せないと、VS Codeは範囲を絞らず、WSLなどへつないだときに
  * 手元の側のパスまで届く。
  */
-import { isAbsolute } from 'node:path';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
 import { readAllowed, type Allowed } from '../core/publish/allowed';
 import { DEFAULT_ENDPOINT } from '../core/webgpt/request';
+import type { WorkLogPlace } from '../core/workLog';
 import type { Choice, CliId } from '../shared/model';
 
 /** 旧版の設定の名前。旧版は、Antigravityの場所もモデルも設定に持たない。 */
@@ -18,6 +20,9 @@ const OLD: Partial<Record<CliId, { path: string; model: string; effort: string }
   codex: { path: 'codex.executablePath', model: 'codex.model', effort: 'codex.reasoningEffort' },
 };
 const OLD_AUTO_TITLE = 'agent.sessionAutoName.enabled';
+const OLD_LOG = { isOn: 'agent.activityLog.enabled', folder: 'agent.activityLog.dir' };
+/** 旧版が、場所を何も決めていないときに書いていた所。日報を作る側が、ここを読む。 */
+const OLD_LOG_FOLDER = '~/workspace/dairy/.buffer';
 
 const own = (): vscode.WorkspaceConfiguration => vscode.workspace.getConfiguration('agentSessions');
 const oldValue = (name: string): unknown =>
@@ -71,4 +76,30 @@ export function isAutoTitleOn(): boolean {
     (value) => value !== undefined,
   );
   return (isSet ? own().get('autoTitle') : oldValue(OLD_AUTO_TITLE)) !== false;
+}
+
+/**
+ * 日報の記録を書く場所。利用者の設定に書いた値だけを読む。空と書いてあれば、旧版でオンにしていても書かない。
+ * 相対の場所は、どこを指すかがウィンドウで変わるので使わない。
+ */
+export function workLogPlace(): WorkLogPlace {
+  const set = own().inspect('workLogFolder')?.globalValue;
+  if (set !== undefined) {
+    if (typeof set !== 'string') return { problem: `${LOG_NAME}が文字列ではない` };
+    return set.trim() === '' ? {} : placeOf(set.trim(), LOG_NAME);
+  }
+  if (oldValue(OLD_LOG.isOn) !== true) return {};
+  const old = oldText(OLD_LOG.folder);
+  if (old !== undefined) return placeOf(old, `旧版の設定 ${OLD_LOG.folder}`);
+  const shared = process.env['DAILY_BUFFER_DIR']?.trim();
+  return placeOf(shared || OLD_LOG_FOLDER, '環境変数 DAILY_BUFFER_DIR');
+}
+const LOG_NAME = '設定 agentSessions.workLogFolder';
+
+/** name: 場所を決めた物の名前。使えないときに知らせる。 */
+function placeOf(path: string, name: string): WorkLogPlace {
+  const folder = /^~(?:[\\/]|$)/.test(path) ? join(homedir(), path.slice(1)) : path;
+  return isAbsolute(folder)
+    ? { folder }
+    : { problem: `${name}が相対の場所になっている（${path}）。「/」か「~/」で始まる場所を書く` };
 }
