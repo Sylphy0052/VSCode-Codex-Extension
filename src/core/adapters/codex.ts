@@ -36,6 +36,7 @@ import { NO_PICTURE, pictureOf } from './codexPicture';
 import { list, record, text, type Raw } from './raw';
 import { Freezer } from './codexFreeze';
 import { APPROVE } from './speaking';
+import { CodexUsage } from './codexUsage';
 import { Rpc, type Connect, type RequestId } from './rpc';
 import { usageCodex } from './usage';
 
@@ -123,6 +124,8 @@ class CodexSession implements AgentSession {
   /** 「確認を省く」の、道具を使う前の審査の入口。 */
   private door: ReviewDoor | undefined;
   private readonly naming = new CodexTitle();
+  /** 使った量。プロセスを作り直すと、前の累計が届き直す。 */
+  private spending = new CodexUsage();
 
   constructor(
     private readonly start: AgentStart,
@@ -309,6 +312,7 @@ class CodexSession implements AgentSession {
     this.turnId = undefined;
     this.requests.reset();
     this.work.reset();
+    this.spending = new CodexUsage();
     this.dropAsides();
     this.told.clear();
     this.steering = 0;
@@ -437,7 +441,23 @@ class CodexSession implements AgentSession {
     this.start.emit({ type: 'failure', message: `Codex: ${reason}`, fatal: true });
   }
 
+  /** 下位のエージェントの分も、この会話の分にする。 */
+  private countTokens(method: string, params: Raw): void {
+    const tokens = this.spending.watch(method, params);
+    if (tokens === undefined) return;
+    const id = text(params['threadId']);
+    if (this.naming.owns(id)) {
+      const models = [{ model: this.naming.model, ...tokens }];
+      this.start.emit({ type: 'spent', purpose: 'title', models });
+      return;
+    }
+    // この会話のモデルは、答え始めたときに知らせてある
+    const model = id === this.ref ? '' : this.spending.modelOf(id);
+    this.start.emit({ type: 'spent', models: [{ model, ...tokens }] });
+  }
+
   private onNotification(method: string, params: Raw): void {
+    this.countTokens(method, params);
     if (method === 'serverRequest/resolved') {
       this.requests.withdraw(params['requestId'] as RequestId);
       return;

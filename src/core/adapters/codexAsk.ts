@@ -1,6 +1,8 @@
 /** Codexの会話に、流れを変えずに質問する。残らない複製へ、道具を止めて聞く（0.179.0で確かめた形）。 */
+import type { AgentProvider } from '../agent';
 import type { CodexOptions } from './codex';
 import { greetCodex } from './codexHistory';
+import { CodexUsage } from './codexUsage';
 import { record, text, type Raw } from './raw';
 import { withRpc } from './rpc';
 
@@ -26,8 +28,10 @@ export const closedThread = (config: Raw): Raw => ({
 
 export function askCodex(
   { command, connect }: CodexOptions,
-  { cwd, ref, question }: { cwd: string; ref: string; question: string },
+  { cwd, ref, question, onSpent }: Parameters<NonNullable<AgentProvider['ask']>>[0],
 ): Promise<string> {
+  const spending = new CodexUsage();
+  let model = '';
   let fork = '';
   let answer = '';
   let finish: (turn: Raw) => void = () => undefined;
@@ -35,6 +39,8 @@ export function askCodex(
     finish = resolve;
   });
   const onNotification = (method: string, params: Raw): void => {
+    const tokens = spending.watch(method, params);
+    if (tokens !== undefined) onSpent?.([{ model, ...tokens }]);
     if (fork === '' || params['threadId'] !== fork) return;
     const item = record(params['item']);
     if (method === 'item/completed' && item['type'] === 'agentMessage') answer = text(item['text']);
@@ -49,6 +55,7 @@ export function askCodex(
       ...closedThread(record(config)),
     });
     fork = text(record(opened['thread'])['id']);
+    model = text(opened['model']);
     if (fork === '') throw new Error('Codexが会話を複製できなかった');
     const input = [{ type: 'text', text: question, text_elements: [] }];
     await rpc.call('turn/start', { threadId: fork, input });

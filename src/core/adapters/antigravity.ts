@@ -40,6 +40,7 @@ import { findCommand, missingReason, tellHandOff } from './command';
 import { list, record, text, type Raw } from './raw';
 import { Rpc, type Connect } from './rpc';
 import { APPROVE, REPLY_WAIT_MS, STILL_WORKING, STOP_WAIT_MS, UNGUARDED } from './speaking';
+import { spentIn } from './antigravityUsage';
 import { usageAntigravity } from './usage';
 
 /** 計画中と、計画への返事を待つ間の見張り。 */
@@ -477,6 +478,9 @@ class AntigravitySession implements AgentSession {
         prompt,
       });
       asked.isEnded = true;
+      // 途中へ伝えて分かれた応答にも、それぞれの分が付く。受け持ちが替わっていても数える
+      const models = spentIn(result);
+      if (run === this.run && models.length > 0) this.start.emit({ type: 'spent', models });
       if (isCurrent()) this.onTurnEnd(text(result['stopReason']));
     } catch (error) {
       if (run !== this.run) return;

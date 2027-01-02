@@ -5,6 +5,7 @@ import type { Raw } from '../adapters/raw';
 import { Refusal } from '../peers/mcp';
 import { toPast } from '../peers/words';
 import { hasSecret } from '../redact';
+import type { UsageEntry } from '../usageLog';
 import type { Picture, PictureBox } from './box';
 import { drawCodex, type DrawOptions } from './draw';
 
@@ -14,6 +15,10 @@ export const MAX_INPUTS = 3;
 export const MAX_DRAWINGS = 10;
 const STOPPED = '中断されたので、画像を作るのをやめた';
 
+export interface DeskOptions extends DrawOptions {
+  /** 使った量を記録する。投げない。無ければ記録しない。 */
+  spend?(entry: UsageEntry): void;
+}
 export interface Made {
   /** 会話の保存領域へ写した画像。 */
   path: string;
@@ -45,7 +50,7 @@ export class ImageDesk {
   /** 利用者の発言ごとの、Codexを起こした回数。 */
   private readonly counts = new Map<string, number>();
 
-  constructor(private readonly options: DrawOptions) {}
+  constructor(private readonly options: DeskOptions) {}
 
   /** 作って写し終わるまで待つ。作れなければ、理由をRefusalで投げる。 */
   async make({ id, cwd }: { id: string; cwd: string }, args: Raw, place: Place): Promise<Made> {
@@ -88,6 +93,12 @@ export class ImageDesk {
       });
       const drawn = await drawCodex(this.options, {
         ...{ cwd, images, signal, prompt },
+        // Codexの量だが、頼んだ会話の番号で残す
+        onSpent: (spent) =>
+          this.options.spend?.({
+            ...{ at: new Date(), cli: 'codex', conversation: id, purpose: 'image' },
+            models: [spent],
+          }),
       });
       if (signal.aborted) throw new Error(STOPPED);
       return { path: box.add(id, drawn.source), said: toPast(drawn.said) };

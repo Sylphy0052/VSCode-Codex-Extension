@@ -3,9 +3,11 @@
  * 複製はCLIの履歴に残り、消す手段が無いので、番号を残して一覧から除く。
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import type { AgentProvider } from '../agent';
 import type { AntigravityOptions } from './antigravity';
 import { askFolder, forkFile, seenFile, writeHooks } from './antigravityGuard';
 import { greetAntigravity } from './antigravityHistory';
+import { spentIn } from './antigravityUsage';
 import { record, text, type Raw } from './raw';
 import { withRpc, type Rpc } from './rpc';
 
@@ -19,7 +21,7 @@ const FORK_WAIT_MS = 1_000;
 
 export function askAntigravity(
   { command, connect, guard }: AntigravityOptions,
-  { cwd, ref, question }: { cwd: string; ref: string; question: string },
+  { cwd, ref, question, onSpent }: Parameters<NonNullable<AgentProvider['ask']>>[0],
 ): Promise<string> {
   const folder = askFolder(guard.folder);
   mkdirSync(folder, { recursive: true });
@@ -46,6 +48,7 @@ export function askAntigravity(
     fork = id;
     const prompt = [{ type: 'text', text: question }];
     const result = await rpc.call('session/prompt', { sessionId: id, prompt });
+    onSpent?.(spentIn(result));
     // フックが読み込まれないと、CLIは黙って道具を通す
     if (!existsSync(seenFile(folder, id))) {
       throw new Error('質問の間に道具を止める見張りが動かなかったので、答えを使わない');

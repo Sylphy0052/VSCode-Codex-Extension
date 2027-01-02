@@ -4,9 +4,12 @@ import type { CodexOptions } from '../adapters/codex';
 import { closedThread } from '../adapters/codexAsk';
 import { greetCodex } from '../adapters/codexHistory';
 import { noAllowance, NO_PICTURE, pictureFailure, pictureOf } from '../adapters/codexPicture';
+import { CodexUsage } from '../adapters/codexUsage';
 import { record, text, type Raw } from '../adapters/raw';
 import { withRpc } from '../adapters/rpc';
+import type { Spent } from '../../shared/spent';
 import { toPast } from '../peers/words';
+import type { Unmeasured } from '../usageLog';
 import type { PictureSource } from './box';
 
 const LIMIT_MINUTES = 5;
@@ -43,12 +46,37 @@ function closedIn(cwd: string, config: Raw): Raw & { permissions: string } {
 const requestOf = (prompt: string, hasImages: boolean): string =>
   `Use the built-in image generation tool to generate exactly one image${hasImages ? ', using the attached images as the input to edit or as references' : ''}. Do not run shell commands.\n\n${prompt}`;
 
-/** cwdは空の作業場所。imagesは、その中へ写した画像。作れなければ、理由を投げる。 */
-export function drawCodex(
+interface DrawQuery {
+  /** 空の作業場所。 */
+  cwd: string;
+  prompt: string;
+  /** cwdの中へ写した画像。 */
+  images: readonly string[];
+  signal: AbortSignal;
+  /** 使った量。画像が届いたら止めるので、それまでに知らせが無ければ、分からなかったことを1回だけ伝える。 */
+  onSpent(spent: Spent | Unmeasured): void;
+}
+
+/** 作れなければ、理由を投げる。 */
+export async function drawCodex(options: DrawOptions, query: DrawQuery): Promise<Drawn> {
+  const progress = { isStarted: false, isMeasured: false, model: '' };
+  try {
+    return await drawOnce(options, query, progress);
+  } finally {
+    // 応答を始める前に断られたら、何も使っていない
+    if (progress.isStarted && !progress.isMeasured) {
+      query.onSpent({ model: progress.model, isUnknown: true });
+    }
+  }
+}
+
+function drawOnce(
   { command, connect }: DrawOptions,
-  query: { cwd: string; prompt: string; images: readonly string[]; signal: AbortSignal },
+  query: DrawQuery,
+  progress: { isStarted: boolean; isMeasured: boolean; model: string },
 ): Promise<Drawn> {
   const { cwd, prompt, images, signal } = query;
+  const spending = new CodexUsage();
   let thread = '';
   let answer = '';
   let finish: (drawn: Drawn) => void = () => undefined;
@@ -60,6 +88,12 @@ export function drawCodex(
   drawn.catch(() => undefined);
   const onNotification = (method: string, params: Raw): void => {
     if (thread === '' || params['threadId'] !== thread) return;
+    if (method === 'turn/started') progress.isStarted = true;
+    const tokens = spending.watch(method, params);
+    if (tokens !== undefined) {
+      progress.isMeasured = true;
+      query.onSpent({ model: progress.model, ...tokens });
+    }
     const item = record(params['item']);
     if (method === 'item/completed' && item['type'] === 'agentMessage') answer = text(item['text']);
     if (method === 'item/completed' && item['type'] === 'imageGeneration') {
@@ -89,11 +123,13 @@ export function drawCodex(
     }
     thread = text(record(opened['thread'])['id']);
     if (thread === '') throw new Error('Codexが会話を開けなかった');
+    progress.model = text(opened['model']);
     const input = [
       { type: 'text', text: requestOf(prompt, images.length > 0), text_elements: [] },
       ...images.map((path) => ({ type: 'localImage', path })),
     ];
     await rpc.call('turn/start', { threadId: thread, effort: 'low', input });
+    progress.isStarted = true;
     return drawn;
   });
 }

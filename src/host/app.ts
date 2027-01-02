@@ -7,6 +7,8 @@ import { settle } from '../core/processGroup';
 import { redact } from '../core/redact';
 import { ConversationStore } from '../core/store';
 import { WebGptDesk } from '../core/webgpt/desk';
+import { sweepUsage, UsageLog } from '../core/usageLog';
+import { readUsage } from '../core/usageReport';
 import { WorkLog } from '../core/workLog';
 import type { CliId } from '../shared/model';
 import { BoardWatch } from './boardWatch';
@@ -40,6 +42,8 @@ import { webGptHost } from './webGptPrompts';
 const STORE_FOLDER = 'v2';
 /** 終わるときに、止めた物がいなくなるのを待つ長さ。VS Codeは5秒で打ち切る。 */
 const SETTLE_MS = 4_000;
+/** 使った量の記録。会話の記録とは別に、日付で片付ける。 */
+const USAGE_FOLDER = 'usage';
 
 /**
  * 返すのは、拡張機能の終わりに呼ぶ後始末。CLIとMCPサーバーの本体を止め、起動した物も含めていなくなるのを待つ。
@@ -58,7 +62,10 @@ export function startApp(
     vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath,
     firstChoice,
   );
-  const workLog = new WorkLog(workLogPlace, warnUnlogged);
+  const workLog = new WorkLog(workLogPlace, (reason) => warnUnlogged('日報の記録', reason));
+  const usageFolder = vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER, USAGE_FOLDER).fsPath;
+  const usageLog = new UsageLog(usageFolder, (reason) => warnUnlogged('使用量の記録', reason));
+  void sweepUsage(usageFolder, new Date());
   const hub = new ConversationHub(store, providers, {
     onReveal: (id) => chats.reveal(id),
     onUndelivered: (...notice) => void warnUndelivered(...notice),
@@ -71,9 +78,13 @@ export function startApp(
     allowedPublishing: () => publishingSetting().allowed,
     onDemandServers: () => onDemandSetting().servers,
     log: (line) => workLog.add(line),
+    spend: (entry) => usageLog.add(entry),
     old: new OldRecords(globalStorageUri.fsPath),
     webGpt: new WebGptDesk(webGptHost),
-    images: new ImageDesk({ command: () => command('codex') }),
+    images: new ImageDesk({
+      command: () => command('codex'),
+      spend: (entry) => usageLog.add(entry),
+    }),
   });
   sweepImages(store);
   let focusedAt = vscode.window.state.focused ? Date.now() : undefined;
@@ -127,7 +138,13 @@ export function startApp(
     openChat: (id) => chats.reveal(id),
     openNow: () => now.show(),
   });
-  const clis = new CliPanel({ extensionUri, hub, command });
+  const clis = new CliPanel({
+    ...{ extensionUri, hub, command },
+    usage: async () => {
+      await usageLog.settled();
+      return readUsage(usageFolder, new Date());
+    },
+  });
   const sidebar = new Sidebar({
     extensionUri,
     watch,
@@ -260,10 +277,10 @@ function sweepImages(store: ConversationStore): void {
   }
 }
 
-/** 1つのウィンドウで1回だけ呼ばれる。 */
-function warnUnlogged(reason: string): void {
+/** 記録ごとに、1つのウィンドウで1回だけ呼ばれる。 */
+function warnUnlogged(what: string, reason: string): void {
   void vscode.window.showWarningMessage(
-    `日報の記録を書けない。会話はそのまま続く。この知らせは、ウィンドウを開き直すまで出さない: ${withoutLinks(reason)}`,
+    `${what}を書けない。会話はそのまま続く。この知らせは、ウィンドウを開き直すまで出さない: ${withoutLinks(reason)}`,
   );
 }
 

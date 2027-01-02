@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { Choice, Mode } from '../../shared/model';
+import type { Totals } from '../../shared/spent';
 import type {
   AgentAnswer,
   AgentProvider,
@@ -21,6 +22,7 @@ import { ClaudeOutput } from './claudeOutput';
 import { ClaudeRequests, GUARD, RAN, peerTool } from './claudeRequests';
 import { CLI_MODES, type Input } from './claudeTools';
 import { outsideOf, TRUST_OFF, TRUST_ON, whyNoBox, whyNotTrust } from './claudeTrust';
+import { countClaude } from './claudeUsage';
 import { claudeEnv, findCommand, missingReason } from './command';
 import { isRecord, list, record, text, type Raw } from './raw';
 import { APPROVE, REPLY_WAIT_MS, STILL_WORKING, STOP_WAIT_MS } from './speaking';
@@ -63,6 +65,7 @@ export function claudeProvider(options: ClaudeOptions): AgentProvider {
     wasDelivered: ({ ref, marker, requestId }) => wasDelivered(ref, marker, requestId),
     listPast: listClaude,
     readPast: ({ ref }) => readClaude(ref),
+    // 使った量は知らせてこないので、onSpentは呼ばない
     ask: async ({ cwd, ref, question }) => {
       const requests = [{ subtype: 'initialize' }, { subtype: ASIDE, question }];
       const resume = { args: ['--resume', ref], limitMs: ASIDE_MS };
@@ -152,6 +155,8 @@ class ClaudeSession implements AgentSession {
   /** 切替が通るのを待っている発言。 */
   private postponed:
     { id: string; message: string; choice: Choice | undefined; images: ImageFile[] } | undefined;
+  /** 最後に届いた、使った量の累計。 */
+  private totals: Totals | undefined;
   private readonly output: ClaudeOutput;
   private readonly agents: ClaudeAgents;
   private readonly requests: ClaudeRequests;
@@ -162,6 +167,7 @@ class ClaudeSession implements AgentSession {
     options: ClaudeOptions,
   ) {
     this.mode = start.mode;
+    this.totals = start.totals;
     this.cliMode = CLI_MODES[start.mode];
     this.output = new ClaudeOutput(start, {
       onToolUse: (id, name, input) => this.onToolUse(id, name, input),
@@ -579,7 +585,17 @@ class ClaudeSession implements AgentSession {
     return this.asides.ask(question);
   }
 
+  private onSpent(message: Raw): void {
+    const isResumed = this.start.resume !== undefined;
+    const counted = countClaude(message, { before: this.totals, isResumed });
+    if (counted === undefined) return;
+    this.totals = counted.totals;
+    this.start.onTotals?.(counted.totals);
+    this.start.emit({ type: 'spent', models: counted.spent });
+  }
+
   private onResult(message: Raw): void {
+    this.onSpent(message);
     this.isResponding = false;
     if (this.clearedAt !== undefined) this.clearedAt = Date.now();
     // 裏の下位のエージェントが、答えを待っていることがある。画面からは答えられなくなるので、断って先へ進ませる

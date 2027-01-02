@@ -724,7 +724,18 @@ export class Conversation {
     return this.runner.session?.hasUnread?.() === true;
   }
 
+  /** 使った量は、ほかのウィンドウが引き取った後に届いても数える。会話が動いた印にはしない。 */
+  private onSpent({ purpose, models }: Extract<AgentEvent, { type: 'spent' }>): void {
+    const { id, cli, profile } = this.info;
+    const named = models.map((each) => ({ ...each, model: each.model || (profile?.model ?? '') }));
+    this.options.spend?.({ at: new Date(), cli, conversation: id, purpose, models: named });
+  }
+
   private handle(event: AgentEvent): void {
+    if (event.type === 'spent') {
+      this.onSpent(event);
+      return;
+    }
     // これより長く確かめていないと、ほかのウィンドウが引き取っていることがある
     if (!this.owner.holdIfStale()) return;
     this.record.touch();

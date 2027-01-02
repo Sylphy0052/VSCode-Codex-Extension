@@ -163,7 +163,10 @@ export class Runner {
     if (this.running?.ask !== undefined) return this.running.ask(question);
     const ask = this.host.provider?.ask;
     if (ask === undefined || ref === undefined) throw new Error('この会話には質問できない');
-    return ask({ cwd, ref, question });
+    return ask({
+      ...{ cwd, ref, question },
+      onSpent: (models) => this.host.handle({ type: 'spent', purpose: 'ask', models }),
+    });
   }
 
   drop(): void {
@@ -253,6 +256,10 @@ export class Runner {
       review: (action, doubt) => {
         const { cwd } = record.info;
         return this.publishing.offer(action, review(action, cwd, this.host.isAuto(), doubt), cwd);
+      },
+      ...(record.info.totals === undefined ? {} : { totals: record.info.totals }),
+      onTotals: (totals) => {
+        if (isCurrent() && this.host.holdOwner()) record.update({ totals });
       },
       onSession: (ref) => {
         if (!isCurrent() || ref === record.info.sessionRef || !this.host.holdOwner()) return;
