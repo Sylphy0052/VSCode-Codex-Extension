@@ -1,6 +1,7 @@
 /** Antigravity。`agy acp`とJSON-RPC（Agent Client Protocol）で話す（1.6.4で確かめた形）。 */
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import type { Choice, Mode, Question } from '../../shared/model';
 import type {
   AgentAnswer,
@@ -10,6 +11,7 @@ import type {
   BackgroundTask,
   ServerLink,
 } from '../agent';
+import { isInside } from '../files';
 import { base64Of, type ImageFile } from '../images';
 import { PLAN_GUIDE } from '../plan/guide';
 import { commandOf, COMPACTED } from '../speech';
@@ -17,14 +19,17 @@ import { answerText } from './answerText';
 import { answeredModel, catalogAntigravity, compactAtOf } from './antigravityModels';
 import { askAntigravity } from './antigravityAsk';
 import { guardCall, isArtifact, writeHooks } from './antigravityGuard';
+import { foldersOf } from './antigravityFamily';
 import {
   greetAntigravity,
   listAntigravity,
   readAntigravity,
+  BRAIN,
   transcriptOf,
   wasDelivered,
 } from './antigravityHistory';
 import { pathsOf } from '../edits';
+import { picturesIn } from '../image/mentions';
 import { describeCall, hasBadExit, outputOf, taskNameOf, toQuestions } from './antigravityItems';
 import { AntigravityRequests } from './antigravityRequests';
 import { registeredServers, UnreadableServers } from './antigravityServers';
@@ -50,6 +55,8 @@ export interface AntigravityOptions {
   /** 1回だけ動かして、出力を返す。 */
   run?(command: string, args: string[], cwd: string): Promise<string>;
   guard: PlanGuard;
+  /** CLIが、会話ごとのファイルを置く場所。無ければ、CLIの決まった場所。 */
+  brain?: string;
   /** 利用者がCLIに登録したMCPサーバーの名前。確かめられなければ、UnreadableServersを投げる。 */
   registered?(cwd: string): ReadonlySet<string>;
 }
@@ -123,6 +130,9 @@ class AntigravitySession implements AgentSession {
   private asked: Asked | undefined;
   /** 今届いている文の番号。 */
   private messageId = '';
+  /** 前の応答の終わりより後に届いた文。作った画像の場所は、この中にだけ書いてある。 */
+  private said = '';
+  private saidId = '';
   /** 途中へ伝えて、まだ読まれていない指示と、伝えたときに届いていた文の番号。 */
   private readonly told = new Map<string, string>();
   /** 会話を開く間は、過去のやり取りが流れてくる。 */
@@ -362,6 +372,7 @@ class AntigravitySession implements AgentSession {
       onExit: ({ reason }) => {
         if (!isCurrent()) return;
         this.watch.endWatch();
+        this.showPictures();
         this.start.emit({ type: 'failure', message: reason, fatal: true });
       },
     });
@@ -483,6 +494,7 @@ class AntigravitySession implements AgentSession {
       this.watch.endWatch();
       this.requests.clear();
       this.clearQuestions();
+      this.showPictures();
       const reason = error instanceof Error ? error.message : String(error);
       this.start.emit({ type: 'failure', message: `Antigravity: ${reason}`, fatal: false });
     }
@@ -496,6 +508,7 @@ class AntigravitySession implements AgentSession {
     // 中断したときは、読まれたか分からない
     if (!isInterrupted) for (const id of [...this.told.keys()]) this.onTold(id, true);
     this.told.clear();
+    this.showPictures();
     // 中断すると裏のコマンドも止まるが、終わったという知らせは届かないことがある
     if (isInterrupted) this.working.clear();
     else if (stopReason === 'end_turn') this.hasUntrackable = false;
@@ -547,6 +560,37 @@ class AntigravitySession implements AgentSession {
     void this.confirmModel();
   }
 
+  /** 応答の途中で止めても、そこまでの文が指す画像は出す。 */
+  beforeStop(): void {
+    this.showPictures();
+  }
+  /**
+   * 応答の文が指す、この会話と下位のエージェントが作った画像を出す。同じ画像を2回出さないのは、会話の側が見る。
+   * 文は信用せず、ほかの会話の画像は出さない。
+   */
+  private showPictures(): void {
+    const { said, turn, run, ref } = this;
+    const { brain = BRAIN } = this.options;
+    this.said = '';
+    if (ref === undefined) return;
+    const { paths, problem } = picturesIn(said, brain);
+    const lose = (reason: string): void => this.start.emit({ type: 'imageLost', reason });
+    let folders = [join(brain, ref)];
+    const isOwn = (path: string): boolean => folders.some((folder) => isInside(folder, path));
+    if (!paths.every(isOwn)) {
+      try {
+        folders = foldersOf(brain, ref);
+      } catch (error) {
+        lose(error instanceof Error ? error.message : String(error));
+      }
+    }
+    paths.filter(isOwn).forEach((path, at) => {
+      const [id, title] = [`image:${run}:${turn}:${at}`, basename(path)];
+      this.start.emit({ type: 'image', id, source: { path }, title });
+    });
+    if (problem !== undefined) lose(problem);
+  }
+
   /** 実際に答えたモデルは、CLIの記録にだけ残る。読めなければ、指定した値と出したままにする。 */
   private async confirmModel(): Promise<void> {
     const { run, turn } = this;
@@ -578,6 +622,7 @@ class AntigravitySession implements AgentSession {
 
   /** 続けられない失敗。見張りの無いまま進めないよう、プロセスごと止める。 */
   private fail(error: unknown): void {
+    this.showPictures();
     this.stop();
     const reason = error instanceof Error ? error.message : String(error);
     this.start.emit({ type: 'failure', message: `Antigravity: ${reason}`, fatal: true });
@@ -591,6 +636,8 @@ class AntigravitySession implements AgentSession {
         if (this.questions !== undefined) return;
         const id = `${this.turn}:${text(update['messageId'])}`;
         const part = text(record(update['content'])['text']);
+        this.said += id === this.saidId ? part : `\n${part}`;
+        this.saidId = id;
         this.start.emit({ type: 'text', id, text: part, part: 'delta' });
         break;
       }

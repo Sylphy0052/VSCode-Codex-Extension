@@ -11,6 +11,8 @@ import {
 import { record, text, type Raw } from '../adapters/raw';
 import { APPROVE } from '../adapters/speaking';
 import type { SpeechReview, ToolLink } from '../agent';
+import type { ImageDesk } from '../image/desk';
+import { describeMade, imageTool } from '../image/tool';
 import { toLabel } from '../label';
 import { isId } from '../letters';
 import { LocalOnly, readLineage, type Lineage } from '../lineage/chain';
@@ -45,8 +47,12 @@ export interface Speaker {
   isCurrent(): boolean;
   /** 計画を作っているか、計画への返事を待っているか。 */
   isPlanning(): boolean;
+  /** 利用者の最後の発言を表す文。引き継いだ後に発言が無ければ、引き継ぎ元の最後の発言。 */
+  lastWord(): string;
   letters(): LetterItem[];
   putLetter(item: LetterItem): void;
+  /** AIが頼んで作った画像を、会話に出す。pathは、保存領域の中の場所。 */
+  putPicture(path: string, title: string): void;
   /** モデルと深さを変え、利用者に知らせる。 */
   choose(choice: Choice, note: string): void;
   /** 計画の承認を利用者に求め、決まるまで変更を止める。できなければ理由を返す。 */
@@ -65,6 +71,8 @@ export interface Office {
   openDocument(conversationId: string, path: string): void;
   /** WebGPTとの議論の受付。無ければ、ツールを出さない。 */
   readonly webGpt?: WebGptDesk | undefined;
+  /** 画像を作る受付。無ければ、ツールを出さない。 */
+  readonly images?: ImageDesk | undefined;
 }
 
 const INSTRUCTIONS =
@@ -281,6 +289,7 @@ class PeerTools implements ToolLink {
         run: own((args) => this.recall(args)),
       },
       ...this.webGpt(own),
+      ...this.image(own),
     ];
   }
 
@@ -299,6 +308,36 @@ class PeerTools implements ToolLink {
       }),
       use: own((args, signal) => desk.use(id, args, signal)),
     });
+  }
+
+  /** 画像の生成。CodexとAntigravityは自分で作れるので、Claude Codeの会話にだけ出す。 */
+  private image(own: (run: Tool['run']) => Tool['run']): readonly Tool[] {
+    const { images: desk, blocked, store } = this.office;
+    if (desk === undefined || this.speaker.info().cli !== 'claude') return [];
+    const run = own(async (args, signal) => {
+      const made = await desk.make(this.speaker.info(), args, {
+        ...{ signal, box: store.pictures },
+        refusal: () => {
+          if (this.speaker.isPlanning()) {
+            return '計画が承認されるまで、画像は作れない。先に計画を出して承認を待つ';
+          }
+          const reason = blocked('codex');
+          return reason === undefined
+            ? undefined
+            : `Codexを使えないので、画像を作れない: ${reason}`;
+        },
+        lastWord: () => this.speaker.lastWord(),
+        check: async () => {
+          const { generations } = await this.lineage(
+            '手元のモデルだけで動かした会話が混じるので、画像は作れない。利用者にそう伝える',
+          );
+          return generations.flatMap(({ id, isOwn }) => (isOwn === true ? [id] : []));
+        },
+      });
+      this.speaker.putPicture(made.path, made.said || text(args['prompt']));
+      return describeMade(made);
+    });
+    return [imageTool(run)];
   }
 
   private requestPlan(args: Raw): string {

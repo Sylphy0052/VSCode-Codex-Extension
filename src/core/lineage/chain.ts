@@ -31,6 +31,8 @@ export interface Voice {
 export interface Generation {
   /** CLIの側か、作り直し版の会話の番号。 */
   id: string;
+  /** 作り直し版の会話か。 */
+  isOwn?: true;
   cli?: CliId;
   folder?: string;
   from?: number;
@@ -167,7 +169,7 @@ function ownOf(store: ConversationStore, meta: Readonly<ConversationMeta>): Gene
     return items;
   });
   const voices = items.flatMap((item) => attempt(() => voicesOf(store, id, item)));
-  return { ...about, voices, ...problemOf([...problems]) };
+  return { ...about, isOwn: true, voices, ...problemOf([...problems]) };
 }
 const problemOf = (problems: string[]): { problem?: string } =>
   problems.length === 0 ? {} : { problem: problems.join('。') };
@@ -192,6 +194,8 @@ export function voicesOf(store: ConversationStore, id: string, item: Item): Voic
     }
     case 'text':
       return voice('ai', item.text);
+    case 'image':
+      return voice('ai', `画像: ${item.path}`);
     case 'letter':
       return voice('letter', item.text, item.at);
     case 'question': {

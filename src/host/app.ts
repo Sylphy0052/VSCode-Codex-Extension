@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { AgentProvider } from '../core/agent';
+import { ImageDesk } from '../core/image/desk';
 import { OldRecords } from '../core/lineage/old';
 import { withoutLinks } from '../core/notices';
 import { settle } from '../core/processGroup';
@@ -72,6 +73,7 @@ export function startApp(
     log: (line) => workLog.add(line),
     old: new OldRecords(globalStorageUri.fsPath),
     webGpt: new WebGptDesk(webGptHost),
+    images: new ImageDesk({ command: () => command('codex') }),
   });
   sweepImages(store);
   let focusedAt = vscode.window.state.focused ? Date.now() : undefined;
@@ -249,10 +251,12 @@ function finishHandoffs(hub: ConversationHub): void {
 
 /** 片付けに失敗しても、会話には関わらない。次に開いたときにやり直す。 */
 function sweepImages(store: ConversationStore): void {
-  try {
-    store.images.sweep();
-  } catch {
-    // 上のとおり
+  for (const sweep of [() => store.images.sweep(), () => store.sweepDrawings()]) {
+    try {
+      sweep();
+    } catch {
+      // 上のとおり
+    }
   }
 }
 

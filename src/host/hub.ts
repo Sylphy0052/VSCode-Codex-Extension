@@ -5,6 +5,7 @@ import type { SignalWatch } from '../core/changes';
 import type { Heir } from '../core/handoff/box';
 import { createHeir } from '../core/handoff/heir';
 import { copyPast, type PastList, type PastSession } from '../core/past';
+import type { ImageDesk } from '../core/image/desk';
 import { ToolServer } from '../core/peers/server';
 import type { OldRecords } from '../core/lineage/old';
 import { OnDemandLink } from '../core/onDemand/link';
@@ -76,6 +77,8 @@ export interface HubHooks {
   readonly old: OldRecords;
   /** WebGPTとの議論の受付。無ければ、そのツールを出さない。 */
   readonly webGpt?: WebGptDesk;
+  /** 画像を作る受付。無ければ、そのツールを出さない。 */
+  readonly images?: ImageDesk;
 }
 
 /** このウィンドウで開いている会話。同じ会話を2つ作らない。画面を閉じても、動かした会話は続ける。 */
@@ -402,6 +405,7 @@ export class ConversationHub {
           blocked: (each) => this.limits(each).blocked,
           openDocument: (from, path) => this.hooks.openDocument(from, path),
           webGpt: this.hooks.webGpt,
+          images: this.hooks.images,
         }),
       makeServers: (place) => {
         const servers = this.hooks.onDemandServers?.() ?? [];

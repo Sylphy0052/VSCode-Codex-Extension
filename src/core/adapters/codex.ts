@@ -32,6 +32,7 @@ import { CodexWork } from './codexWork';
 import { COMPACT, inputOf, toInput, whyNotSay } from './codexInput';
 import { catalogCodex, pickModel, readModels, type CodexModels } from './codexModels';
 import { describeItem, toAsides } from './codexItems';
+import { NO_PICTURE, pictureOf } from './codexPicture';
 import { list, record, text, type Raw } from './raw';
 import { Freezer } from './codexFreeze';
 import { APPROVE } from './speaking';
@@ -539,7 +540,11 @@ class CodexSession implements AgentSession {
     if (item['type'] === 'mcpToolCall' && isApproval && isDone) this.freezer.halt();
     const tool = describeItem(item, this.start.cwd);
     if (tool === undefined) return;
-    const { output, isFailed, edits, ...shown } = tool;
+    const { edits, output: said, isFailed: hasFailed, ...shown } = tool;
+    const isPicture = item['type'] === 'imageGeneration' && isDone && hasFailed !== true;
+    const source = isPicture ? pictureOf(item) : undefined;
+    const isLost = isPicture && source === undefined;
+    const [output, isFailed] = isLost ? [NO_PICTURE, true] : [said, hasFailed];
     this.start.emit({
       type: 'tool',
       id,
@@ -549,6 +554,9 @@ class CodexSession implements AgentSession {
       ...(isDone && output !== undefined ? { output } : {}),
       status: !isDone ? 'running' : isFailed ? 'failed' : 'done',
     });
+    if (source === undefined) return;
+    const title = text(item['revisedPrompt']);
+    this.start.emit({ type: 'image', id: `${id}:image`, source, title });
   }
 
   private onTurnEnd(turn: Raw): void {

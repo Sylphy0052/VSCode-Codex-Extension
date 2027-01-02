@@ -11,6 +11,11 @@ import { createOnce, readJson } from '../files';
 import { isId, LetterBox } from '../letters';
 import { isCarried, type Carried } from '../queueRecord';
 
+/** 会話の保存領域にある、AIが作った画像。titleは、何の画像かの文。 */
+export interface MadePicture {
+  path: string;
+  title?: string;
+}
 /** 引き継ぎ先の会話。これだけで会話を作れるので、作る途中で落ちてもやり直せる。 */
 export interface Heir {
   /** 引き継ぎ先の会話の番号。 */
@@ -33,6 +38,8 @@ export interface Heir {
   said: string[];
   /** saidと同じ並びの、その発言の前にAIが尋ねた文。無い発言はnull。 */
   asked?: (string | null)[];
+  /** 前の会話までに作った画像。古い順。1枚も無ければ無い。 */
+  pictures?: MadePicture[];
   /** 利用者が何も言わないまま、自動の引き継ぎが続いた回数。手で引き継いだ物には無い。 */
   autoRuns?: number;
   /** 送信待ちの指示。引き継ぎ先で、始めの文の後に送る。 */

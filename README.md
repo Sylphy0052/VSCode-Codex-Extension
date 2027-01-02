@@ -39,6 +39,9 @@ CLIコーディングエージェント（Codex / Claude Code / Antigravity）�
 - できる: HTMLの資料をVS Codeの中で開く。エクスプローラーでHTMLファイルを右クリックし「HTMLの資料を開く」を選ぶ。書き直されると、見ている所のまま中身が替わる。資料への指摘と承認は、選んだ会話へ送れる
 - できる: MCPサーバーを、AIが初めてツールを呼んだときに起動する。設定の「Agent Sessions: On Demand Mcp」に1度書くと、3つのCLIの全部の会話に渡り、使わない会話ではプロセスが増えない。書き方は下の「MCPサーバーを使うときだけ起動する」
 - できる: 日報に使う記録を残す。設定の「Agent Sessions: Work Log Folder」に書いたフォルダーへ、利用者の発言と、応答の終わり（AIの最後の発言と、変えたファイルの名前を5件まで）を、日付ごとのファイル（`YYYY-MM-DD.jsonl`）に1行ずつ足す。認証情報を伏せてから200字に切る。AIがコマンドで変えたファイルは、名前に載らない。この設定を書いていない間は、旧版の`agent.activityLog.enabled`がオンのときだけ、旧版と同じ場所へ記録する
+- できる: AIが作った画像が会話の中に出る。押すとVS Codeで開く。CodexとAntigravityは自分で作り、Claude CodeはCodexに作らせる。Claude Codeには、作業場所の画像か、その会話と引き継いだ前の会話で作った画像を直させることもできる（png・jpeg・webp、1枚30MBまで）
+  - Claude Codeの会話でも、Codexのログインと利用枠が要る。Codexの利用枠は、画像の無い応答より平均3〜5倍速く減る
+  - Claude Codeの会話では、作る前に許可を聞かない。代わりに、利用者の発言1つにつき10枚まで（失敗した分も数える）とし、計画が承認されるまでは作らない
 - できない: 旧版のそのほかの機能。作る順は[#2943](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2943)にある
 
 CLIは、入れてログインを済ませた物を使う。見つからないときは、設定`agentSessions.claude.path`・`agentSessions.codex.path`・`agentSessions.antigravity.path`に実行ファイルのパスを書く。

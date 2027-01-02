@@ -178,6 +178,13 @@ class ReplaySession implements AgentSession {
       writeFileSync(file, readFileSync(file, 'utf8').replaceAll('第1稿', '第2稿'));
       emit({ type: 'text', id: 'm', text: '直しました。', part: 'full' });
       emit({ type: 'end', interrupted: false });
+    } else if (text.includes('画像を作る')) {
+      // 入れ物の大きさより大きな、横長の画像
+      const path = join(this.options.cwd, 'made.png');
+      emit({ type: 'tool', id: 'g', title: '画像の生成', detail: '赤い四角', status: 'done' });
+      emit({ type: 'image', id: 'i', source: { path }, title: '赤い四角' });
+      emit({ type: 'text', id: 'm', text: '画像を作りました。', part: 'full' });
+      emit({ type: 'end', interrupted: false });
     } else if (text.includes('資料')) {
       emit({ type: 'text', id: 'm', text: '`report.html` に書きました。', part: 'full' });
       emit({ type: 'end', interrupted: false });

@@ -7,6 +7,7 @@ import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { createProviders } from '../../src/host/providers';
 import type { Mode } from '../../src/shared/model';
 import { FAKE_KEY, FakeServers, FakeTools, onPlatform, temporaryDir } from './helpers';
+import { picture } from './imageLab';
 
 // やり取りの形は、Codex 0.179.0の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -1327,5 +1328,48 @@ describe('会話間のツール', () => {
     });
     expect(params('turn/start')['threadId']).toBe('th9');
     expect(run().isStopped).toBe(true);
+  });
+});
+
+describe('Codexの画像の生成', () => {
+  const made = (more: Raw = {}): Raw => ({
+    ...{ type: 'imageGeneration', id: 'ig1', status: 'completed', revisedPrompt: '青い丸' },
+    ...{ result: picture().toString('base64'), savedPath: '/gen/a.png', failure: null },
+    ...more,
+  });
+  const began = made({ status: 'in_progress', revisedPrompt: null, result: '', savedPath: null });
+  const tool = { type: 'tool', id: 'ig1', title: '画像の生成' };
+
+  it('作っている間は道具として出し、できたら画像を出す。中身は道具に残さない', async () => {
+    await begin('default');
+    receive(item('started', began));
+    expect(events).toEqual([{ ...tool, status: 'running' }]);
+    receive(item('completed', made()));
+    expect(events.slice(1)).toEqual([
+      { ...tool, detail: '青い丸', status: 'done' },
+      { type: 'image', id: 'ig1:image', source: { data: picture() }, title: '青い丸' },
+    ]);
+  });
+
+  it('中身が届かなければ、Codexが置いたファイルを使う', async () => {
+    await begin('default');
+    receive(item('completed', made({ result: '' })));
+    expect(events.at(-1)).toMatchObject({ type: 'image', source: { path: '/gen/a.png' } });
+  });
+
+  it.each([
+    [
+      '枠が無い',
+      { status: 'failed', failure: { type: 'usageLimitExceeded', limitId: 'i', resetsAt: null } },
+      'Codexの利用枠が残っていない',
+    ],
+    ['理由の無い失敗', { status: 'failed' }, '理由は不明'],
+    ['画像の無い終わり', { savedPath: null }, '画像が無い'],
+  ])('%sなら、道具の失敗として理由を出す', async (_, more, reason) => {
+    await begin('default');
+    receive(item('completed', made({ result: '', ...more })));
+    expect(events).toEqual([
+      { ...tool, detail: '青い丸', status: 'failed', output: expect.stringContaining(reason) },
+    ]);
   });
 });

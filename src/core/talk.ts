@@ -2,9 +2,12 @@
 import { randomUUID } from 'node:crypto';
 import type { Item } from '../shared/model';
 import type { AgentEvent } from './agent';
+import { toLabel } from './label';
 import { redact, redactAndCut } from './redact';
 
 const MAX_OUTPUT = 20_000;
+/** 画像に付ける文の長さ。 */
+const MAX_NAME = 200;
 
 export interface TalkHost {
   /** 記録に残す。 */
@@ -117,6 +120,16 @@ export class Talk {
       ...(detail === undefined ? {} : { detail }),
       ...(output === undefined ? {} : { output }),
     });
+  }
+
+  /** 保存領域へ写した画像。同じ画像は2回出さない。 */
+  addPicture(id: string, path: string, title = ''): void {
+    if (this.all.some((item) => item.kind === 'image' && item.path === path)) return;
+    const name = toLabel(title, MAX_NAME);
+    this.put({ id, kind: 'image', path, ...(name === '' ? {} : { title: name }) });
+  }
+  addImage({ id, title }: Extract<AgentEvent, { type: 'image' }>, path: string): void {
+    this.addPicture(this.itemId(id), path, title);
   }
 
   addAgent(event: Extract<AgentEvent, { type: 'agent' }>): void {

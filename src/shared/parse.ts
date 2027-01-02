@@ -107,6 +107,9 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
     }
     case 'image':
       return isImageId(raw['id']) ? { type: 'image', id: raw['id'] } : undefined;
+    case 'picture':
+    case 'openPicture':
+      return isText(raw['itemId']) ? { type: raw['type'], itemId: raw['itemId'] } : undefined;
     case 'send': {
       const { text, cli, mode } = raw;
       const choice = parseChoice(raw['choice']);

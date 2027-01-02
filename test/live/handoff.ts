@@ -5,6 +5,7 @@ import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join } from 'node:path';
 import type { AgentProvider } from '../../src/core/agent';
 import type { Conversation } from '../../src/core/conversation';
+import type { ImageDesk } from '../../src/core/image/desk';
 import { OldRecords } from '../../src/core/lineage/old';
 import type { OnDemandServer } from '../../src/core/onDemand/servers';
 import { isGroupAlive } from '../../src/core/processGroup';
@@ -40,6 +41,8 @@ export class Kit {
   extra: { env: Record<string, string>; args: string } = { env: {}, args: '' };
   /** 自動の引き継ぎをオンにするか。 */
   isAuto = false;
+  /** 画像を作る受付。無ければ、画像を作るツールを出さない。 */
+  images: ImageDesk | undefined;
   /** 会話に渡す、都度起動のMCPサーバー。 */
   servers: readonly OnDemandServer[] = [];
 
@@ -85,6 +88,7 @@ export class Kit {
         isAutoHandoff: () => this.isAuto,
         onDemandServers: () => this.servers,
         old: new OldRecords(join(this.root, 'old')),
+        ...(this.images === undefined ? {} : { images: this.images }),
       },
     );
     this.hubs.push(hub);
@@ -175,7 +179,7 @@ export class Kit {
   }
 }
 
-function writeScript(path: string, body: string): string {
+export function writeScript(path: string, body: string): string {
   writeFileSync(path, `#!/bin/sh\n${body}\n`);
   chmodSync(path, 0o755);
   return path;

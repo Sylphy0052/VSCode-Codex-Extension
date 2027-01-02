@@ -90,11 +90,17 @@ export function App({ saved, post, save }: AppProps) {
       const { scrollHeight, scrollTop, clientHeight } = document.documentElement;
       isAtBottom.current = scrollHeight - scrollTop - clientHeight < NEAR_BOTTOM;
     };
+    // 画像は、中身が届いた後に高さが決まる
+    const onLoad = (): void => {
+      if (isAtBottom.current) window.scrollTo(0, document.documentElement.scrollHeight);
+    };
+    document.addEventListener('load', onLoad, true);
     window.addEventListener('message', receive);
     window.addEventListener('scroll', onScroll);
     post({ type: 'ready' });
     if (saved.isShowingChanges === true) post({ type: 'changes' });
     return () => {
+      document.removeEventListener('load', onLoad, true);
       window.removeEventListener('message', receive);
       window.removeEventListener('scroll', onScroll);
     };
@@ -230,6 +236,7 @@ export function App({ saved, post, save }: AppProps) {
                 key={item.id}
                 item={item}
                 images={view.images}
+                picture={view.pictures[item.id]}
                 post={post}
                 draft={answers[item.id]}
                 onDraft={(id, next) => setAnswers((all) => ({ ...all, [id]: next }))}

@@ -171,6 +171,7 @@ export class Runner {
     if (isUnread && this.host.holdOwner()) this.host.onUnread();
     this.preparing = false;
     if (this.running !== undefined && this.host.holdOwner()) this.host.talk.stopAgents();
+    if (this.host.holdOwner()) this.running?.beforeStop?.();
     this.run = '';
     this.left = this.finished;
     this.watchLeaving(this.running?.pid);

@@ -9,6 +9,7 @@ import { STALL_MS } from '../../src/shared/model';
 import type { NowView, PlanRow, ToNow, ToPlans, ToSidebar } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
 import { FAKE_KEY, FakeProvider, temporaryDir } from './helpers';
+import { picture } from './imageLab';
 
 let storage: string;
 let cli: FakeProvider;
@@ -253,6 +254,13 @@ describe('要求の直前に、AIが書いた説明', () => {
       () => {
         say('試験で確かめる');
         tool('done');
+      },
+    ],
+    [
+      'AIが作った画像',
+      () => {
+        say('試験で確かめる');
+        cli.emit({ type: 'image', id: 'i', source: { data: picture() } });
       },
     ],
     [

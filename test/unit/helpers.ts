@@ -95,6 +95,8 @@ export class FakeProvider implements AgentProvider {
   canHandOff = true;
   hasUsageBeforeEnd = false;
   canMissFinish = false;
+  /** 止める直前に、溜めていた物を知らせる。 */
+  onBeforeStop = (): void => undefined;
   /** 止めるよう頼まれた時に、本物のプロセスも止める。 */
   onStop = (): void => undefined;
   /** 動かしているCLIのプロセスの番号。 */
@@ -139,6 +141,7 @@ export class FakeProvider implements AgentProvider {
         this.freezes += 1;
         this.onFreeze();
       },
+      beforeStop: () => this.onBeforeStop(),
       stop: () => {
         this.stops += 1;
         this.onStop();

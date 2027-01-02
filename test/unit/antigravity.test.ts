@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { antigravityProvider } from '../../src/core/adapters/antigravity';
 import { UnreadableServers } from '../../src/core/adapters/antigravityServers';
@@ -18,6 +18,7 @@ import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import type { Mode } from '../../src/shared/model';
 import { FakeServers, FakeTools, onPlatform, temporaryDir } from './helpers';
+import { picture } from './imageLab';
 
 // やり取りの形は、Antigravity CLI 1.6.4の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -68,6 +69,7 @@ function open(mode: Mode, resume?: string, willHandOff?: boolean): AgentSession 
   return antigravityProvider({
     command: () => 'agy',
     guard: { folder, script },
+    brain,
     registered: (cwd) => registered(cwd),
     connect: (line) => {
       const it: Run = { line, sent: [], isStopped: false };
@@ -1047,5 +1049,136 @@ describe('Antigravityへの、流れに残さない質問', () => {
     });
     expect(respond(input, folder, true)).toMatchObject({ decision: 'deny' });
     expect(respond(input, folder)).toEqual({});
+  });
+});
+
+describe('Antigravityが作った画像', () => {
+  const put = (name: string): string => {
+    const path = join(brain, 's1', name);
+    writeFileSync(path, picture('jpg'));
+    return path;
+  };
+  const shown = () => events.flatMap((event) => (event.type === 'image' ? [event.source] : []));
+
+  it('応答の終わりに、文にある場所の画像を1回だけ出す', async () => {
+    const session = await begin('default');
+    const path = put('cat_1.jpg');
+    // 場所の途中で分かれて届く
+    receive(say(`できました。${path.slice(0, -6)}`), say(path.slice(-6)));
+    expect(shown()).toEqual([]);
+    await finish();
+    expect(shown()).toEqual([{ path }]);
+    expect(types().slice(-2)).toEqual(['image', 'end']);
+    session.send('ありがとう', 'default');
+    await settle();
+    receive(say('どういたしまして'));
+    await finish();
+    expect(shown()).toHaveLength(1);
+  });
+
+  it('前の文の終わりと、次の文の始めをつなげて読まない', async () => {
+    await begin('default');
+    const path = put('cat_1.jpg');
+    const next = { messageId: 'step-2', content: { type: 'text', text: path } };
+    receive(say('作業を始めます'), say('/tmp'), update('agent_message_chunk', next));
+    await finish();
+    expect(shown()).toEqual([{ path }]);
+  });
+
+  /** 下位のエージェントを始めた記録。1.6.7のCLIが残す形。toolsは、1回に呼んだ道具。 */
+  const spawn = (parent: string, children: string[], tools = ['invoke_subagent']): void => {
+    const folder = join(brain, parent, '.system_generated', 'logs');
+    mkdirSync(folder, { recursive: true });
+    const times = 'Created At: 2027-01-02T09:55:33+09:00\nCompleted At: 2027-01-02T09:55:34+09:00';
+    const calls = tools.map((name) => ({ name }));
+    const steps = [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: calls },
+      ...children.map((child, at) => ({
+        ...{ step_index: 2 + at, source: 'MODEL', type: 'GENERIC' },
+        content: `${times}\nCreated the following subagent:\n{\n  "conversationId":  "${child}"\n}`,
+      })),
+    ];
+    const lines = steps.map((step) => JSON.stringify(step));
+    writeFileSync(join(folder, 'transcript_full.jsonl'), `${lines.join('\n')}\n{"壊れ`);
+  };
+  const idOf = (letter: string): string =>
+    [8, 4, 4, 4, 12].map((count) => letter.repeat(count)).join('-');
+  const putIn = (id: string): string => {
+    mkdirSync(join(brain, id), { recursive: true });
+    const path = join(brain, id, 'a.jpg');
+    writeFileSync(path, picture('jpg'));
+    return path;
+  };
+
+  it('下位のエージェントと、そのまた下の画像は出し、ほかの会話の画像は出さない', async () => {
+    await begin('default');
+    const [child, grandchild, other, forged] = ['a', 'b', 'c', 'd'].map(idOf) as [
+      ...[string, string, string, string],
+    ];
+    // 同時に呼んだほかの道具が、同じ形の文を返しても信じない
+    spawn('s1', [forged, child], ['call_mcp_tool', 'invoke_subagent']);
+    spawn(child, [grandchild]);
+    spawn(grandchild, [forged], ['call_mcp_tool']);
+    const paths = [child, grandchild, other, forged].map(putIn);
+    receive(say(paths.join('\n')));
+    await finish();
+    expect(shown()).toEqual(paths.slice(0, 2).map((path) => ({ path })));
+  });
+
+  it('下位のエージェントの記録を読めなければ知らせ、この会話の画像は出す', async () => {
+    await begin('default');
+    mkdirSync(join(brain, 's1', '.system_generated', 'logs', 'transcript_full.jsonl'), {
+      recursive: true,
+    });
+    const path = put('cat_1.jpg');
+    receive(say(`${path}\n${putIn(idOf('a'))}`));
+    await finish();
+    expect(shown()).toEqual([{ path }]);
+    const lost = events.find(({ type }) => type === 'imageLost');
+    expect(lost).toEqual({ type: 'imageLost', reason: expect.stringContaining('EISDIR') });
+  });
+
+  it('画像の場所を確かめられなければ知らせる', async () => {
+    await begin('default');
+    const path = put('cat_1.jpg');
+    chmodSync(dirname(path), 0);
+    receive(say(path));
+    await finish();
+    chmodSync(dirname(path), 0o700);
+    const lost = events.find(({ type }) => type === 'imageLost');
+    expect(lost).toEqual({ type: 'imageLost', reason: expect.stringContaining('EACCES') });
+  });
+
+  const cuts: [string, (session: AgentSession) => Promise<void> | void][] = [
+    ['中断した', () => finish('cancelled')],
+    ['CLIが止まった', () => run().line.onExit({ reason: '止まった', code: 1 })],
+    [
+      '見張りを通らない操作があって止めた',
+      () => receive(tool('x', 'run_command', { CommandLine: 'rm a' }, 'completed')),
+    ],
+    ['手放す', (session) => session.beforeStop?.()],
+    [
+      '発言が失敗した',
+      async () => {
+        receive({ id: calls('session/prompt').at(-1)?.['id'], error: { code: 1, message: 'x' } });
+        await settle();
+      },
+    ],
+  ];
+  it.each(cuts)('応答の途中で%sときも、そこまでの文の画像を出す', async (_, cut) => {
+    const session = await begin('plan');
+    const path = put('cat_1.jpg');
+    receive(say(path));
+    await cut(session);
+    expect(shown()).toEqual([{ path }]);
+  });
+
+  it('CLIの保存場所の外の画像は出さない', async () => {
+    await begin('default');
+    const outside = join(temporaryDir(), 'a.png');
+    writeFileSync(outside, picture());
+    receive(say(`できました: ${outside}`));
+    await finish();
+    expect(shown()).toEqual([]);
   });
 });

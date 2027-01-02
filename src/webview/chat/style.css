@@ -332,6 +332,22 @@ summary,
   object-fit: contain;
 }
 
+.picture {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 400px;
+  object-fit: contain;
+}
+
 .changes {
   border-top: 1px solid var(--border);
   max-height: 45vh;

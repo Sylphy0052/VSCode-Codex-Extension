@@ -195,6 +195,8 @@ export type Item =
       /** この道具が変えるファイル。 */
       paths?: string[];
     }
+  /** AIが作った画像。pathは、会話の保存領域へ写した物の絶対パス。titleは、何の画像かの文。 */
+  | { id: string; kind: 'image'; path: string; title?: string }
   | {
       id: string;
       kind: 'agent';
@@ -583,6 +585,14 @@ export type ToChat =
   | { type: 'insert'; text?: string; isPasted?: boolean; problem?: string }
   /** 文に付いた画像。problem: 出せない理由。 */
   | { type: 'image'; id: string; src?: string; problem?: string }
+  /** AIが作った画像の中身。大きいので、文字列にせずに渡す。problem: 出せない理由。 */
+  | {
+      type: 'picture';
+      itemId: string;
+      data?: Uint8Array<ArrayBuffer>;
+      mime?: string;
+      problem?: string;
+    }
   /** 会話の全変更。problem: 読めなかった理由。 */
   | { type: 'changes'; changes?: ConversationChanges; problem?: string };
 
@@ -607,6 +617,10 @@ export type FromChat =
   | { type: 'pickFiles' }
   /** 文に付いた画像を見たい。 */
   | { type: 'image'; id: string }
+  /** AIが作った画像を見たい。 */
+  | { type: 'picture'; itemId: string }
+  /** AIが作った画像のファイルを開く。 */
+  | { type: 'openPicture'; itemId: string }
   | { type: 'interrupt' }
   /** 動かしているウィンドウを前に出す。 */
   | { type: 'reveal' }

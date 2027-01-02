@@ -2,8 +2,9 @@
 import type { PlanState } from '../../shared/model';
 import type { FinishedTask } from '../agent';
 import type { Voice } from '../lineage/chain';
-import { toLine } from '../label';
+import { toLabel, toLine } from '../label';
 import { toPast, wrapHandoff } from '../peers/words';
+import type { MadePicture } from './box';
 import type { Judged } from './judge';
 import { endsWithHandoff, isAsking } from './signs';
 import { describeWatch, type Watch } from './watch';
@@ -19,6 +20,8 @@ const MAX_HANDOFF = 12_000;
 const MAX_ALL_ASKED = 12_000;
 const MAX_PLAN = 6_000;
 const MAX_FILES = 20;
+const MAX_PICTURES = 20;
+const MAX_PICTURE_TITLE = 200;
 /** 後から終わった作業の、渡す数と、1件のコマンドと出力の長さ。 */
 const MAX_FINISHED = 5;
 const MAX_COMMAND = 300;
@@ -28,13 +31,22 @@ const MAX_OUTPUT = 1_500;
 export interface Inheritance {
   title: string;
   /** 前の会話が、その前から受け取った物。 */
-  before?: { purpose: string; said: string[]; asked?: (string | null)[] } | undefined;
+  before?:
+    | {
+        purpose: string;
+        said: string[];
+        asked?: (string | null)[];
+        pictures?: readonly MadePicture[];
+      }
+    | undefined;
   /** 前の会話の発言。古い順。 */
   voices: readonly Voice[];
   /** 最後に届いた計画。 */
   plan?: { version: number; title: string; state: PlanState; markdown: string } | undefined;
   /** 道具で変えたファイル。古い順。 */
   files: readonly string[];
+  /** 前の会話のAIが作った画像。古い順。 */
+  pictures?: readonly MadePicture[];
   /** 最後の作業が、途中で止まったか。 */
   isCut: boolean;
   /** 自動で引き継いだなら、続きがあると答えたAIの判断。 */
@@ -108,6 +120,9 @@ function lastAnswers(voices: readonly Voice[]): string[] {
   return voices.slice(from).flatMap(({ who, text }) => (who === 'ai' ? [text] : []));
 }
 
+const describePicture = ({ path, title = '' }: MadePicture): string =>
+  `- ${line(path)}${title === '' ? '' : `: ${toPast(toLabel(title, MAX_PICTURE_TITLE))}`}`;
+
 const UNREAD = '後から終わった裏の作業';
 /** 裏で終わった作業の、結果と出力の終わり。無ければ空。 */
 function unreadOf(finished: readonly FinishedTask[]): string {
@@ -136,6 +151,7 @@ export interface Opening {
   purpose: string;
   said: string[];
   asked: (string | null)[];
+  pictures?: MadePicture[];
 }
 export function makeOpening(from: Inheritance): Opening {
   const own = saidIn(from.voices);
@@ -152,6 +168,8 @@ export function makeOpening(from: Inheritance): Opening {
   const skipped = all.length - said.length;
   const answers = lastAnswers(from.voices);
   const files = from.files.slice(-MAX_FILES);
+  const made = [...(from.before?.pictures ?? []), ...(from.pictures ?? [])];
+  const pictures = made.slice(-MAX_PICTURES);
   const part = (name: string, text: string): string[] =>
     text === '' ? [] : [`## ${name}\n${text}`];
   const { plan } = from;
@@ -192,6 +210,10 @@ export function makeOpening(from: Inheritance): Opening {
       `道具で変えたファイル${files.length < from.files.length ? `（新しい${files.length}件）` : ''}`,
       files.map((path) => `- ${line(path)}`).join('\n'),
     ),
+    ...part(
+      `AIが作った画像（古い順${pictures.length < made.length ? `。新しい${pictures.length}枚` : ''}）`,
+      pictures.map(describePicture).join('\n'),
+    ),
   ];
   const text = wrapHandoff({
     said: theirs.join('\n\n'),
@@ -206,5 +228,6 @@ export function makeOpening(from: Inheritance): Opening {
     ...{ text, purpose },
     said: said.map((each) => each.text),
     asked: said.map(({ asked }) => asked ?? null),
+    ...(pictures.length === 0 ? {} : { pictures }),
   };
 }

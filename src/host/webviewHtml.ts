@@ -30,7 +30,10 @@ export function webviewHtml(
           'font-src data:',
           'media-src data: blob:',
         ]
-      : [`script-src 'nonce-${nonce}'`, ...(options.showsImages === true ? ['img-src data:'] : [])];
+      : [
+          `script-src 'nonce-${nonce}'`,
+          ...(options.showsImages === true ? ['img-src data: blob:'] : []),
+        ];
   const csp = [
     "default-src 'none'",
     `style-src ${webview.cspSource} 'unsafe-inline'`,

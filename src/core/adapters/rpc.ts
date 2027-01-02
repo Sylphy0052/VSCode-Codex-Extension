@@ -1,7 +1,11 @@
 /** 1行に1つのJSON-RPC。CodexとAntigravityが使う。 */
-import { LineProcess, type LineProcessOptions } from '../lineProcess';
+import { KILL_AFTER_MS, LineProcess, type LineProcessOptions } from '../lineProcess';
+import { isGroupAlive } from '../processGroup';
 import { findCommand } from './command';
 import { isRecord, record, text, type Raw } from './raw';
+
+/** CLIがいなくなったかを見る間隔。 */
+const GONE_LOOK_MS = 20;
 
 type Transport = Pick<LineProcess, 'send' | 'stop'> & Partial<Pick<LineProcess, 'pid'>>;
 export type Connect = (options: LineProcessOptions) => Transport;
@@ -101,16 +105,25 @@ export async function withRpc<T>(
     connect?: Connect | undefined;
     onNotification?: RpcOptions['onNotification'];
     limitMs?: number;
+    /** 時間が過ぎたときの理由。 */
+    late?: string;
+    /** 取りやめの知らせ。届いたらCLIを止め、その理由を投げる。 */
+    signal?: AbortSignal;
+    /** CLIがいなくなるのを待ってから返す。作業場所を、すぐ消すときに使う。 */
+    waitsGone?: boolean;
   },
   run: (rpc: Rpc) => Promise<T>,
 ): Promise<T> {
-  const { connect, args, cwd, onNotification, limitMs = ERRAND_MS } = options;
+  const { connect, args, cwd, onNotification, limitMs = ERRAND_MS, signal } = options;
+  signal?.throwIfAborted();
   const command = options.command();
   let fail: (error: Error) => void = () => undefined;
   const failed = new Promise<never>((_, reject) => {
     fail = reject;
   });
-  const timer = setTimeout(() => fail(new Error('CLIの返事が来ない')), limitMs);
+  const timer = setTimeout(() => fail(new Error(options.late ?? 'CLIの返事が来ない')), limitMs);
+  const onAbort = (): void => fail(signal?.reason as Error);
+  signal?.addEventListener('abort', onAbort);
   let rpc: Rpc | undefined;
   try {
     rpc = new Rpc({
@@ -125,6 +138,16 @@ export async function withRpc<T>(
     return await Promise.race([run(rpc), failed]);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
     rpc?.stop();
+    if (options.waitsGone === true) await whenGone(rpc?.pid);
+  }
+}
+
+/** 強く止めても残るなら、待つのをやめる。 */
+async function whenGone(pid: number | undefined): Promise<void> {
+  const until = Date.now() + KILL_AFTER_MS * 2;
+  while (pid !== undefined && isGroupAlive(pid) && Date.now() < until) {
+    await new Promise((done) => setTimeout(done, GONE_LOOK_MS));
   }
 }

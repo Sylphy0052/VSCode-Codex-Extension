@@ -23,6 +23,7 @@ import { Outbox, type Settled } from './outbox';
 import { OTHER_OWNER, Owner } from './owner';
 import { AutoHandoff } from './handoff/auto';
 import { Handoff } from './handoff/handoff';
+import { lastWordOf } from './lineage/word';
 import { Dispatch, type LetterItem } from './peers/dispatch';
 import type { Speaker } from './peers/tools';
 import { wrapQuestion } from './peers/words';
@@ -614,8 +615,10 @@ export class Conversation {
         this.turn.mode === 'plan' ||
         this.info.profile?.permission === 'plan' ||
         this.plans.waiting() !== undefined,
+      lastWord: () => lastWordOf(this.options.store, this.info, this.talk.all),
       letters: () => this.letters,
       putLetter: (item) => this.talk.put(item),
+      putPicture: (path, title) => this.talk.addPicture(randomUUID(), path, title),
       choose: (choice, note) => {
         this.record.choose(this.info.mode, choice);
         this.talk.notice('info', note);
@@ -753,6 +756,12 @@ export class Conversation {
         }
         break;
       }
+      case 'image':
+        this.addImage(event);
+        break;
+      case 'imageLost':
+        this.loseImage(event.reason);
+        break;
       case 'agent':
         this.talk.addAgent(event);
         this.record.update({ runningTool: this.record.runningTool });
@@ -789,6 +798,21 @@ export class Conversation {
         this.onFailure(event);
         break;
     }
+  }
+
+  /** AIが作った画像を写して出す。元のファイルは、後で消えることがある。 */
+  private addImage(event: Extract<AgentEvent, { type: 'image' }>): void {
+    let path: string;
+    try {
+      path = this.options.store.pictures.add(this.info.id, event.source);
+    } catch (error) {
+      this.loseImage(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    this.talk.addImage(event, path);
+  }
+  private loseImage(reason: string): void {
+    this.talk.notice('error', `AIが作った画像を出せない: ${redact(reason)}`);
   }
 
   private onPlan(event: Extract<AgentEvent, { type: 'plan' }>): void {

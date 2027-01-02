@@ -12,6 +12,7 @@
  *                      notices/      利用者へ知らせた印（notices.ts）
  *                      handoffs/     新しい会話へ引き継いだ結果（handoff/box.ts）
  *                      images/       発言に付けた画像（images.ts）
+ *                      generated/    AIが作った画像（image/box.ts）
  *                      owner.json    会話を動かしているウィンドウ（marks.ts）
  * images/                              まだ送っていない画像（images.ts）
  * starts/<CLI>.json                   次の会話の初めの値（starts.ts）
@@ -48,6 +49,7 @@ import { EditBox } from './edits';
 import { createOnce, isMissing, readJson, replace } from './files';
 import { FlowBox } from './flow';
 import { HandoffBox } from './handoff/box';
+import { PictureBox } from './image/box';
 import { ImageBox } from './images';
 import { assertId, isId, LetterBox } from './letters';
 import { Marks } from './marks';
@@ -187,6 +189,7 @@ export class ConversationStore {
   /** 待ち行列から送った物と、応答の途中へ伝えた物を、1回だけ届けた印。 */
   readonly queued = new LetterBox((id) => this.path(id, 'queue'));
   readonly notices = new NoticeBox((id) => this.path(id, 'notices'));
+  readonly pictures: PictureBox;
   readonly edits = new EditBox((id) => this.path(id, 'edits'));
   readonly flow = new FlowBox((id) => this.path(id, 'flow.jsonl'));
   readonly handoffs = new HandoffBox((id) => this.path(id, 'handoffs'));
@@ -203,6 +206,7 @@ export class ConversationStore {
     private readonly root: string,
     firstChoice?: (cli: CliId) => Choice,
   ) {
+    this.pictures = new PictureBox(root, (id) => this.path(id));
     this.images = new ImageBox(join(root, 'images'), (id) => this.path(id, 'images'));
     this.windows = new WindowList(join(root, 'windows'), this.marks);
     this.changes = new ChangeSignal(join(root, 'signal'));
@@ -248,6 +252,18 @@ export class ConversationStore {
     }
     conversations.sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt));
     return { conversations, unreadable };
+  }
+
+  /** 前のウィンドウが落ちて残った、画像の作業場所を消す。 */
+  sweepDrawings(): void {
+    let names: string[];
+    try {
+      names = readdirSync(join(this.root, 'conversations'));
+    } catch (error) {
+      if (isMissing(error)) return;
+      throw error;
+    }
+    this.pictures.sweep(names.filter(isId));
   }
 
   /** 会話が無ければundefined。壊れていて読めないときは投げる。 */
