@@ -129,7 +129,7 @@ export class OnDemandLink implements ServerLink {
     const { method, params } = request;
     switch (method) {
       case 'initialize': {
-        const instructions = this.listings.known(server)?.instructions;
+        const instructions = this.listings.known(server, this.place.cwd)?.instructions;
         return {
           result: {
             protocolVersion: text(params['protocolVersion']) || LATEST,
@@ -183,7 +183,7 @@ export class OnDemandLink implements ServerLink {
     }
   }
   private async listing(server: OnDemandServer, signal: AbortSignal): Promise<Listing> {
-    return this.listings.known(server) ?? (await this.listings.fetch(server, this.host, signal));
+    return this.listings.known(server, this.place.cwd) ?? (await this.listings.fetch(server, this.host, signal));
   }
 
   /** 本体の返事を、画像やエラーも含めてそのまま返す。CLIに直接つないだときと同じにする。 */
@@ -211,7 +211,7 @@ export class OnDemandLink implements ServerLink {
     const body = new Body(server, this.host, this.listings.stageMs);
     this.bodies.set(name, body);
     const onReady = (listing: Listing): void => {
-      this.listings.keep(server, listing);
+      this.listings.keep(server, this.place.cwd, listing);
       if (this.isClosed) return;
       if (this.place.launched().includes(name)) this.unsaid.add(name);
       else this.place.onLaunch(name);

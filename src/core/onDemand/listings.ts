@@ -36,14 +36,14 @@ export class Listings {
     readonly stageMs = STAGE_MS,
   ) {}
 
-  known(server: OnDemandServer): Listing | undefined {
-    return this.ledger.read(server);
+  known(server: OnDemandServer, cwd: string): Listing | undefined {
+    return this.ledger.read(server, cwd);
   }
 
   /** 本体を起動するたびに、新しくする。 */
-  keep(server: OnDemandServer, listing: Listing): void {
+  keep(server: OnDemandServer, cwd: string, listing: Listing): void {
     try {
-      this.ledger.write(server, listing);
+      this.ledger.write(server, cwd, listing);
     } catch {
       // 控えが無いだけなら、次に取り直せる。今の会話は、取れた一覧で続ける
     }
@@ -51,7 +51,7 @@ export class Listings {
 
   /** 取れなければ、理由を投げる。同じ物を同時に頼まれても、起動は1回にまとめる。 */
   fetch(server: OnDemandServer, host: BodyHost, signal: AbortSignal): Promise<Listing> {
-    const found = this.fetching.get(keyOf(server)) ?? this.begin(server, host.cwd);
+    const found = this.fetching.get(keyOf(server, host.cwd)) ?? this.begin(server, host.cwd);
     found.hosts.add(host);
     return unlessAborted(found.listing, signal);
   }
@@ -69,7 +69,7 @@ export class Listings {
   }
 
   private begin(server: OnDemandServer, cwd: string): Fetching {
-    const key = keyOf(server);
+    const key = keyOf(server, cwd);
     const hosts = new Set<BodyHost>();
     const onLeave = (family: Family): void => {
       for (const each of hosts) each.onLeave(family);
@@ -78,7 +78,7 @@ export class Listings {
     const take = async (): Promise<Listing> => {
       try {
         const listing = await body.ready;
-        this.keep(server, listing);
+        this.keep(server, cwd, listing);
         return listing;
       } finally {
         if (this.fetching.get(key)?.body === body) this.fetching.delete(key);

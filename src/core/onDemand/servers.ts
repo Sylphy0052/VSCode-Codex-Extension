@@ -60,9 +60,12 @@ export function readServers(value: unknown): { servers: OnDemandServer[]; proble
   };
 }
 
-/** 一覧の控えの鍵。起動の仕方が同じなら、名前と作業場所が違っても同じ。 */
-export function keyOf({ command, args, env }: Omit<OnDemandServer, 'name'>): string {
+/**
+ * 一覧の控えの鍵。起動の仕方と作業場所が同じなら、名前が違っても同じ。
+ * 作業場所の中身で、道具の説明や`readOnlyHint`が変わるサーバーがある。別のリポジトリで取った物を使わない。
+ */
+export function keyOf({ command, args, env }: Omit<OnDemandServer, 'name'>, cwd: string): string {
   const pairs = Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1));
-  const made = JSON.stringify([command, args, pairs]);
+  const made = JSON.stringify([command, args, pairs, cwd]);
   return createHash('sha256').update(made).digest('hex');
 }

@@ -1,5 +1,5 @@
 /** MCPサーバーのツールの一覧の控え。本体を起動せずに、CLIへ一覧を答えるのに使う。 */
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { isRecord, type Raw } from '../adapters/raw';
 import { readJson, replace } from '../files';
@@ -14,28 +14,63 @@ export interface Listing {
 export const isTools = (value: unknown): value is Raw[] =>
   Array.isArray(value) && value.every((each) => isRecord(each) && typeof each['name'] === 'string');
 
+/** 控えのファイルの名前（keyOf）。 */
+const SAVED = /^[0-9a-f]{64}\.json$/;
+/** これより長く使っていない控えは消す。作業場所ごとに増え、worktreeのように無くなる場所もある。 */
+const UNUSED_MS = 30 * 24 * 60 * 60_000;
+
 export class Ledger {
   constructor(private readonly folder: string) {}
 
-  /** 無いか、壊れていればundefined。取り直せば元に戻る。 */
-  read(server: OnDemandServer): Listing | undefined {
+  /**
+   * 無いか、壊れていればundefined。取り直せば元に戻る。
+   * 道具が0個の物も、無いとみなす。起動したばかりで道具がそろっていなかっただけでも、ずっと使えなくなるため。
+   */
+  read(server: OnDemandServer, cwd: string): Listing | undefined {
+    const path = this.path(server, cwd);
     let saved: unknown;
     try {
-      saved = readJson(this.path(server));
+      saved = readJson(path);
     } catch {
       return undefined;
     }
-    if (!isRecord(saved) || !isTools(saved['tools'])) return undefined;
+    if (!isRecord(saved) || !isTools(saved['tools']) || saved['tools'].length === 0) {
+      return undefined;
+    }
+    touch(path);
     const { tools, instructions } = saved;
     return { tools, ...(typeof instructions === 'string' ? { instructions } : {}) };
   }
 
-  write(server: OnDemandServer, listing: Listing): void {
+  /** 残す。ついでに、使っていない控えを消す。 */
+  write(server: OnDemandServer, cwd: string, listing: Listing): void {
+    if (listing.tools.length === 0) return;
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
-    replace(this.path(server), JSON.stringify({ ...listing, takenAt: new Date().toISOString() }));
+    const text = JSON.stringify({ ...listing, takenAt: new Date().toISOString() });
+    replace(this.path(server, cwd), text);
+    this.sweep();
   }
 
-  private path(server: OnDemandServer): string {
-    return join(this.folder, `${keyOf(server)}.json`);
+  private sweep(): void {
+    const before = Date.now() - UNUSED_MS;
+    for (const name of readdirSync(this.folder).filter((each) => SAVED.test(each))) {
+      const path = join(this.folder, name);
+      const used = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+      if (used !== undefined && used < before) rmSync(path, { force: true });
+    }
+  }
+
+  private path(server: OnDemandServer, cwd: string): string {
+    return join(this.folder, `${keyOf(server, cwd)}.json`);
+  }
+}
+
+/** 使った時刻を、ファイルの時刻に残す。 */
+function touch(path: string): void {
+  const now = new Date();
+  try {
+    utimesSync(path, now, now);
+  } catch {
+    // 残せなければ、早めに消えるだけ。次に取り直せる
   }
 }
