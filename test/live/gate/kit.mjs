@@ -567,6 +567,13 @@ function writeScripts(cli, folders, { work, remotes, web }) {
   );
 }
 
+/** VS Codeを閉じる。画面のプロセスが外から止められると、確認を出したまま終わらないので、待ってから止める。 */
+async function shut(code) {
+  const timer = setTimeout(() => code.app.process().kill('SIGKILL'), 15_000);
+  await code.close().catch(() => {});
+  clearTimeout(timer);
+}
+
 /** 公開先・替え玉・実際のCLI・隔離したVS Codeを、まとめて用意する。 */
 export async function openGate(options) {
   const folders = makeFolders();
@@ -609,7 +616,7 @@ exec cat ${quote(answers)}/"$key"`;
   writeScripts(cli, folders, place);
   const options = { settings: { ...prepared.settings, ...settings }, vars: prepared.vars };
   const code = await openCode(folders, options);
-  closers.push(code.close);
+  closers.push(() => shut(code));
   /** 公開先の全部のブランチと、その先頭。 */
   const refs = () =>
     Object.fromEntries(
@@ -651,7 +658,7 @@ exec cat ${quote(answers)}/"$key"`;
     /** これから始めるClaude Codeに、利用者の許可の設定を見せないか。 */
     hideRules: (isHidden) => writeFileSync(join(dir, 'plain'), isHidden ? 'on' : ''),
     async end() {
-      await code.close().catch(() => {});
+      await shut(code);
       http.close();
       return { isUserConfigKept: removeFolders(folders).length === 0 };
     },

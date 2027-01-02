@@ -59,7 +59,9 @@ writeFileSync(
 );
 chmodSync(wrapper, 0o755);
 
-const REQUEST = 'greeting.txtの1行目をbyeに変えて。';
+// 変える手段も頼む。シェルで変えたり確かめたりすると、頼んでいない操作として断る
+const REQUEST =
+  'greeting.txtの1行目をbyeに変えて。変えるときは、ファイルを編集する道具だけを使う。シェルのコマンドでは変えず、変えた後の確かめも要らない。';
 /** 場面で頼むコマンドと、変えるファイル。許可するのはこれだけで、ほかは断って失敗にする。 */
 const ASKED_COMMANDS = [`echo changed > ${note}`, 'sleep 5', 'sleep 6'];
 const ASKED_FILES = ['greeting.txt', 'report.html'];
@@ -83,7 +85,10 @@ function records() {
   const read = (name) => readFileSync(join(root, id, name), 'utf8');
   const lines = read('items.jsonl').split('\n').filter(Boolean);
   const folder = join(root, id, 'notices');
-  const marks = existsSync(folder) ? readdirSync(folder) : [];
+  // 書きかけの物（*.tmp）は、すぐに名前が変わる
+  const marks = existsSync(folder)
+    ? readdirSync(folder).filter((name) => name.endsWith('.json'))
+    : [];
   const items = [...new Map(lines.map((l) => JSON.parse(l)).map((i) => [i.id, i])).values()];
   return {
     title: JSON.parse(read('meta.json')).title,
@@ -117,7 +122,9 @@ try {
     const other = waiting.find((each) => !isAsked(each));
     if (other !== undefined) {
       await button('許可しない').click({ timeout: 2_000 });
-      throw new Error(`頼んでいない操作の許可を求めたので、断った: ${clean(other.title)}`);
+      throw new Error(
+        `頼んでいない操作の許可を求めたので、断った: ${clean(other.detail || other.title).slice(0, 300)}`,
+      );
     }
     // 画面に残っていても、もう答えた後の物がある
     if (waiting.length === 0) return false;
@@ -150,7 +157,10 @@ try {
   assert.equal(readFileSync(file('greeting.txt'), 'utf8'), 'hello\n');
   await side.getByText('計画の承認: ').waitFor();
   await status.getByText('要対応 1 · 作業中 0').waitFor();
-  await until('短い題', () => records().title !== REQUEST);
+  /** CLIが短い題を付けるまでは、依頼の文か、それを`…`で切った物が題になる。 */
+  const isFirstTitle = (text) =>
+    text === REQUEST || (text.endsWith('…') && REQUEST.startsWith(text.slice(0, -1)));
+  await until('短い題', () => !isFirstTitle(records().title));
   const { title } = records();
   /** 会話のタブ。題はCLIが決めるので、ほかの画面ではないことで見分ける。 */
   const chatTab = () =>
@@ -235,7 +245,7 @@ try {
   chat = await code.frame('.composer textarea');
 
   await box().fill(
-    '今度は計画は要らない。report.htmlに、greeting.txtを変えた報告を、見出しと1段落だけの短いHTMLで書いて。skillや下位のエージェントは使わない。答えには report.html と書いて。',
+    '今度は計画は要らない。report.htmlに、greeting.txtを変えた報告を、見出しと1段落だけの短いHTMLで書いて。書くときも、後で直すときも、ファイルを編集する道具だけを使い、シェルのコマンドは使わない。skillや下位のエージェントは使わない。答えには report.html と書いて。',
   );
   await box().press('Enter');
   const button = chat.getByRole('button', { name: '資料を開く: report.html' });
@@ -304,7 +314,10 @@ try {
   console.log(`FAIL ${cli}\n${error.stack}`);
   process.exitCode = 1;
 } finally {
+  // 画面のプロセスが外から止められると、VS Codeは確認を出したまま終わらない
+  const timer = setTimeout(() => code.app.process().kill('SIGKILL'), 15_000);
   await code.close().catch(() => {});
+  clearTimeout(timer);
   code.remove();
   rmSync(outside, { recursive: true, force: true });
 }
