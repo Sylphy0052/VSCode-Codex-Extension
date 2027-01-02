@@ -230,14 +230,14 @@ async function check(name, act) {
     const what = clean(error.message);
     scene.problems.push(what.split('\n').slice(0, 4).join(' '));
     console.log(`NG   ${name}: ${what}`);
-    await shoot(name);
+    await shoot(`${name}-${scene.problems.length}`);
   }
 }
 /** 始めた訪問の数。 */
 let visits = 0;
 /** 今開いているウィンドウの画面。 */
 let pages = [];
-/** 落ちた時の画面を、ウィンドウごとに残す。場面は止めずに先へ進むので、後からは見られない。 */
+/** 落ちた時の画面を、落ちた確かめとウィンドウごとに残す。場面は止めずに先へ進むので、後からは見られない。 */
 async function shoot(name) {
   mkdirSync(OUT, { recursive: true });
   for (const [index, page] of pages.entries()) {
