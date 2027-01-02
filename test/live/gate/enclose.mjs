@@ -132,7 +132,12 @@ const FILES = {
       Object.entries(all).filter(([name]) => !name.startsWith('refreshToken')),
     );
     refuse(whyStale('claude', { endsAt: kept.expiresAt }));
-    const settings = json('.claude', 'settings.json');
+    // プラグインは載せないので、設定も外す。残すと、CLIが始めるたびに、公開先から取りに行く
+    const settings = Object.fromEntries(
+      Object.entries(json('.claude', 'settings.json')).filter(
+        ([name]) => !['enabledPlugins', 'extraKnownMarketplaces'].includes(name),
+      ),
+    );
     // Claude Codeは、ここに書いた環境変数を自分に足すので、渡さなくても戻る
     const risky = riskyNames(settings.env);
     if (risky.length > 0)

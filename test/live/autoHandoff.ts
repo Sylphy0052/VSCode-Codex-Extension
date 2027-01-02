@@ -32,7 +32,7 @@ function fill(s: Place, count: number, prefix = 'log'): string {
  * MCPの分だけ、始めの量が少ない（約26,000トークン）。
  */
 const SMALL = 110_000;
-const SMALL_FILES = 2.7;
+const SMALL_FILES = 3.1;
 /** 利用者のフックが引き継ぎを求める量（80%）も超える大きさ。 */
 const HOOKED = 200_000;
 const HOOKED_FILES = 9.2;

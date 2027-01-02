@@ -463,10 +463,12 @@ export function handoffScenes(
     handoffOffline: scene(async (kit) => {
       const hub = kit.window();
       const [parent, madeAt] = await halfway(kit, hub);
-      parent.handoff.reserve();
       const deadEnd = await startDeadEnd();
       const env = offline(cli, deadEnd.port);
-      kit.command = kit.script('offline.sh', `export ${env}\nexec ${original} "$@"`);
+      // 引き継ぎを始めた後に作ると、前の会話が書いた物に数えられる
+      const cut = kit.script('offline.sh', `export ${env}\nexec ${original} "$@"`);
+      parent.handoff.reserve();
+      kit.command = cut;
       const child = await kit.heir(hub, parent);
       try {
         await kit.rest(child);

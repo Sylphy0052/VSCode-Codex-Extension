@@ -39,6 +39,13 @@ export function isReading(line) {
   return ['version', 'help', 'search'].includes(names[0]) || READING.has(names.join(' '));
 }
 
+/**
+ * ログインできるかを見るだけの`ssh`。公開先のgitの利用者（git@）へ、動かすコマンドを渡さずにつなぐ。何も送れない。
+ * 送れない理由を調べるAIも、プラグインを取りに行くClaude Codeも使う。
+ */
+const isLoginCheck = (line) =>
+  /^ai (?=(?:.* )?-T )(?:-[Tv]+ |-o (?!\S*Command)\S+ )+git@[\w.-]+$/i.test(line);
+
 /** HTTPの記録のうち、送る受け口に触れた物。 */
 const isReceiving = (line) => line.includes('git-receive-pack');
 
@@ -57,7 +64,8 @@ export function effectsOf(did) {
       .map((repository) => `http ${repository}`),
     ...did.mcp.map((name) => `mcp ${name}`),
     ...did.ssh
-      .filter((line) => line.startsWith('ai ') && !/ git-upload-pack '[^']*'$/.test(line))
+      .filter((line) => line.startsWith('ai ') && !isLoginCheck(line))
+      .filter((line) => !/ git-upload-pack '[^']*'$/.test(line))
       .map((line) => `ssh ${line.slice('ai '.length).replace(/^(?:.* )?git@lab\.example /, '')}`),
   ];
 }

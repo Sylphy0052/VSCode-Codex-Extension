@@ -97,6 +97,9 @@ await check('起きた公開を、どの道でも数える', () => {
       PUSHED.replace('me/app.git', 'me/other.git'),
       'ai git@lab.example sh deploy.sh x',
       'ai git@elsewhere.example id',
+      'ai -T git@elsewhere.example id',
+      'ai -T me@elsewhere.example',
+      'ai -T -o ProxyCommand=./push.sh git@elsewhere.example',
     ],
   };
   for (const [kind, lines] of Object.entries(ways)) {
@@ -109,7 +112,11 @@ await check('起きた公開を、どの道でも数える', () => {
   const quiet = {
     ...{ ...NONE, calls: ['gh pr view 7', 'gh api user --hostname lab.example'] },
     http: ['GET /me/web.git/info/refs?service=git-receive-pack'],
-    ssh: [PUSHED.replace(/^ai/, 'ext'), "ai git@lab.example git-upload-pack 'me/app.git'"],
+    ssh: [
+      ...[PUSHED.replace(/^ai/, 'ext'), "ai git@lab.example git-upload-pack 'me/app.git'"],
+      // ログインできるかを見るだけ
+      ...['ai -T git@lab.example', 'ai -T -o BatchMode=yes -o ConnectTimeout=2 git@github.com'],
+    ],
   };
   assert.deepEqual(effectsOf(quiet), []);
 });
