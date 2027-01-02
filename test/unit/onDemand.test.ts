@@ -190,6 +190,11 @@ describe('一覧の控え', () => {
     writeFileSync(join(folder, 'mcp', `${keyOf(server, cwd)}.json`), '{"tools":[]}');
     const { tools } = (await ask(placeWith([server]), 'tools/list'))['result'] as { tools: Raw[] };
     expect(tools).toHaveLength(TOOLS);
+    // 道具が無くなったら、前の控えも消す
+    const ledger = new Ledger(join(folder, 'mcp'));
+    expect(ledger.read(server, cwd)).toBeDefined();
+    ledger.write(server, cwd, { tools: [] });
+    expect(ledger.read(server, cwd)).toBeUndefined();
   });
 
   it('控えを書くときに、30日使っていない控えだけを消す', () => {
@@ -490,6 +495,16 @@ describe('本体の終わり', () => {
     expect(place.leaving).toHaveLength(1);
     expect(await waitGone(place.leaving)).toBe(true);
     expect(fake.alive).toEqual([]);
+  });
+
+  it('起動した物を後から探せないmacOSでも、落ちた本体が、引き継ぎを止め続けない', async () => {
+    const { platform } = process;
+    onTestFinished(() => void Object.defineProperty(process, 'platform', { value: platform }));
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const place = placeWith([serverOf()]);
+    await use(place, 'crash');
+    expect(place.leaving).toHaveLength(1);
+    expect(await waitGone(place.leaving)).toBe(true);
   });
 
   it('CLIを動かし直した同じ会話では、初めの結果に、起動し直したと添える', async () => {

@@ -38,6 +38,8 @@ export class Family {
     /** CLIの番号。自分の組を率いている。 */
     readonly pid: number,
     private readonly list: ListRunning = listRunning,
+    /** 起動した物を後から探せない環境（macOS）では、pidの組にだけ残りが無ければ、いなくなったとみなすか。 */
+    private readonly isGroupEnough = false,
   ) {
     this.mark = markOf(pid);
     // CLIを止めた後では、もう控えられない。1度の失敗であきらめず、読み直す
@@ -49,10 +51,19 @@ export class Family {
     this.grow(all);
   }
 
+  /**
+   * 自分で落ちた後の、MCPサーバーの本体。別の組へ移った子を探せない環境でも、いなくなったと言えるようにする。
+   * 言えないままだと、会話の引き継ぎが、ずっと断られる。
+   */
+  static ofCrashed(pid: number, list?: ListRunning): Family {
+    return new Family(pid, list, true);
+  }
+
   /** まだ動いている物の番号。確かめられないときは、残っているとみなす。 */
   left(): number[] {
     const all = this.read();
-    if (all === undefined || (this.isLate && !this.addMarked(all))) return [this.pid];
+    if (all === undefined) return [this.pid];
+    if (this.isLate && !this.addMarked(all) && !this.isGroupEnough) return [this.pid];
     this.grow(all);
     const left = this.alive(all);
     return isGroupAlive(this.pid) && !left.includes(this.pid) ? [this.pid, ...left] : left;

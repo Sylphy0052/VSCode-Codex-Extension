@@ -55,6 +55,20 @@ describe('CLIが起動した物も含めて、いなくなったことの確認'
     },
   );
 
+  it('印を読めないときは、CLIが落ちていれば残っているとみなし、MCPの本体なら自分の組だけで見分ける', async () => {
+    // 印を付けずに起動した物は、macOSと同じく、後から探せない
+    const body = alive('sh', ['-c', 'sleep 60 & sleep 60']);
+    const { pid = 0 } = body;
+    await vi.waitFor(() => expect(new Family(pid).left()).toHaveLength(3));
+    kill(pid);
+    await vi.waitFor(() => expect(body.signalCode).toBe('SIGKILL'));
+    const crashed = Family.ofCrashed(pid);
+    expect(crashed.left()).toEqual([pid]);
+    kill(-pid);
+    expect(await waitGone([crashed])).toBe(true);
+    expect(new Family(pid).left()).toEqual([pid]);
+  });
+
   it('控えた後に生まれた、別の組の子も見つける', async () => {
     const code = `process.on('SIGUSR2', () => {
       const child = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });

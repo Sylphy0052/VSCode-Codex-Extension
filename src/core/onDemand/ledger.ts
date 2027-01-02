@@ -42,12 +42,15 @@ export class Ledger {
     return { tools, ...(typeof instructions === 'string' ? { instructions } : {}) };
   }
 
-  /** 残す。ついでに、使っていない控えを消す。 */
+  /** 残す。道具が0個なら、前の控えも消す。無くなった道具を見せ続けるため。ついでに、使っていない控えを消す。 */
   write(server: OnDemandServer, cwd: string, listing: Listing): void {
-    if (listing.tools.length === 0) return;
+    const path = this.path(server, cwd);
+    if (listing.tools.length === 0) {
+      rmSync(path, { force: true });
+      return;
+    }
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
-    const text = JSON.stringify({ ...listing, takenAt: new Date().toISOString() });
-    replace(this.path(server, cwd), text);
+    replace(path, JSON.stringify({ ...listing, takenAt: new Date().toISOString() }));
     this.sweep();
   }
 

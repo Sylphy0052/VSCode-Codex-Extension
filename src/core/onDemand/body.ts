@@ -202,7 +202,7 @@ export class Body {
     this.end(this.withErrors(reason.split('\n')[0] ?? ''));
     const pid = this.child?.pid;
     if (pid === undefined) return;
-    const family = new Family(pid);
+    const family = Family.ofCrashed(pid);
     void sweep(family, 0);
     this.host.onLeave(family);
   }
