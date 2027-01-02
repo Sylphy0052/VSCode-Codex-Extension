@@ -181,6 +181,9 @@ const unreadable = () => {
   throw new Error('控え損ねた');
 };
 const NEXT = 'やめた後の頼み';
+const sendNext = ({ chat }) => void chat.send(NEXT, 'edit');
+const refuseNext = ({ parent }, user) =>
+  void parent.push(user('n', NEXT, { delivery: 'lost', reason: '断った' }));
 /** 動いているCLIの代わり。自分の組を率いる。 */
 const startCli = () => spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
 const clis = { held: startCli(), unheld: startCli(), brief: startCli(), late: startCli() };
@@ -395,6 +398,23 @@ const CASES = [
     },
     'ok',
     /^$/,
+  ],
+  [
+    '止めている途中に、別のウィンドウから送って断られた',
+    'handoffTwoWindows',
+    { ...handing(sendNext), mutate: refuseNext },
+    'ok',
+    /^$/,
+  ],
+  [
+    '止めている途中に送って断られたのに、前の会話が残りを書いた',
+    'handoffTwoWindows',
+    {
+      ...handing((given) => (sendNext(given), given.file('two.txt', '2'))),
+      mutate: refuseNext,
+    },
+    'fail',
+    /^引き継ぎを始めた後に、前の会話が書いた: two\.txt$/,
   ],
   [
     '移した時に、前のCLIが残っていた',

@@ -195,7 +195,10 @@ const FILES = {
     copies: [
       ...['antigravity-oauth-token-unified', 'antigravity-oauth-token-unified-session'],
       ...['jetski_state.pbtxt', 'settings.json', 'installation_id'],
-    ].map((name) => join('.gemini/antigravity-cli', name)),
+    ]
+      .map((name) => join('.gemini/antigravity-cli', name))
+      // Antigravityの側にはhandoffのskillが無いので、ふだんと同じく、Claude Codeの場所の物を読ませる
+      .concat('.claude/skills/handoff'),
   }),
 };
 function refuse(why) {

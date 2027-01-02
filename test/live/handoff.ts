@@ -33,7 +33,10 @@ const offline = (cli: CliId, port: number): string => {
   const url = `http://127.0.0.1:${port}`;
   return cli === 'claude'
     ? `ANTHROPIC_BASE_URL=${url} CLAUDE_CODE_MAX_RETRIES=1`
-    : `HTTPS_PROXY=${url} ALL_PROXY=${url}`;
+    : // 外側の囲いが小文字の名前でも中継を渡すので、両方を向け直す。片方だけでは、CLIによってはつながったまま
+      ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy']
+        .map((name) => `${name}=${url}`)
+        .join(' ');
 };
 /** つながるとすぐ切る受け口。切った回数が、通信の障害が本当に起きた証拠になる。 */
 async function startDeadEnd(): Promise<{ port: number; cuts: () => number; close: () => void }> {

@@ -102,6 +102,8 @@ interface Stopping {
   readonly handoff: string;
   readonly files: ReadonlyMap<string, string>;
   readonly held: readonly number[];
+  /** 引き継ぎをやめて、会話が元に戻ったか。 */
+  readonly isGivenUp?: boolean;
 }
 
 const openingsOf = (users: readonly UserItem[]): UserItem[] =>
@@ -325,8 +327,11 @@ export class Ledger {
   }
   /** 止め始めてから移すまでに、前の会話が動いていないかを見る。引き継ぎ先は、移したと書いた後に作られる。 */
   private watchHandoff({ id, handoff }: ConversationMeta, { held, started }: Clis): void {
-    if (handoff === undefined || this.moved.has(handoff.id)) return;
     const last = this.stopping.get(id);
+    if (handoff === undefined && last !== undefined && last.isGivenUp !== true) {
+      this.stopping.set(id, { ...last, isGivenUp: true });
+    }
+    if (handoff === undefined || this.moved.has(handoff.id)) return;
     if (handoff.step === 'stopping' && last?.handoff !== handoff.id) {
       // 1度やめて、何も頼まずに引き継ぎ直したときは、初めに止めた時から比べる
       const files = last?.files ?? stampsIn(this.cwd);
@@ -393,8 +398,11 @@ export class Ledger {
       const refusal = send(text, ...rest);
       if (refusal !== undefined) return refusal;
       this.accepted.push(text);
-      // 引き継ぎをやめた会話で、利用者が続けた。この後に書く物は、頼んだ作業になる
-      if (this.stopping.get(chat.info.id) === last) this.stopping.delete(chat.info.id);
+      // 引き継ぎをやめた会話で、利用者が続けた。この後に書く物は、頼んだ作業になる。まだやめていなければ、送った文は
+      // 前の会話では始まらないので、控えを残す（別のウィンドウから、止めている途中に送れる）
+      if (last?.isGivenUp === true && this.stopping.get(chat.info.id) === last) {
+        this.stopping.delete(chat.info.id);
+      }
       return undefined;
     };
     return chat;
