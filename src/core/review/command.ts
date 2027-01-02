@@ -17,6 +17,9 @@ import {
   isGuard,
   isLauncher,
   locate,
+  realOf,
+  removedAt,
+  spread,
   type Place,
 } from './paths';
 import { erasesData, isRemote, isSqlClient, reviewRemote } from './remote';
@@ -43,6 +46,14 @@ const READERS = set(
 /** 引数の場所へ書き込む物。写す物は、最後の引数へ書く。 */
 const PLACERS = set('tee chmod touch dd');
 const COPIERS = set('cp mv ln install rsync');
+/** フォルダーの中身を、丸ごと写すかまとめる物。 */
+const BUNDLERS = set('cp mv rsync scp tar zip 7z');
+/** 中身を探す物。 */
+const SEARCHERS = /^(?:e|f)?grep$|^rg$/;
+/** フォルダーの中身を、まとめて読む物。 */
+const SWEEPERS = new Set([...BUNDLERS, 'grep', 'egrep', 'fgrep', 'rg']);
+/** 中身を読まず、名前か大きさだけを出す物。 */
+const LISTERS = set('echo printf ls du stat tree file cd pushd test [ [[');
 /** 取ってきた物か、まとめた物の中身を、指定した場所か今いる場所へ書く物。 */
 const DROPPERS = set('curl wget aria2c unzip');
 const KEYWORDS = set('if then elif else fi do done while until time { } ! ( coproc');
@@ -85,6 +96,10 @@ const programOf = (text: string): string =>
     .toLowerCase()
     .replace(/\.(?:exe|cmd)$/, '');
 
+/** まとめた物の中身を取り出すか。 */
+const isExtracting = (name: string, texts: readonly string[]): boolean =>
+  name === 'tar' && (/^-?\w*x/.test(texts[0] ?? '') || hasLong(texts, '--extract', '--ext'));
+
 /** 引数まで見る名前か。どの語もコマンドの名前になりうるので、先に名前だけで絞る。 */
 function isKnown(name: string): boolean {
   const lists = [REMOVERS, SHELLS, RUNNERS, INTERPRETERS, INERT, RAISERS, BREAKERS, MACHINE];
@@ -103,18 +118,44 @@ function staysInside(target: Word, place: Place): boolean {
   return isOwnPath(target.text, place);
 }
 
-/** 決まった場所が、作業場所か一時フォルダーの下に収まるか。 */
+/** `*`だけの段は、その1つ上を丸ごと指すのと同じ。その段から後ろを除く。 */
+function beforeWild(path: string): string {
+  const parts = path.split(/[\\/]/);
+  const wild = parts.findIndex((part) => /^[.*?{},[\]!]*[*?][.*?{},[\]!]*$/.test(part));
+  return wild < 0 ? path : parts.slice(0, wild).join('/');
+}
+
+/** `*`などに当たる物が、これより多ければ、調べきらずに聞く。 */
+const MAX_SPREAD = 5_000;
+
+/** 作業場所か一時フォルダーの下に収まるか。`*`などの途中にリンクがあれば、その先も見る。 */
 export function isOwnPath(target: string, place: Place): boolean {
+  const rest = [target];
+  for (let count = 0; count < MAX_SPREAD; count += 1) {
+    const path = rest.pop();
+    if (path === undefined) return true;
+    if (!isOwn(path, place)) return false;
+    rest.push(...spread(path, place));
+  }
+  return false;
+}
+
+/** 書いてある場所と、途中のリンクをたどった先が、どちらも収まるか。 */
+function isOwn(target: string, place: Place): boolean {
   const path = locate(target, place);
   if (path === undefined) return false;
-  const parts = path.split('/');
-  // `*`だけの段は、その1つ上を丸ごと指すのと同じ
-  const wild = parts.findIndex((part) => /^[.*?{},[\]!]*[*?][.*?{},[\]!]*$/.test(part));
-  const fixed = wild < 0 ? path : parts.slice(0, wild).join('/');
-  if (/\/\.git(?:\/|$)/i.test(fixed)) return false;
-  if (/\/\.?worktrees?(?:\/[^/]+)?\/?$/.test(fixed)) return false;
-  const isOwn = !contains(place.root, place.home) && isBelow(fixed, place.root);
-  return isOwn || place.temps.some((temp) => isBelow(fixed, temp));
+  const fixed = beforeWild(path);
+  // 相対の`*`だけなら、今いる場所の中身
+  const own = beforeWild(target);
+  const real = removedAt(own === '' ? '.' : own, place, own !== target);
+  if (real === undefined) return false;
+  const isInside = (at: string, of: (path: string) => string): boolean => {
+    if (/\/\.git(?:\/|$)/i.test(at) || /\/\.?worktrees?(?:\/[^/]+)?\/?$/.test(at)) return false;
+    const root = of(place.root);
+    const isBelowRoot = !contains(root, of(place.home)) && isBelow(at, root);
+    return isBelowRoot || place.temps.some((temp) => isBelow(at, of(temp)));
+  };
+  return isInside(fixed, (each) => each) && isInside(real, realOf);
 }
 
 /** `$X/…`のように、変数が空だと根元からの場所になるか。 */
@@ -320,7 +361,7 @@ class Walk {
     const args = words.slice(1);
     const texts = args.map(({ text }) => text);
     // 探す言葉は、場所ではない
-    const isSearching = /^(?:e|f)?grep$|^rg$/.test(name);
+    const isSearching = SEARCHERS.test(name);
     const skipped = isSearching ? args.find(({ text }) => !text.startsWith('-')) : undefined;
     const reads = step.reads.map((given) => this.fill(given));
     const writes = step.writes.map((given) => this.fill(given));
@@ -332,20 +373,12 @@ class Walk {
       .flatMap(parts)
       .some((path) => path !== '' && isCredential(path, this.place));
     // 囲いの中では、認証情報のファイルは隠れている
-    const isSweeping =
-      !this.isContained &&
-      isSearching &&
-      (name === 'rg' ||
-        hasShort(texts, 'rR', 'efmABCd') ||
-        hasLong(texts, '--recursive', '--rec')) &&
-      mentioned.some(({ text }) => !text.startsWith('-') && holdsCredentials(text, this.place));
+    const isSweeping = !this.isContained && this.isSweeping(words, reads);
     if (isSecret || isSweeping) this.findings.push(security('認証情報のファイルに触る'));
     const written = READERS.has(name) || name === 'git' ? writes : [...mentioned, ...writes];
     const isPlacing = PLACERS.has(name) || (name === 'sed' && hasShort(texts, 'i', 'ef'));
     // 場所を書かなければ、今いる場所へ書く
-    const isDropping =
-      DROPPERS.has(name) ||
-      (name === 'tar' && (/^-?\w*x/.test(texts[0] ?? '') || hasLong(texts, '--extract', '--ext')));
+    const isDropping = DROPPERS.has(name) || isExtracting(name, texts);
     const dropped = isDropping ? [...mentioned, word('.')] : [];
     const copied = COPIERS.has(name) ? destinations(args) : [];
     const placed = [...(isPlacing ? mentioned : copied), ...dropped, ...writes];
@@ -358,6 +391,35 @@ class Walk {
       written.flatMap(parts).some((path) => path !== '' && isGuard(path, this.place)) ||
       placed.flatMap(placedAt).some((path) => path !== '' && isLauncher(path, this.place));
     if (isTouchingGuard) this.findings.push(security('確認や起動の設定を書き換えうる'));
+  }
+
+  /** 認証情報のあるフォルダーを、まとめて読むか。 */
+  private isSweeping(all: readonly Word[], reads: readonly Word[]): boolean {
+    // `timeout 5 cp …`のように、前に別の物が付くことがある
+    const at = all.findIndex(({ text }) => SWEEPERS.has(programOf(text)));
+    const [head, ...args] = all.slice(Math.max(at, 0));
+    const name = programOf(head?.text ?? '');
+    const texts = args.map(({ text }) => text);
+    const isSearching = SEARCHERS.test(name);
+    const isWhole = isSearching
+      ? name === 'rg' || hasShort(texts, 'rR', 'efmABCd') || hasLong(texts, '--recursive', '--rec')
+      : BUNDLERS.has(name) && !isExtracting(name, texts);
+    const places = args.filter(({ text }) => !text.startsWith('-'));
+    // 探す言葉と、写す先は、読む場所ではない。`-e`で書いた言葉は、場所の前に無い
+    const isFirstTaken =
+      isSearching &&
+      !['--regexp', '--file'].some((each) => hasLong(texts, each)) &&
+      !hasShort(texts, 'ef', 'mABCd');
+    const isLastTaken = /^(?:cp|mv|rsync|scp)$/.test(name) && !hasShort(texts, 't');
+    const own = places.slice(
+      isFirstTaken ? 1 : 0,
+      isLastTaken && places.length > 1 ? -1 : undefined,
+    );
+    return [...own, ...reads].some(
+      (each) =>
+        (isWhole || (each.isOpen && /[*?[]/.test(each.text) && !LISTERS.has(name))) &&
+        holdsCredentials(each.text, this.place),
+    );
   }
 
   /** 環境変数の認証情報を書き出すか。 */
