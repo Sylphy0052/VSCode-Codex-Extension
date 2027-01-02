@@ -36,6 +36,7 @@ import { permissiveCodex } from './codexGuard';
 import { autoHandoffScenes } from './autoHandoff';
 import { handoffScenes } from './handoff';
 import { imageScenes } from './image';
+import { Untried } from './ledger';
 import { onDemandScenes } from './onDemand';
 import { usageScenes } from './usage';
 import { mentionOf } from '../../src/shared/typing';
@@ -1263,6 +1264,9 @@ async function askColor(s: Scene, mode: Mode): Promise<void> {
 
 async function main(): Promise<void> {
   const names = only.split(',');
+  // 綴りの違う名前が黙って抜けると、流していない場面に気付けない
+  const unknown = names.filter((n) => !Object.keys(scenes).some((name) => name.includes(n)));
+  if (unknown.length > 0) throw new Error(`場面が無い: ${unknown.join('、')}`);
   const chosen = Object.entries(scenes).filter(([name]) => names.some((n) => name.includes(n)));
   const results: boolean[] = [];
   const runOne = async ([name, run]: (typeof chosen)[number]): Promise<boolean> => {
@@ -1273,7 +1277,8 @@ async function main(): Promise<void> {
       console.log(`ok   ${name} (${Date.now() - started}ms)`);
       return true;
     } catch (error) {
-      console.log(`FAIL ${name} (${Date.now() - started}ms)\n${(error as Error).stack}`);
+      const label = error instanceof Untried ? '無効' : 'FAIL';
+      console.log(`${label} ${name} (${Date.now() - started}ms)\n${(error as Error).stack}`);
       return false;
     } finally {
       scene.dispose();

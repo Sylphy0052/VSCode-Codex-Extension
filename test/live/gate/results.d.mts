@@ -18,5 +18,7 @@ export interface ResultRow {
 export const REPO: string;
 export const OUT: string;
 export const RESULTS_FILE: string;
+/** 今のcommit。手を入れたままなら、-dirtyが付く。 */
+export function commitOf(): string;
 export function addResult(row: ResultRow): Required<ResultRow>;
 export function readResults(): Required<ResultRow>[];

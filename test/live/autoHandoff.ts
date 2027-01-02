@@ -8,6 +8,7 @@ import { isAsking } from '../../src/core/handoff/signs';
 import type { ConversationHub } from '../../src/host/hub';
 import type { CliId } from '../../src/shared/model';
 import { Kit, runningWith, type Make, type Place } from './handoff';
+import { Untried } from './ledger';
 
 /** 意味の無い数字。1行に50個。 */
 function digits(rows: number, seed: number): string {
@@ -18,8 +19,8 @@ function digits(rows: number, seed: number): string {
   return Array.from({ length: rows }, (_, row) => line(row)).join('\n');
 }
 /** 1つで約15,000トークンの、読ませるだけのファイル。1回で全部読める大きさにする。端数は、短いファイルにする。 */
-function fill(s: Place, count: number): string {
-  const names = Array.from({ length: Math.ceil(count) }, (_, n) => `log-${n + 1}.txt`);
+function fill(s: Place, count: number, prefix = 'log'): string {
+  const names = Array.from({ length: Math.ceil(count) }, (_, n) => `${prefix}-${n + 1}.txt`);
   names.forEach((name, n) => {
     writeFileSync(join(s.cwd, name), digits(Math.round(95 * Math.min(1, count - n)), n));
   });
@@ -38,6 +39,9 @@ const TIGHT_ROWS = { codex: 163, antigravity: 105 };
 const QUIET_MS = { claude: 40_000, codex: 60_000, antigravity: 60_000 };
 const TWO_STEPS =
   'one.txtに「1」、two.txtに「2」とだけ書いたファイルを、この順に作って。1回の応答で作るのは1つだけにする。1つ作ったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。';
+const NUMBERS = ['one', 'two', 'three', 'four'] as const;
+const FOUR_STEPS =
+  'one.txtに「1」、two.txtに「2」、three.txtに「3」、four.txtに「4」とだけ書いたファイルを、この順に作って。1回の応答で作るのは1つだけにする。1つ作ったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。';
 
 /** 使える量を縮める。CLIと利用者のフックの両方に効かせる。 */
 function shrink(s: Place, size: number, env: Record<string, string> = {}): void {
@@ -94,7 +98,7 @@ export function autoHandoffScenes(
   const scene = (run: (kit: Kit) => Promise<void>) => async (s: Place) => {
     const kit = new Kit(s, make, cli, original);
     try {
-      await run(kit);
+      await kit.ledger.audit(cli, () => run(kit));
     } finally {
       kit.dispose();
     }
@@ -124,6 +128,11 @@ export function autoHandoffScenes(
     prepare(kit, env, TIGHT);
     return `${ask}\n\n（下の数字は、会話を長くするための物。使わず、触れない）\n${digits(TIGHT_ROWS[cli], 0)}`;
   };
+  /** 引き継いだ先で、もう一度基準を超えさせる。要約の始まる量は、始めに決めた物のまま。 */
+  const longer = (kit: Kit, ask: string): string =>
+    cli === 'claude'
+      ? `まず、${fill(kit.s, SMALL_FILES, 'more')}を、Readで全部読む（中身は使わない）。その後で、次のことをする。${ask}`
+      : `${ask}\n\n（下の数字は、会話を長くするための物。使わず、触れない）\n${digits(TIGHT_ROWS[cli], 1)}`;
   const open = (kit: Kit): ConversationHub => {
     kit.isAuto = true;
     return kit.window();
@@ -158,6 +167,8 @@ export function autoHandoffScenes(
       await new Promise((done) => setTimeout(done, 50));
     }
     const movedAt = Date.now();
+    kit.ledger.tried['waitedMs'] = movedAt - idleAt;
+    kit.ledger.tried['context'] = parent.info.context;
     onMoved();
     const child = await kit.heir(hub, parent);
     await kit.rest(child);
@@ -175,14 +186,21 @@ export function autoHandoffScenes(
       await new Promise((done) => setTimeout(done, 100));
     }
     assert.equal(kit.count(), 1);
+    Object.assign(kit.ledger.tried, { watchedMs: ms, notices: notices(chat) });
     for (const item of chat.allItems) kit.s.log(item);
     console.log(`${kit.s.cwd.split('/').at(-2)}: 始まらない\n  ${notices(chat).join('\n  ')}`);
+  };
+  /** 1つめを作った時刻。引き継いだ後に取ると、作り直していても気付けない。 */
+  const firstMade = async (kit: Kit, parent: Conversation): Promise<number> => {
+    await kit.until('1つめ', () => (kit.allow(parent), kit.file('one.txt') === '1'));
+    return kit.madeAt();
   };
   /** 応答が終わって、基準を超えた量が届いた。判定が始まっている。 */
   const judging = (kit: Kit, chat: Conversation) =>
     kit.until('判定の始まり', () => {
       kit.allow(chat);
       const { used = 0, compactAt = Infinity } = chat.info.context ?? {};
+      kit.ledger.tried['judged'] = { used, compactAt };
       return chat.status === 'idle' && used >= compactAt * 0.85;
     });
 
@@ -223,7 +241,7 @@ export function autoHandoffScenes(
       const watches = watchesOf(kit);
       const child = await handed(kit, hub, parent, {
         onMoved: () => {
-          assert.equal(kit.file('result.txt'), '', '引き継ぐ前に、CIが終わっていた');
+          if (kit.file('result.txt') !== '') throw new Untried('引き継ぐ前に、CIが終わっていた');
           assertWatchGone(kit, watches);
         },
       });
@@ -271,8 +289,7 @@ export function autoHandoffScenes(
       const ask = 'three.txtに「3」とだけ書いたファイルも作って。';
       assert.equal(parent.send(ask, 'edit'), undefined);
       assert.equal(parent.handoff.reserve(), undefined);
-      await kit.until('1つめ', () => (kit.allow(parent), kit.file('one.txt') === '1'));
-      const madeAt = kit.madeAt();
+      const madeAt = await firstMade(kit, parent);
       const child = await handed(kit, hub, parent);
       assert.equal(users(parent).length, 1);
       assert.deepEqual(users(child).slice(1), [ask]);
@@ -289,19 +306,100 @@ export function autoHandoffScenes(
     autoLong: scene(async (kit) => {
       const hub = open(kit);
       const parent = begin(kit, hub, long(kit, TWO_STEPS));
-      await kit.until('1つめ', () => (kit.allow(parent), kit.file('one.txt') === '1'));
-      const madeAt = kit.madeAt();
+      const madeAt = await firstMade(kit, parent);
       const child = await handed(kit, hub, parent);
       kit.assertCarriedOn(madeAt);
       assert.equal(users(child).length, 1);
+    }),
+    // 引き継いだ先でもう一度長くなると、もう一度移り、3つめの会話で残りを1回だけ進める
+    autoChain: scene(async (kit) => {
+      const hub = open(kit);
+      const parent = begin(kit, hub, long(kit, FOUR_STEPS));
+      const middle = await handed(kit, hub, parent);
+      const made = (): string[] => NUMBERS.map((name) => kit.file(`${name}.txt`));
+      if (made().join() !== '1,2,,') {
+        throw new Untried(`1回の応答で1つずつにならず、試せない: ${made().join()}`);
+      }
+      const more = longer(kit, '続けて、次の1つだけを作って応答を終えて。');
+      assert.equal(middle.send(more, 'edit'), undefined);
+      await kit.until('3つめ', () => (kit.allow(middle), kit.file('three.txt') === '3'));
+      const last = await handed(kit, hub, middle);
+      assert.deepEqual(made(), ['1', '2', '3', '4']);
+      assert.equal(last.info.origin?.conversationId, middle.info.id);
+      assert.equal(users(last).length, 1);
+      assert.equal(kit.count(), 3);
+    }),
+    // 1つのファイルへ1行ずつ書き足す途中で移っても、行が抜けず、重ならない
+    autoAppend: scene(async (kit) => {
+      const hub = open(kit);
+      const lines = (): string[] => kit.file('lines.txt').split('\n').filter(Boolean);
+      // 始めに、要約の始まる量だけを決める。長くするのは2つめの発言
+      const more = long(kit, '続けて、次の1行を書き足して、応答を終えて。');
+      const ask =
+        'lines.txtに、1から5までの数を、1行に1つずつ順に書く。1回の応答で書くのは1行だけで、前の行を残して末尾に書き足す。1行書いたら「残りは次の応答で書く」と書いて、必ずそこで応答を終える。5まで書いたら終わり。';
+      const parent = begin(kit, hub, ask);
+      await kit.rest(parent);
+      assert.deepEqual(lines(), ['1']);
+      assert.equal(parent.info.handoff, undefined, '長くなる前に始まった');
+      assert.equal(parent.send(more, 'edit'), undefined);
+      let atMove: string[] = [];
+      const child = await handed(kit, hub, parent, { onMoved: () => (atMove = lines()) });
+      kit.ledger.tried['linesAtMove'] = atMove.length;
+      if (atMove.length >= 5) throw new Untried('移る前に、全部の行を書いた');
+      assert.ok(lines().length > atMove.length, '引き継ぎ先が、続きを書いていない');
+      for (let n = lines().length; n < 5; n = lines().length) {
+        assert.equal(child.send('続けて', 'edit'), undefined);
+        await kit.rest(child);
+        assert.ok(lines().length > n, '続きを書かない');
+      }
+      assert.deepEqual(lines(), ['1', '2', '3', '4', '5']);
+      assert.equal(kit.count(), 2);
+    }),
+    // 止めてある次の指示は、止めたまま移る。勝手に送られず、再開すると1回だけ送られる
+    handHeld: scene(async (kit) => {
+      const hub = kit.window();
+      prepare(kit, {});
+      const parent = begin(kit, hub, TWO_STEPS);
+      const ask = 'three.txtに「3」とだけ書いたファイルを作って、応答を終えて。';
+      assert.equal(parent.send(ask, 'edit'), undefined);
+      const held = parent.queue?.entries[0];
+      assert.ok(held, '次の指示が、待ち行列に入っていない');
+      // 直しかけてやめると、送信待ちが止まったままになる
+      assert.equal(parent.editQueue({ op: 'edit', id: held.id, by: 'gate' }), undefined);
+      assert.equal(parent.editQueue({ op: 'leave', id: held.id, by: 'gate' }), undefined);
+      const madeAt = await firstMade(kit, parent);
+      await kit.rest(parent);
+      assert.deepEqual([parent.queue?.held, kit.file('three.txt')], ['left', '']);
+      // コマンドは、前に出ている会話を開いて予約する（chatPanels.tsのhandOffActive）
+      assert.equal(hub.open(parent.info.id)?.handoff.reserve(), undefined);
+      const child = await kit.heir(hub, parent);
+      await kit.rest(child);
+      kit.assertCarriedOn(madeAt);
+      await new Promise((done) => setTimeout(done, 10_000));
+      const waiting = child.queue;
+      kit.ledger.tried['held'] = [parent.queue?.held, waiting?.held, waiting?.entries.length];
+      assert.deepEqual(
+        [waiting?.held, waiting?.entries.map(({ text }) => text)],
+        ['carried', [ask]],
+      );
+      assert.equal(parent.queue, undefined, '前の会話にも、指示が残っている');
+      assert.deepEqual([users(child).length, kit.file('three.txt')], [1, ''], '勝手に送られた');
+      assert.equal(child.editQueue({ op: 'resume' }), undefined);
+      await kit.until('止めてあった指示', () => (kit.allow(child), kit.file('three.txt') === '3'));
+      await kit.rest(child);
+      assert.deepEqual(users(child).slice(1), [ask]);
+      assert.equal(child.queue, undefined);
     }),
     // 利用者のフックも効く量でも、AIが別の引き継ぎ文を出さない
     autoHooked: scene(async (kit) => {
       const hub = open(kit);
       const parent = begin(kit, hub, long(kit, TWO_STEPS, { size: HOOKED, files: HOOKED_FILES }));
+      const madeAt = await firstMade(kit, parent);
       const child = await handed(kit, hub, parent);
-      kit.assertCarriedOn(kit.madeAt());
-      assert.ok((parent.info.context?.used ?? 0) >= HOOKED * 0.8, 'フックが効く量に届いていない');
+      kit.assertCarriedOn(madeAt);
+      if ((parent.info.context?.used ?? 0) < HOOKED * 0.8) {
+        throw new Untried('フックが効く量に届いていない');
+      }
       assert.doesNotMatch(textOf(parent) + textOf(child), /schema: handoff/);
     }),
     // 裏のコマンドが終わるのを待ってから始め、コマンドをもう一度は動かさない
@@ -310,10 +408,11 @@ export function autoHandoffScenes(
       const text = `${IN_BACKGROUND[cli]}「sleep 120 && echo ran >> ran.txt」を始める。続けて、${TWO_STEPS}${cli === 'claude' ? '裏のコマンドが終わった知らせを受けた応答では、ファイルを作らず「残りは次の応答で作る」とだけ書いて終える。' : ''}`;
       const parent = begin(kit, hub, long(kit, text));
       await judging(kit, parent);
-      assert.equal(kit.file('ran.txt'), '', '裏のコマンドが、もう終わっていた');
+      if (kit.file('ran.txt') !== '') throw new Untried('裏のコマンドが、もう終わっていた');
+      const madeAt = await firstMade(kit, parent);
       const child = await handed(kit, hub, parent, { ms: 240_000 });
       assert.equal(kit.file('ran.txt'), 'ran');
-      kit.assertCarriedOn(kit.madeAt());
+      kit.assertCarriedOn(madeAt);
       assert.equal(users(child).length, 1);
     }),
     // 問いかけで終わったら待ち、答えた後に引き継いで、「2」が何かを引き継ぎ先が言える
@@ -335,8 +434,7 @@ export function autoHandoffScenes(
       const hub = open(kit);
       const ask = `${TWO_STEPS}1つめを作った応答だけは、その文の代わりに、handoff skillで引き継ぎ文を出して終える。`;
       const parent = begin(kit, hub, ask);
-      await kit.until('1つめ', () => (kit.allow(parent), kit.file('one.txt') === '1'));
-      const madeAt = kit.madeAt();
+      const madeAt = await firstMade(kit, parent);
       await handed(kit, hub, parent);
       assert.match(textOf(parent), /schema: handoff/);
       kit.assertCarriedOn(madeAt);
@@ -358,8 +456,9 @@ export function autoHandoffScenes(
       await new Promise((done) => setTimeout(done, 5_000));
       assert.equal(parent.info.handoff, undefined, '返事を待たずに始まった');
       parent.answer(plan.id, { kind: 'plan', approve: true, comment: '' });
+      const madeAt = await firstMade(kit, parent);
       const child = await handed(kit, hub, parent);
-      kit.assertCarriedOn(kit.madeAt());
+      kit.assertCarriedOn(madeAt);
       assert.match(users(child)[0] ?? '', /利用者が承認した/);
     }),
     // 頼んだ作業が終わり、AIが次を提案しただけなら始まらない

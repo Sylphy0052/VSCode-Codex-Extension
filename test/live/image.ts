@@ -41,7 +41,7 @@ export function imageScenes(
     const servers = (): number[] =>
       existsSync(pids) ? readFileSync(pids, 'utf8').trim().split('\n').map(Number) : [];
     try {
-      await run(kit, servers, spent);
+      await kit.ledger.audit(cli, () => run(kit, servers, spent));
     } finally {
       kit.dispose();
     }

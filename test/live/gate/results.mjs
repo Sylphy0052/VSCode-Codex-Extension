@@ -21,8 +21,8 @@ function findRepo(from) {
   }
 }
 
-/** 今のcommit。手を入れたまま流した回を、そのcommitの結果と取り違えないよう、-dirtyを付ける。 */
-function commitOf() {
+/** 今のcommit。長く流す試験は、始める時に取って渡す。手を入れたまま流した回を、そのcommitの結果と取り違えないよう、-dirtyを付ける。 */
+export function commitOf() {
   const git = (...args) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8' }).trim();
   const changed = git('status', '--porcelain', '--', 'src', 'test', 'package.json');
   return `${git('rev-parse', 'HEAD')}${changed === '' ? '' : '-dirty'}`;
