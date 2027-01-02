@@ -87,6 +87,8 @@ export interface CliCounts {
   cliOpenings: number;
   /** 受け付けた文でも始めの文でもない発言。計画の案内など、拡張機能が足した物。 */
   cliOthers: number;
+  /** cliOthersの、それぞれの頭。何が足されたかを、後から人が見る。 */
+  cliOtherHeads: string[];
 }
 
 /** 場面で動かしたCLIの組の番号。 */
@@ -176,6 +178,7 @@ export async function compareCli(
   // 長い文の終わりの行が、別の文と同じことがある
   const known = [...asks.keys(), ...openings].sort((a, b) => b.length - a.length);
   const found: string[] = [];
+  const cliOtherHeads: string[] = [];
   const counts = { cliArrived: 0, cliLost: 0, cliDoubled: 0, cliUnexpected: 0, cliOthers: 0 };
   // 1度も始まらなかった会話には、CLIの側の会話が無い
   const refs = new Map(appeared);
@@ -189,7 +192,9 @@ export async function compareCli(
       if (item.kind !== 'user') continue;
       const { texts, rest } = peel(item.text, known);
       found.push(...texts);
-      if (rest !== '') counts.cliOthers += 1;
+      if (rest === '') continue;
+      counts.cliOthers += 1;
+      cliOtherHeads.push(redact(rest).slice(0, HEAD_LENGTH));
     }
   }
   for (const [text, isKept] of asks) {
@@ -199,8 +204,10 @@ export async function compareCli(
     else counts[times === 0 ? 'cliLost' : 'cliArrived'] += 1;
   }
   const cliOpenings = found.filter((each) => openings.includes(each)).length;
-  return { cliConversations: refs.size, ...counts, cliOpenings };
+  return { cliConversations: refs.size, ...counts, cliOpenings, cliOtherHeads };
 }
+/** 足された文の、残す長さ。 */
+const HEAD_LENGTH = 80;
 /** 届いたかを確かめるために、拡張機能が文の終わりに付ける印。 */
 const MARK = new RegExp(`\\s*${requestMarker('[^］]*')}$`);
 /**
