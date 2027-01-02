@@ -289,6 +289,9 @@ describe('経過', () => {
       await receive({ type: 'browsing', hrefs: ['C:\\out\\b.html'] });
       expect(button('ブラウザーで開く: b.html')?.disabled).toBe(true);
       expect(button('ブラウザーで開く: report.html')?.disabled).toBe(false);
+      // 設定が変わると、全体が届き直す
+      await receive({ type: 'reset', meta, items, clis, canBrowse: true });
+      expect(button('ブラウザーで開く: b.html')?.disabled).toBe(true);
       await receive({ type: 'browsing', hrefs: [] });
       expect(button('ブラウザーで開く: b.html')?.disabled).toBe(false);
     });

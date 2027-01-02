@@ -64,8 +64,8 @@ export function readPlace(
   const line = Number(match?.[2] ?? match?.[3]);
   const places = candidates(match?.[1] ?? '', base);
   // `%20`をそのまま名前に含むファイルもある。読み方が2つあるときだけ、有無を見て決める
-  const isThere = places.length > 1 ? places.find((each) => existsSync(each)) : undefined;
-  const path = isThere ?? places.at(-1);
+  const existing = places.length > 1 ? places.find((each) => existsSync(each)) : undefined;
+  const path = existing ?? places.at(-1);
   if (path === undefined) return undefined;
   return line > 0 ? { path, line } : { path };
 }

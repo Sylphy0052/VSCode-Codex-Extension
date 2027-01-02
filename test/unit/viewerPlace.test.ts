@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { basename, dirname, join } from 'node:path';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { findForBrowser, findToCopy } from '../../src/core/viewer/browse';
 import { isElsewhere, readPlace } from '../../src/core/viewer/place';
 import { onPlatform, temporaryDir } from './helpers';
@@ -129,6 +129,25 @@ describe('ブラウザーで開く資料', () => {
     onTestFinished(() => rmSync(alias));
     expect(findForBrowser('report.html', base(alias))).toEqual({ path: report });
     expect(findForBrowser(report, base(alias))).toEqual({ path: report });
+  });
+
+  it('一時フォルダーの設定を変えていても、`/tmp`へ向かうリンクは開く', () => {
+    const project = outsideDir();
+    vi.stubEnv('TMPDIR', outsideDir());
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const shared = mkdtempSync('/tmp/as-shared-');
+    onTestFinished(() => rmSync(shared, { recursive: true }));
+    const real = write(join(shared, 'a.html'));
+    symlinkSync(real, join(project, 'link.html'));
+    expect(findForBrowser('link.html', base(project))).toEqual({ path: real });
+  });
+
+  it('大文字と小文字の綴りを変えて書いても、外を指すリンクを断る', () => {
+    const real = write(join(outsideDir(), 'x.html'));
+    // 区別する置き場所では別のフォルダーになるので、作業場の綴りのほうを変える
+    symlinkSync(real, join(work, 'link.html'));
+    const other = join(dirname(work), basename(work).toUpperCase());
+    expect(findForBrowser(join(work, 'link.html'), base(other))).toHaveProperty('refusal');
   });
 
   it('作業場がリンクのとき、実体の書き方をした外へ出るリンクも断る', () => {

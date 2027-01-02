@@ -5,6 +5,13 @@ import { resolve } from 'node:path';
 import { fromWslPath } from '../../shared/htmlPaths';
 import { isInside } from '../files';
 
+/** 会話が資料を置く、作業場と一時フォルダー。 */
+export const usualFolders = (cwd: string | undefined): string[] => [
+  ...(cwd === undefined ? [] : [cwd]),
+  tmpdir(),
+  '/tmp',
+];
+
 /** 開いてよい資料の絶対パスか、断る理由。開いてよいのは、会話の作業場か一時フォルダーの中だけ。 */
 export function findDocument(path: string, cwd: string): { path: string } | { refusal: string } {
   if (path === '') return { refusal: 'pathに、HTMLファイルの場所を書く' };
@@ -19,7 +26,7 @@ export function findDocument(path: string, cwd: string): { path: string } | { re
     const isGone = (error as NodeJS.ErrnoException).code === 'ENOENT';
     return { refusal: isGone ? 'その場所にファイルが無い' : `ファイルを確かめられない: ${full}` };
   }
-  if (![cwd, tmpdir(), '/tmp'].some((folder) => isInside(folder, real))) {
+  if (!usualFolders(cwd).some((folder) => isInside(folder, real))) {
     return { refusal: '会話の作業場と一時フォルダーの外にあるので、開けない' };
   }
   const isHtml = [full, real].every((each) => /\.html?$/i.test(each));

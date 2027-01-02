@@ -417,6 +417,12 @@ export class ChatPanels {
         post({ type: 'refused', text: `画像を開けない: ${reasonOf(error)}` });
       }
     };
+    /** 待った後に分かった理由を出す。隠れた画面には届かないので、次に開いたときに出す。 */
+    const tellLate = (text: string): void => {
+      if (isClosed) void vscode.window.showWarningMessage(text);
+      else if (isReady) post({ type: 'refused', text });
+      else held.push({ text });
+    };
     /** ブラウザーの起動を待っている資料。続けて押されても、2つ開かない。 */
     const browsing = new Set<string>();
     const openInBrowser = async (href: string): Promise<void> => {
@@ -425,15 +431,12 @@ export class ChatPanels {
       post({ type: 'browsing', hrefs: [...browsing] });
       const problem = await browse(href, cwd());
       browsing.delete(href);
-      post({ type: 'browsing', hrefs: [...browsing] });
-      if (problem === undefined) return;
-      // 待つ間に隠れた画面には届かないので、次に開いたときに出す
-      if (panel.visible) post({ type: 'refused', text: problem });
-      else held.push({ text: problem });
+      if (!isClosed) post({ type: 'browsing', hrefs: [...browsing] });
+      if (problem !== undefined) tellLate(problem);
     };
     const copy = async (href: string): Promise<void> => {
       const problem = await copyPlace(href, cwd());
-      if (problem !== undefined) post({ type: 'refused', text: problem });
+      if (problem !== undefined) tellLate(problem);
     };
     const handoff = (op: HandoffOp): void => {
       const { handoff: next, origin } = conversation?.info ?? {};

@@ -123,6 +123,20 @@ describe('ほかの環境のブラウザー', () => {
     expect(launched()).toBeUndefined();
   });
 
+  it('VS Codeの返事が無ければ、10秒で待つのをやめる', async () => {
+    vi.stubEnv('WSL_DISTRO_NAME', '');
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    mock.openExternal.mockReturnValueOnce(new Promise(() => undefined));
+    const opening = browse('a.html', work);
+    const ended = vi.fn();
+    void opening.then(ended);
+    await vi.advanceTimersByTimeAsync(9_900);
+    expect(ended).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await opening).toContain('確かめられなかった');
+  });
+
   it('WSLの中で直に動かすVS Codeでも、Windowsのブラウザーを起動する', async () => {
     vi.stubEnv('WSL_DISTRO_NAME', 'Ubuntu');
     expect(await browse('a.html', work)).toBeUndefined();
@@ -162,7 +176,9 @@ describe('資料の場所を写す', () => {
 
   it('Windowsの形に直せなければ、写さずに理由を返す', async () => {
     install(join(tools, 'wslpath'), 'exit 1');
-    expect(await copyPlace('a.html', work)).toContain('コピーできなかった');
+    expect(await copyPlace('a.html', work)).toBe(
+      'パスをコピーできなかった: 場所をWindowsの書き方に直せなかった',
+    );
     expect(vscode.env.clipboard.writeText).not.toHaveBeenCalled();
   });
 });

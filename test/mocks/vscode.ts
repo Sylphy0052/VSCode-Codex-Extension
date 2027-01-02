@@ -64,6 +64,7 @@ export class FakePanel {
     cspSource: 'https://webview.test',
     asWebviewUri: (uri: Uri) => ({ toString: () => `https://webview.test${uri.fsPath}` }),
     postMessage: (message: unknown) => {
+      if (this.isDisposed) throw new Error('Webview is disposed');
       this.posted.push(structuredClone(message));
       return Promise.resolve(true);
     },

@@ -1,7 +1,7 @@
 /** 利用者がボタンで選んだ資料を、ブラウザーで開いてよいかと、写す場所を決める。 */
 import { realpathSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { isInside, isMissing, isUnder } from '../files';
+import { usualFolders } from './document';
 import { isElsewhere, readPlace, withoutSection, type Base } from './place';
 
 /**
@@ -30,13 +30,25 @@ export function findForBrowser(
   if (!isFile || !/\.html?$/i.test(real)) {
     return { refusal: `ブラウザーで開けるのは、HTMLのファイルだけ: ${real}` };
   }
-  const group = [...(base.cwd === undefined ? [] : [base.cwd]), tmpdir(), '/tmp'];
-  const isWrittenInside = group.some((folder) => isUnder(folder, full) || isInside(folder, full));
-  if (isWrittenInside && !group.some((folder) => isInside(folder, real))) {
+  const folders = usualFolders(base.cwd);
+  // 大文字と小文字を区別しない置き場所では、綴りを変えても同じ場所になる
+  const isWrittenInside = folders
+    .flatMap((folder) => [folder, realOf(folder)])
+    .some((folder) => isUnder(folder.toLowerCase(), full.toLowerCase()));
+  if (isWrittenInside && !folders.some((folder) => isInside(folder, real))) {
     return { refusal: `会話の作業場の外を指すリンクなので、開かない。本当の場所: ${real}` };
   }
   // リンクのまま開くと、後で先を差し替えられる
   return { path: real };
+}
+
+/** リンクをたどった先。無いか、たどれなければ、渡した場所のまま。 */
+function realOf(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
 }
 
 /** 写す場所。isLocal: この機械の絶対の場所か。違えば、書いてある文のまま。 */
@@ -45,10 +57,5 @@ export function findToCopy(written: string, base: Base): { path: string; isLocal
   if (isElsewhere(written, base)) return asWritten;
   const full = readPlace(written, base)?.path;
   if (full === undefined) return asWritten;
-  try {
-    return { path: realpathSync.native(full), isLocal: true };
-  } catch {
-    // 無いか、たどれない。書いてある場所を写せば、利用者が確かめられる
-    return { path: full, isLocal: true };
-  }
+  return { path: realOf(full), isLocal: true };
 }

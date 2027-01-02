@@ -1136,6 +1136,41 @@ describe('HTMLの資料の画面', () => {
       expect(refused(chat)).toHaveLength(2);
     });
 
+    /** 起動の返事を、呼ぶまで待たせる。 */
+    function holdLaunch(): (isOpened: boolean) => void {
+      let answer: (isOpened: boolean) => void = () => undefined;
+      mock.openExternal.mockReturnValueOnce(new Promise((done) => (answer = done)));
+      return (isOpened) => answer(isOpened);
+    }
+
+    it('起動を待つ間に画面を作り直しても、ボタンを押せないままにする', async () => {
+      const chat = await openFromChat();
+      const answer = holdLaunch();
+      chat.receive({ type: 'browse', href: 'report.html' });
+      chat.setView({ active: false, visible: false });
+      chat.setView({ active: true, visible: true });
+      chat.posted.length = 0;
+      chat.receive({ type: 'ready' });
+      const kinds = told(chat).map((m) => m.type);
+      expect(kinds.indexOf('browsing')).toBeGreaterThan(kinds.indexOf('reset'));
+      expect(browsing(chat)).toEqual([['report.html']]);
+      answer(true);
+      await vi.waitFor(() => expect(browsing(chat)).toEqual([['report.html'], []]));
+    });
+
+    it('起動を待つ間にタブを閉じたら、開けなかった理由を通知で出す', async () => {
+      const chat = await openFromChat();
+      const answer = holdLaunch();
+      chat.receive({ type: 'browse', href: 'report.html' });
+      chat.dispose();
+      answer(false);
+      await vi.waitFor(() =>
+        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+          expect.stringContaining('起動できなかった'),
+        ),
+      );
+    });
+
     it('会話の作業場から見た場所を写し、写せなければ理由を出す', async () => {
       const chat = await openFromChat();
       chat.receive({ type: 'copyPlace', href: 'report.html#risk' });

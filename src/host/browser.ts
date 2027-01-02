@@ -23,7 +23,7 @@ const SYSTEM_SHELL = 'System32/WindowsPowerShell/v1.0/powershell.exe';
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 $userChoice = 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice'
-$progId = Get-ItemPropertyValue -LiteralPath $userChoice -Name ProgId -ErrorAction SilentlyContinue
+$progId = (Get-ItemProperty -LiteralPath $userChoice -ErrorAction SilentlyContinue).ProgId
 if (!$progId) { $progId = 'https' }
 $commandKey = 'Registry::HKEY_CLASSES_ROOT\' + $progId + '\shell\open\command'
 $key = Get-Item -LiteralPath $commandKey -ErrorAction SilentlyContinue
@@ -35,7 +35,7 @@ if ($browser -match '^[^\\/:]+\.exe$') {
   $appPath = ':\Software\Microsoft\Windows\CurrentVersion\App Paths\' + $browser
   $entry = Get-Item -LiteralPath ('HKCU' + $appPath), ('HKLM' + $appPath) -ErrorAction SilentlyContinue |
     Select-Object -First 1
-  if ($entry) { $browser = $entry.GetValue('') }
+  if ($entry) { $browser = ([string]$entry.GetValue('')).Trim('"') }
 }
 if ($browser -notmatch '^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+\\).+\.exe$') { exit ${NO_BROWSER} }
 Start-Process -FilePath $browser -ArgumentList ('"' + $env:${URL_NAME} + '"')
@@ -45,6 +45,9 @@ Start-Process -FilePath $browser -ArgumentList ('"' + $env:${URL_NAME} + '"')
 export function canBrowse(): boolean {
   return env.remoteName === undefined || env.remoteName === 'wsl';
 }
+
+const INSTEAD = '「パスをコピー」で写した場所をブラウザーに貼る';
+const UNSURE = `ブラウザーの起動を確かめられなかった。開かなければ、${INSTEAD}`;
 
 /** 応答に書いてある資料を、ブラウザーで開く。開けなければ、その理由を返す。 */
 export async function browse(
@@ -60,9 +63,11 @@ export async function browse(
     if (isWsl()) return await launch(fileUrl(await toWindows(path, '-m')), waitMs);
     if (process.platform === 'win32')
       return await launch(fileUrl(path.replaceAll('\\', '/')), waitMs);
-    return (await env.openExternal(Uri.file(path))) ? undefined : 'ブラウザーを起動できなかった';
+    const isOpened = await within(waitMs, env.openExternal(Uri.file(path)));
+    if (isOpened === undefined) return UNSURE;
+    return isOpened ? undefined : `ブラウザーを起動できなかった。${INSTEAD}`;
   } catch (error) {
-    return `ブラウザーを起動できなかった: ${reasonOf(error)}`;
+    return `ブラウザーを起動できなかった: ${reasonOf(error)}。${INSTEAD}`;
   }
 }
 
@@ -83,8 +88,23 @@ export async function copyPlace(
 
 /** -m: `C:/a`の形。-w: `C:\a`の形。 */
 async function toWindows(path: string, form: '-m' | '-w'): Promise<string> {
-  const { stdout } = await run('wslpath', [form, path], { timeout: CONVERT_MS });
-  return stdout.replace(/\r?\n$/, '');
+  try {
+    const { stdout } = await run('wslpath', [form, path], { timeout: CONVERT_MS });
+    return stdout.replace(/\r?\n$/, '');
+  } catch (error) {
+    throw new Error('場所をWindowsの書き方に直せなかった', { cause: error });
+  }
+}
+
+/** 時間までに終わらなければundefined。頼んだ事は止めない。 */
+async function within<T>(ms: number, asked: Thenable<T>): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((done) => (timer = setTimeout(() => done(undefined), ms)));
+  try {
+    return await Promise.race([asked, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** `C:/a b.html` か `//機械名/共有/a.html` を、`file:`のURLにする。 */
@@ -111,9 +131,7 @@ async function launch(url: string, waitMs: number): Promise<string | undefined> 
     return undefined;
   } catch (error) {
     // 止めた後に、ブラウザーが開くこともある
-    if ((error as { killed?: boolean }).killed === true) {
-      return 'ブラウザーの起動を確かめられなかった。開かなければ、「パスをコピー」で写した場所をブラウザーに貼る';
-    }
+    if ((error as { killed?: boolean }).killed === true) return UNSURE;
     throw error;
   }
 }
@@ -122,7 +140,7 @@ async function launch(url: string, waitMs: number): Promise<string | undefined> 
 function reasonOf(error: unknown): string {
   const { code } = error as { code?: unknown };
   if (code === NO_BROWSER) return '既定のブラウザーが見つからない';
-  if (code === 'ENOENT') return '起動に使うWindowsのコマンドが見つからない';
-  if (typeof code === 'number') return `Windowsのコマンドが失敗した（番号${code}）`;
+  if (code === 'ENOENT') return 'PowerShellが見つからない';
+  if (typeof code === 'number') return `PowerShellが失敗した（番号${code}）`;
   return error instanceof Error ? error.message : String(error);
 }
