@@ -27,10 +27,13 @@ function fill(s: Place, count: number, prefix = 'log'): string {
   });
   return names.join('、');
 }
-/** 読ませた後に基準（要約が始まる量の85%）を超え、引き継いだ先では超えない大きさ。 */
+/**
+ * 読ませた後に基準（要約が始まる量の85%）を超え、引き継いだ先では超えない大きさ。囲いの中は、利用者のskillや
+ * MCPの分だけ、始めの量が少ない（約26,000トークン）。
+ */
 const SMALL = 110_000;
-const SMALL_FILES = 2;
-/** 利用者のフックが引き継ぎを求める量（80%）も超える大きさ。囲いの中は、利用者のskillやMCPの分だけ、始めの量が少ない。 */
+const SMALL_FILES = 2.7;
+/** 利用者のフックが引き継ぎを求める量（80%）も超える大きさ。 */
 const HOOKED = 200_000;
 const HOOKED_FILES = 9.2;
 /** CodexとAntigravityで、要約が始まる量と、それを超えずに85%を超えるように発言に足す数字の行の数。 */

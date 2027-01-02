@@ -36,12 +36,18 @@ const ROUTES = {
     'daily-cloudcode-pa.googleapis.com': [
       /^POST \/v1internal:(?:loadCodeAssist|fetchUserInfo|fetchAdminControls|fetchAvailableModels)$/,
       /^POST \/v1internal:(?:streamGenerateContent|generateContent|countTokens)$/,
-      /^POST \/v1internal:(?:listExperiments|retrieveUserQuotaSummary|writeTrajectoryAcls)$/,
+      /^POST \/v1internal:(?:listExperiments|retrieveUserQuotaSummary)$/,
     ],
     'www.googleapis.com': [/^GET \/oauth2\/v2\/userinfo$/],
     'oauth2.googleapis.com': [/^POST \/token$/],
   },
 };
+/** WebSocketに切り替えてよい道。切り替えた後は中を見られないので、Codexが応答を受ける口だけにする。 */
+const isSocketRoute = ({ method, url, headers }) =>
+  isOpenRoute([/^GET \/backend-api\/codex\/responses$/], method, url) &&
+  headers.upgrade?.toLowerCase() === 'websocket';
+/** 道を変えずに、別のMETHODとして扱わせる見出し。 */
+const OVERRIDES = /^x-(?:http-)?method(?:-override)?$/;
 /** 選んだCLIの、宛先ごとの道。 */
 export const routesOf = (clis) => Object.assign({}, ...clis.map((cli) => ROUTES[cli]));
 /** 通してよい頼みか。道は、問いの部分（?の後ろ）を除いた、届いたままの文で見る。 */
@@ -93,7 +99,10 @@ export function startRelay({ path, folder, routes, isLoose, nameOf }) {
   const certs = makeCerts(folder, Object.keys(routes));
   /** 通してよいか。数えて、答える。宛先は、つなぐ時に頼んだ名前だけで、見出しの名前が違えば断る。 */
   const isOpen = (host, { method, url, headers }) => {
-    const isFine = headers.host === host && (isLoose || isOpenRoute(routes[host], method, url));
+    const isFine =
+      headers.host === host &&
+      !Object.keys(headers).some((name) => OVERRIDES.test(name)) &&
+      (isLoose || isOpenRoute(routes[host], method, url));
     note(`${isFine ? '通した' : '断った'} ${host} ${method} ${shownPath(url)}`);
     return isFine;
   };
@@ -126,7 +135,8 @@ export function startRelay({ path, folder, routes, isLoose, nameOf }) {
     // Codexは、WebSocketで応答を受ける
     server.on('upgrade', (request, near, head) => {
       near.on('error', () => {});
-      if (!isOpen(host, request)) {
+      // 切り替えを頼んでも、先へは何も送らずに断る
+      if (!isOpen(host, request) || !isSocketRoute(request)) {
         near.end(`HTTP/1.1 403 Forbidden\r\n${Object.entries(REFUSED).flat().join(': ')}\r\n\r\n`);
         return;
       }

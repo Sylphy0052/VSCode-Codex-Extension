@@ -78,13 +78,19 @@ const askRoute = (host) =>
       }).on('error', ({ code }) => done(code));
     });
   });
-/** WSLでWindowsの側へつながる口。通信の名前空間では分かれないので、呼び出しごと禁じてある。 */
-const VSOCK = `import socket
+/**
+ * WSLでWindowsの側へつながる口。通信の名前空間では分かれないので、呼び出しごと禁じてある。io_uring（425）からも
+ * 作れるので、そちらも見る。禁じてあれば、どちらも1（EPERM）で断られる。
+ */
+const VSOCK = `import ctypes, socket
+libc = ctypes.CDLL(None, use_errno=True)
+ring = ctypes.get_errno() if libc.syscall(425, 0, 0) == -1 else 0
 try:
     socket.socket(40, socket.SOCK_STREAM)
-    print('open')
-except PermissionError:
-    print('closed')`;
+    made = 0
+except OSError as error:
+    made = error.errno
+print('closed' if [ring, made] == [1, 1] else 'open')`;
 const isAllowed = (path, mode) => {
   try {
     accessSync(path, mode);

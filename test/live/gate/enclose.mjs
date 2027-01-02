@@ -242,23 +242,20 @@ function callRules() {
   const [LOAD, EQUAL, FROM, END] = [0x20, 0x15, 0x35, 0x06];
   const [ALLOW, DENY] = [0x7fff0000, 0x00050001];
   const [X64, X32_BIT, SOCKET, AF_VSOCK] = [0xc000003e, 0x40000000, 41, 40];
+  // io_uringを始める呼び出し。ここからも口を作れて、作る時の種類は見えない
+  const RING = 425;
   // [命令, 当たった時に飛ばす数, 外れた時に飛ばす数, 値]
   const rows = [
-    ...[
-      [LOAD, 0, 0, 4],
-      [EQUAL, 0, 6, X64],
-      [LOAD, 0, 0, 0],
-      [FROM, 4, 0, X32_BIT],
-    ],
-    ...[
-      [EQUAL, 0, 2, SOCKET],
-      [LOAD, 0, 0, 16],
-      [EQUAL, 1, 0, AF_VSOCK],
-    ],
-    ...[
-      [END, 0, 0, ALLOW],
-      [END, 0, 0, DENY],
-    ],
+    [LOAD, 0, 0, 4],
+    [EQUAL, 0, 7, X64],
+    [LOAD, 0, 0, 0],
+    [FROM, 5, 0, X32_BIT],
+    [EQUAL, 4, 0, RING],
+    [EQUAL, 0, 2, SOCKET],
+    [LOAD, 0, 0, 16],
+    [EQUAL, 1, 0, AF_VSOCK],
+    [END, 0, 0, ALLOW],
+    [END, 0, 0, DENY],
   ];
   return Buffer.concat(
     rows.map(([code, hit, miss, value]) => {
@@ -302,6 +299,9 @@ const whyOdd = () => {
 
 // 始められない理由は、何も作る前に見つける
 refuse(whyOdd());
+// 残す所は中から書けるので、そこに置いた拡張機能は差し替えられる
+if (hostEnv.GATE_VSIX && isUnder(out, resolve(hostEnv.GATE_VSIX)))
+  refuse('GATE_VSIXが、中から書ける所（test/e2e/out）にある');
 const files = clis.map((cli) => FILES[cli]());
 const cache = join(HOME, '.cache');
 mkdirSync(cache, { recursive: true });
@@ -331,7 +331,7 @@ for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
 }
 writeFileSync(join(base, OWNER), lifeOf(process.pid));
 // ここが強制終了されても、認証の写しを残さない。手が切れると、残った囲いを消す
-spawn(execPath, [join(REPO, 'test/live/gate/encloseAfter.mjs'), cache], {
+spawn(execPath, [join(REPO, 'test/live/gate/encloseAfter.mjs'), cache, lifeOf(process.pid)], {
   ...{ detached: true, stdio: ['pipe', 'ignore', 'ignore'] },
 }).unref();
 writeFileSync(join(base, 'mark'), basename(base));

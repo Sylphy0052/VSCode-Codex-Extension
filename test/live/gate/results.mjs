@@ -127,7 +127,10 @@ export function keep(dir) {
   return to;
 }
 
-/** 画面の画像を残す。利用者のメールアドレスは、画面の文を書き換えてから撮る。 */
+/**
+ * 画面の画像を残す。利用者のメールアドレスは、画面の文を書き換えてから撮る。入力欄の中などは書き換えないので、
+ * 画像は手元だけで見て、外へ出さない。
+ */
 export async function shoot(page, options) {
   const hide = ([source, flags]) => {
     // 4は、文だけ

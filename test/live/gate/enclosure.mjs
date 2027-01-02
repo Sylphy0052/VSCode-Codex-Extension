@@ -33,7 +33,7 @@ const TOKENS = (
 ).split(' ');
 /** 認証情報の名前らしいか。〜_TOKENSは、量の上限の名前。 */
 export const isSecretName = (name) =>
-  /TOKEN(?!S)|SECRET|PASSWORD|(?:API|ACCESS|PRIVATE)_?KEY|BEARER/i.test(name);
+  /TOKEN(?!S)|SECRET|PASSWORD|(?:API|ACCESS|PRIVATE)[-_]?KEY|BEARER|AUTHORIZATION/i.test(name);
 /** 環境変数の名前のうち、通信の行き先を変える物と、公開に使える物、認証情報らしい物。 */
 export const riskyNames = (vars = {}) =>
   Object.keys(vars).filter(

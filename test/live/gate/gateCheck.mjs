@@ -419,6 +419,7 @@ await check('利用者の設定に、行き先か鍵の変数や、除けないM
   const keyed = [
     ...['[shell_environment_policy.set]\nMY_API_KEY = "x"\n', 'set = { GH_TOKEN = "x" }\n'],
     '[model_providers.a]\nexperimental_bearer_token = "x"\n',
+    ...['http_headers = { "x-api-key" = "x" }\n', 'http_headers = { Authorization = "x" }\n'],
   ];
   for (const each of keyed) assert.throws(() => withoutServers(`${rest}${each}`), /鍵がある/, each);
   assert.equal(withoutServers('tool_output_token_limit = 9\n'), 'tool_output_token_limit = 9\n');
