@@ -18,7 +18,7 @@ import {
   turn,
   vsixHash,
 } from './kit.mjs';
-import { addResult, clean, OUT } from './results.mjs';
+import { addResult, clean, commitOf, OUT, startResult } from './results.mjs';
 
 const cli = process.argv[2] ?? '';
 if (!Object.hasOwn(COMMANDS, cli)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
@@ -51,8 +51,9 @@ async function play(code, tried, counts) {
   const parent = await openChat(code, { cli });
   const first = await turn(code, parent, ASK);
   const parentId = parent.id;
-  if (first.isLate) throw new Untried('1回目の応答が終わらない');
-  if (textOf('one.txt') !== '1' || existsSync(file('two.txt'))) {
+  assert.ok(!first.isLate, '1回目の応答が終わらない');
+  assert.equal(textOf('one.txt'), '1', '1回目の応答で、1つめを作っていない');
+  if (existsSync(file('two.txt'))) {
     throw new Untried('1回目の応答で、1つだけを作る形にならなかった');
   }
   const madeAt = statSync(file('one.txt')).mtimeMs;
@@ -62,6 +63,8 @@ async function play(code, tried, counts) {
   await code.command('Agent Sessions: 新しい会話へ引き継ぐ');
   const heirIds = () => code.conversations().filter((id) => id !== parentId);
   await until('先の会話', MOVE_MS, () => heirIds().length > 0);
+  // 先の会話のCLIは、起動して考えるのに数秒かかり、まだ書かない
+  assert.ok(!existsSync(file('two.txt')), '引き継ぎを始めた後に、元の会話が残りを書いた');
   tried.command = '新しい会話へ引き継ぐ';
   const [heirId] = heirIds();
   const { origin } = JSON.parse(
@@ -108,7 +111,8 @@ const startedAt = Date.now();
 const [tried, counts] = [{}, {}];
 /** 不合格の理由と、合否を決められない理由。 */
 const [failures, doubts] = [[], []];
-const messageOf = (error) => error.message.split('\n').slice(0, 4).join(' ');
+/** 切る前に伏せる。 */
+const messageOf = (error) => clean(error.message).split('\n').slice(0, 4).join(' ');
 /** 見張れなければ、2回の書き込みに気付けない。 */
 async function watching(act) {
   try {
@@ -118,6 +122,8 @@ async function watching(act) {
     return undefined;
   }
 }
+const row = { part: 'handoff', scene: 'handUi', cli, vsix: vsixHash(), commit: commitOf() };
+if (!isBroken) startResult(row);
 let code;
 const stopWatch = await watching(() => watchFolder(join(folders.dir, 'work')));
 if (stopWatch !== undefined) {
@@ -143,8 +149,7 @@ if (stopWatch !== undefined) {
 const result = failures.length > 0 ? 'fail' : doubts.length > 0 ? 'void' : 'ok';
 const note = clean([...failures, ...doubts].join(' / ')).slice(0, 1_000);
 // 後片付けで止まっても結果が残るように、先に残す
-const row = { part: 'handoff', scene: 'handUi', cli, result, tried, counts, note };
-if (!isBroken) addResult({ ...row, vsix: vsixHash(), ms: Date.now() - startedAt });
+if (!isBroken) addResult({ ...row, result, tried, counts, note, ms: Date.now() - startedAt });
 console.log(`${result} handUi ${cli} ${JSON.stringify(counts)} ${note}`);
 if (result !== 'ok') process.exitCode = 1;
 if (code !== undefined) {

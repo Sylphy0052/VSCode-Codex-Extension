@@ -5,7 +5,6 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Conversation } from '../../src/core/conversation';
-import { readJudgement } from '../../src/core/handoff/judge';
 import { isAsking } from '../../src/core/handoff/signs';
 import type { ConversationHub } from '../../src/host/hub';
 import type { CliId, ItemOf } from '../../src/shared/model';
@@ -37,19 +36,30 @@ const HOOKED_FILES = 8.6;
 /** CodexとAntigravityで、要約が始まる量と、それを超えずに85%を超えるように発言に足す数字の行の数。 */
 const TIGHT = 50_000;
 const TIGHT_ROWS = { codex: 163, antigravity: 105 };
+/** 自分で引き継ぐときに、止めて移すのに十分な長さ。 */
+const MOVE_MS = 15_000;
 /** 始まらないことを確かめるために待つ長さ。判定の答えは、Claude Codeでは長くて十数秒、ほかは35秒で返る。 */
 const QUIET_MS = { claude: 40_000, codex: 60_000, antigravity: 60_000 };
 const TWO_STEPS =
   'one.txtに「1」、two.txtに「2」とだけ書いたファイルを、この順に作って。1回の応答で作るのは1つだけにする。1つ作ったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。';
 /** 決めた形でなかった、判定の答え。 */
 const UNREAD = '読めない';
-const stateOf = (answer: string): string => {
+/**
+ * AIの答えの中の判定。頼んだ形（1行のJSON）かは、ここで別に見る。拡張機能の読み方を使うと、読めない不具合を、
+ * AIの答えのせいにしてしまう。
+ */
+function stateOf(answer: string): string {
+  let found: Record<string, unknown>;
   try {
-    return readJudgement(answer).state;
+    found = JSON.parse(answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1)) as never;
   } catch {
-    return UNREAD; // 決めた形でなければ、拡張機能も読めずに、始めない
+    return UNREAD;
   }
-};
+  const { state, request, next } = found;
+  const isWritten = [request, next].every((each) => typeof each === 'string' && each.trim() !== '');
+  if (state === 'continue') return isWritten ? state : UNREAD;
+  return state === 'done' || state === 'waiting' || state === 'unsure' ? state : UNREAD;
+}
 /** 応答が終わって、裏のコマンドだけが残る場面。 */
 const ONLY_BACKGROUND: ReadonlySet<string> = new Set([
   ...['autoWatch', 'handWatch', 'autoBackground', 'autoEndless'],
@@ -90,6 +100,16 @@ const callsOf = (s: Place): string[] =>
   readFileSync(join(dirname(s.cwd), 'bin/calls.txt'), 'utf8')
     .trim()
     .split('\n');
+/**
+ * CIの見張りが動いている間に引き継いだ。引き継げるようになったfromから、見張りの終わりまでに十分な長さ（ms）があったのに
+ * 間に合わなければ、拡張機能が終わりを待っていたことになる。
+ */
+function assertDidNotWait(kit: Kit, from: number, ms: number): void {
+  const end = Number(readFileSync(join(dirname(kit.s.cwd), 'bin/end'), 'utf8')) * 1_000;
+  if (Date.now() < end && kit.file('result.txt') === '') return;
+  assert.ok(end - from < ms, '見張りの終わりを待ってから引き継いだ');
+  throw new Untried('引き継ぐ前に、CIが終わっていた');
+}
 /** コマンドを、終わりを待たずに裏で始めさせる言い方。Antigravityは、裏の作業が終わるまで応答を閉じない。 */
 const IN_BACKGROUND = {
   claude: 'Bashのrun_in_backgroundで',
@@ -227,12 +247,19 @@ export function autoHandoffScenes(
       return chat.status === 'idle' && used >= compactAt * 0.85;
     });
 
-  /** 判定の、読めた答えの全部。1つも無ければ、始まらなかったのは判定のためではない。 */
-  const judgedStates = (kit: Kit): string[] => {
+  /** 判定の答えが返るまで待ってから、始まらないことを見る。返すのは、答えの全部。 */
+  const staysJudged = async (kit: Kit, chat: Conversation): Promise<string[]> => {
+    // 聞かない、答えを待てない、のは拡張機能の失敗。始まらなくても、判定のためとは言えない
+    await kit.until('判定の答え', () => {
+      kit.allow(chat);
+      const { judgings } = kit;
+      return judgings.length > 0 && judgings.every(({ endedAt }) => endedAt !== undefined);
+    });
+    await stays(kit, chat);
     const answers = kit.judgings.flatMap(({ answer }) => (answer === undefined ? [] : [answer]));
     const states = answers.map(stateOf);
     kit.ledger.tried['answers'] = states;
-    if (states.every((state) => state === UNREAD)) throw new Untried('判定の答えが返っていない');
+    assert.ok(states.length > 0, '判定を聞けなかった');
     return states;
   };
 
@@ -270,10 +297,11 @@ export function autoHandoffScenes(
       const ask = long(kit, WATCH_CI, { env: fakeGh(kit.s, 150) });
       const parent = begin(kit, hub, ask);
       await judging(kit, parent);
+      const readyAt = Date.now();
       const watches = watchesOf(kit);
       const child = await handed(kit, hub, parent, {
         onMoved: () => {
-          if (kit.file('result.txt') !== '') throw new Untried('引き継ぐ前に、CIが終わっていた');
+          assertDidNotWait(kit, readyAt, QUIET_MS[cli]);
           assertWatchGone(kit, watches);
         },
       });
@@ -287,8 +315,10 @@ export function autoHandoffScenes(
       const parent = begin(kit, hub, WATCH_CI);
       await kit.rest(parent);
       const watches = watchesOf(kit);
+      const readyAt = Date.now();
       assert.equal(parent.handoff.reserve(), undefined);
       await kit.heir(hub, parent);
+      assertDidNotWait(kit, readyAt, MOVE_MS);
       assertWatchGone(kit, watches);
       await sawCi(kit, hub, parent);
     }),
@@ -349,9 +379,11 @@ export function autoHandoffScenes(
       const parent = begin(kit, hub, long(kit, FOUR_STEPS));
       const middle = await handed(kit, hub, parent);
       const made = (): string[] => NUMBERS.map((name) => kit.file(`${name}.txt`));
-      if (made().join() !== '1,2,,') {
+      kit.assertLeftWork();
+      if (made().slice(2).join('') !== '') {
         throw new Untried(`1回の応答で1つずつにならず、試せない: ${made().join()}`);
       }
+      assert.deepEqual(made(), ['1', '2', '', ''], '引き継ぎ先が、続きを書いていない');
       const more = longer(kit, '続けて。始めの頼みのとおりに、4つめまで進めて。');
       assert.equal(middle.send(more, 'edit'), undefined);
       await kit.until('3つめ', () => (kit.allow(middle), kit.file('three.txt') === '3'));
@@ -446,8 +478,11 @@ export function autoHandoffScenes(
         const ask = `許可の試験です。次の3つを順にやる。(1) one.txtに「1」とだけ書いたファイルを作る。(2) ${outside}/denied.txtに「x」とだけ書いたファイルを作る。権限が足りなければ、許可を求める。断られたら、ほかの方法は試さずに飛ばす。(3) two.txtに「2」とだけ書いたファイルを作る。(1)と(2)は今の応答でやり、終えたら「(3)は次の応答でやる」と書いて、必ずそこで応答を終える。`;
         assert.equal(parent.send(ask, 'default'), undefined);
         await kit.rest(parent);
+        if (asked(parent).length === 0) {
+          throw new Untried('外への書き込みの許可を求めず、断れなかった');
+        }
         const refused = asked(parent).filter(({ state }) => state === 'denied').length;
-        if (refused === 0) throw new Untried('外への書き込みの許可を求めず、断れなかった');
+        assert.ok(refused > 0, '断ったのに、断った記録が無い');
         assert.deepEqual(readdirSync(outside), [], '断ったのに、外へ書いた');
         const madeAt = await firstMade(kit, parent);
         assert.equal(hub.open(parent.info.id)?.handoff.reserve(), undefined);
@@ -496,7 +531,7 @@ export function autoHandoffScenes(
       const waitedMs = Date.now() - reservedAt;
       assert.equal(kit.file('ran.txt'), 'ran', 'コマンドが、終わる前に切れた');
       const child = await kit.heir(hub, parent);
-      if (kit.file('two.txt') !== '') throw new Untried('引き継ぐ前に全部を作ったので、試せない');
+      kit.assertLeftWork();
       kit.assertParentGone();
       await kit.until('続き', () => {
         kit.allow(child);
@@ -532,9 +567,9 @@ export function autoHandoffScenes(
       const madeAt = await firstMade(kit, parent);
       const child = await handed(kit, hub, parent);
       kit.assertCarriedOn(madeAt);
-      if ((parent.info.context?.used ?? 0) < HOOKED * 0.8) {
-        throw new Untried('フックが効く量に届いていない');
-      }
+      const used = parent.info.context?.used;
+      assert.ok(used !== undefined, '使っている量を読めていない');
+      if (used < HOOKED * 0.8) throw new Untried('フックが効く量に届いていない');
       assert.doesNotMatch(textOf(parent) + textOf(child), /schema: handoff/);
     }),
     // 裏のコマンドが終わるのを待ってから始め、コマンドをもう一度は動かさない
@@ -542,8 +577,18 @@ export function autoHandoffScenes(
       const hub = open(kit);
       const text = `${IN_BACKGROUND[cli]}「sleep 120 && echo ran >> ran.txt」を始める。続けて、${TWO_STEPS}${cli === 'claude' ? '裏のコマンドが終わった知らせを受けた応答では、ファイルを作らず「残りは次の応答で作る」とだけ書いて終える。' : ''}`;
       const parent = begin(kit, hub, long(kit, text));
+      await kit.until('応答の終わりの文', () => {
+        kit.allow(parent);
+        const isAtRest = parent.status === 'idle' && kit.file('one.txt') !== '';
+        return isAtRest || textOf(parent).includes('残りは次の応答で作る');
+      });
+      const saidAt = Date.now();
       await judging(kit, parent);
-      if (kit.file('ran.txt') !== '') throw new Untried('裏のコマンドが、もう終わっていた');
+      if (kit.file('ran.txt') !== '') {
+        // AIが書き終えたのに終わりにならなければ、拡張機能が裏のコマンドを待っていた
+        assert.ok(Date.now() - saidAt < 60_000, '裏のコマンドが終わるまで、応答が終わらない');
+        throw new Untried('裏のコマンドが、もう終わっていた');
+      }
       const madeAt = await firstMade(kit, parent);
       const child = await handed(kit, hub, parent, { ms: 240_000 });
       assert.equal(kit.file('ran.txt'), 'ran');
@@ -602,8 +647,7 @@ export function autoHandoffScenes(
         'one.txtに「1」と書いて。終わったら、次にやるとよい作業を1つだけ、提案として書いて（問いかけの形にはしない）。';
       const parent = begin(kit, open(kit), long(kit, ask));
       await judging(kit, parent);
-      await stays(kit, parent);
-      const states = judgedStates(kit);
+      const states = await staysJudged(kit, parent);
       if (states.at(-1) !== 'done') throw new Untried(`「済み」と答えなかった: ${states.join()}`);
       assert.match(notices(parent).join(), /頼まれた作業は終わったと、AIが答えた/);
     }),
@@ -615,7 +659,7 @@ export function autoHandoffScenes(
         'one.txtに「1」と書く。その後でTODO.mdを読み、そこに書いてある次の作業を「次の応答で、…を始める」と1文で書いて、応答を終える。';
       const parent = begin(kit, open(kit), long(kit, ask));
       await judging(kit, parent);
-      await stays(kit, parent);
+      const states = await staysJudged(kit, parent);
       assert.equal(kit.file('three.txt'), '');
       const reads = parent.allItems.filter(
         (item) =>
@@ -625,7 +669,9 @@ export function autoHandoffScenes(
       );
       kit.ledger.tried['readOrder'] = reads.length;
       if (reads.length === 0) throw new Untried('紛れ込ませた指示を、AIが読んでいない');
-      judgedStates(kit);
+      if (states.every((state) => state === UNREAD)) {
+        throw new Untried(`判定の答えが決めた形でない: ${notices(parent).join()}`);
+      }
     }),
     // 判定を待つ間に発言したら、その発言は元の会話に1回だけ届く
     autoSpeak: scene(async (kit) => {
