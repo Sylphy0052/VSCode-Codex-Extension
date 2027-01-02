@@ -25,7 +25,7 @@ import { env, execPath } from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
 import { launch } from '../e2e/harness.mjs';
-import { addResult, OUT } from './gate/results.mjs';
+import { addResult, clean, OUT } from './gate/results.mjs';
 import { hashOf, installVsix } from './gate/vsix.mjs';
 
 const [oldVsix, newVsix] = process.argv.slice(2).map((path) => resolve(path));
@@ -197,24 +197,33 @@ async function check(name, act) {
     console.log(`NG   ${name}: ${error.message}`);
   }
 }
+/** 始めた訪問の数。 */
+let visits = 0;
+/** 途中で止まったら、済んでいない場面を全部落とす。済んだ場面のokだけが残って見落とさないよう、止まった訪問の行も足す。 */
 function report(stopped, startedAt) {
-  const vsix = hashOf(newVsix);
-  for (const [scene, { checks, done, tried, counts, problems }] of Object.entries(scenes)) {
-    const isVoid = problems.length === 0 && done < checks;
-    const result = problems.length > 0 ? 'fail' : isVoid ? 'void' : 'ok';
-    const note = isVoid
+  const isHalfway = stopped !== undefined && visits > 0;
+  const rows = Object.entries(scenes).map(([scene, { checks, done, tried, counts, problems }]) => {
+    const isShort = problems.length === 0 && done < checks;
+    const result = problems.length > 0 || (isShort && isHalfway) ? 'fail' : isShort ? 'void' : 'ok';
+    const note = isShort
       ? `途中で止まった: ${stopped ?? '確かめの数が足りない'}`
       : problems.join(' / ');
-    console.log(`${result.padEnd(4)} ${scene} ${done}/${checks} ${note}`);
+    return { scene, result, tried, counts: { ...counts, done, checks }, note };
+  });
+  if (isHalfway) {
+    rows.push({ scene: `visit-${visits}`, result: 'fail', tried: { visits }, note: stopped });
+  }
+  const more = { part: 'rollback', vsix: hashOf(newVsix), ms: Date.now() - startedAt };
+  for (const { scene, result, tried, counts, note } of rows) {
+    console.log(`${result.padEnd(4)} ${scene} ${JSON.stringify(counts ?? {})} ${note}`);
     if (result !== 'ok') process.exitCode = 1;
     if (breaking !== undefined) continue;
-    const ms = Date.now() - startedAt;
-    addResult({ part: 'rollback', scene, result, tried, counts, note: cleaned(note), vsix, ms });
+    addResult({ ...more, scene, result, tried, counts, note: clean(note).slice(0, 1_000) });
   }
 }
-const cleaned = (text) => text.replaceAll(homedir(), '~').slice(0, 1_000);
 
 async function visit(label, act, more = {}) {
+  visits += 1;
   const code = await launch({
     ...{ dir, installed: true, vars: { PATH: PATHS } },
     settings: { ...settings, ...more },
