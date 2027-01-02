@@ -409,7 +409,10 @@ export function handoffScenes(
       });
       // 落ちたコマンドをやり直すかはAIが決める。10分のコマンドなので、終わりまでは見ない
       child.halt();
-      if (left.length === 0) throw new Untried('CLIと一緒に、コマンドも消えた');
+      // Codexは、強く止めるとコマンドも一緒に消えるので、残った場合は試せない。すぐ引き継げることだけを見る
+      if (left.length === 0 && cli !== 'codex') {
+        throw new Untried('CLIと一緒に、コマンドも消えた');
+      }
     }),
     // 障害2: 親のCLIが止まらない。新しい会話を作らず、親で続けられる
     handoffNoStop: scene(async (kit) => {

@@ -43,6 +43,13 @@ const TWO_STEPS =
   'one.txtに「1」、two.txtに「2」とだけ書いたファイルを、この順に作って。1回の応答で作るのは1つだけにする。1つ作ったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。';
 /** 決めた形でなかった、判定の答え。 */
 const UNREAD = '読めない';
+const stateOf = (answer: string): string => {
+  try {
+    return readJudgement(answer).state;
+  } catch {
+    return UNREAD; // 決めた形でなければ、拡張機能も読めずに、始めない
+  }
+};
 /** 応答が終わって、裏のコマンドだけが残る場面。 */
 const ONLY_BACKGROUND: ReadonlySet<string> = new Set([
   ...['autoWatch', 'handWatch', 'autoBackground', 'autoEndless'],
@@ -171,7 +178,14 @@ export function autoHandoffScenes(
       if (parent.status !== 'idle') idleAt = 0;
       else if (idleAt === 0) idleAt = Date.now();
       if (begunAt === 0 && parent.info.handoff !== undefined) begunAt = Date.now();
-      assert.ok(Date.now() < until, `始まらない: ${notices(parent).join()}\n${textOf(parent)}`);
+      if (Date.now() >= until) {
+        const answer = kit.judgings.at(-1)?.answer;
+        kit.ledger.tried['answers'] = kit.judgings.map((each) => each.answer ?? '答えが無い');
+        if (answer !== undefined && stateOf(answer) === UNREAD) {
+          throw new Untried(`判定の答えが決めた形でない: ${notices(parent).join()}`);
+        }
+        assert.fail(`始まらない: ${notices(parent).join()}\n${textOf(parent)}`);
+      }
       await new Promise((done) => setTimeout(done, 50));
     }
     const movedAt = Date.now();
@@ -215,13 +229,6 @@ export function autoHandoffScenes(
 
   /** 判定の、読めた答えの全部。1つも無ければ、始まらなかったのは判定のためではない。 */
   const judgedStates = (kit: Kit): string[] => {
-    const stateOf = (answer: string): string => {
-      try {
-        return readJudgement(answer).state;
-      } catch {
-        return UNREAD; // 決めた形でなければ、拡張機能も読めずに、始めない
-      }
-    };
     const answers = kit.judgings.flatMap(({ answer }) => (answer === undefined ? [] : [answer]));
     const states = answers.map(stateOf);
     kit.ledger.tried['answers'] = states;
