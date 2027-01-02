@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
-import type { AgentProvider } from '../../src/core/agent';
+import type { AgentProvider, AgentSession } from '../../src/core/agent';
 import type { Conversation } from '../../src/core/conversation';
 import { JUDGE_QUESTION } from '../../src/core/handoff/judge';
 import type { ImageDesk } from '../../src/core/image/desk';
@@ -76,8 +76,6 @@ export class Kit {
   readonly ledger: Ledger;
   /** 自動の引き継ぎの判定。聞いた順。 */
   readonly judgings: Judging[] = [];
-  /** 引き継ぎ先が動く前に、残りの作業（two.txt）がもう済んでいたか。 */
-  private isAllDone: boolean | undefined;
   private readonly heirs = new Set<string>();
 
   constructor(
@@ -94,13 +92,14 @@ export class Kit {
     });
   }
 
-  /** 判定を聞いたことと、その答えを控える。中身は変えない。 */
-  private listening(provider: AgentProvider): AgentProvider {
+  /** 動かしたCLIと、判定を聞いたことと、その答えを控える。中身は変えない。 */
+  private listening(provider: AgentProvider, sessions: AgentSession[]): AgentProvider {
     const { ask } = provider;
     return {
       ...provider,
       start: (options) => {
         const session = provider.start(options);
+        sessions.push(session);
         const own = session.ask?.bind(session);
         if (own !== undefined) session.ask = (question) => this.hear(question, own(question));
         return session;
@@ -135,17 +134,23 @@ export class Kit {
     assert.equal(isGroupAlive(this.parentPid), false, '引き継いだ後も、親のCLIが残っている');
   }
   get parentPid(): number {
-    const pid = Number(readFileSync(this.pidFile, 'utf8').split('\n')[0]);
-    assert.ok(pid > 0);
+    const [pid] = this.startedClis();
+    assert.ok(pid !== undefined && pid > 0);
     return pid;
+  }
+  /** いつものCLIとして起動した物の番号。起動した順。 */
+  private startedClis(): number[] {
+    if (!existsSync(this.pidFile)) return [];
+    return readFileSync(this.pidFile, 'utf8').trim().split('\n').filter(Boolean).map(Number);
   }
 
   window(): ConversationHub {
     const store = new ConversationStore(this.root);
     const providers = [...this.make(() => this.command ?? this.usual)];
+    const sessions: AgentSession[] = [];
     const hub = new ConversationHub(
       store,
-      new Map(providers.map(([id, provider]) => [id, this.listening(provider)])),
+      new Map(providers.map(([id, provider]) => [id, this.listening(provider, sessions)])),
       {
         onReveal: () => undefined,
         onUndelivered: () => undefined,
@@ -158,7 +163,10 @@ export class Kit {
         ...(this.images === undefined ? {} : { images: this.images }),
       },
     );
-    this.ledger.follow(hub);
+    this.ledger.follow(hub, {
+      held: () => sessions.flatMap(({ pid }) => (pid === undefined ? [] : [pid])),
+      started: () => this.startedClis(),
+    });
     this.hubs.push(hub);
     return hub;
   }
@@ -215,7 +223,6 @@ export class Kit {
       '引き継ぎ先',
       () => hub.store.readMeta(parent.info.id)?.closed && parent.info.handoff?.heir,
     );
-    this.isAllDone ??= this.file('two.txt') !== '';
     // 元の会話が閉じ、先の会話ができた
     this.ledger.tried['handedOver'] = this.heirs.add(id).size;
     const child = hub.open(id);
@@ -236,9 +243,14 @@ export class Kit {
   script(name: string, body: string): string {
     return writeScript(join(this.s.cwd, name), body);
   }
+  /** 残りの作業（two.txt）が、引き継ぎを始めた時にもう済んでいれば、試せない。始めた後に書いた物は、控えの側が落とす。 */
+  assertLeftWork(): void {
+    if (!this.ledger.hadAtHandoff('two.txt')) return;
+    throw new Untried('引き継ぐ前に全部を作ったので、試せない');
+  }
   /** 続きが1回だけ進み、済んだ作業をやり直していない。 */
   assertCarriedOn(madeAt: number, conversations = 2): void {
-    if (this.isAllDone === true) throw new Untried('引き継ぐ前に全部を作ったので、試せない');
+    this.assertLeftWork();
     assert.equal(this.file('two.txt'), '2');
     assert.equal(this.madeAt(), madeAt, '済んだ作業をやり直した');
     assert.equal(this.count(), conversations);
@@ -264,8 +276,11 @@ export function runningWith(isMatch: (args: readonly string[]) => boolean): numb
     try {
       const args = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0');
       return isMatch(args) ? [Number(name)] : [];
-    } catch {
-      return []; // 読む前に終わった
+    } catch (error) {
+      // 読む前に終わった。ほかの失敗を、動いていないことにしない
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== 'ENOENT' && code !== 'ESRCH') throw error;
+      return [];
     }
   });
 }

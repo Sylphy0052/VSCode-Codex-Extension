@@ -43,7 +43,8 @@ const recordsOf = (talks) =>
   );
 /**
  * 1回引き継いだ会話の記録を作る。mutate: 残す直前に、会話の中身を壊す。cliSide: CLIの側の記録を壊す。
- * asks: 送る文。queued: 待ち行列に残す文。tried: 場面が残す証拠。
+ * asks: 送る文。queued: 待ち行列に残す文。tried: 場面が残す証拠。clis: 動かしたことにするCLIの番号。
+ * settleMs: 会話が落ち着くのを待つ長さ。
  */
 function play(scene, how = {}) {
   const {
@@ -60,15 +61,19 @@ function play(scene, how = {}) {
     if (records[ref] === undefined) throw new Error('記録が無い');
     return { items: records[ref].map((text) => ({ kind: 'user', text })), hasMore: false };
   };
-  const ledger = new Ledger(cwd, root, readPast);
+  const ledger = new Ledger(cwd, root, readPast, how.settleMs);
   Object.assign(ledger.tried, tried);
+  const store = new ConversationStore(root);
   const hub = {
-    create: () => ({ allItems: [], send: () => undefined }),
+    store,
+    create: () => ({ info: { id: 'parent' }, allItems: [], send: () => undefined }),
     open: () => undefined,
     dispose: () => undefined,
   };
-  ledger.follow(hub);
+  ledger.follow(hub, how.clis);
   const file = (name, text) => writeFileSync(join(cwd, name), text);
+  /** 会話の記録を、拡張機能と同じ所から書き換える。 */
+  const rewrite = (id, more) => store.writeMeta({ ...store.readMeta(id), ...more });
   const run = async () => {
     const chat = hub.create();
     for (const ask of asks) chat.send(ask, 'edit');
@@ -83,7 +88,6 @@ function play(scene, how = {}) {
     mutate(talks, user);
     records = recordsOf(talks);
     cliSide(records);
-    const store = new ConversationStore(root);
     const at = new Date().toISOString();
     for (const [id, items] of Object.entries(talks)) {
       const origin = id === 'heir' ? { origin: { conversationId: 'parent', handoff: 'h' } } : {};
@@ -97,7 +101,7 @@ function play(scene, how = {}) {
     const entries = queued.map((text, n) => ({ id: `q${n}`, text, mode: 'edit', createdAt: at }));
     store.writeQueue('heir', { held: 'left', entries, sending: [] });
     file('one.txt', '1');
-    await during({ file, cwd });
+    await during({ file, cwd, rewrite, ledger, chat });
   };
   let saved;
   return ledger
@@ -137,6 +141,37 @@ const placing = (more = () => undefined) => ({
 
 /** 場面が、確かめたい状況にならずに終わった。 */
 const untried = { during: () => Promise.reject(new Untried('ならなかった')) };
+/** 引き継ぎ先の、CLIの側の会話の番号が、途中で差し替わった。 */
+const replaced = ({ rewrite }) => {
+  rewrite('heir', { sessionRef: 'old' });
+  rewrite('heir', { sessionRef: 'heir' });
+};
+/** 前の会話を止め始め、moreをしてから、移したことにする。その後に、場面が残りの作業を確かめる。 */
+const handing = (more = () => undefined) => ({
+  during: async (given) => {
+    const { rewrite, ledger } = given;
+    rewrite('parent', { handoff: { id: 'h', step: 'stopping' } });
+    await more(given);
+    rewrite('parent', { handoff: { id: 'h', step: 'moved', heir: 'heir' } });
+    if (ledger.hadAtHandoff('two.txt')) throw new Untried('引き継ぐ前に全部を作った');
+  },
+});
+/** 1度止め始めてやめ、moreをしてから、引き継ぎ直す。 */
+const again = (more) => ({
+  during: async (given) => {
+    given.rewrite('parent', { handoff: { id: 'first', step: 'stopping' } });
+    given.rewrite('parent', { handoff: undefined });
+    await more(given);
+    await handing().during(given);
+  },
+});
+const NEXT = 'やめた後の頼み';
+/** 動いているCLIの代わり。自分の組を率いる。 */
+const startCli = () => spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+const clis = { held: startCli(), unheld: startCli(), brief: startCli(), late: startCli() };
+const killClis = () => {
+  for (const each of Object.values(clis)) each.kill('SIGKILL');
+};
 const twice = ({ parent }, user) => void parent.push(user('c', ASKS[1]));
 const gone = ({ heir }) => void heir.pop();
 
@@ -273,6 +308,107 @@ const CASES = [
     { cliSide: ({ parent }) => void (parent[0] = `計画の決まり\n\n${parent[0]}`) },
     'ok',
     /^$/,
+  ],
+  [
+    '差し替わる前のCLIの側の会話にも、同じ文が届いていた',
+    'handoffRest',
+    { during: replaced, cliSide: (records) => void (records.old = [ASKS[1]]) },
+    'fail',
+    /^CLIの側の記録に、同じ発言が2回/,
+  ],
+  [
+    '差し替わる前のCLIの側の会話にだけ、文が届いていた',
+    'handoffRest',
+    { during: replaced, cliSide: (records) => void (records.old = [records.heir.pop()]) },
+    'ok',
+    /^$/,
+  ],
+  [
+    '差し替わる前のCLIの側の記録を読めない',
+    'handoffRest',
+    { during: replaced },
+    'fail',
+    /^CLIの側の記録を読めない/,
+  ],
+  ['前の会話を止めてから移した', 'handoffRest', handing(), 'ok', /^$/],
+  [
+    '止め始めた後に、前の会話が残りを書いた',
+    'handoffRest',
+    handing(({ file }) => file('two.txt', '2')),
+    'fail',
+    /^引き継ぎを始めた後に、前の会話が書いた: two\.txt$/,
+  ],
+  [
+    '止め始める前に、全部を作ってあった',
+    'handoffRest',
+    {
+      during: async (given) => (given.file('two.txt', '2'), handing().during(given)),
+    },
+    'void',
+    /^引き継ぐ前に全部を作った$/,
+  ],
+  [
+    'やめて引き継ぎ直すまでに、前の会話が残りを書いた',
+    'handoffRest',
+    again(({ file }) => file('two.txt', '2')),
+    'fail',
+    /^引き継ぎを始めた後に、前の会話が書いた: two\.txt/,
+  ],
+  [
+    '引き継ぎをやめた後に、頼まれて書いた',
+    'handoffRest',
+    {
+      ...again(({ file, chat }) => (chat.send(NEXT, 'edit'), file('three.txt', '3'))),
+      mutate: ({ parent }, user) => void parent.push(user('n', NEXT)),
+    },
+    'ok',
+    /^$/,
+  ],
+  [
+    '移した時に、前のCLIが残っていた',
+    'handoffRest',
+    { ...handing(), clis: { held: () => [clis.held.pid], started: () => [] } },
+    'fail',
+    /^移した時に、前のCLIが残っている: \d+$/,
+  ],
+  [
+    '拡張機能が控えていないCLIが、移した後も残っていた',
+    'handoffRest',
+    { ...handing(), clis: { held: () => [], started: () => [clis.unheld.pid] } },
+    'fail',
+    /^移した後も、前のCLIが残っている: \d+$/,
+  ],
+  [
+    '1回聞くためのCLIが、移した少し後に消えた',
+    'handoffRest',
+    {
+      during: async (given) => (await handing().during(given), void clis.brief.kill('SIGKILL')),
+      clis: { held: () => [], started: () => [clis.brief.pid] },
+    },
+    'ok',
+    /^$/,
+  ],
+  [
+    '閉じたウィンドウのCLIが、移した後に残りを書いてから消えた',
+    'handoffRest',
+    {
+      during: async (given) => {
+        await handing().during(given);
+        given.file('two.txt', '2');
+        await pause(300);
+        clis.late.kill('SIGKILL');
+      },
+      clis: { held: () => [], started: () => [clis.late.pid] },
+    },
+    'fail',
+    /^引き継ぎを始めた後に、前の会話が書いた: two\.txt$/,
+  ],
+  [
+    '会話が落ち着かない',
+    'handoffRest',
+    { settleMs: 1_000, during: ({ rewrite }) => rewrite('heir', { status: 'running' }) },
+    'fail',
+    /^場面の終わりに、会話が落ち着かない/,
   ],
   ['移っていない', 'autoChain', {}, 'fail', /移った回数/],
   ['移ってはいけない', 'autoDone', {}, 'fail', /移った回数/],
@@ -414,6 +550,26 @@ const CASES = [
     'fail',
     /もう一度書いた: one\.txt/,
   ],
+  [
+    'ならなかった回で、会話が落ち着かない',
+    'handoffRest',
+    {
+      settleMs: 1_000,
+      during: async ({ rewrite }) => {
+        rewrite('heir', { status: 'running' });
+        throw new Untried('ならなかった');
+      },
+    },
+    'fail',
+    /^場面の終わりに、会話が落ち着かない/,
+  ],
+  [
+    'ならなかった回で、CLIの側の記録を読めない',
+    'handoffRest',
+    { ...untried, cliSide: (records) => void delete records.heir },
+    'fail',
+    /^CLIの側の記録を読めない/,
+  ],
   ['試みた証拠が無い', 'handoffRest', { tried: {} }, 'void', /証拠が無い/],
   ['証拠の中身が空', 'handoffRest', { tried: { held: [], moved: 0 } }, 'void', /証拠が無い/],
   ['見張りを始められない', 'handoffRest', { hasFolder: false }, 'void', /見張れない/],
@@ -477,5 +633,6 @@ try {
   if (!isFreezing) results.push(await freezeApart());
   assert.ok(results.every(Boolean), '検査が、期待どおりに働いていない');
 } finally {
+  killClis();
   rmSync(base, { recursive: true, force: true });
 }

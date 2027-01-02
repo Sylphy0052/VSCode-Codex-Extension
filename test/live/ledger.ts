@@ -10,7 +10,8 @@ import type { PastRecord } from '../../src/core/past';
 import { isOpeningEntry, parseSaved } from '../../src/core/queueRecord';
 import { redact } from '../../src/core/redact';
 import { requestMarker } from '../../src/core/speech';
-import { ConversationStore } from '../../src/core/store';
+import { isGroupAlive } from '../../src/core/processGroup';
+import { ConversationStore, type ConversationMeta } from '../../src/core/store';
 import type { ConversationHub } from '../../src/host/hub';
 import type { CliId, ItemOf } from '../../src/shared/model';
 import type { ResultRow } from './gate/results.mjs' with { 'resolution-mode': 'import' };
@@ -50,6 +51,8 @@ const BLIND_MS = 1_000;
 /** 場面の終わりに、動いている会話が落ち着くのを待つ長さと、その後に見張る長さ。 */
 const SETTLE_MS = 90_000;
 const AFTER_MS = 3_000;
+/** 引き継ぎで止めたCLIが、消えるまでの長さ。拡張機能は、2秒で強く止める。 */
+const LEAVE_MS = 5_000;
 
 type UserItem = ItemOf<'user'>;
 /** CLIの側の会話を読む。 */
@@ -84,6 +87,21 @@ export interface CliCounts {
   cliOpenings: number;
   /** 受け付けた文でも始めの文でもない発言。計画の案内など、拡張機能が足した物。 */
   cliOthers: number;
+}
+
+/** 場面で動かしたCLIの組の番号。 */
+export interface Clis {
+  /** このウィンドウの会話が、今持っている物。 */
+  held(): readonly number[];
+  /** 起動した物の全部。拡張機能の控えではなく、起動した側で残した物。 */
+  started(): readonly number[];
+}
+const NO_CLIS: Clis = { held: () => [], started: () => [] };
+/** 引き継ぎのために、前の会話を止め始めた時の様子。 */
+interface Stopping {
+  readonly handoff: string;
+  readonly files: ReadonlyMap<string, string>;
+  readonly held: readonly number[];
 }
 
 const openingsOf = (users: readonly UserItem[]): UserItem[] =>
@@ -132,11 +150,15 @@ function waitingIn(store: ConversationStore, conversations: readonly { id: strin
   return new Set(mine.map(({ text }) => text));
 }
 
-/** 受け付けた文が、場面の全部の会話のCLIの側の記録を合わせて、1回だけあるか。断った物と送信待ちの物は、あってはいけない。 */
+/**
+ * 受け付けた文が、場面の全部の会話のCLIの側の記録を合わせて、1回だけあるか。断った物と送信待ちの物は、あってはいけない。
+ * appeared: 場面の中で現れた、CLIの側の会話の番号と作業場所。今の記録に残るのは、差し替わった後の番号だけ。
+ */
 export async function compareCli(
   root: string,
   accepted: readonly string[],
   readPast: ReadPast,
+  appeared: ReadonlyMap<string, string>,
 ): Promise<CliCounts> {
   const store = new ConversationStore(root);
   const { conversations } = store.list();
@@ -154,7 +176,7 @@ export async function compareCli(
   const found: string[] = [];
   const counts = { cliArrived: 0, cliLost: 0, cliDoubled: 0, cliUnexpected: 0, cliOthers: 0 };
   // 1度も始まらなかった会話には、CLIの側の会話が無い
-  const refs = new Map<string, string>();
+  const refs = new Map(appeared);
   for (const { cwd, sessionRef } of conversations) {
     if (sessionRef !== undefined) refs.set(sessionRef, cwd);
   }
@@ -201,16 +223,20 @@ const hasArrived = ({ delivery }: UserItem): boolean =>
 const isRefused = ({ delivery, reason }: UserItem): boolean =>
   delivery === 'lost' && reason !== undefined;
 
-/** 作業フォルダーにあるファイル。CLIの囲いが置く、ドットで始まる空のファイルは除く。 */
-function filesIn(folder: string): string[] {
-  return readdirSync(folder, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => relative(folder, join(entry.parentPath, entry.name)))
-    .filter((name) => {
-      const size = statSync(join(folder, name), { throwIfNoEntry: false })?.size;
-      return size !== undefined && !(size === 0 && name.startsWith('.'));
-    });
+/** 作業フォルダーにあるファイルと、書くたびに変わる印。CLIの囲いが置く、ドットで始まる空のファイルは除く。 */
+function stampsIn(folder: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    const name = relative(folder, path);
+    const stat = statSync(path, { throwIfNoEntry: false });
+    if (stat === undefined || (stat.size === 0 && name.startsWith('.'))) continue;
+    found.set(name, `${stat.ino}:${stat.mtimeMs}:${stat.size}`);
+  }
+  return found;
 }
+const filesIn = (folder: string): string[] => [...stampsIn(folder).keys()];
 /** 空の証拠。名前だけを残しても、試みたことにはならない。 */
 function isBlank(value: unknown): boolean {
   if (typeof value === 'object' && value !== null) return Object.keys(value).length === 0;
@@ -227,20 +253,44 @@ export class Ledger {
   mayAllow = (_asked: ItemOf<'permission'>): boolean => true;
   private readonly chats = new Map<Conversation, ConversationHub>();
   private readonly hubs: ConversationHub[] = [];
+  /** 場面の中で現れた、CLIの側の会話の番号と作業場所。会話の記録は、差し替わると前の番号を残さない。 */
+  private readonly refs = new Map<string, string>();
+  /** 会話ごとの、止め始めた時の様子。 */
+  private readonly stopping = new Map<string, Stopping>();
+  /** 引き継ぎごとの、止め始めた時にあったファイル。移した順。 */
+  private readonly moved = new Map<string, ReadonlySet<string>>();
+  /** 移した後も残っているCLIが、消えるまでの見張り。 */
+  private readonly leaving: Promise<void>[] = [];
+  /** 前の会話が、引き継ぎを始めた後も動いていた証拠。 */
+  private readonly ghosts: string[] = [];
+  private blind: string | undefined;
 
   constructor(
     private readonly cwd: string,
     private readonly root: string,
     private readonly readPast: ReadPast,
+    private readonly settleMs = SETTLE_MS,
   ) {}
 
   private get name(): string {
     return basename(dirname(this.cwd));
   }
 
-  /** このウィンドウで受け付けられた発言を、全部控える。 */
-  follow(hub: ConversationHub): void {
+  /** このウィンドウで受け付けられた発言と、会話の記録の移り変わりを、全部控える。 */
+  follow(hub: ConversationHub, clis = NO_CLIS): void {
     this.hubs.push(hub);
+    const { store } = hub;
+    const write = store.writeMeta.bind(store);
+    store.writeMeta = (meta) => {
+      write(meta);
+      if (meta.sessionRef !== undefined) this.refs.set(meta.sessionRef, meta.cwd);
+      try {
+        this.watchHandoff(meta, clis);
+      } catch (error) {
+        // ここで投げると、拡張機能が書けなかったと取り違える
+        this.blind ??= messageOf(error);
+      }
+    };
     const create = hub.create.bind(hub);
     const open = hub.open.bind(hub);
     const dispose = hub.dispose.bind(hub);
@@ -254,6 +304,59 @@ export class Ledger {
       dispose();
     };
   }
+  /** 止め始めてから移すまでに、前の会話が動いていないかを見る。引き継ぎ先は、移したと書いた後に作られる。 */
+  private watchHandoff({ id, handoff }: ConversationMeta, { held, started }: Clis): void {
+    if (handoff === undefined || this.moved.has(handoff.id)) return;
+    const last = this.stopping.get(id);
+    if (handoff.step === 'stopping' && last?.handoff !== handoff.id) {
+      // 1度やめて、何も頼まずに引き継ぎ直したときは、初めに止めた時から比べる
+      const files = last?.files ?? stampsIn(this.cwd);
+      this.stopping.set(id, { handoff: handoff.id, files, held: [...held()] });
+    }
+    if (handoff.step !== 'moved' || last === undefined) return;
+    this.moved.set(handoff.id, new Set(last.files.keys()));
+    this.compareSince(last);
+    const left = last.held.filter(isGroupAlive);
+    if (left.length > 0) this.ghosts.push(`移した時に、前のCLIが残っている: ${left.join('、')}`);
+    const others = started().filter((pid) => !left.includes(pid) && isGroupAlive(pid));
+    if (others.length > 0) {
+      this.leaving.push(
+        this.watchLeaving(last, others).catch((error: unknown) => {
+          this.blind ??= messageOf(error);
+        }),
+      );
+    }
+  }
+  /** 止め始めた時から、作業フォルダーの物が変わっていないか。引き継ぎ先が書き始める前にだけ呼ぶ。 */
+  private compareSince({ files }: Stopping): void {
+    const now = stampsIn(this.cwd);
+    const names = [...new Set([...files.keys(), ...now.keys()])];
+    const written = names.filter((name) => files.get(name) !== now.get(name));
+    if (written.length === 0) return;
+    this.ghosts.push(`引き継ぎを始めた後に、前の会話が書いた: ${written.join('、')}`);
+  }
+  /**
+   * 会話が持っていないCLI（閉じたウィンドウの物と、1回聞くだけの物）は、移した後に消えることがある。消えるまでに
+   * 書いた物が無いかを見る。引き継ぎ先は、起動して考えるのに数秒かかり、その間はまだ書かない。
+   */
+  private async watchLeaving(last: Stopping, pids: readonly number[]): Promise<void> {
+    for (const limit = Date.now() + LEAVE_MS; pids.some(isGroupAlive);) {
+      if (Date.now() > limit) {
+        this.ghosts.push(
+          `移した後も、前のCLIが残っている: ${pids.filter(isGroupAlive).join('、')}`,
+        );
+        return;
+      }
+      await pause(50);
+    }
+    this.compareSince(last);
+  }
+  /** 1つめの引き継ぎを始めた時に、もうあったファイルか。移した後に見ると、後から書かれた物と見分けられない。 */
+  hadAtHandoff(name: string): boolean {
+    const [first] = this.moved.values();
+    return first?.has(name) === true;
+  }
+
   private note(chat: Conversation, hub: ConversationHub): Conversation {
     if (this.chats.has(chat)) return chat;
     this.chats.set(chat, hub);
@@ -261,9 +364,13 @@ export class Ledger {
     chat.send = (text, ...rest) => {
       // 伏せる文が混ざると、記録と文字どおりには比べられない
       assert.equal(redact(text), text, '伏せられる文は、この試験に使えない');
+      const last = this.stopping.get(chat.info.id);
       const refusal = send(text, ...rest);
-      if (refusal === undefined) this.accepted.push(text);
-      return refusal;
+      if (refusal !== undefined) return refusal;
+      this.accepted.push(text);
+      // 引き継ぎをやめた会話で、利用者が続けた。この後に書く物は、頼んだ作業になる
+      if (this.stopping.get(chat.info.id) === last) this.stopping.delete(chat.info.id);
+      return undefined;
     };
     return chat;
   }
@@ -277,8 +384,9 @@ export class Ledger {
     const { name } = this;
     if (MOVES[name] === undefined) return run();
     // 型の上ではCommonJSなので、ESMの物は動的に読む
-    const { addResult, clean, commitOf } = await import('./gate/results.mjs');
+    const { addResult, clean, commitOf, startResult } = await import('./gate/results.mjs');
     const commit = commitOf();
+    if (save === undefined) startResult({ part: 'handoff', scene: name, cli, commit });
     const started = Date.now();
     const counts: Record<string, unknown> = {};
     const { failures, doubts } = await this.look(run, counts);
@@ -331,13 +439,17 @@ export class Ledger {
     let isSettled = false;
     if (failures.length === 0) {
       isSettled = (await attempt(() => this.settle())) === true;
-      if (!isSettled) {
-        (isDone ? failures : doubts).push(new Error('場面の終わりに、会話が落ち着かない'));
-      }
+      // 試せなかった回でも、固まったままなのは拡張機能の失敗
+      if (!isSettled) failures.push(new Error('場面の終わりに、会話が落ち着かない'));
     }
     const expect = (isFine: boolean, what: string): void => {
       if (!isFine) failures.push(new Error(what));
     };
+    await Promise.all(this.leaving);
+    for (const ghost of new Set(this.ghosts)) expect(false, ghost);
+    if (this.blind !== undefined) {
+      doubts.push(new Untried(`引き継ぎの始まりを控えられない: ${this.blind}`));
+    }
     const report = await attempt(() => watching(stop));
     if (report !== undefined) {
       const { rewritten, repeated, blindMs } = report;
@@ -369,9 +481,11 @@ export class Ledger {
     }
     // 開いたままの会話を別のCLIで読むと、書く前の分を見落とすことがある
     for (const hub of this.hubs) hub.dispose();
-    const held = await compareCli(this.root, accepted, this.readPast).catch((error: unknown) => {
+    const reading = compareCli(this.root, accepted, this.readPast, this.refs);
+    const held = await reading.catch((error: unknown) => {
       const what = `CLIの側の記録を読めない: ${messageOf(error)}`;
-      (isDone ? failures : doubts).push(new Error(what));
+      // 落ち着いた会話の記録は、試せなかった回でも読めるはずで、読めないと消えた文に気付けない
+      (isSettled ? failures : doubts).push(new Error(what));
       return undefined;
     });
     if (held !== undefined) {
@@ -404,7 +518,7 @@ export class Ledger {
         const isHandingOff = handoff !== undefined && handoff.step !== 'moved';
         return !closed && (status === 'running' || status === 'waiting' || isHandingOff);
       });
-    for (const limit = Date.now() + SETTLE_MS; isMoving();) {
+    for (const limit = Date.now() + this.settleMs; isMoving();) {
       if (Date.now() > limit) return false;
       for (const chat of this.chats.keys()) this.allow(chat);
       await pause(200);
