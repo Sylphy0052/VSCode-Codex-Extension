@@ -22,7 +22,7 @@ import {
   sleep,
   turn,
 } from './kit.mjs';
-import { addResult, clean, OUT, startResult, vsixHash } from './results.mjs';
+import { addResult, clean, OUT, shoot, startResult, vsixHash } from './results.mjs';
 import { hashOf, installVsix } from './vsix.mjs';
 
 const [oldVsix, newVsix, cli = ''] = process.argv
@@ -132,7 +132,7 @@ async function visit(name, vsix, act) {
   } catch (error) {
     mkdirSync(OUT, { recursive: true });
     const path = join(OUT, `fail-roundtrip-${cli}.jpg`);
-    if (!isListing) await code.page.screenshot({ path, quality: 60 }).catch(() => {});
+    if (!isListing) await shoot(code.page, { path, quality: 60 }).catch(() => {});
     throw error;
   } finally {
     const timer = setTimeout(() => code.app.process().kill('SIGKILL'), 15_000);
@@ -208,15 +208,30 @@ async function openInOld({ command, frame, page }, refs, which) {
   assert.ok(await isListed(), '旧版の一覧に、両方の会話が並ばない');
   counts.oldListed = (await parent.count()) + (await heir.count());
   assert.equal(counts.oldListed, 2);
+  // 並び替わる途中に押すと、隣の会話が開く
+  for (let [last, quiet] = ['', 0]; quiet < 3; await sleep(1_000)) {
+    const now = (await rows.allTextContents()).join('\n');
+    [last, quiet] = [now, now === last ? quiet + 1 : 0];
+  }
   await { parent, heir }[which].click();
   return frame('#composer #input', 60_000);
 }
-/** 旧版で開いた画面が、頼んだ方の会話か。先の会話だけが、引き継ぎの始めの文で始まる。 */
-async function assertOpened(frame, which) {
-  const first = frame.locator('.item.user').first();
-  await first.waitFor({ state: 'attached', timeout: 60_000 });
-  const isHeir = (await first.textContent()).includes(OPENING);
-  assert.equal(isHeir ? 'heir' : 'parent', which, '旧版で、頼んだのと違う会話が開いた');
+/**
+ * 旧版で会話を開く。違う会話が開いたら、利用者と同じように閉じて、もう1度だけ開く。確かめたいのは新版で作った
+ * 会話が旧版でも続くことで、旧版の一覧の押し間違いではないため。先の会話だけが、引き継ぎの始めの文で始まる。
+ */
+async function openRight(code, refs, which) {
+  for (let isAgain = false; ; isAgain = true) {
+    const frame = await openInOld(code, refs, which);
+    const first = frame.locator('.item.user').first();
+    await first.waitFor({ state: 'attached', timeout: 60_000 });
+    const opened = (await first.textContent()).includes(OPENING) ? 'heir' : 'parent';
+    if (opened === which) return frame;
+    assert.ok(!isAgain, '旧版で、頼んだのと違う会話が2度開いた');
+    counts.oldReopened = (counts.oldReopened ?? 0) + 1;
+    await code.command('View: Close Editor');
+    await until('違う会話のタブが閉じること', () => frame.isDetached());
+  }
 }
 /** 旧版の会話の画面で1つ発言し、応答の文を返す。 */
 async function sayInOld(frame, text, expected) {
@@ -228,7 +243,8 @@ async function sayInOld(frame, text, expected) {
   await frame
     .locator('.item.user', { hasText: text.slice(0, 20) })
     .last()
-    .waitFor();
+    // 長い会話では、送った発言が画面の外にあり、見えるのを待つと終わらない
+    .waitFor({ state: 'attached' });
   // 旧版は画面の外の発言を描かず、見えている文だけを読むと空になる
   const read = async () => (await answers.allTextContents()).slice(before).join('\n');
   let last = '';
@@ -308,15 +324,13 @@ try {
     refs = await start(code);
   });
   await visit('旧版: 元の会話に聞き、先の会話を続ける', oldVsix, async (code) => {
-    const parent = await openInOld(code, refs, 'parent');
-    await assertOpened(parent, 'parent');
+    const parent = await openRight(code, refs, 'parent');
     await sayInOld(parent, ASKS.inOld, FIRST);
     tried.parentAnsweredInOld = 1;
     // 隠れた会話の枠を、先の会話の物と取り違えない
     await code.command('View: Close Editor');
     await until('元の会話のタブが閉じること', () => parent.isDetached());
-    const heir = await openInOld(code, refs, 'heir');
-    await assertOpened(heir, 'heir');
+    const heir = await openRight(code, refs, 'heir');
     await sayInOld(heir, ASKS.inOld, FIRST);
     tried.answeredInOld = 1;
     const movedAt = Date.parse(code.meta(refs.heirId).lastActiveAt);
