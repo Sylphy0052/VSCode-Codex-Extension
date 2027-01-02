@@ -241,11 +241,15 @@ async function sayInOld(frame, text, expected) {
   const before = await answers.count();
   await box.fill(text);
   await frame.locator('#send').click();
+  const sentAt = Date.now();
   await frame
     .locator('.item.user', { hasText: text.slice(0, 20) })
     .last()
-    // 長い会話では、送った発言が画面の外にあり、見えるのを待つと終わらない
-    .waitFor({ state: 'attached' });
+    // 旧版は、CLIが発言を受け取ったと返すか、応答を始めるまで、送った発言を描かない。応答と同じ長さだけ待つ。
+    // 長い会話では画面の外にあり、見えるのを待つと終わらない
+    .waitFor({ state: 'attached', timeout: ANSWER_MS });
+  const seconds = Math.round((Date.now() - sentAt) / 1_000);
+  counts.oldEchoSeconds = Math.max(counts.oldEchoSeconds ?? 0, seconds);
   // 旧版は画面の外の発言を描かず、見えている文だけを読むと空になる
   const read = async () => (await answers.allTextContents()).slice(before).join('\n');
   let last = '';
