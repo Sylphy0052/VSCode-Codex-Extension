@@ -340,8 +340,8 @@ async function sayInNew(chat, text) {
 const OLD_SAY_MS = 60_000;
 /** 旧版のCodexの会話の画面から、文を送る。つながらなくても、発言は日報の記録に残る。 */
 async function sayInOld(window, text) {
-  await window.command('Agent: 新しい会話（Codex）');
-  const chat = await window.frame('#composer #input', FRAME_MS);
+  const open = () => window.command('Agent: 新しい会話（Codex）');
+  const chat = await window.opened(open, '#composer #input', FRAME_MS);
   // 旧版は、Codexの会話ができる前の送信を断り、文を入力欄に残す。できるとモデルの名前が出る
   await chat.getByText('実測 ').first().waitFor({ state: 'attached', timeout: OLD_SAY_MS });
   await chat.locator('#composer #input').fill(text);
@@ -458,8 +458,9 @@ async function checkReturned(before, suffix, canAdd) {
 const dialog = (page) =>
   page.locator('.monaco-dialog-box', { hasText: 'Autoモードをオンにする？' });
 const auto = (chat) => chat.getByText('Autoモードなので');
-async function trusting(window) {
-  const chat = await window.frame('.composer textarea', FRAME_MS);
+const startNew = (window, open = () => window.command('Agent Sessions: 新しい会話')) =>
+  window.opened(open, '.composer textarea', FRAME_MS);
+async function trusting(chat) {
   await chat.getByLabel('権限').selectOption('trust');
   return chat;
 }
@@ -487,8 +488,7 @@ try {
 
   install(newVsix);
   await visit('新版: 旧版の設定で始まり、会話を残す', async (code) => {
-    await code.command('Agent Sessions: 新しい会話');
-    const chat = await code.frame('.composer textarea', FRAME_MS);
+    const chat = await startNew(code);
     await check('rollbackKeep', async ({ tried }) => {
       await chat.getByLabel('モデル').and(chat.locator('select')).waitFor();
       assert.equal(await chat.getByLabel('モデル').inputValue(), 'opus');
@@ -573,11 +573,8 @@ try {
         await page
           .locator('.activitybar a.action-label[aria-label^="Agent Sessions"]')
           .dispatchEvent('click');
-        await page
-          .locator('.pane-header a[aria-label^="新しい会話"]')
-          .first()
-          .dispatchEvent('click');
-        const chat = await trusting(code);
+        const button = page.locator('.pane-header a[aria-label^="新しい会話"]').first();
+        const chat = await trusting(await startNew(code, () => button.dispatchEvent('click')));
         await pause(3_000);
         counts.workedBeforeAnswer = await auto(chat).count();
         assert.equal(counts.workedBeforeAnswer, 0, '確かめていないのに働いた');
@@ -586,7 +583,8 @@ try {
       });
       await check('rollbackAutoOn', async ({ tried }) => {
         await dialog(page).getByRole('button', { name: 'オンにする', exact: true }).click();
-        await auto(await trusting(code)).waitFor();
+        const chat = await trusting(await code.frame('.composer textarea', FRAME_MS));
+        await auto(chat).waitFor();
         tried.confirmedOnScreen = 1;
       });
       await code.command('Agent Sessions: 前の会話を開く');
@@ -643,13 +641,10 @@ try {
           await dialog(code.page).getByRole('button', { name: 'オンにする', exact: true }).click();
         }
         assert.equal(counts.askedAgain, 0, '確かめ済みなのに、もう1度聞いた');
-        await code.command('Agent Sessions: 新しい会話');
-        await auto(await trusting(code)).waitFor();
+        await auto(await trusting(await startNew(code))).waitFor();
         tried.onAfterReturn = 1;
       });
-      await code.command('Agent Sessions: 新しい会話');
-      const chat = await code.frame('.composer textarea', FRAME_MS);
-      await sayInNew(chat, LAST_TEXT);
+      await sayInNew(await startNew(code), LAST_TEXT);
       await until('新版の日報の行', () => logged(LAST_TEXT) > 0);
     },
     { [AUTO]: true },

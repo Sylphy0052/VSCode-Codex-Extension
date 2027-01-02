@@ -116,6 +116,15 @@ export async function launch(options = {}) {
       page,
       command: (title) => runCommand(page, title),
       frame: (selector, timeout) => findFrame(page, selector, timeout),
+      /**
+       * `open`で新しく開いた画面。隠れた画面の枠は少しの間だけ残るので、前からある枠は見ない。
+       * 既にある画面へ切り替わるだけの操作では、新しい枠が現れず時間切れになる。
+       */
+      opened: async (open, selector, timeout) => {
+        const before = new Set(page.frames());
+        await open();
+        return findFrame(page, selector, timeout, before);
+      },
       isFocused: () => browserWindow.evaluate((window) => window.isFocused()),
       /**
        * 利用者がこのウィンドウへ切り替えたことにする。Playwrightは、どのウィンドウも前に出ていると
@@ -238,10 +247,10 @@ async function runCommand(page, title) {
 }
 
 /** 画面（Webview）の枠のうち、selectorに合う要素が見えている物を返す。 */
-async function findFrame(page, selector, timeout = 15_000) {
+async function findFrame(page, selector, timeout = 15_000, except = new Set()) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
-    for (const frame of page.frames()) {
+    for (const frame of page.frames().filter((each) => !except.has(each))) {
       const hit = frame.locator(selector).first();
       if (await hit.isVisible().catch(() => false)) return frame;
     }
