@@ -155,8 +155,9 @@ const FILES = {
         '.claude/settings.json': JSON.stringify(settings),
         '.claude.json': JSON.stringify({ ...state, hasCompletedOnboarding: true }),
       },
-      copies: ['CLAUDE.md', 'rules', 'hooks', 'scripts/statusline.sh'].map((name) =>
-        join('.claude', name),
+      // skillは、AIが引き継ぎ文を出す場面で使う物だけ
+      copies: ['CLAUDE.md', 'rules', 'hooks', 'scripts/statusline.sh', 'skills/handoff'].map(
+        (name) => join('.claude', name),
       ),
     };
   },
@@ -179,7 +180,9 @@ const FILES = {
         ),
       },
       // 設定のファイルが名前で指す物（agentsとscripts/hooks）が無いと、会話のたびに知らせが出る
-      copies: ['rules', 'AGENTS.md', 'agents', 'scripts/hooks'].map((name) => join('.codex', name)),
+      copies: ['rules', 'AGENTS.md', 'agents', 'scripts/hooks', 'skills/handoff'].map((name) =>
+        join('.codex', name),
+      ),
     };
   },
   // Googleの更新用の値は、使っても入れ替わらないので、そのまま渡す。空の-sessionが無いと、ログインしていない扱いになる

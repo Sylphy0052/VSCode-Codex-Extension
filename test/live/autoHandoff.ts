@@ -35,7 +35,7 @@ const SMALL = 110_000;
 const SMALL_FILES = 3.1;
 /** 利用者のフックが引き継ぎを求める量（80%）も超える大きさ。 */
 const HOOKED = 200_000;
-const HOOKED_FILES = 9.2;
+const HOOKED_FILES = 9.5;
 /** CodexとAntigravityで、要約が始まる量と、それを超えずに85%を超えるように発言に足す数字の行の数。 */
 const TIGHT = 50_000;
 const TIGHT_ROWS = { codex: 163, antigravity: 105 };
