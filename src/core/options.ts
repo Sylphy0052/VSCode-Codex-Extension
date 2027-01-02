@@ -8,6 +8,7 @@ import type { Speaker } from './peers/tools';
 import type { Undelivered } from './requests';
 import type { Base } from './snapshot';
 import type { ConversationMeta, ConversationStore } from './store';
+import type { WorkLine } from './workLog';
 
 export type NewConversation = Pick<ConversationMeta, 'cli' | 'cwd' | 'choice'>;
 
@@ -33,6 +34,8 @@ export interface ConversationOptions {
   isAutoHandoff?(): boolean;
   /** 利用者が事前に許した公開の範囲。無ければ、何も許していないとみなす。 */
   allowedPublishing?(): readonly Allowed[];
+  /** 日報の記録に1行を足す。投げない。無ければ書かない。 */
+  log?(line: WorkLine): void;
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
   makeTools?(speaker: Speaker): ToolLink;
   /** 都度起動のMCPサーバーの受け口を作る。利用者が設定に書いていなければ無い。 */

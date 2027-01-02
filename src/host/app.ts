@@ -5,6 +5,7 @@ import { withoutLinks } from '../core/notices';
 import { redact } from '../core/redact';
 import { ConversationStore } from '../core/store';
 import { WebGptDesk } from '../core/webgpt/desk';
+import { WorkLog } from '../core/workLog';
 import type { CliId } from '../shared/model';
 import { BoardWatch } from './boardWatch';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
@@ -24,6 +25,7 @@ import {
   isAutoTitleOn,
   onDemandSetting,
   publishingSetting,
+  workLogPlace,
 } from './settings';
 import { Sidebar, SIDEBAR_VIEW_ID } from './sidebar';
 import { commandOf } from './providers';
@@ -48,6 +50,7 @@ export function startApp(
     vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath,
     firstChoice,
   );
+  const workLog = new WorkLog(workLogPlace, warnUnlogged);
   const hub = new ConversationHub(store, providers, {
     onReveal: (id) => chats.reveal(id),
     onUndelivered: (...notice) => void warnUndelivered(...notice),
@@ -59,6 +62,7 @@ export function startApp(
     isAutoHandoff: isAutoHandoffOn,
     allowedPublishing: () => publishingSetting().allowed,
     onDemandServers: () => onDemandSetting().servers,
+    log: (line) => workLog.add(line),
     old: new OldRecords(globalStorageUri.fsPath),
     webGpt: new WebGptDesk(webGptHost),
   });
@@ -235,6 +239,13 @@ function sweepImages(store: ConversationStore): void {
   } catch {
     // 上のとおり
   }
+}
+
+/** 1つのウィンドウで1回だけ呼ばれる。 */
+function warnUnlogged(reason: string): void {
+  void vscode.window.showWarningMessage(
+    `日報の記録を書けない。会話はそのまま続く。この知らせは、ウィンドウを開き直すまで出さない: ${withoutLinks(reason)}`,
+  );
 }
 
 /** 画面が見えていないので、書いた文はコピーで受け取ってもらう。 */

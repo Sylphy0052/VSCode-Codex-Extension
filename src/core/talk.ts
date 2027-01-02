@@ -36,6 +36,14 @@ export class Talk {
     const last = this.all.slice(this.before).findLast((item) => item.kind === 'text');
     return last?.text ?? '';
   }
+  /** 今の応答で、終わった道具が変えたファイル。 */
+  get changedPaths(): string[] {
+    return this.all
+      .slice(this.before)
+      .flatMap((item) =>
+        item.kind === 'tool' && item.status === 'done' ? (item.paths ?? []) : [],
+      );
+  }
   /** 今の応答の番号。この応答で出た項目の番号は、これで始まる。 */
   get turnId(): string {
     return `${this.run}:${this.turn}`;
