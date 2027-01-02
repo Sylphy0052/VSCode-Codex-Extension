@@ -554,6 +554,7 @@ export class Conversation {
   private letGo(): void {
     this.autoHandoff.clear();
     this.courier.abandon();
+    this.notes.letGo();
     this.turn.stop();
     this.freeze.end();
     this.runner.drop();
@@ -714,11 +715,16 @@ export class Conversation {
     this.runner.send(text, mode);
   }
 
+  /** 渡した発言を、CLIがまだ読んでいないか。 */
+  private get hasUnread(): boolean {
+    return this.runner.session?.hasUnread?.() === true;
+  }
+
   private handle(event: AgentEvent): void {
     // これより長く確かめていないと、ほかのウィンドウが引き取っていることがある
     if (!this.owner.holdIfStale()) return;
     this.record.touch();
-    if (isReply(event) && this.runner.session?.hasUnread?.() !== true) {
+    if (isReply(event) && !this.hasUnread) {
       this.courier.onReply();
       this.notes.onReply();
     }
@@ -802,7 +808,7 @@ export class Conversation {
     this.turn.stop();
     this.asks.expire();
     this.talk.finish(isInterrupted ? 'failed' : 'done');
-    this.notes.onEnd();
+    this.notes.onEnd(this.hasUnread);
     // 計画への返事を待つために止めた物は、利用者の中断とは分ける
     const isCut = isInterrupted && !this.freeze.isOn;
     if (isCut) {
@@ -845,8 +851,8 @@ export class Conversation {
   }
 
   private onFailure(event: Extract<AgentEvent, { type: 'failure' }>): void {
+    this.notes.onFailure(this.turn.isActive);
     this.turn.stop();
-    this.notes.onFailure();
     this.autoHandoff.clear();
     this.talk.notice('error', redactAndCut(event.message, MAX_OUTPUT));
     if (event.fatal) this.runner.drop();

@@ -380,6 +380,77 @@ describe('会話から日報へ書く物', () => {
     expect(prompts()).toEqual(['届く']);
   });
 
+  it('引き取られた後に持ち主へ戻っても、前の発言を、別の発言への反応で書かない', () => {
+    const chat = create();
+    const { id } = chat.info;
+    const store = new ConversationStore(root);
+    chat.send('引き取られる前', 'default');
+    store.releaseOwner(id, 'a');
+    store.claimOwner(id, 'b');
+    chat.poll();
+    expect(chat.isRemote).toBe(true);
+    store.releaseOwner(id, 'b');
+    chat.poll();
+    expect(chat.isRemote).toBe(false);
+    open(chat, 'c').send('戻った後', 'default');
+    chat.poll();
+    say('答え');
+    expect(prompts()).toEqual(['戻った後']);
+  });
+
+  it('番号を待つ物は、引き取られて戻った後に番号が決まっても書く', () => {
+    cli.hidesSession = true;
+    const chat = create();
+    const { id } = chat.info;
+    const store = new ConversationStore(root);
+    chat.send('1つ目', 'default');
+    say('答え');
+    end();
+    store.releaseOwner(id, 'a');
+    store.claimOwner(id, 'b');
+    chat.poll();
+    store.releaseOwner(id, 'b');
+    chat.poll();
+    cli.hidesSession = false;
+    chat.send('2つ目', 'default');
+    say('次の答え');
+    expect(written()).toEqual(['prompt: 1つ目', 'result: 答え', 'prompt: 2つ目']);
+  });
+
+  it('CLIがまだ読んでいない発言は、応答が終わっても書かず、読まれたら書く', () => {
+    const chat = create();
+    cli.hasUnread = true;
+    chat.send('後で読む', 'default');
+    say('前の続き');
+    end();
+    expect(written()).toEqual(['result: 前の続き']);
+    cli.hasUnread = false;
+    say('答え');
+    expect(written()).toEqual(['result: 前の続き', 'prompt: 後で読む']);
+  });
+
+  it('応答の途中で失敗しても、そこまでの本文と変えたファイルを1回だけ書く', () => {
+    const chat = create();
+    chat.send('頼む', 'default');
+    cli.emit({ type: 'tool', id: 'a', title: 'Edit', status: 'done', paths: ['/work/a'] });
+    cli.emit({ type: 'text', id: 't', part: 'delta', text: '途中まで' });
+    cli.emit({ type: 'failure', message: '失敗', fatal: false });
+    end(true);
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    expect(written()).toEqual(['prompt: 頼む', 'result: 途中まで [edit: a]']);
+  });
+
+  it('応答が終わった後の失敗と、起動の失敗では、応答の終わりを書かない', () => {
+    const chat = create();
+    chat.send('頼む', 'default');
+    say('した');
+    end();
+    cli.emit({ type: 'failure', message: '落ちた', fatal: true });
+    cli.failToStart = new Error('起動できない');
+    chat.send('届かない', 'default');
+    expect(written()).toEqual(['prompt: 頼む', 'result: した']);
+  });
+
   it('読まれないまま戻った発言は、送り直したときに1回だけ書く', () => {
     const chat = create();
     cli.hasUnread = true;

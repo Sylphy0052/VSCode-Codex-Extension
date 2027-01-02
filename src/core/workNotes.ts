@@ -1,6 +1,9 @@
 /**
  * 1つの会話から、日報の記録に書く物を選ぶ。利用者の発言と、応答の終わりだけを書く。
  * 発言は、どの経路で送っても会話の項目になるので、項目の届き具合の変化を見て、届いたときに1回だけ書く。
+ *
+ * 渡した時刻と、番号を待つ物は、メモリーにだけ持つ。開き直した後に届いたと確かめた発言は、確かめた時刻で書く。
+ * CLIが反応する前か、会話の番号が決まる前にウィンドウを閉じた分は、残らない。
  */
 import type { Item, ItemOf } from '../shared/model';
 import type { ConversationMeta } from './store';
@@ -44,15 +47,24 @@ export class WorkNotes {
     this.direct = undefined;
     if (direct !== undefined) this.arrive(direct.id, direct.text);
   }
-  /** CLIの反応を見る前に失敗した。直に送った発言は、届いたか分からない。 */
-  onFailure(): void {
+  /** 失敗した。反応をまだ見ていない発言は、届いたか分からないので書かない。wasActive: 応答の途中だったか。 */
+  onFailure(wasActive: boolean): void {
     if (this.direct !== undefined) this.forget(this.direct.id);
+    if (wasActive) this.addResult();
+  }
+  /** ほかのウィンドウに引き取られた。届いたかは、もうここでは分からない。番号を待つ物は、届いているので残す。 */
+  letGo(): void {
+    this.direct = undefined;
+    this.givenAt.clear();
   }
 
-  /** 応答が終わった。次の応答が始まる前に呼ぶ。 */
-  onEnd(): void {
-    // 反応を見る前に止めた。読まれなかった物なら、もう待ち行列に戻っている
-    this.onReply();
+  /** 応答が終わった。次の応答が始まる前に呼ぶ。hasUnread: 直に送った発言を、CLIがまだ読んでいないか。 */
+  onEnd(hasUnread: boolean): void {
+    // 反応を見る前に止めても、読まれていれば届いている
+    if (!hasUnread) this.onReply();
+    this.addResult();
+  }
+  private addResult(): void {
     const { lastText: text, changedPaths: paths } = this.host.talk;
     this.add({ at: new Date(), kind: 'result', text, paths });
   }
