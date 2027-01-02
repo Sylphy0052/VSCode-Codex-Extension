@@ -64,6 +64,7 @@ export class FakePanel {
     cspSource: 'https://webview.test',
     asWebviewUri: (uri: Uri) => ({ toString: () => `https://webview.test${uri.fsPath}` }),
     postMessage: (message: unknown) => {
+      if (this.isDisposed) throw new Error('Webview is disposed');
       this.posted.push(structuredClone(message));
       return Promise.resolve(true);
     },
@@ -270,6 +271,7 @@ export const workspace = {
 };
 export const openExternal = vi.fn((_uri: Uri) => Promise.resolve(true));
 export const env = {
+  remoteName: undefined as string | undefined,
   openExternal,
   clipboard: { writeText: vi.fn((_text: string) => Promise.resolve()) },
 };

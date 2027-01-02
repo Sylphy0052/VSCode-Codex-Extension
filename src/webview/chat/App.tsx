@@ -237,6 +237,8 @@ export function App({ saved, post, save }: AppProps) {
                 item={item}
                 images={view.images}
                 picture={view.pictures[item.id]}
+                canBrowse={view.canBrowse}
+                browsing={view.browsing}
                 post={post}
                 draft={answers[item.id]}
                 onDraft={(id, next) => setAnswers((all) => ({ ...all, [id]: next }))}

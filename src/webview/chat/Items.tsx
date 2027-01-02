@@ -15,12 +15,17 @@ export interface ItemProps {
   item: Item;
   images: Readonly<Record<string, ImageState>>;
   picture?: PictureState | undefined;
+  /** 資料を、利用者の手元のブラウザーで開ける環境か。 */
+  canBrowse: boolean;
+  /** ブラウザーの起動を待っている資料。 */
+  browsing: readonly string[];
   post: Post;
   draft?: AnswerDraft | undefined;
   onDraft(itemId: string, draft: AnswerDraft): void;
 }
 
-export function ItemView({ item, images, picture, post, draft, onDraft }: ItemProps) {
+export function ItemView(props: ItemProps) {
+  const { item, images, picture, canBrowse, browsing, post, draft, onDraft } = props;
   switch (item.kind) {
     case 'user':
       // 待ち行列に移した。そちらに出す
@@ -64,7 +69,7 @@ export function ItemView({ item, images, picture, post, draft, onDraft }: ItemPr
         </li>
       );
     case 'text':
-      return <TextItem item={item} post={post} />;
+      return <TextItem {...{ item, canBrowse, browsing, post }} />;
     case 'tool':
       return <ToolItem item={item} />;
     case 'image':
@@ -136,7 +141,10 @@ function Redeliver({ itemId, post }: { itemId: string; post: Post }) {
   );
 }
 
-function TextItem({ item, post }: { item: Of<'text'>; post: Post }) {
+type Browsing = Pick<ItemProps, 'canBrowse' | 'browsing' | 'post'>;
+
+function TextItem({ item, ...browsing }: { item: Of<'text'> } & Browsing) {
+  const { post } = browsing;
   // リンクは画面の中で移動させず、拡張機能の本体に開かせる。
   // VS Codeの画面の側もリンクのクリックを拾って開くので、そこまで伝えない
   const onClick = (event: MouseEvent): void => {
@@ -153,23 +161,50 @@ function TextItem({ item, post }: { item: Of<'text'>; post: Post }) {
         onClick={onClick}
         dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }}
       />
-      {item.done && <HtmlFiles text={item.text} post={post} />}
+      {item.done && <HtmlFiles text={item.text} {...browsing} />}
     </li>
   );
 }
 
-/** 応答に出てきたHTMLの資料を開くボタン。 */
-function HtmlFiles({ text, post }: { text: string; post: Post }) {
+/** 応答に出てきたHTMLの資料。どこの物かを見てから開けるよう、場所は省かずに出す。 */
+function HtmlFiles({ text, canBrowse, browsing, post }: { text: string } & Browsing) {
   const paths = useMemo(() => htmlPaths(text), [text]);
   if (paths.length === 0) return null;
   return (
-    <p class="row">
-      {paths.map((path) => (
-        <button key={path} title={path} onClick={() => post({ type: 'openLink', href: path })}>
-          資料を開く: {path.split('/').at(-1)}
-        </button>
-      ))}
-    </p>
+    <ul class="documents">
+      {paths.map((path) => {
+        const name = path.split(/[\\/]/).at(-1);
+        return (
+          <li key={path}>
+            <p class="small place">{path}</p>
+            <p class="row">
+              <button
+                aria-label={`資料を開く: ${name}`}
+                onClick={() => post({ type: 'openLink', href: path })}
+              >
+                資料を開く
+              </button>
+              {canBrowse && (
+                <button
+                  aria-label={`ブラウザーで開く: ${name}`}
+                  title="普段のブラウザーで開く。資料のスクリプトと通信が動く"
+                  disabled={browsing.includes(path)}
+                  onClick={() => post({ type: 'browse', href: path })}
+                >
+                  ブラウザーで開く
+                </button>
+              )}
+              <button
+                aria-label={`パスをコピー: ${name}`}
+                onClick={() => post({ type: 'copyPlace', href: path })}
+              >
+                パスをコピー
+              </button>
+            </p>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
