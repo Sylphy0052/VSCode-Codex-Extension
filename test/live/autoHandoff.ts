@@ -167,8 +167,9 @@ export function autoHandoffScenes(
       await new Promise((done) => setTimeout(done, 50));
     }
     const movedAt = Date.now();
-    kit.ledger.tried['waitedMs'] = movedAt - idleAt;
-    kit.ledger.tried['context'] = parent.info.context;
+    const { tried } = kit.ledger;
+    const begun = { waitedMs: movedAt - idleAt, context: parent.info.context };
+    tried['begun'] = [...((tried['begun'] as unknown[] | undefined) ?? []), begun];
     onMoved();
     const child = await kit.heir(hub, parent);
     await kit.rest(child);
@@ -369,7 +370,8 @@ export function autoHandoffScenes(
       assert.equal(parent.editQueue({ op: 'leave', id: held.id, by: 'gate' }), undefined);
       const madeAt = await firstMade(kit, parent);
       await kit.rest(parent);
-      assert.deepEqual([parent.queue?.held, kit.file('three.txt')], ['left', '']);
+      const before = parent.queue?.held;
+      assert.deepEqual([before, kit.file('three.txt')], ['left', '']);
       // コマンドは、前に出ている会話を開いて予約する（chatPanels.tsのhandOffActive）
       assert.equal(hub.open(parent.info.id)?.handoff.reserve(), undefined);
       const child = await kit.heir(hub, parent);
@@ -377,7 +379,7 @@ export function autoHandoffScenes(
       kit.assertCarriedOn(madeAt);
       await new Promise((done) => setTimeout(done, 10_000));
       const waiting = child.queue;
-      kit.ledger.tried['held'] = [parent.queue?.held, waiting?.held, waiting?.entries.length];
+      kit.ledger.tried['held'] = [before, waiting?.held, waiting?.entries.length];
       assert.deepEqual(
         [waiting?.held, waiting?.entries.map(({ text }) => text)],
         ['carried', [ask]],

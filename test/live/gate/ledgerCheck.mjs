@@ -187,18 +187,20 @@ const CASES = [
     /ならなかった/,
   ],
 ];
-/** 見張りが止まると、ほかの場面の見張りも止まるので、分けて流す。 */
-const BLIND = [
-  '見張りが止まっていた',
+/** 場面の側が止まると、ほかの場面も止まるので、分けて流す。 */
+const BLOCKED = [
+  '場面の側が止まっている間に、2回書いた',
   'handoffRest',
   {
-    during: async () => {
-      for (const until = Date.now() + 5_500; Date.now() < until;);
-      await pause(200);
+    during: async ({ file }) => {
+      for (const until = Date.now() + 1_500; Date.now() < until;);
+      file('one.txt', '1');
+      for (const until = Date.now() + 1_500; Date.now() < until;);
+      file('one.txt', '1');
     },
   },
-  'void',
-  /見張りが/,
+  'fail',
+  /one\.txt、one\.txt/,
 ];
 
 const judge = async ([name, scene, how, result, reason]) => {
@@ -209,7 +211,7 @@ const judge = async ([name, scene, how, result, reason]) => {
 };
 try {
   const results = await Promise.all(CASES.map(judge));
-  results.push(await judge(BLIND));
+  results.push(await judge(BLOCKED));
   assert.ok(results.every(Boolean), '検査が、期待どおりに働いていない');
 } finally {
   rmSync(base, { recursive: true, force: true });

@@ -1,0 +1,13 @@
+/** folderWatch.mjsの型。TypeScriptの場面から使うために置く。 */
+export interface WatchReport {
+  /** 見たファイルの数と、書き込みの回数。 */
+  files: number;
+  writes: number;
+  /** 書き終わってから、もう一度書かれたファイル。 */
+  rewritten: string[];
+  blindMs: number;
+}
+export function watchFolder(
+  folder: string,
+  appends?: readonly string[],
+): Promise<() => Promise<WatchReport>>;

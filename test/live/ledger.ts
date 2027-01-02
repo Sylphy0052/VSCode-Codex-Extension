@@ -3,13 +3,13 @@
  * 場面は並んで動くので、場面ごとに1つ作る。
  */
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname } from 'node:path';
 import type { Conversation } from '../../src/core/conversation';
 import { redact } from '../../src/core/redact';
 import { ConversationStore } from '../../src/core/store';
 import type { ConversationHub } from '../../src/host/hub';
 import type { CliId, ItemOf } from '../../src/shared/model';
+import type { WatchReport } from './gate/folderWatch.mjs' with { 'resolution-mode': 'import' };
 import type { ResultRow } from './gate/results.mjs' with { 'resolution-mode': 'import' };
 
 /** 確かめたい状況にならなかった。合格にも不合格にもせず、もう1回流す。 */
@@ -30,101 +30,14 @@ const CAN_REFUSE: ReadonlySet<string> = new Set(['handoffTwoWindows']);
 /** 1行ずつ書き足す頼みなので、同じファイルに何度も書く。前の中身に足すだけなら許し、書き直しは許さない。 */
 const APPENDS: Readonly<Record<string, readonly string[]>> = { autoAppend: ['lines.txt'] };
 
-/** 見張る間隔。 */
-const LOOK_MS = 50;
-/** これより空けずに変わったら、1回の書き込みの続きとみなす。空のファイルを作ってから中身を書く道具がある。 */
-const SAME_WRITE_MS = 1_000;
 /** 見張りがこれより長く止まると、2回の書き込みを1回と数えうる。 */
-const BLIND_MS = 5_000;
+const BLIND_MS = 1_000;
 /** 場面の終わりに、動いている会話が落ち着くのを待つ長さと、その後に見張る長さ。 */
 const SETTLE_MS = 90_000;
 const AFTER_MS = 3_000;
 
 type UserItem = ItemOf<'user'>;
-interface Seen {
-  mtime: number;
-  /** 最後に変わったのを見た時刻。 */
-  at: number;
-  key: string;
-  /** 書き終わった中身と、書いている途中の中身。 */
-  settled: string;
-  text: string;
-  writes: number;
-}
-
-/** 作業フォルダーの中で、書き終わってからもう一度書かれたファイルを数える。 */
-export class FolderWatch {
-  private readonly files = new Map<string, Seen>();
-  private readonly timer: NodeJS.Timeout;
-  private lookedAt = Date.now();
-  /** 見張りが止まっていた、いちばん長い時間。 */
-  blindMs = 0;
-  readonly rewritten: string[] = [];
-
-  constructor(
-    private readonly folder: string,
-    private readonly appends: readonly string[] = [],
-  ) {
-    this.look();
-    this.timer = setInterval(() => this.look(), LOOK_MS);
-  }
-  get names(): string[] {
-    return [...this.files.keys()];
-  }
-  get writes(): number {
-    return [...this.files.values()].reduce((sum, { writes }) => sum + writes, 0);
-  }
-  look(): void {
-    const now = Date.now();
-    this.blindMs = Math.max(this.blindMs, now - this.lookedAt);
-    this.lookedAt = now;
-    for (const entry of readdirSync(this.folder, { recursive: true, withFileTypes: true })) {
-      if (entry.isFile()) this.lookAt(join(entry.parentPath, entry.name), now);
-    }
-  }
-  stop(): void {
-    clearInterval(this.timer);
-  }
-
-  private lookAt(path: string, now: number): void {
-    const name = relative(this.folder, path);
-    const before = this.files.get(name);
-    let key: string;
-    let mtime: number;
-    let text: string;
-    try {
-      const { ino, mtimeNs, size } = statSync(path, { bigint: true });
-      key = `${ino}:${mtimeNs}:${size}`;
-      if (before?.key === key) return;
-      mtime = Number(mtimeNs / 1_000_000n);
-      text = readFileSync(path, 'utf8');
-    } catch {
-      return; // 一覧を読んだ後に消えた。道具が使う一時ファイル
-    }
-    if (before === undefined) {
-      this.files.set(name, { mtime, at: now, key, settled: '', text, writes: 1 });
-      return;
-    }
-    const isSame = mtime - before.mtime < SAME_WRITE_MS && now - before.at < SAME_WRITE_MS;
-    if (!isSame) {
-      before.settled = before.text;
-      before.writes += 1;
-      // 書いている途中の中身は、前の中身より短いことがある。足した物かは、終わりに比べる
-      if (!this.appends.includes(name)) this.rewritten.push(name);
-    }
-    Object.assign(before, { mtime, at: now, key, text });
-    if (this.appends.includes(name)) this.lookAtAppend(name, before);
-  }
-  /** 前の中身が残っていなければ、書き直している。書いている途中は決めない。 */
-  private lookAtAppend(name: string, seen: Seen): void {
-    const { key, settled } = seen;
-    setTimeout(() => {
-      if (seen.key === key && !seen.text.startsWith(settled)) this.rewritten.push(name);
-    }, SAME_WRITE_MS);
-  }
-}
-
-export interface Counts extends Record<string, number> {
+export interface Counts {
   moves: number;
   /** 受け付けられた発言の数と、そのうち届いた数。 */
   sent: number;
@@ -137,15 +50,11 @@ export interface Counts extends Record<string, number> {
   refused: number;
   /** 始めの文が1回だけ届いた引き継ぎ先でない物。 */
   badOpenings: number;
-  writes: number;
-  rewritten: number;
+  conversations: number;
 }
 
 /** 保存された会話の全部と、受け付けられた文を突き合わせる。 */
-export function compare(
-  root: string,
-  accepted: readonly string[],
-): Omit<Counts, 'writes' | 'rewritten'> & { conversations: number } {
+export function compare(root: string, accepted: readonly string[]): Counts {
   const store = new ConversationStore(root);
   const { conversations, unreadable } = store.list();
   assert.deepEqual(unreadable, [], '読めない会話がある');
@@ -238,9 +147,10 @@ export class Ledger {
     if (moves === undefined) return run();
     // 型の上ではCommonJSなので、ESMの物は動的に読む
     const { addResult, commitOf } = await import('./gate/results.mjs');
+    const { watchFolder } = await import('./gate/folderWatch.mjs');
     const commit = commitOf();
     const started = Date.now();
-    const watch = new FolderWatch(this.cwd, APPENDS[name]);
+    const stop = await watchFolder(this.cwd, APPENDS[name]);
     let error: unknown;
     try {
       await run();
@@ -248,30 +158,29 @@ export class Ledger {
     } catch (reason) {
       error = reason;
     }
-    const counts: Partial<Counts> = {};
+    const counts: Record<string, unknown> = {};
     try {
-      watch.look();
-      Object.assign(counts, compare(this.root, this.accepted));
-      Object.assign(counts, { writes: watch.writes, rewritten: watch.rewritten.length });
-      if (error === undefined) this.check(counts as Counts, watch, moves);
+      const report = await stop();
+      const { files, blindMs, rewritten } = report;
+      this.tried['files'] = files;
+      const found = compare(this.root, this.accepted);
+      Object.assign(counts, found, { ...report, rewritten: rewritten.length, blindMs });
+      if (error === undefined) this.check(found, report, moves);
     } catch (reason) {
       error ??= reason;
-    } finally {
-      watch.stop();
     }
     const result = error === undefined ? 'ok' : error instanceof Untried ? 'void' : 'fail';
-    const { blindMs } = watch;
-    const tried = { sent: this.accepted.length, files: watch.names.length, ...this.tried };
+    const tried = { sent: this.accepted.length, ...this.tried };
     (save ?? addResult)({
       ...{ part: 'handoff', scene: name, cli, result, commit, tried },
-      counts: { ...counts, blindMs },
+      counts,
       note: error === undefined ? '' : String((error as Error).message).slice(0, 400),
       ms: Date.now() - started,
     });
     if (error !== undefined) throw error;
   }
 
-  private check(counts: Counts, watch: FolderWatch, moves: number): void {
+  private check(counts: Counts, watch: WatchReport, moves: number): void {
     if (watch.blindMs > BLIND_MS) {
       throw new Untried(`フォルダーの見張りが${watch.blindMs}ms止まっていた`);
     }
