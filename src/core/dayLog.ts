@@ -1,5 +1,5 @@
 /** 日付ごとのファイル（`YYYY-MM-DD.jsonl`）へ、1つのウィンドウの記録を順に足す。 */
-import { appendFile, mkdir } from 'node:fs/promises';
+import { mkdir, open, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { redact } from './redact';
 
@@ -35,6 +35,19 @@ export class DayLog {
     await mkdir(folder, { recursive: true });
     // ほかのウィンドウも同じファイルへ足すので、1回で書く
     const text = lines.map((line) => `${JSON.stringify(line)}\n`).join('');
-    await appendFile(join(folder, `${day}.jsonl`), text);
+    const file = await open(join(folder, `${day}.jsonl`), 'a+');
+    try {
+      await file.appendFile(`${(await isCut(file)) ? '\n' : ''}${text}`);
+    } finally {
+      await file.close();
+    }
   }
+}
+
+/** 前の行が書きかけで終わっているか。そのまま足すと、次の行までつながって読めなくなる。 */
+async function isCut(file: FileHandle): Promise<boolean> {
+  const { size } = await file.stat();
+  if (size === 0) return false;
+  const { buffer } = await file.read(Buffer.alloc(1), 0, 1, size - 1);
+  return buffer.toString('latin1') !== '\n';
 }
