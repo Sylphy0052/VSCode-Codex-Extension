@@ -13,6 +13,25 @@ const SAME_WRITE_MS = 1_000;
 const ANSWER_MS = 30_000;
 
 /**
+ * フォルダーの中の、ふつうのファイルの場所。CLIは、コマンドのたびに.codexなどのフォルダーを作っては消すので、一覧に
+ * 出た後で消えた物は飛ばす。folderの自体が無いのは、試験の誤りなので投げる。
+ */
+function filesUnder(folder, isInner = false) {
+  let entries;
+  try {
+    entries = readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    if (isInner && error.code === 'ENOENT') return [];
+    throw error;
+  }
+  return entries.flatMap((entry) => {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) return filesUnder(path, true);
+    return entry.isFile() ? [path] : [];
+  });
+}
+
+/**
  * appends: 前の中身に、違う行を足すだけなら、何度書いてもよいファイル。
  * edits: 決めた順に1回ずつ書き換えるファイルと、その中身の順。末尾の改行の有無は問わない。
  */
@@ -35,9 +54,7 @@ class FolderWatch {
     const now = Date.now();
     this.blindMs = Math.max(this.blindMs, now - this.lookedAt);
     this.lookedAt = now;
-    for (const entry of readdirSync(this.folder, { recursive: true, withFileTypes: true })) {
-      if (entry.isFile()) this.lookAt(join(entry.parentPath, entry.name));
-    }
+    for (const path of filesUnder(this.folder)) this.lookAt(path);
   }
   lookAt(path) {
     const name = relative(this.folder, path);

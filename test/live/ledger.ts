@@ -3,7 +3,7 @@
  * 場面は並んで動くので、場面ごとに1つ作る。
  */
 import assert from 'node:assert/strict';
-import { readdirSync, statSync } from 'node:fs';
+import { type Dirent, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import type { Conversation } from '../../src/core/conversation';
 import type { PastRecord } from '../../src/core/past';
@@ -226,15 +226,31 @@ const isRefused = ({ delivery, reason }: UserItem): boolean =>
 /** 作業フォルダーにあるファイルと、書くたびに変わる印。CLIの囲いが置く、ドットで始まる空のファイルは除く。 */
 function stampsIn(folder: string): Map<string, string> {
   const found = new Map<string, string>();
-  for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const path = join(entry.parentPath, entry.name);
+  for (const path of filesUnder(folder)) {
     const name = relative(folder, path);
     const stat = statSync(path, { throwIfNoEntry: false });
     if (stat === undefined || (stat.size === 0 && name.startsWith('.'))) continue;
     found.set(name, `${stat.ino}:${stat.mtimeMs}:${stat.size}`);
   }
   return found;
+}
+/**
+ * フォルダーの中の、ふつうのファイルの場所。CLIは、コマンドのたびに.codexなどのフォルダーを作っては消すので、一覧に
+ * 出た後で消えた物は飛ばす。folderWatch.mjsにも同じ物がある。.tsからは、.mjsの関数をその場で読み込めない。
+ */
+function filesUnder(folder: string, isInner = false): string[] {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    if (isInner && (error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  return entries.flatMap((entry) => {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) return filesUnder(path, true);
+    return entry.isFile() ? [path] : [];
+  });
 }
 const filesIn = (folder: string): string[] => [...stampsIn(folder).keys()];
 /** 空の証拠。名前だけを残しても、試みたことにはならない。 */

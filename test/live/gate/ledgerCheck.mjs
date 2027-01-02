@@ -639,13 +639,16 @@ const FREEZING = [
   ],
 ];
 
-const judge = async ([name, scene, how, result, reason]) => {
+const isFreezing = argv[2] === 'freezing';
+const judge = async ([name, scene, how, result, reason], tries = 3) => {
   const row = await play(scene, how);
   const isFine = row?.result === result && reason.test(row.note.split('\n')[0]);
+  // 計算機が混んで、わざとではなく見張りが止まった回だけ、やり直す
+  if (!isFine && !isFreezing && tries > 1 && /ms止まっていた/.test(row?.note))
+    return judge([name, scene, how, result, reason], tries - 1);
   console.log(`${isFine ? 'ok  ' : 'FAIL'} ${name}: ${row?.result} ${row?.note.split('\n')[0]}`);
   return isFine;
 };
-const isFreezing = argv[2] === 'freezing';
 const freezeApart = () =>
   new Promise((done) => {
     const own = spawn(execPath, [import.meta.filename, 'freezing'], { stdio: 'inherit' });

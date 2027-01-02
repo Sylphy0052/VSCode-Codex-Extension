@@ -8,6 +8,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { build } from 'esbuild';
+import { assertEnclosed } from './gate/enclosure.mjs';
+
+assertEnclosed();
 
 const dir = mkdtempSync(join(tmpdir(), 'as-live-build-'));
 await build({

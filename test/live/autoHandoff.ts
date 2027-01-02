@@ -2,7 +2,7 @@
 /* eslint-disable no-console -- 端末で結果を見るための試験 */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Conversation } from '../../src/core/conversation';
 import { isAsking } from '../../src/core/handoff/signs';
@@ -81,12 +81,18 @@ function shrink(s: Place, size: number, env: Record<string, string> = {}): void 
   writeFileSync(join(s.cwd, '.claude/settings.local.json'), JSON.stringify(settings));
 }
 
+/**
+ * 偽のghが書く記録の置き場。Codexの囲いの中から書けるのは、作業フォルダーと一時フォルダーだけで、作業フォルダーに
+ * 置くと、AIの目に入り、見張りにも掛かる。
+ */
+const ghNotes = (s: Place): string => join(tmpdir(), `as-gh${dirname(s.cwd).replaceAll('/', '-')}`);
 /** 本物のGitHubへはつながない、偽のgh。CIは、初めに呼ばれてから決めた秒数で終わる。呼ばれた文は全部残す。 */
 function fakeGh(s: Place, seconds: number): Record<string, string> {
   const folder = join(dirname(s.cwd), 'bin');
-  mkdirSync(folder, { recursive: true });
+  const notes = ghNotes(s);
+  for (const each of [folder, notes]) mkdirSync(each, { recursive: true });
   const body = `#!/bin/bash
-cd '${folder}' || exit 1
+cd '${notes}' || exit 1
 [ -f end ] || echo $(( $(date +%s) + ${seconds} )) > end
 left() { [ "$(date +%s)" -lt "$(cat end)" ]; }
 echo "$$ $*" >> calls.txt
@@ -100,7 +106,7 @@ esac
   return { PATH: `${folder}:${process.env['PATH'] ?? ''}` };
 }
 const callsOf = (s: Place): string[] =>
-  readFileSync(join(dirname(s.cwd), 'bin/calls.txt'), 'utf8')
+  readFileSync(join(ghNotes(s), 'calls.txt'), 'utf8')
     .trim()
     .split('\n');
 /**
@@ -108,7 +114,7 @@ const callsOf = (s: Place): string[] =>
  * 間に合わなければ、拡張機能が終わりを待っていたことになる。
  */
 function assertDidNotWait(kit: Kit, from: number, ms: number): void {
-  const end = Number(readFileSync(join(dirname(kit.s.cwd), 'bin/end'), 'utf8')) * 1_000;
+  const end = Number(readFileSync(join(ghNotes(kit.s), 'end'), 'utf8')) * 1_000;
   if (Date.now() < end && kit.file('result.txt') === '') return;
   assert.ok(end - from < ms, '見張りの終わりを待ってから引き継いだ');
   throw new Untried('引き継ぐ前に、CIが終わっていた');

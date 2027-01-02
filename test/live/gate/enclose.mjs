@@ -128,6 +128,8 @@ function ownForges() {
 const FILES = {
   claude() {
     const all = json('.claude', '.credentials.json').claudeAiOauth;
+    if (all?.accessToken === undefined)
+      refuse('Claude Codeの認証の形が違う。claude.aiのアカウントでログインし直してから流す');
     const kept = Object.fromEntries(
       Object.entries(all).filter(([name]) => !name.startsWith('refreshToken')),
     );
@@ -163,6 +165,8 @@ const FILES = {
   },
   codex() {
     const { auth_mode, last_refresh, tokens } = json('.codex', 'auth.json');
+    if (tokens?.access_token === undefined)
+      refuse('Codexの認証の形が違う。APIキーではなく、ChatGPTのアカウントでログインしてから流す');
     const { id_token, access_token, account_id } = tokens;
     const { exp } = parsed(
       Buffer.from(access_token.split('.')[1], 'base64url').toString(),
@@ -441,9 +445,12 @@ child.on('error', (error) => {
   throw error;
 });
 const [control, info] = [child.stdio[3], child.stdio[4]];
-info.once('data', (part) => {
-  const pid = JSON.parse(part.toString())['child-pid'];
-  inside = { pid, life: lifeOf(pid) };
+let told = '';
+info.on('data', (part) => {
+  // bwrapは、分けて書くことがある
+  told += part;
+  const pid = Number(/"child-pid":\s*(\d+)\D/.exec(told)?.[1]);
+  if (inside === undefined && pid > 0) inside = { pid, life: lifeOf(pid) };
 });
 control.on('error', () => {}); // 中が先に止まった。理由は中が出し、終了コードで分かる
 control.on('data', () => {

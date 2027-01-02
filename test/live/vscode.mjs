@@ -15,12 +15,14 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { launch } from '../e2e/harness.mjs';
+import { assertEnclosed } from './gate/enclosure.mjs';
 import { clean, shoot } from './gate/results.mjs';
 
 const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 const LIMIT_MS = 170_000;
 const cli = process.argv[2] ?? '';
 if (!(cli in COMMANDS)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
+assertEnclosed();
 
 // 一時フォルダーに置くと、Codexの「確認を省く」が、許しても通信できない形になり、ふだんと変わる
 const cache = join(homedir(), '.cache');
