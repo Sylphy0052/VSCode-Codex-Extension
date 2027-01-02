@@ -21,7 +21,7 @@ import {
   sleep,
   turn,
 } from './kit.mjs';
-import { addResult, OUT } from './results.mjs';
+import { addResult, clean, OUT } from './results.mjs';
 import { hashOf, installVsix } from './vsix.mjs';
 
 const [oldVsix, newVsix, cli = ''] = process.argv
@@ -142,6 +142,8 @@ async function start(code) {
   const parent = await openChat(code, { cli, mode: 'default' });
   const { items, isLate } = await turn(code, parent, ASKS.first);
   assert.ok(!isLate && textIn(items).includes('覚えた'), '1つめの合言葉を覚えさせられない');
+  // ここから後に止まったら、引き継ぎの失敗とみなす
+  tried.handoffStarted = 1;
   await code.command('Agent Sessions: 新しい会話へ引き継ぐ');
   const heirs = () => code.conversations().filter((id) => id !== parent.id);
   await until('先の会話', () => heirs().length > 0);
@@ -306,15 +308,16 @@ try {
   });
   await visit('新版: 両方の合言葉を聞く', newVsix, (code) => finish(code, refs));
 } catch (error) {
-  // 旧版へ渡す前に止まったなら、往復を試せていない
-  result = tried.handedOff === undefined ? 'void' : 'fail';
+  // 引き継ぎを始める前に止まったなら、往復を試せていない
+  result = tried.handoffStarted === undefined ? 'void' : 'fail';
   note = `${step}: ${error.message.split('\n').slice(0, 4).join(' ')}`;
   console.error(error);
 }
-removeFolders(folders);
-note = note.replaceAll(homedir(), '~').slice(0, 1_000);
+note = clean(note).slice(0, 1_000);
+// 後片付けで止まっても結果が残るように、先に残す
 const row = { part: 'roundtrip', scene: 'passphrase', cli, result, tried, counts, note };
 if (breaking === undefined)
   addResult({ ...row, vsix: hashOf(newVsix), ms: Date.now() - startedAt });
 console.log(`${result} roundtrip ${cli} ${JSON.stringify({ tried, counts })} ${note}`);
 if (result !== 'ok') process.exitCode = 1;
+removeFolders(folders);

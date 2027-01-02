@@ -4,7 +4,6 @@
 //   AS_GATE_BREAK=1 を付けると、済んだファイルを書き直し、試験が落ちることを見る。結果は残さない。
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import { watchFolder } from './folderWatch.mjs';
@@ -19,7 +18,7 @@ import {
   turn,
   vsixHash,
 } from './kit.mjs';
-import { addResult, OUT } from './results.mjs';
+import { addResult, clean, OUT } from './results.mjs';
 
 const cli = process.argv[2] ?? '';
 if (!Object.hasOwn(COMMANDS, cli)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
@@ -30,6 +29,8 @@ const RULES =
 const isBroken = env.AS_GATE_BREAK === '1';
 const MOVE_MS = 60_000;
 const WORK_MS = 240_000;
+/** 見張りがこれより長く止まると、2回の書き込みを1回と数えうる。 */
+const BLIND_MS = 1_000;
 
 /** 確かめたい状況にならなかった。合格にも不合格にも数えない。 */
 class Untried extends Error {}
@@ -105,31 +106,50 @@ async function play(code, tried, counts) {
 
 const startedAt = Date.now();
 const [tried, counts] = [{}, {}];
-let [result, note] = ['ok', ''];
+/** 不合格の理由と、合否を決められない理由。 */
+const [failures, doubts] = [[], []];
+const messageOf = (error) => error.message.split('\n').slice(0, 4).join(' ');
+/** 見張れなければ、2回の書き込みに気付けない。 */
+async function watching(act) {
+  try {
+    return await act();
+  } catch (error) {
+    doubts.push(`フォルダーを見張れない: ${messageOf(error)}`);
+    return undefined;
+  }
+}
 let code;
-const stopWatch = await watchFolder(join(folders.dir, 'work'));
-try {
-  code = await openCode(folders, prepareCli(folders, cli));
-  code.page.setDefaultTimeout(20_000);
-  await play(code, tried, counts);
-} catch (error) {
-  result = error instanceof Untried ? 'void' : 'fail';
-  note = error.message.split('\n').slice(0, 4).join(' ');
-  mkdirSync(OUT, { recursive: true });
-  await code?.page
-    .screenshot({ path: join(OUT, `fail-handUi-${cli}.jpg`), quality: 60 })
-    .catch(() => {});
+const stopWatch = await watching(() => watchFolder(join(folders.dir, 'work')));
+if (stopWatch !== undefined) {
+  try {
+    code = await openCode(folders, prepareCli(folders, cli));
+    code.page.setDefaultTimeout(20_000);
+    await play(code, tried, counts);
+  } catch (error) {
+    (error instanceof Untried ? doubts : failures).push(messageOf(error));
+    mkdirSync(OUT, { recursive: true });
+    await code?.page
+      .screenshot({ path: join(OUT, `fail-handUi-${cli}.jpg`), quality: 60 })
+      .catch(() => {});
+  }
+  const report = await watching(stopWatch);
+  if (report !== undefined) {
+    const { rewritten: again, placed, blindMs } = report;
+    Object.assign(counts, { rewritten: again.length, placed, blindMs });
+    if (again.length > 0) failures.push(`2回書かれたファイルがある: ${again.join(', ')}`);
+    if (blindMs > BLIND_MS) doubts.push(`フォルダーの見張りが${blindMs}ms止まっていた`);
+  }
 }
-const report = await stopWatch();
-const { rewritten: again, placed } = report;
-Object.assign(counts, { rewritten: again.length, placed });
-if (result === 'ok' && again.length > 0) {
-  [result, note] = ['fail', `2回書かれたファイルがある: ${again.join(', ')}`];
-}
-await code?.close().catch(() => {});
-removeFolders(folders);
-note = note.replaceAll(homedir(), '~').slice(0, 1_000);
+const result = failures.length > 0 ? 'fail' : doubts.length > 0 ? 'void' : 'ok';
+const note = clean([...failures, ...doubts].join(' / ')).slice(0, 1_000);
+// 後片付けで止まっても結果が残るように、先に残す
 const row = { part: 'handoff', scene: 'handUi', cli, result, tried, counts, note };
 if (!isBroken) addResult({ ...row, vsix: vsixHash(), ms: Date.now() - startedAt });
 console.log(`${result} handUi ${cli} ${JSON.stringify(counts)} ${note}`);
 if (result !== 'ok') process.exitCode = 1;
+if (code !== undefined) {
+  const timer = setTimeout(() => code.app.process().kill('SIGKILL'), 15_000);
+  await code.close().catch(() => {});
+  clearTimeout(timer);
+}
+removeFolders(folders);

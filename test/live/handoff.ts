@@ -114,6 +114,7 @@ export class Kit {
     this.judgings.push(judging);
     const end = (answer?: string): void => {
       Object.assign(judging, { endedAt: Date.now(), ...(answer === undefined ? {} : { answer }) });
+      this.s.log({ judging });
     };
     answering.then(end, () => end());
     return answering;
