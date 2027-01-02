@@ -1,9 +1,12 @@
 // 旧版→新版→旧版→新版と入れ替えて、設定・履歴・新版で増えた会話が残るかを、隔離したVS Codeで確かめる。
 // 使い方（外へ通信させないため、ネットワークを切って動かす）:
 //   unshare -rn sh -c 'ip link set lo up && exec xvfb-run -a node test/live/rollback.mjs <旧版のvsix> <新版のvsix>'
-// 場面ごとの結果は test/e2e/out/gate/results.jsonl へ足す。
-// 試験が空振りしないことを確かめるときは、AS_GATE_BREAK=<場面の名前> を付ける。その場面の記録をわざと壊し、
-// その場面だけが落ちることを見る。結果は残さない。
+// 場面ごとの結果は test/e2e/out/gate/results.jsonl へ足す。落ちた回は、使ったフォルダーを消さずに、場所を出す。
+// 試験が空振りしないことを確かめるときは、AS_GATE_BREAK=<壊し方> を付ける。記録をわざと壊し、気付くはずの場面だけが
+// 落ちることを見る。結果もフォルダーも残さない。壊し方は次のどれか。
+//   <場面の名前>: その場面の記録を壊す
+//   cutClaude・cutCodex・cutConversations・cutUsage: 新版へ戻った後に、その記録の1つを切り詰める。
+//     2度目に戻った後に切るなら、終わりにAgainを付ける
 // 要る物: claude と codex（ログインは要らない）、VS Code Server（WSLの統合で入る物。SERVER_CLIで場所を変えられる）
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -23,9 +26,10 @@ import { homedir, networkInterfaces } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { env, execPath } from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
+import { inspect, isDeepStrictEqual } from 'node:util';
 import { build } from 'esbuild';
 import { launch } from '../e2e/harness.mjs';
-import { addResult, clean, OUT } from './gate/results.mjs';
+import { addResult, clean, commitOf, OUT, startResult } from './gate/results.mjs';
 import { hashOf, installVsix } from './gate/vsix.mjs';
 
 const [oldVsix, newVsix] = process.argv.slice(2).map((path) => resolve(path));
@@ -161,21 +165,39 @@ const readAll = (root) =>
       .map((entry) => join(entry.parentPath, entry.name))
       .map((path) => [path, readFileSync(path, 'utf8')]),
   );
-/** 前にあったファイルが、消えも変わりもしていない。旧版が書き足す記録は、前の中身で始まればよい。 */
-function assertKept(before, root) {
+/** 書き足す記録は、前の中身で始まればよい。 */
+const isLonger = (path, was, now) => now.startsWith(was);
+/** 会話の見出し（meta.json）だけは、会話を開くと全部が書き直される。前の項目が、全部同じ値で残っていればよい。 */
+function isSameRecord(path, was, now) {
+  if (isLonger(path, was, now)) return true;
+  if (!path.endsWith('/meta.json')) return false;
+  let next;
+  try {
+    next = JSON.parse(now);
+  } catch {
+    return false; // 途中で切れている
+  }
+  return Object.entries(JSON.parse(was)).every(([name, value]) =>
+    isDeepStrictEqual(next?.[name], value),
+  );
+}
+/** 前にあったファイルが、消えも変わりもしていない。 */
+function assertKept(before, root, isSame = isLonger) {
   const after = readAll(root);
   assert.ok(before.size > 0, `比べる物が無い: ${root}`);
   for (const [path, text] of before) {
-    assert.ok(after.get(path)?.startsWith(text), `消えたか変わった: ${path}`);
+    const now = after.get(path);
+    assert.ok(now !== undefined, `消えた: ${path}`);
+    assert.ok(isSame(path, text, now), `切れたか変わった: ${path}`);
   }
 }
 
 /** 場面ごとの確かめた物。checks: 合格に要る確かめの数。 */
 const scenes = Object.fromEntries(
   Object.entries({
-    rollbackKeep: 5,
+    rollbackKeep: 7,
     rollbackLog: 4,
-    rollbackUsage: 2,
+    rollbackUsage: 4,
     rollbackImage: 2,
     rollbackAutoAsk: 1,
     rollbackAutoOn: 2,
@@ -183,8 +205,19 @@ const scenes = Object.fromEntries(
   }).map(([name, checks]) => [name, { checks, done: 0, tried: {}, counts: {}, problems: [] }]),
 );
 const breaking = env.AS_GATE_BREAK;
-if (breaking !== undefined && !(breaking in scenes)) {
-  throw new Error(`AS_GATE_BREAKは、次のどれか: ${Object.keys(scenes).join(', ')}`);
+/** 新版へ戻った後に、切り詰める記録。 */
+const CUTS = {
+  cutClaude: 'claude',
+  cutCodex: 'codex',
+  cutConversations: 'conversations',
+  cutUsage: 'usage',
+};
+const BREAKS = [
+  ...Object.keys(scenes),
+  ...Object.keys(CUTS).flatMap((name) => [name, `${name}Again`]),
+];
+if (breaking !== undefined && !BREAKS.includes(breaking)) {
+  throw new Error(`AS_GATE_BREAKは、次のどれか: ${BREAKS.join(', ')}`);
 }
 /** 1つの場面の確かめ。落ちても、ほかの場面は続ける。 */
 async function check(name, act) {
@@ -193,13 +226,17 @@ async function check(name, act) {
     await act(scene);
     scene.done += 1;
   } catch (error) {
-    scene.problems.push(error.message.split('\n').slice(0, 4).join(' '));
-    console.log(`NG   ${name}: ${error.message}`);
+    const what = clean(error.message);
+    scene.problems.push(what.split('\n').slice(0, 4).join(' '));
+    console.log(`NG   ${name}: ${what}`);
   }
 }
 /** 始めた訪問の数。 */
 let visits = 0;
-/** 途中で止まったら、済んでいない場面を全部落とす。済んだ場面のokだけが残って見落とさないよう、止まった訪問の行も足す。 */
+/**
+ * 途中で止まったら、済んでいない場面を全部落とす。済んだ場面のokだけが残って見落とさないよう、止まった訪問の行も足す。
+ * 返すのは、落ちた物があるか。
+ */
 function report(stopped, startedAt) {
   const isHalfway = stopped !== undefined && visits > 0;
   const rows = Object.entries(scenes).map(([scene, { checks, done, tried, counts, problems }]) => {
@@ -213,13 +250,15 @@ function report(stopped, startedAt) {
   if (isHalfway) {
     rows.push({ scene: `visit-${visits}`, result: 'fail', tried: { visits }, note: stopped });
   }
-  const more = { part: 'rollback', vsix: hashOf(newVsix), ms: Date.now() - startedAt };
-  for (const { scene, result, tried, counts, note } of rows) {
+  const more = { ...built, ms: Date.now() - startedAt };
+  for (const { scene, result, tried, counts, note: raw } of rows) {
+    const note = clean(raw);
     console.log(`${result.padEnd(4)} ${scene} ${JSON.stringify(counts ?? {})} ${note}`);
     if (result !== 'ok') process.exitCode = 1;
     if (breaking !== undefined) continue;
-    addResult({ ...more, scene, result, tried, counts, note: clean(note).slice(0, 1_000) });
+    addResult({ ...more, scene, result, tried, counts, note: note.slice(0, 1_000) });
   }
+  return rows.some(({ result }) => result === 'fail');
 }
 
 async function visit(label, act, more = {}) {
@@ -320,6 +359,66 @@ async function seedNewRecords() {
 const sameFiles = (before, root) =>
   assert.deepEqual([...readAll(root)], [...before], `中身が変わった: ${root}`);
 
+/** 新版へ戻っても、残っていなければいけない物の置き場。oldは、旧版が自分の保存場所に置いた物。 */
+const PLACES = {
+  claude: at('home/.claude/projects'),
+  codex: at('home/.codex/sessions'),
+  conversations: v2('conversations'),
+  usage: v2('usage'),
+  old: storage,
+};
+/** 新版へ戻す直前の中身。 */
+function recordsNow() {
+  const all = Object.entries(PLACES).map(([name, root]) => [name, readAll(root)]);
+  const { old, ...records } = Object.fromEntries(all);
+  return { ...records, old: new Map([...old].filter(([path]) => !path.startsWith(v2()))) };
+}
+/** 使用量の記録に、後から足された行。前の行が消えるか変わっていれば落ちる。 */
+function usageAdded(before) {
+  assertKept(before, PLACES.usage);
+  return [...readAll(PLACES.usage)].flatMap(([path, text]) => {
+    const lines = text.slice(before.get(path)?.length ?? 0).split('\n');
+    return lines.filter((line) => line !== '').map((line) => JSON.parse(line));
+  });
+}
+/** 壊し方が指す記録の1つを、半分に切る。返すのは、元へ戻す手。ほかの場面を巻き込まないよう、確かめたら戻す。 */
+function cutAfter(before, suffix) {
+  const found = Object.entries(CUTS).find(([name]) => `${name}${suffix}` === breaking);
+  if (found === undefined) return () => undefined;
+  const files = [...before[found[1]]].filter(([path]) => path.endsWith('.jsonl'));
+  const [path, was] = files.find(([each]) => each.endsWith('/items.jsonl')) ?? files[0] ?? [];
+  assert.ok(was !== undefined && was.length > 1, '切る物が無い');
+  const text = readFileSync(path, 'utf8');
+  writeFileSync(path, text.slice(0, Math.floor(was.length / 2)));
+  return () => writeFileSync(path, text);
+}
+/**
+ * 新版へ戻った後に、戻す前の記録が全部残っているか。新版は起動時に前の記録を読むので、そこで消すか切り詰めれば落ちる。
+ * suffix: 何度目に戻ったか。canAdd: 戻ってから新版が足してよい、使用量の行か。
+ */
+async function checkReturned(before, suffix, canAdd) {
+  const restore = cutAfter(before, suffix);
+  await check('rollbackKeep', ({ tried, counts }) => {
+    assertOldStateKept();
+    for (const name of ['claude', 'codex', 'conversations', 'old']) {
+      assertKept(before[name], PLACES[name], name === 'conversations' ? isSameRecord : isLonger);
+      counts[`${name}Kept${suffix}`] = before[name].size;
+    }
+    tried[`comparedAfterReturn${suffix}`] = 1;
+  });
+  await check('rollbackUsage', ({ tried, counts }) => {
+    const added = usageAdded(before.usage);
+    counts[`usageAdded${suffix}`] = added.length;
+    assert.deepEqual(
+      added.filter((line) => !canAdd(line)),
+      [],
+      '頼んでいない使用量の行が増えた',
+    );
+    tried[`comparedAfterReturn${suffix}`] = before.usage.size;
+  });
+  restore();
+}
+
 const dialog = (page) =>
   page.locator('.monaco-dialog-box', { hasText: 'Autoモードをオンにする？' });
 const auto = (chat) => chat.getByText('Autoモードなので');
@@ -330,6 +429,11 @@ async function trusting(window) {
 }
 
 const startedAt = Date.now();
+/** 結果の行に書く、試した物。 */
+const built = { part: 'rollback', vsix: hashOf(newVsix), commit: commitOf() };
+if (breaking === undefined) {
+  for (const scene of Object.keys(scenes)) startResult({ ...built, scene });
+}
 let stopped;
 try {
   makeRecords();
@@ -420,6 +524,7 @@ try {
     tried.comparedAfterOld = 1;
   });
   const beforeReturn = logText();
+  const recordsBeforeReturn = recordsNow();
 
   install(newVsix);
   await visit(
@@ -482,12 +587,14 @@ try {
   await check('rollbackLog', () => {
     assert.equal(logText(), beforeReturn, '新版へ戻しただけで、行が変わった');
   });
+  await checkReturned(recordsBeforeReturn, '', () => false);
 
   install(oldVsix);
   mkdirSync(at('work2'), { recursive: true });
   await visit('2つのウィンドウを開いたまま入れ替える', swapWhileOpen, { [AUTO]: true });
   if (breaking === 'rollbackAutoOn') stateIn(databases()[0], { 'autoMode.confirmed': false });
   const beforeLast = logText();
+  const recordsBeforeLast = recordsNow();
   await visit(
     '新版へもう1度戻る: Autoモードはオンのまま、記録も続く',
     async (code) => {
@@ -518,13 +625,19 @@ try {
       assert.equal(counts[text], 1, text);
     }
   });
+  // 最後に頼んだ会話の分だけは、増えてよい
+  const isNew = ({ conversation }) =>
+    ![...recordsBeforeLast.conversations.keys()].some((path) => path.includes(conversation));
+  await checkReturned(recordsBeforeLast, 'Again', isNew);
 } catch (error) {
   stopped = error.message;
   process.exitCode = 1;
-  console.error(error);
+  console.error(clean(inspect(error)));
 } finally {
-  report(stopped, startedAt);
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  const hasFailed = report(stopped, startedAt);
+  // 落ちた原因を、後から追えるように残す。わざと壊した回は、原因が分かっている
+  if (hasFailed && breaking === undefined) console.log(clean(`記録を残した: ${dir}`));
+  else rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 /** 試験が気づけるかを確かめるため、指定した場面の記録だけを壊す。 */
@@ -556,17 +669,12 @@ async function swapWhileOpen(code) {
   }
   install(newVsix);
   const settled = readFileSync(at('user/User/settings.json'), 'utf8');
-  const before = readAll(v2('conversations'));
+  const before = recordsNow();
   const stillThere = () => {
     assert.equal(readFileSync(at('user/User/settings.json'), 'utf8'), settled, '設定が変わった');
-    assertKept(before, v2('conversations'));
-    assertKept(readAllFirst.claude, at('home/.claude/projects'));
-    assertKept(readAllFirst.codex, at('home/.codex/sessions'));
+    for (const name of ['claude', 'codex', 'conversations']) assertKept(before[name], PLACES[name]);
+    assert.deepEqual(usageAdded(before.usage), [], '頼んでいない使用量の行が増えた');
     assertOldStateKept();
-  };
-  const readAllFirst = {
-    claude: readAll(at('home/.claude/projects')),
-    codex: readAll(at('home/.codex/sessions')),
   };
   /** 読み込み直した側が新版になり、そのフォルダーの会話が並ぶ。 */
   const reload = async (window, text) => {
@@ -600,6 +708,6 @@ async function swapWhileOpen(code) {
     await reload(second, BESIDE_TEXT);
     stillThere();
     tried.secondReloaded = 1;
-    counts.conversationFiles = before.size;
+    counts.conversationFiles = before.conversations.size;
   });
 }
