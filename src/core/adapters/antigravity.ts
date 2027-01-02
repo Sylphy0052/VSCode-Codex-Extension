@@ -1,7 +1,7 @@
 /** Antigravity。`agy acp`とJSON-RPC（Agent Client Protocol）で話す（1.6.4で確かめた形）。 */
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import type { Choice, Mode, Question } from '../../shared/model';
 import type {
   AgentAnswer,
@@ -10,6 +10,7 @@ import type {
   AgentStart,
   BackgroundTask,
 } from '../agent';
+import { isInside } from '../files';
 import { base64Of, type ImageFile } from '../images';
 import { PLAN_GUIDE } from '../plan/guide';
 import { commandOf, COMPACTED } from '../speech';
@@ -17,6 +18,7 @@ import { answerText } from './answerText';
 import { answeredModel, catalogAntigravity, compactAtOf } from './antigravityModels';
 import { askAntigravity } from './antigravityAsk';
 import { guardCall, isArtifact, writeHooks } from './antigravityGuard';
+import { foldersOf } from './antigravityFamily';
 import {
   greetAntigravity,
   listAntigravity,
@@ -366,6 +368,7 @@ class AntigravitySession implements AgentSession {
       onExit: ({ reason }) => {
         if (!isCurrent()) return;
         this.watch.endWatch();
+        this.showPictures();
         this.start.emit({ type: 'failure', message: reason, fatal: true });
       },
     });
@@ -460,6 +463,7 @@ class AntigravitySession implements AgentSession {
       this.watch.endWatch();
       this.requests.clear();
       this.clearQuestions();
+      this.showPictures();
       const reason = error instanceof Error ? error.message : String(error);
       this.start.emit({ type: 'failure', message: `Antigravity: ${reason}`, fatal: false });
     }
@@ -525,14 +529,35 @@ class AntigravitySession implements AgentSession {
     void this.confirmModel();
   }
 
-  /** 応答の文が指す、CLIの作った画像を出す。同じ画像を2回出さないのは、会話の側が見る。 */
+  /** 応答の途中で止めても、そこまでの文が指す画像は出す。 */
+  beforeStop(): void {
+    this.showPictures();
+  }
+  /**
+   * 応答の文が指す、この会話と下位のエージェントが作った画像を出す。同じ画像を2回出さないのは、会話の側が見る。
+   * 文は信用せず、ほかの会話の画像は出さない。
+   */
   private showPictures(): void {
-    const { said, turn, run } = this;
+    const { said, turn, run, ref } = this;
+    const { brain = BRAIN } = this.options;
     this.said = '';
-    picturesIn(said, this.options.brain ?? BRAIN).forEach((path, at) => {
-      const title = basename(path);
-      this.start.emit({ type: 'image', id: `image:${run}:${turn}:${at}`, source: { path }, title });
+    if (ref === undefined) return;
+    const { paths, problem } = picturesIn(said, brain);
+    const lose = (reason: string): void => this.start.emit({ type: 'imageLost', reason });
+    let folders = [join(brain, ref)];
+    const isOwn = (path: string): boolean => folders.some((folder) => isInside(folder, path));
+    if (!paths.every(isOwn)) {
+      try {
+        folders = foldersOf(brain, ref);
+      } catch (error) {
+        lose(error instanceof Error ? error.message : String(error));
+      }
+    }
+    paths.filter(isOwn).forEach((path, at) => {
+      const [id, title] = [`image:${run}:${turn}:${at}`, basename(path)];
+      this.start.emit({ type: 'image', id, source: { path }, title });
     });
+    if (problem !== undefined) lose(problem);
   }
 
   /** 実際に答えたモデルは、CLIの記録にだけ残る。読めなければ、指定した値と出したままにする。 */
@@ -566,6 +591,7 @@ class AntigravitySession implements AgentSession {
 
   /** 続けられない失敗。見張りの無いまま進めないよう、プロセスごと止める。 */
   private fail(error: unknown): void {
+    this.showPictures();
     this.stop();
     const reason = error instanceof Error ? error.message : String(error);
     this.start.emit({ type: 'failure', message: `Antigravity: ${reason}`, fatal: true });

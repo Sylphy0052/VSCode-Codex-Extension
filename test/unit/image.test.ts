@@ -121,9 +121,13 @@ describe('画像を作る', () => {
     expect(codex.params('thread/start')).toEqual({
       cwd: codex.run.cwd,
       ephemeral: true,
-      sandbox: 'read-only',
+      permissions: 'agent-sessions-draw',
       approvalPolicy: 'never',
       config: {
+        // 頼む文に書いた場所の画像を、Codexが自分で読んで送らないようにする
+        permissions: {
+          'agent-sessions-draw': { filesystem: { [codex.run.cwd]: 'read' } },
+        },
         mcp_servers: { mine: { enabled: false } },
         web_search: 'disabled',
         agents: { enabled: false },
@@ -451,28 +455,6 @@ describe('作れなかった理由を返し、頼み直さない', () => {
     expect(codex.run.isStopped).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     await answer;
-  });
-});
-
-describe('止める', () => {
-  const stops: [string, (chat: Conversation) => void][] = [
-    ['応答を中断した', (chat) => chat.interrupt()],
-    ['CLIを手放した', (chat) => chat.halt()],
-    ['会話を閉じた', (chat) => void hub.close(chat.info.id)],
-  ];
-  it.each(stops)('%sら、Codexを止める。待っている頼みも始めない', async (_, stop) => {
-    const chat = open();
-    codex.items = [];
-    const all = [draw(), draw()];
-    await sent();
-    stop(chat);
-    for (const answer of await Promise.all(all)) {
-      expect(answer).toEqual({ isError: true, text: expect.stringContaining('中断された') });
-    }
-    await settle();
-    expect(codex.runs).toHaveLength(1);
-    expect(codex.run.isStopped).toBe(true);
-    expect(pictures(chat)).toEqual([]);
   });
 });
 

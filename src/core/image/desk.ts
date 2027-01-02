@@ -10,6 +10,8 @@ import { drawCodex, type DrawOptions } from './draw';
 
 export const MAX_PROMPT = 4_000;
 export const MAX_INPUTS = 3;
+/** 利用者の発言1つにつき、Codexを起こす回数。失敗した分も、利用枠を使っていることがある。 */
+export const MAX_DRAWINGS = 10;
 const STOPPED = '中断されたので、画像を作るのをやめた';
 
 export interface Made {
@@ -21,8 +23,10 @@ export interface Made {
 interface Place {
   signal: AbortSignal;
   box: PictureBox;
-  /** Codexを使えない理由。 */
-  blocked(): string | undefined;
+  /** 今は作れない理由。待つ間に変わるので、起こす直前にも見る。 */
+  refusal(): string | undefined;
+  /** 利用者の最後の発言の番号。 */
+  lastWord(): string | undefined;
   /** この会話から外へ送ってよいかを確かめ、引き継いだ前の会話の番号を返す。だめなら、理由を投げる。 */
   check(): Promise<readonly string[]>;
 }
@@ -38,24 +42,23 @@ export class ImageDesk {
   /** 会話ごとの、最後に受けた頼みの終わり。 */
   private readonly last = new Map<string, Promise<unknown>>();
 
+  /** 会話ごとの、数え始めた発言と、Codexを起こした回数。 */
+  private readonly counts = new Map<string, { word: string | undefined; count: number }>();
+
   constructor(private readonly options: DrawOptions) {}
 
   /** 作って写し終わるまで待つ。作れなければ、理由をRefusalで投げる。 */
-  async make(
-    { id, cwd }: { id: string; cwd: string },
-    args: Raw,
-    { signal, box, blocked, check }: Place,
-  ): Promise<Made> {
+  async make({ id, cwd }: { id: string; cwd: string }, args: Raw, place: Place): Promise<Made> {
+    const { signal, box, check } = place;
     const { prompt, paths } = readOrder(args);
-    const reason = blocked();
-    if (reason !== undefined) throw new Refusal(`Codexを使えないので、画像を作れない: ${reason}`);
+    assertOpen(place);
     const before = this.last.get(id) ?? Promise.resolve();
     // 頼まれた順に並べるため、確かめるのを待つ前に列に入る
     const ready = check().then((ancestors) =>
       readImages(paths, (path) => box.pick(id, cwd, path, ancestors)),
     );
     const making = Promise.all([ready, before]).then(([images]) =>
-      this.draw(id, prompt, images, box, signal),
+      this.draw(id, prompt, images, place),
     );
     const ended = Promise.allSettled([before, making]);
     this.last.set(id, ended);
@@ -70,9 +73,12 @@ export class ImageDesk {
     id: string,
     prompt: string,
     pictures: readonly Picture[],
-    box: PictureBox,
-    signal: AbortSignal,
+    place: Place,
   ): Promise<Made> {
+    const { box, signal } = place;
+    if (signal.aborted) throw new Refusal(STOPPED);
+    assertOpen(place);
+    this.count(id, place.lastWord());
     const cwd = box.workFolder(id);
     try {
       const images = pictures.map(({ data, extension }, at) => {
@@ -91,8 +97,34 @@ export class ImageDesk {
         `画像を作れなかった: ${toPast(reasonOf(error))}。頼み直さずに、理由を利用者へ伝える`,
       );
     } finally {
-      rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
+      discard(cwd);
     }
+  }
+
+  /** 1回ぶん数える。上限に届いていれば断る。 */
+  private count(id: string, word: string | undefined): void {
+    const before = this.counts.get(id);
+    const count = before?.word === word ? (before?.count ?? 0) : 0;
+    if (count >= MAX_DRAWINGS) {
+      throw new Refusal(
+        `利用者の発言1つにつき${MAX_DRAWINGS}枚まで。次の発言まで作れない。利用者にそう伝える`,
+      );
+    }
+    this.counts.set(id, { word, count: count + 1 });
+  }
+}
+
+function assertOpen({ refusal }: Place): void {
+  const reason = refusal();
+  if (reason !== undefined) throw new Refusal(reason);
+}
+
+/** 消せなくても、できた画像や作れなかった理由を返す。残った物は、後でウィンドウを開いたときに消す。 */
+function discard(folder: string): void {
+  try {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    // 上のとおり
   }
 }
 

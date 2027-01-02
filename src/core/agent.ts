@@ -41,6 +41,8 @@ export type AgentEvent =
     }
   /** AIが画像を作った。会話の側が、元の物を保存領域へ写す。 */
   | { type: 'image'; id: string; source: PictureSource; title?: string }
+  /** CLIが作ったらしい画像を、確かめられなかった。 */
+  | { type: 'imageLost'; reason: string }
   /** 下位のエージェントの状態が変わった。応答が終わった後にも届く。idが道具と同じなら、その道具が始めた物。 */
   | {
       type: 'agent';
@@ -135,6 +137,8 @@ export interface AgentSession {
    * 次のsendで解く。断る仕組みが動いたと確かめられないか、作業が止まらなければ、CLIを止めて失敗を知らせる。
    */
   freeze(): void;
+  /** 止めて手放す直前に呼ぶ。溜めていて、まだ知らせていない物を知らせる。 */
+  beforeStop?(): void;
   stop(): void;
   /** CLIのプロセスの番号。止めた後に、いなくなったことを確かめるのに使う。 */
   readonly pid?: number | undefined;

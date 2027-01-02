@@ -19,6 +19,23 @@ export interface Drawn {
   said: string;
 }
 
+const PROFILE = 'agent-sessions-draw';
+/**
+ * 画像の作業場所だけを読める、残らない会話の設定。Codexの画像生成は、頼む文に書いてある場所の画像を、
+ * 道具を全部止めても自分で読んで送る。読むだけの囲いでは、どこの画像でも読めた（0.180.0で確かめた）。
+ */
+function closedIn(cwd: string, config: Raw): Raw {
+  const closed = closedThread(config);
+  return {
+    approvalPolicy: closed['approvalPolicy'],
+    permissions: PROFILE,
+    config: {
+      ...record(closed['config']),
+      permissions: { [PROFILE]: { filesystem: { [cwd]: 'read' } } },
+    },
+  };
+}
+
 const requestOf = (prompt: string, hasImages: boolean): string =>
   `Use the built-in image generation tool to generate exactly one image${hasImages ? ', using the attached images as the input to edit or as references' : ''}. Do not run shell commands.\n\n${prompt}`;
 
@@ -52,7 +69,7 @@ export function drawCodex(
     if (method === 'turn/completed') fail(new Error(whyNone(record(params['turn']), answer)));
   };
   const options = {
-    ...{ command, connect, cwd, onNotification, signal },
+    ...{ command, connect, cwd, onNotification, signal, waitsGone: true },
     limitMs: LIMIT_MINUTES * 60_000,
     late: `${LIMIT_MINUTES}分たっても、画像ができなかった`,
   };
@@ -61,8 +78,13 @@ export function drawCodex(
     const { account, requiresOpenaiAuth } = await rpc.call('account/read', { refreshToken: false });
     if (requiresOpenaiAuth === true && (account ?? null) === null) throw new Error(NO_LOGIN);
     const { config } = await rpc.call('config/read', { cwd, includeLayers: false });
-    const settings = { ...{ cwd, ephemeral: true }, ...closedThread(record(config)) };
-    const opened = await rpc.call('thread/start', settings);
+    const opened = await rpc.call('thread/start', {
+      ...{ cwd, ephemeral: true },
+      ...closedIn(cwd, record(config)),
+    });
+    if (text(record(opened['activePermissionProfile'])['id']) !== PROFILE) {
+      throw new Error('Codexが読める場所を、渡した画像だけに絞れなかった');
+    }
     thread = text(record(opened['thread'])['id']);
     if (thread === '') throw new Error('Codexが会話を開けなかった');
     const input = [

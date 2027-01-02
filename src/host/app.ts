@@ -223,10 +223,12 @@ function finishHandoffs(hub: ConversationHub): void {
 
 /** 片付けに失敗しても、会話には関わらない。次に開いたときにやり直す。 */
 function sweepImages(store: ConversationStore): void {
-  try {
-    store.images.sweep();
-  } catch {
-    // 上のとおり
+  for (const sweep of [() => store.images.sweep(), () => store.sweepDrawings()]) {
+    try {
+      sweep();
+    } catch {
+      // 上のとおり
+    }
   }
 }
 

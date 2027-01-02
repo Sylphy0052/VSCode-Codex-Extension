@@ -71,7 +71,10 @@ export class FakeCodex {
     const replies: Record<string, Raw> = {
       'account/read': { account: { type: 'chatgpt' }, requiresOpenaiAuth: true },
       'config/read': { config: { mcp_servers: { mine: { command: 'x' } } } },
-      'thread/start': { thread: { id: 'th1' } },
+      'thread/start': {
+        thread: { id: 'th1' },
+        activePermissionProfile: { id: 'agent-sessions-draw' },
+      },
       ...this.replies,
     };
     const answer = (id: number, { method, params }: Call): void => {

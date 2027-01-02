@@ -1,5 +1,14 @@
 /** CLIが自分で作った画像を、会話の記録と画面に出す。 */
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -18,6 +27,8 @@ import { picture } from './imageLab';
 let storage: string;
 let cli: FakeProvider;
 let panel: mock.FakePanel;
+/** ウィンドウを開く。 */
+let launch: () => void;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -31,7 +42,8 @@ beforeEach(() => {
     globalStorageUri: vscode.Uri.file(storage),
     subscriptions,
   };
-  startApp(context as unknown as vscode.ExtensionContext, new Map([['codex', cli]]));
+  launch = () => startApp(context as unknown as vscode.ExtensionContext, new Map([['codex', cli]]));
+  launch();
   const calls = vi.mocked(vscode.commands.registerCommand).mock.calls;
   calls.findLast(([name]) => name === 'agentSessions.newChat')?.[1]();
   const opened = mock.panels.at(-1);
@@ -113,6 +125,42 @@ describe('CLIが作った画像', () => {
     expect(calls.filter(([name]) => name === 'vscode.open')).toEqual([]);
   });
 
+  it('控えを読めないだけなら、無いとは言わない', async () => {
+    made();
+    const [item] = pictures();
+    const [itemId, folder] = [item?.id ?? '', dirname(item?.path ?? '')];
+    chmodSync(folder, 0);
+    onTestFinished(() => chmodSync(folder, 0o700));
+    panel.receive({ type: 'picture', itemId });
+    await vi.waitFor(() => expect(told('picture')).toHaveLength(1));
+    expect(JSON.stringify(told('picture'))).toContain('EACCES');
+    expect(JSON.stringify(told('picture'))).not.toContain('残っていない');
+  });
+
+  it('確かめられなかった画像は、理由を会話に出す', () => {
+    cli.emit({ type: 'imageLost', reason: 'EACCES: 読めない' });
+    const notices = itemsOf(items(), 'notice').map(({ text }) => text);
+    expect(notices).toContain('AIが作った画像を出せない: EACCES: 読めない');
+  });
+
+  it('ウィンドウを開いたとき、1時間より古い作業場所だけを消す', () => {
+    made();
+    const folder = join(storage, 'v2/conversations', idOf());
+    const old = join(folder, 'drawing-old');
+    for (const path of [old, join(folder, 'drawing-new'), join(folder, 'other')]) {
+      mkdirSync(path);
+      writeFileSync(join(path, '1.png'), picture());
+    }
+    const minutes = (count: number): Date => new Date(Date.now() - count * 60_000);
+    utimesSync(old, minutes(61), minutes(61));
+    utimesSync(join(folder, 'drawing-new'), minutes(59), minutes(59));
+    utimesSync(join(folder, 'other'), minutes(61), minutes(61));
+    launch();
+    const left = readdirSync(folder);
+    expect(left).not.toContain('drawing-old');
+    expect(left).toEqual(expect.arrayContaining(['drawing-new', 'other', 'generated']));
+  });
+
   it('画像でない項目の中身は渡さない', async () => {
     cli.emit({ type: 'text', id: 'm', text: '文', part: 'full' });
     for (const { id } of items()) panel.receive({ type: 'picture', itemId: id });
@@ -163,20 +211,44 @@ describe('Antigravityの文から、作った画像の場所を拾う', () => {
   ];
   it.each(forms)('%s', (_, name, write) => {
     const path = put(name);
-    expect(picturesIn(`できました。\n${write(path)}`, brain)).toEqual([path]);
+    expect(picturesIn(`できました。\n${write(path)}`, brain).paths).toEqual([path]);
   });
 
   it('~から書いた場所も拾う', () => {
     const path = put(PLAIN);
     const fromHome = relative(homedir(), path);
     // 一時フォルダーはホームの外にあるので、ホームからたどる
-    expect(picturesIn(`~/${fromHome}`, brain)).toEqual([path]);
+    expect(picturesIn(`~/${fromHome}`, brain).paths).toEqual([path]);
   });
 
   it('1行に並べた物も全部、書いた順に1回ずつ拾う', () => {
     const [first, second] = [put('a.png'), put('b.webp')];
     const text = `${first} と [b](${second})\n![a](${first})`;
-    expect(picturesIn(text, brain)).toEqual([first, second]);
+    expect(picturesIn(text, brain).paths).toEqual([first, second]);
+  });
+
+  it('長い行の先と、試す数の上限より後は見ない', () => {
+    const path = put(PLAIN);
+    const fill = (length: number): string => 'あ'.repeat(length);
+    expect(picturesIn(fill(10_000 - path.length) + path, brain).paths).toEqual([path]);
+    expect(picturesIn(fill(10_001 - path.length) + path, brain).paths).toEqual([]);
+    const misses = (count: number): string => '/a.png\n'.repeat(count);
+    expect(picturesIn(misses(999) + path, brain).paths).toEqual([path]);
+    expect(picturesIn(misses(1_000) + path, brain).paths).toEqual([]);
+  });
+
+  it('あるかを確かめられなければ、理由を返す。無いだけなら返さない', () => {
+    const path = put(PLAIN);
+    const plain = join(dirname(path), 'plain');
+    writeFileSync(plain, 'x');
+    const long = join(brain, `${'a'.repeat(300)}.png`);
+    const none = [join(brain, 'none.png'), join(plain, 'a.png'), long].join('\n');
+    expect(picturesIn(none, brain)).toEqual({ paths: [] });
+    chmodSync(dirname(path), 0);
+    onTestFinished(() => chmodSync(dirname(path), 0o700));
+    const { paths, problem } = picturesIn(path, brain);
+    expect(paths).toEqual([]);
+    expect(problem).toContain('EACCES');
   });
 
   it('フォルダーの外、外へのリンク、無い物、画像でない名前は拾わない', () => {
@@ -193,6 +265,6 @@ describe('Antigravityの文から、作った画像の場所を拾う', () => {
       `${brain}/../${relative(dirname(brain), outside)}`,
       `https://example.com${inside}`,
     ].join('\n');
-    expect(picturesIn(text, brain)).toEqual([]);
+    expect(picturesIn(text, brain).paths).toEqual([]);
   });
 });

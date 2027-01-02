@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { antigravityProvider } from '../../src/core/adapters/antigravity';
 import { compactAtOf } from '../../src/core/adapters/antigravityModels';
@@ -1022,6 +1022,90 @@ describe('Antigravityが作った画像', () => {
     const next = { messageId: 'step-2', content: { type: 'text', text: path } };
     receive(say('作業を始めます'), say('/tmp'), update('agent_message_chunk', next));
     await finish();
+    expect(shown()).toEqual([{ path }]);
+  });
+
+  /** 下位のエージェントを始めた記録。1.6.7のCLIが残す形。 */
+  const spawn = (parent: string, child: string, more: Raw = {}): void => {
+    const folder = join(brain, parent, '.system_generated', 'logs');
+    mkdirSync(folder, { recursive: true });
+    const made = `{\n  "conversationId":  "${child}"\n}\nThe subagent will send you a message`;
+    const times = 'Created At: 2027-01-02T09:55:33+09:00\nCompleted At: 2027-01-02T09:55:34+09:00';
+    const content = `${times}\nCreated the following subagent:\n${made}`;
+    const step = { source: 'MODEL', type: 'GENERIC', content, ...more };
+    writeFileSync(join(folder, 'transcript_full.jsonl'), `${JSON.stringify(step)}\n{"壊れ`);
+  };
+  const idOf = (letter: string): string =>
+    [8, 4, 4, 4, 12].map((count) => letter.repeat(count)).join('-');
+  const putIn = (id: string): string => {
+    mkdirSync(join(brain, id), { recursive: true });
+    const path = join(brain, id, 'a.jpg');
+    writeFileSync(path, picture('jpg'));
+    return path;
+  };
+
+  it('下位のエージェントと、そのまた下の画像は出し、ほかの会話の画像は出さない', async () => {
+    await begin('default');
+    const [child, grandchild, other, forged] = ['a', 'b', 'c', 'd'].map(idOf) as [
+      ...[string, string, string, string],
+    ];
+    spawn('s1', child);
+    spawn(child, grandchild);
+    // 道具の出力の中に、同じ文があっても信じない
+    spawn(grandchild, forged, {
+      content: `出力\nCreated the following subagent:\n"conversationId": "${forged}"`,
+    });
+    const paths = [child, grandchild, other, forged].map(putIn);
+    receive(say(paths.join('\n')));
+    await finish();
+    expect(shown()).toEqual(paths.slice(0, 2).map((path) => ({ path })));
+  });
+
+  it('下位のエージェントの記録を読めなければ知らせ、この会話の画像は出す', async () => {
+    await begin('default');
+    mkdirSync(join(brain, 's1', '.system_generated', 'logs', 'transcript_full.jsonl'), {
+      recursive: true,
+    });
+    const path = put('cat_1.jpg');
+    receive(say(`${path}\n${putIn(idOf('a'))}`));
+    await finish();
+    expect(shown()).toEqual([{ path }]);
+    const lost = events.find(({ type }) => type === 'imageLost');
+    expect(lost).toEqual({ type: 'imageLost', reason: expect.stringContaining('EISDIR') });
+  });
+
+  it('画像の場所を確かめられなければ知らせる', async () => {
+    await begin('default');
+    const path = put('cat_1.jpg');
+    chmodSync(dirname(path), 0);
+    receive(say(path));
+    await finish();
+    chmodSync(dirname(path), 0o700);
+    const lost = events.find(({ type }) => type === 'imageLost');
+    expect(lost).toEqual({ type: 'imageLost', reason: expect.stringContaining('EACCES') });
+  });
+
+  const cuts: [string, (session: AgentSession) => Promise<void> | void][] = [
+    ['中断した', () => finish('cancelled')],
+    ['CLIが止まった', () => run().line.onExit({ reason: '止まった', code: 1 })],
+    [
+      '見張りを通らない操作があって止めた',
+      () => receive(tool('x', 'run_command', { CommandLine: 'rm a' }, 'completed')),
+    ],
+    ['手放す', (session) => session.beforeStop?.()],
+    [
+      '発言が失敗した',
+      async () => {
+        receive({ id: calls('session/prompt').at(-1)?.['id'], error: { code: 1, message: 'x' } });
+        await settle();
+      },
+    ],
+  ];
+  it.each(cuts)('応答の途中で%sときも、そこまでの文の画像を出す', async (_, cut) => {
+    const session = await begin('plan');
+    const path = put('cat_1.jpg');
+    receive(say(path));
+    await cut(session);
     expect(shown()).toEqual([{ path }]);
   });
 

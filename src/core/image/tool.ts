@@ -1,11 +1,12 @@
 /** 画像を作るために、Claude Codeの会話のAIへ見せるツール。 */
 import type { Tool } from '../peers/mcp';
-import { MAX_INPUTS, MAX_PROMPT, type Made } from './desk';
+import { MAX_DRAWINGS, MAX_INPUTS, MAX_PROMPT, type Made } from './desk';
 
 export const imageTool = (run: Tool['run']): Tool => ({
   name: 'generate_image',
   description:
-    '利用者が画像を頼んだときだけ使い、Codexの画像生成で画像を作るか直す。利用者のCodexの利用枠を使う。1回に1枚で、数十秒かかる。できた画像は利用者の画面に出るので、出し直さない。返るのは、画像の絶対パスと、Codexが実際に使った説明。失敗したら、頼み直さずに理由を利用者へ伝える。',
+    '利用者が画像を頼んだときだけ使い、Codexの画像生成で画像を作るか直す。利用者のCodexの利用枠を使う。1回に1枚で、数十秒かかる。できた画像は利用者の画面に出るので、出し直さない。返るのは、画像の絶対パスと、Codexが実際に使った説明。失敗したら、頼み直さずに理由を利用者へ伝える。' +
+    `計画が承認されるまでは使えない。利用者の発言1つにつき${MAX_DRAWINGS}枚まで。`,
   inputSchema: {
     type: 'object',
     properties: {

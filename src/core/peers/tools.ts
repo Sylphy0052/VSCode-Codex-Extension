@@ -47,6 +47,8 @@ export interface Speaker {
   isCurrent(): boolean;
   /** 計画を作っているか、計画への返事を待っているか。 */
   isPlanning(): boolean;
+  /** 利用者の最後の発言の番号。ほかの会話が書いた文は数えない。 */
+  lastWord(): string | undefined;
   letters(): LetterItem[];
   putLetter(item: LetterItem): void;
   /** AIが頼んで作った画像を、会話に出す。pathは、保存領域の中の場所。 */
@@ -312,7 +314,16 @@ class PeerTools implements ToolLink {
     const run = own(async (args, signal) => {
       const made = await desk.make(this.speaker.info(), args, {
         ...{ signal, box: store.pictures },
-        blocked: () => blocked('codex'),
+        refusal: () => {
+          if (this.speaker.isPlanning()) {
+            return '計画が承認されるまで、画像は作れない。先に計画を出して承認を待つ';
+          }
+          const reason = blocked('codex');
+          return reason === undefined
+            ? undefined
+            : `Codexを使えないので、画像を作れない: ${reason}`;
+        },
+        lastWord: () => this.speaker.lastWord(),
         check: async () => {
           const { generations } = await this.lineage(
             '手元のモデルだけで動かした会話が混じるので、画像は作れない。利用者にそう伝える',

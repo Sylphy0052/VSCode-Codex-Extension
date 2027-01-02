@@ -10,14 +10,16 @@ import { createHash } from 'node:crypto';
 import {
   closeSync,
   constants,
-  existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -30,6 +32,10 @@ import { extensionOf } from '../images';
 
 const TOO_BIG = `画像が大きすぎる。1枚${MAX_PICTURE / (1024 * 1024)}MBまで`;
 const NOT_PICTURE = '中身が画像ではない。png・jpeg・webpのどれかにする';
+const GONE = '残っていない';
+/** 作っている間の作業場所の名前の始まりと、使っている物が無いとみなすまでの時間。 */
+const WORK = 'drawing-';
+const WORK_MS = 60 * 60_000;
 const NAME = /^[0-9a-f]{32}\.(?:png|jpg|webp)$/;
 
 type PictureExtension = 'png' | 'jpg' | 'webp';
@@ -41,7 +47,11 @@ export interface Picture {
 export type PictureSource = { data: Uint8Array } | { path: string };
 
 export class PictureBox {
-  constructor(private readonly folderOf: (conversationId: string) => string) {}
+  /** root: 全部の会話の記録がある場所。 */
+  constructor(
+    private readonly root: string,
+    private readonly folderOf: (conversationId: string) => string,
+  ) {}
 
   /** 確かめてから写し、写した先を返す。使えない画像なら、理由を投げる。 */
   add(conversationId: string, source: PictureSource): string {
@@ -52,13 +62,19 @@ export class PictureBox {
     const name = `${createHash('sha256').update(data).digest('hex').slice(0, 32)}.${extension}`;
     const path = join(folder, name);
     const temporary = `${path}.tmp`;
-    writeFileSync(temporary, data, { mode: 0o600 });
-    renameSync(temporary, path);
+    try {
+      writeFileSync(temporary, data, { mode: 0o600 });
+      renameSync(temporary, path);
+    } catch (error) {
+      rmSync(temporary, { force: true });
+      throw error;
+    }
     return path;
   }
 
   /**
-   * AIが渡した場所の画像。読むのは、会話の作業場所・この会話の保存領域・引き継いだ前の会話（ancestors）の画像の控えだけ。
+   * AIが渡した場所の画像。読むのは、会話の作業場所と、この会話と引き継いだ前の会話（ancestors）の画像の控えだけ。
+   * 作業場所が記録の場所を含んでいても、記録の中は控えだけを読む。
    * 使えなければ、理由を投げる。
    */
   pick(
@@ -78,8 +94,8 @@ export class PictureBox {
         isMissing(error) ? 'その場所にファイルが無い' : 'その場所のファイルを確かめられない',
       );
     }
-    const isOwn = [cwd, this.folderOf(conversationId)].some((folder) => isInside(folder, real));
-    if (!isOwn && !ancestors.some((id) => this.isMadeIn(id, real))) {
+    const isOpen = isInside(cwd, real) && !isInside(this.root, real);
+    if (!isOpen && ![conversationId, ...ancestors].some((id) => this.isMadeIn(id, real))) {
       throw new Error('会話の作業場所と、この会話と引き継いだ前の会話で作った画像の、外にある');
     }
     return readPicture(real);
@@ -87,14 +103,33 @@ export class PictureBox {
 
   /** 画像を作る間だけ使う、空の作業場所。使った側が消す。 */
   workFolder(conversationId: string): string {
-    return mkdtempSync(join(this.folderOf(conversationId), 'drawing-'));
+    return mkdtempSync(join(this.folderOf(conversationId), WORK));
+  }
+  /**
+   * 作っている途中でウィンドウが落ち、残った作業場所を消す。始めに呼ぶ。
+   * 1枚は5分で打ち切るので、それよりずっと古い物は、どのウィンドウも使っていない。
+   */
+  sweep(conversationIds: readonly string[], now = Date.now()): void {
+    for (const id of conversationIds) {
+      const folder = this.folderOf(id);
+      for (const name of readdirSync(folder).filter((each) => each.startsWith(WORK))) {
+        const path = join(folder, name);
+        if (now - lstatSync(path).mtimeMs > WORK_MS) rmSync(path, { recursive: true, force: true });
+      }
+    }
   }
 
   /** 会話の項目にある画像の、今の場所。この会話の控えでなければ投げる。 */
   locate(conversationId: string, path: string): string {
     const name = basename(path);
     const own = join(this.made(conversationId), name);
-    if (!NAME.test(name) || !existsSync(own)) throw new Error('残っていない');
+    if (!NAME.test(name)) throw new Error(GONE);
+    try {
+      statSync(own);
+    } catch (error) {
+      // 読めないだけの物を、無いことにしない
+      throw isMissing(error) ? new Error(GONE) : error;
+    }
     return own;
   }
 

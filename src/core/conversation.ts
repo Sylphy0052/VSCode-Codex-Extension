@@ -48,6 +48,11 @@ export { REST_MS } from './runner';
 export { INTERRUPT_MS } from './turn';
 
 const MAX_OUTPUT = 20_000;
+/** 利用者が書いて、CLIに届いた発言か。 */
+const isWord = (item: Item): boolean =>
+  item.kind === 'user' &&
+  item.from === undefined &&
+  (item.delivery === undefined || item.delivery === 'sent');
 
 export class Conversation {
   private readonly talk: Talk;
@@ -613,6 +618,7 @@ export class Conversation {
         this.turn.mode === 'plan' ||
         this.info.profile?.permission === 'plan' ||
         this.plans.waiting() !== undefined,
+      lastWord: () => this.talk.all.findLast(isWord)?.id,
       letters: () => this.letters,
       putLetter: (item) => this.talk.put(item),
       putPicture: (path, title) => this.talk.addPicture(randomUUID(), path, title),
@@ -756,6 +762,9 @@ export class Conversation {
       case 'image':
         this.addImage(event);
         break;
+      case 'imageLost':
+        this.loseImage(event.reason);
+        break;
       case 'agent':
         this.talk.addAgent(event);
         this.record.update({ runningTool: this.record.runningTool });
@@ -800,11 +809,13 @@ export class Conversation {
     try {
       path = this.options.store.pictures.add(this.info.id, event.source);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      this.talk.notice('error', `AIが作った画像を出せない: ${redact(reason)}`);
+      this.loseImage(error instanceof Error ? error.message : String(error));
       return;
     }
     this.talk.addImage(event, path);
+  }
+  private loseImage(reason: string): void {
+    this.talk.notice('error', `AIが作った画像を出せない: ${redact(reason)}`);
   }
 
   private onPlan(event: Extract<AgentEvent, { type: 'plan' }>): void {
