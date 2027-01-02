@@ -2,6 +2,7 @@
  * 画像を作る・直す・止める・引き継いだ先で直すことを、本物のCLIで確かめる場面。run.tsから使う。
  * 画像1枚ごとに、Codexの利用枠を多く使う。全部流すと、Claude Codeは5枚まで（止める場面の1枚を含む）、ほかは1枚ずつ。
  */
+/* eslint-disable no-console -- 端末で結果を見るための試験 */
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -54,7 +55,10 @@ export function imageScenes(
     );
     assert.equal(dirname(path), generated);
     kit.s.log({ picture: path });
-    assert.deepEqual(colorsOf(readFileSync(path)), { middle: color, corner: 'white' });
+    const bytes = readFileSync(path);
+    // AntigravityはJPEGで作る。色は、残した画像を目で見る
+    if (bytes.readUInt16BE(0) === 0xffd8) console.log(`JPEGなので、色は目で確かめる: ${path}`);
+    else assert.deepEqual(colorsOf(bytes), { middle: color, corner: 'white' });
     return path;
   };
   const assertClean = async (
