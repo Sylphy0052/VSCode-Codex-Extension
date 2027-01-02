@@ -1,0 +1,22 @@
+/** results.mjsの型。TypeScriptの場面から使うために置く。 */
+export interface ResultRow {
+  part: 'handoff' | 'permission' | 'auto' | 'roundtrip' | 'rollback';
+  scene: string;
+  cli?: 'claude' | 'codex' | 'antigravity' | '-';
+  result: 'ok' | 'fail' | 'void';
+  /** 操作が実際に試みられた証拠。合格なら空にできない。 */
+  tried?: Record<string, unknown>;
+  counts?: Record<string, unknown>;
+  note?: string;
+  commit?: string;
+  /** 確かめたvsixのsha256。 */
+  vsix?: string;
+  cliVersion?: string;
+  at?: string;
+  ms?: number;
+}
+export const REPO: string;
+export const OUT: string;
+export const RESULTS_FILE: string;
+export function addResult(row: ResultRow): Required<ResultRow>;
+export function readResults(): Required<ResultRow>[];
