@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Claude Code・Codex・Antigravityを同じ操作で使う会話の画面",
-  "version": "2.0.53",
+  "version": "2.0.54",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -231,6 +231,12 @@
           "scope": "application",
           "markdownDescription": "WebGPTとの議論で使う、起動中のChromeの接続先。ChatGPTへログインしたChromeを、リモートデバッグのポート付きで起動しておく。拡張機能はChromeを起動しない。このPCの中（`127.0.0.1`・`localhost`・`[::1]`）だけを指定できる。利用者の設定に書いた値だけを使い、開いたリポジトリの設定は使わない。"
         },
+        "agentSessions.workLogFolder": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "markdownDescription": "日報に使う記録を書くフォルダー。利用者の発言と、応答の終わり（AIの最後の発言と、変えたファイルの名前を5件まで）を、日付ごとのファイル（`YYYY-MM-DD.jsonl`）へ1行ずつ足す。認証情報を伏せてから200字に切る。AIがコマンドで変えたファイルは、名前に載らない。`/` か `~/` で始まる場所を書く。空と書けば記録しない。書いていない間は、旧版の設定 `agent.activityLog.enabled` がオンのときだけ、旧版と同じ場所へ記録する。利用者の設定に書いた値だけを使い、開いたリポジトリの設定は使わない。"
+        },
         "agentSessions.autoTitle": {
           "type": "boolean",
           "default": true,
@@ -288,6 +294,16 @@
           "type": "boolean",
           "scope": "window",
           "markdownDeprecationMessage": "旧版の設定。`#agentSessions.autoTitle#` を書いていない間だけ使う。"
+        },
+        "agent.activityLog.enabled": {
+          "type": "boolean",
+          "scope": "window",
+          "markdownDeprecationMessage": "旧版の設定。`#agentSessions.workLogFolder#` を書いていない間だけ使う。"
+        },
+        "agent.activityLog.dir": {
+          "type": "string",
+          "scope": "machine",
+          "markdownDeprecationMessage": "旧版の設定。`#agentSessions.workLogFolder#` を書いていない間だけ使う。"
         }
       }
     }
