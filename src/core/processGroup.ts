@@ -126,9 +126,9 @@ export function isGroupAlive(pid: number): boolean {
   }
 }
 
-/** 手放した物がいなくなるのを、まだ待っている処理。CLIとMCPサーバーの本体の両方が入る。 */
+/** 閉じる前に終わるのを待つ処理。手放したCLIとMCPサーバーの本体がいなくなるのと、1回の用事の後始末が入る。 */
 const pending = new Set<Promise<unknown>>();
-function track<T>(waiting: Promise<T>): Promise<T> {
+export function track<T>(waiting: Promise<T>): Promise<T> {
   pending.add(waiting);
   const forget = (): void => void pending.delete(waiting);
   waiting.then(forget, forget);

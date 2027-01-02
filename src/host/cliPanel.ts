@@ -11,6 +11,7 @@ import {
   type FromClis,
   type ToClis,
 } from '../shared/model';
+import type { UsageView } from '../shared/spent';
 import { parseFromClis } from '../shared/parse';
 import type { ConversationHub } from './hub';
 import { webviewHtml, webviewOptions } from './webviewHtml';
@@ -22,6 +23,8 @@ export interface CliPanelOptions {
   hub: ConversationHub;
   /** 設定に書いた場所か、探す名前。 */
   command(cli: CliId): string;
+  /** 使った量の集計。投げない。 */
+  usage(): Promise<UsageView>;
   /** コマンドの動かし方。試験で差し替える。 */
   run?: RunCommand;
   /** 会話を止めた後、CLIが終わり切るまで待つ時間。試験で縮める。 */
@@ -140,6 +143,9 @@ export class CliPanel implements vscode.Disposable {
       this.post({ type: 'clis', clis });
     };
     send();
+    void this.options.usage().then((usage) => {
+      if (round === this.round) this.post({ type: 'usage', usage });
+    });
     await Promise.all(
       CLIS.map(async (cli) => {
         const info = await readCli(cli, this.options.command(cli), this.options.run);

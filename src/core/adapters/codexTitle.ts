@@ -32,6 +32,10 @@ function titleIn(answer: string): string | undefined {
 export class CodexTitle {
   /** 題を付けるための、残らない会話。 */
   private naming: Naming | undefined;
+  /** 題を頼んだモデル。 */
+  model = '';
+  /** 頼んだが、使った量の知らせをまだ受けていないか。 */
+  isPending = false;
 
   /** 知らせや要求が、題を付ける会話の物か。 */
   owns(threadId: unknown): boolean {
@@ -43,6 +47,7 @@ export class CodexTitle {
     const models = list((await rpc.call('model/list', {}))['data']);
     const model = models.map(({ id }) => text(id)).find((id) => LIGHT_MODEL.test(id));
     if (model === undefined) return undefined;
+    this.model = model;
     const { config } = await rpc.call('config/read', { cwd, includeLayers: false });
     const opened = await rpc.call('thread/start', {
       cwd,
@@ -73,6 +78,7 @@ export class CodexTitle {
   watch(method: string, item: Raw): void {
     const { naming } = this;
     if (naming === undefined) return;
+    if (method === 'turn/started') this.isPending = true;
     if (method === 'item/completed' && item['type'] === 'agentMessage') {
       naming.answer = text(item['text']);
     }

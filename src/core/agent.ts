@@ -11,6 +11,7 @@ import type {
   Question,
   Usage,
 } from '../shared/model';
+import type { Spent, Totals, Unmeasured } from '../shared/spent';
 import type { Edit } from './edits';
 import type { PictureSource } from './image/box';
 import type { ImageFile } from './images';
@@ -75,6 +76,8 @@ export type AgentEvent =
   | { type: 'plan'; requestId: string; markdown: string }
   | ({ type: 'profile' } & Profile)
   | ({ type: 'context' } & ContextUse)
+  /** 前に知らせた後に使った量。purposeは、会話の応答ではなく、拡張機能が裏で頼んだ物。modelsが空なら、何も使わなかった。 */
+  | { type: 'spent'; purpose?: 'title' | 'ask'; models: (Spent | Unmeasured)[] }
   | { type: 'withdrawn'; /** CLIが答えを待つのをやめた要求 */ requestId: string }
   | {
       type: 'told';
@@ -219,6 +222,10 @@ export interface AgentStart {
    * doubtは、CLIの安全確認が止めた理由。審査で気づかなくても聞く。
    */
   review?(action: Action, doubt?: string): Verdict;
+  /** 累計で知らせてくるCLIの、この会話の前の累計。数えたことが無ければ無い。 */
+  totals?: Totals;
+  /** 累計が変わった。CLIを起動し直した後に、totalsで渡す。 */
+  onTotals?(totals: Totals): void;
   onSession(ref: string): void;
   emit(event: AgentEvent): void;
   /** CLIのプロセスを作り直すときに、今の物を止める直前に呼ぶ。pidは、止める物の番号。 */
@@ -259,7 +266,15 @@ export interface AgentProvider {
   /** このフォルダーで始めた前の会話。ターミナルや旧版で始めた物も含み、裏の呼び出しは除く。読めなければ投げる。 */
   listPast(folders: string[]): Promise<PastList>;
   /** 会話を開かずに、その流れに残さずに質問する。道具は使わせない。答えられなければ投げる。 */
-  ask?(query: { cwd: string; ref: string; question: string }): Promise<string>;
+  ask?(query: {
+    cwd: string;
+    ref: string;
+    question: string;
+    /** 質問に使った量か、分からなかったこと。会話の次の累計に混ざるCLIでは呼ばない。 */
+    onSpent?(models: (Spent | Unmeasured)[]): void;
+    /** 取りやめの知らせ。届いたらCLIを止め、その理由を投げる。 */
+    signal?: AbortSignal;
+  }): Promise<string>;
   /** 前のやり取り。読めなければ投げる。 */
   readPast(past: Pick<PastSession, 'cwd' | 'ref'>): Promise<PastRecord>;
 }

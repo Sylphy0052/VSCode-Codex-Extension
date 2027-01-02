@@ -36,6 +36,7 @@ import { NO_PICTURE, pictureOf } from './codexPicture';
 import { list, record, text, type Raw } from './raw';
 import { Freezer } from './codexFreeze';
 import { APPROVE } from './speaking';
+import { CodexUsage } from './codexUsage';
 import { Rpc, type Connect, type RequestId } from './rpc';
 import { usageCodex } from './usage';
 
@@ -123,6 +124,8 @@ class CodexSession implements AgentSession {
   /** 「確認を省く」の、道具を使う前の審査の入口。 */
   private door: ReviewDoor | undefined;
   private readonly naming = new CodexTitle();
+  /** 使った量。プロセスを作り直すと、前の累計が届き直す。 */
+  private spending = new CodexUsage();
 
   constructor(
     private readonly start: AgentStart,
@@ -164,6 +167,7 @@ class CodexSession implements AgentSession {
       // 計画中だけの制限は会話を開くときに決まるので、同じ会話を開き直す
       this.mode = mode;
       if (this.pid !== undefined) this.start.onLeave?.(this.pid);
+      this.closeTitle();
       this.rpc.stop();
       this.opened = this.open();
     }
@@ -272,6 +276,9 @@ class CodexSession implements AgentSession {
     this.freezer.begin();
   }
 
+  beforeStop(): void {
+    this.closeTitle();
+  }
   stop(): void {
     this.run += 1;
     this.freezer.stop();
@@ -309,6 +316,7 @@ class CodexSession implements AgentSession {
     this.turnId = undefined;
     this.requests.reset();
     this.work.reset();
+    this.spending = new CodexUsage();
     this.dropAsides();
     this.told.clear();
     this.steering = 0;
@@ -437,7 +445,32 @@ class CodexSession implements AgentSession {
     this.start.emit({ type: 'failure', message: `Codex: ${reason}`, fatal: true });
   }
 
+  /** 題の応答が終わったか、途中で止める。量が届いていなければ、分からなかったと知らせる。 */
+  private closeTitle(): void {
+    if (!this.naming.isPending) return;
+    this.naming.isPending = false;
+    const models = [{ model: this.naming.model, isUnknown: true as const }];
+    this.start.emit({ type: 'spent', purpose: 'title', models });
+  }
+
+  /** 下位のエージェントの分も、この会話の分にする。 */
+  private countTokens(method: string, params: Raw): void {
+    const tokens = this.spending.watch(method, params);
+    if (tokens === undefined) return;
+    const id = text(params['threadId']);
+    if (this.naming.owns(id)) {
+      this.naming.isPending = false;
+      const models = [{ model: this.naming.model, ...tokens }];
+      this.start.emit({ type: 'spent', purpose: 'title', models });
+      return;
+    }
+    // この会話のモデルは、答え始めたときに知らせてある
+    const model = id === this.ref ? '' : this.spending.modelOf(id);
+    this.start.emit({ type: 'spent', models: [{ model, ...tokens }] });
+  }
+
   private onNotification(method: string, params: Raw): void {
+    this.countTokens(method, params);
     if (method === 'serverRequest/resolved') {
       this.requests.withdraw(params['requestId'] as RequestId);
       return;
@@ -445,6 +478,7 @@ class CodexSession implements AgentSession {
     const item = record(params['item']);
     if (this.naming.owns(params['threadId'])) {
       this.naming.watch(method, item);
+      if (method === 'turn/completed') this.closeTitle();
       return;
     }
     if (this.requests.watch(item)) {

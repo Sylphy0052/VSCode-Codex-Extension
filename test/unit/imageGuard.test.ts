@@ -252,6 +252,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   say({ id, result: method === 'thread/start' ? opened : {} });
   if (method === 'turn/start') {
     say({ method: 'item/completed', params: { threadId: 't', item: ${item} } });
+    say({ method: 'turn/completed', params: { threadId: 't', turn: {} } });
   }
 });
 `,

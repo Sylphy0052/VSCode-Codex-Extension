@@ -43,6 +43,7 @@ import { isCutOff, nextMode, type ConversationMeta } from './store';
 import { Talk } from './talk';
 import { Turn } from './turn';
 import { WorkNotes } from './workNotes';
+import { WorkUsage } from './workUsage';
 
 export type { ConversationOptions, NewConversation } from './options';
 export { REST_MS } from './runner';
@@ -72,6 +73,10 @@ export class Conversation {
   private readonly outbox: Outbox;
   /** 日報の記録。 */
   private readonly notes: WorkNotes;
+  /** 今の作業に使った量が分かったか。 */
+  private readonly usage = new WorkUsage(() =>
+    this.onSpent({ type: 'spent', models: [{ model: '', isUnknown: true }] }),
+  );
   readonly handoff: Handoff;
   private readonly autoHandoff: AutoHandoff;
 
@@ -121,10 +126,12 @@ export class Conversation {
       allowedPublishing: () => options.allowedPublishing?.() ?? [],
       isAutoHandoff: () => options.isAutoHandoff?.() === true,
       takeBase: options.takeBase,
+      closing: options.closing,
       makeTools: () => options.makeTools?.(this.speaker),
       makeServers: (place) => options.makeServers?.(place),
       handle: (event) => this.handle(event),
       onUnread: () => this.turn.takeBackDirect(),
+      onStopping: (isUnread) => this.usage.close(isUnread),
       onDropped: () => {
         asks.clear();
         talk.dropPartial();
@@ -713,6 +720,7 @@ export class Conversation {
     this.freeze.end();
     this.turn.start(mode, direct);
     this.freeze.startTurn();
+    this.usage.begin();
     this.record.touch();
     this.record.update({ planWork, ended: undefined, copiedAt: undefined });
     this.settle();
@@ -724,12 +732,26 @@ export class Conversation {
     return this.runner.session?.hasUnread?.() === true;
   }
 
+  /** 使った量は、ほかのウィンドウが引き取った後に届いても数える。会話が動いた印にはしない。 */
+  private onSpent({ purpose, models }: Extract<AgentEvent, { type: 'spent' }>): void {
+    const { id, cli, profile } = this.info;
+    const named = models.map((each) => ({ ...each, model: each.model || (profile?.model ?? '') }));
+    this.options.spend?.({ at: new Date(), cli, conversation: id, purpose, models: named });
+  }
+
   private handle(event: AgentEvent): void {
+    if (event.type === 'spent') {
+      // 発言を読む前に届いた物は、前の応答の分
+      if (event.purpose === undefined && !this.hasUnread) this.usage.settle();
+      this.onSpent(event);
+      return;
+    }
     // これより長く確かめていないと、ほかのウィンドウが引き取っていることがある
     if (!this.owner.holdIfStale()) return;
     this.record.touch();
     if (isReply(event) && !this.hasUnread) {
       this.courier.onReply();
+      this.usage.onReply();
       this.notes.onReply();
     }
     switch (event.type) {
@@ -740,6 +762,7 @@ export class Conversation {
         this.sendQueue.onTold(event.id, event.isRead);
         break;
       case 'unread':
+        this.usage.settle();
         if (!this.courier.onUnread()) this.turn.takeBackDirect();
         break;
       case 'text':
@@ -830,6 +853,7 @@ export class Conversation {
     if (isInterrupted) this.runner.cancelTools();
     // 中断の後に、CLIの終わりと時間切れの両方が届くことがある
     if (!this.turn.isActive) return;
+    this.usage.close(this.hasUnread);
     this.turn.stop();
     this.asks.expire();
     this.talk.finish(isInterrupted ? 'failed' : 'done');
@@ -881,6 +905,7 @@ export class Conversation {
     this.autoHandoff.clear();
     this.talk.notice('error', redactAndCut(event.message, MAX_OUTPUT));
     if (event.fatal) this.runner.drop();
+    else this.usage.fail();
     this.asks.expire();
     this.talk.finish('failed');
     this.courier.lose();

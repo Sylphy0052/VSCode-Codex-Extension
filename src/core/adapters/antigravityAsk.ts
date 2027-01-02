@@ -3,9 +3,11 @@
  * 複製はCLIの履歴に残り、消す手段が無いので、番号を残して一覧から除く。
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import type { AgentProvider } from '../agent';
 import type { AntigravityOptions } from './antigravity';
 import { askFolder, forkFile, seenFile, writeHooks } from './antigravityGuard';
 import { greetAntigravity } from './antigravityHistory';
+import { spentIn } from './antigravityUsage';
 import { record, text, type Raw } from './raw';
 import { withRpc, type Rpc } from './rpc';
 
@@ -19,12 +21,14 @@ const FORK_WAIT_MS = 1_000;
 
 export function askAntigravity(
   { command, connect, guard }: AntigravityOptions,
-  { cwd, ref, question }: { cwd: string; ref: string; question: string },
+  { cwd, ref, question, onSpent, signal }: Parameters<NonNullable<AgentProvider['ask']>>[0],
 ): Promise<string> {
   const folder = askFolder(guard.folder);
   mkdirSync(folder, { recursive: true });
   writeHooks({ folder, script: guard.script }, 'agent-sessions-ask', ['deny']);
   let fork = '';
+  /** 質問を渡して、量をまだ受けていないか。 */
+  let isPending = false;
   let answer = '';
   let ran = '';
   const onNotification = (method: string, params: Raw): void => {
@@ -37,7 +41,14 @@ export function askAntigravity(
       ran = text(update['name']) || '名前は不明';
     }
   };
-  const options = { command, connect, cwd, onNotification, limitMs: ASK_MS };
+  const options = {
+    command,
+    connect,
+    cwd,
+    onNotification,
+    limitMs: ASK_MS,
+    ...(signal && { signal }),
+  };
   return withRpc({ ...options, args: ['acp', '--add-dir', folder] }, async (rpc) => {
     await greetAntigravity(rpc);
     const id = await forkOf(rpc, { cwd, mcpServers: [], sessionId: ref });
@@ -45,7 +56,13 @@ export function askAntigravity(
     writeFileSync(forkFile(folder, id), '');
     fork = id;
     const prompt = [{ type: 'text', text: question }];
+    isPending = true;
     const result = await rpc.call('session/prompt', { sessionId: id, prompt });
+    const models = spentIn(result);
+    if (models.length > 0) {
+      isPending = false;
+      onSpent?.(models);
+    }
     // フックが読み込まれないと、CLIは黙って道具を通す
     if (!existsSync(seenFile(folder, id))) {
       throw new Error('質問の間に道具を止める見張りが動かなかったので、答えを使わない');
@@ -55,6 +72,8 @@ export function askAntigravity(
       throw new Error('Antigravityが答えを返さなかった');
     }
     return answer.trim();
+  }).finally(() => {
+    if (isPending) onSpent?.([{ model: '', isUnknown: true }]);
   });
 }
 

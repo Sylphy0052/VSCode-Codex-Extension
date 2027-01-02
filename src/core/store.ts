@@ -48,6 +48,7 @@ import { ChangeSignal } from './changes';
 import { EditBox } from './edits';
 import { createOnce, isMissing, readJson, replace } from './files';
 import { FlowBox } from './flow';
+import type { Totals } from '../shared/spent';
 import { HandoffBox } from './handoff/box';
 import { PictureBox } from './image/box';
 import { ImageBox } from './images';
@@ -79,6 +80,8 @@ export interface ConversationMeta {
   profile?: Profile | undefined;
   /** CLIが最後に返した、会話が使っている量。 */
   context?: ContextUse | undefined;
+  /** CLIが最後に知らせた、使った量の累計。次に届いた累計から、増えた分を出す。 */
+  totals?: Totals | undefined;
   /** CLIの前の会話を写した物なら、写した時のCLIの記録の時刻。ここで続けると消える。 */
   copiedAt?: string | undefined;
   /** 会話の始めの作業場所の控えか、取れなかった理由。まだ発言を送っていなければ無い。 */

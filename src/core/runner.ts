@@ -13,7 +13,7 @@ import {
   type ToolLink,
 } from './agent';
 import type { ServerPlace } from './onDemand/link';
-import { Family, waitGone } from './processGroup';
+import { Family, track, waitGone } from './processGroup';
 import type { Allowed } from './publish/allowed';
 import { Publishing } from './publish/publishing';
 import type { ConversationRecord } from './record';
@@ -44,11 +44,15 @@ export interface RunnerHost {
   makeTools(): ToolLink | undefined;
   /** 都度起動のMCPサーバーの受け口を作る。無ければ渡さない。 */
   makeServers(place: ServerPlace): ServerLink | undefined;
+  /** このウィンドウを閉じる知らせ。 */
+  readonly closing: AbortSignal | undefined;
   /** 動かしているのがこのウィンドウか。 */
   holdOwner(): boolean;
   handle(event: AgentEvent): void;
   /** 渡した発言を、CLIが読まないまま止まる。 */
   onUnread(): void;
+  /** CLIを止めて手放す直前。isUnread: 発言が、CLIに渡っていないか。 */
+  onStopping(isUnread: boolean): void;
   /** CLIを手放した。待っていた要求も、書きかけの本文も、もう続かない。 */
   onDropped(): void;
 }
@@ -163,7 +167,14 @@ export class Runner {
     if (this.running?.ask !== undefined) return this.running.ask(question);
     const ask = this.host.provider?.ask;
     if (ask === undefined || ref === undefined) throw new Error('この会話には質問できない');
-    return ask({ cwd, ref, question });
+    const { closing } = this.host;
+    return track(
+      ask({
+        ...{ cwd, ref, question },
+        ...(closing === undefined ? {} : { signal: closing }),
+        onSpent: (models) => this.host.handle({ type: 'spent', purpose: 'ask', models }),
+      }),
+    );
   }
 
   drop(): void {
@@ -172,6 +183,7 @@ export class Runner {
     this.preparing = false;
     if (this.running !== undefined && this.host.holdOwner()) this.host.talk.stopAgents();
     if (this.host.holdOwner()) this.running?.beforeStop?.();
+    this.host.onStopping(isUnread || this.running === undefined);
     this.run = '';
     this.left = this.finished;
     this.watchLeaving(this.running?.pid);
@@ -253,6 +265,10 @@ export class Runner {
       review: (action, doubt) => {
         const { cwd } = record.info;
         return this.publishing.offer(action, review(action, cwd, this.host.isAuto(), doubt), cwd);
+      },
+      ...(record.info.totals === undefined ? {} : { totals: record.info.totals }),
+      onTotals: (totals) => {
+        if (isCurrent() && this.host.holdOwner()) record.update({ totals });
       },
       onSession: (ref) => {
         if (!isCurrent() || ref === record.info.sessionRef || !this.host.holdOwner()) return;

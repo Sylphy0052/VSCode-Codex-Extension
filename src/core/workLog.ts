@@ -2,9 +2,9 @@
  * 日報に使う、会話の記録。日付ごとのファイルへ、発言と応答の終わりを1行ずつ足す。
  * 欄の名前と`source`の値は旧版と同じにする。日報を作る側がそのまま読むので、変えると黙って読み飛ばされる。
  */
-import { appendFile, mkdir } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import type { CliId } from '../shared/model';
+import { DayLog } from './dayLog';
 import { redact } from './redact';
 
 const MAX_TEXT = 200;
@@ -75,36 +75,26 @@ export interface WorkLogPlace {
 
 /** 1つのウィンドウの記録を、順に足す。書けなくても投げず、初めの1回だけ知らせる。 */
 export class WorkLog {
-  private last: Promise<void> = Promise.resolve();
-  private hasWarned = false;
+  private readonly log: DayLog;
 
   constructor(
     /** 設定の切り替えがすぐ効くよう、書くたびに読む。 */
-    private readonly place: () => WorkLogPlace,
-    private readonly warn: (reason: string) => void,
-  ) {}
+    place: () => WorkLogPlace,
+    warn: (reason: string) => void,
+  ) {
+    this.log = new DayLog(() => {
+      const { folder, problem } = place();
+      if (problem !== undefined) throw new Error(problem);
+      return folder;
+    }, warn);
+  }
 
   add(line: WorkLine): void {
-    this.last = this.last
-      .then(() => this.write(line))
-      .catch((error: unknown) => {
-        if (this.hasWarned) return;
-        this.hasWarned = true;
-        this.warn(redact(error instanceof Error ? error.message : String(error)));
-      });
+    this.log.add(line.ts.slice(0, 10), [line]);
   }
 
   /** 今までに足した物を、書き終えるか諦めるまで待つ。 */
   settled(): Promise<void> {
-    return this.last;
-  }
-
-  private async write(line: WorkLine): Promise<void> {
-    const { folder, problem } = this.place();
-    if (problem !== undefined) throw new Error(problem);
-    if (folder === undefined) return;
-    await mkdir(folder, { recursive: true });
-    // ほかのウィンドウも同じファイルへ足すので、1行を1回で書く
-    await appendFile(join(folder, `${line.ts.slice(0, 10)}.jsonl`), `${JSON.stringify(line)}\n`);
+    return this.log.settled();
   }
 }

@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { startApp } from '../../src/host/app';
+import { RECHECK_MS } from '../../src/host/autoMode';
 import type { ToChat } from '../../src/shared/model';
 import * as mock from '../mocks/vscode';
 import { FakeProvider, temporaryDir } from './helpers';
@@ -11,6 +12,7 @@ const ask = vi.mocked(vscode.window.showWarningMessage);
 let memory: mock.FakeMemento;
 
 beforeEach(() => {
+  vi.useFakeTimers();
   vi.clearAllMocks();
   mock.panels.length = 0;
   mock.settings.clear();
@@ -20,6 +22,7 @@ beforeEach(() => {
   onTestFinished(() => {
     mock.settings.clear();
     mock.window.state.focused = false;
+    vi.useRealTimers();
   });
 });
 
@@ -29,7 +32,7 @@ interface Opened {
   change(): Promise<void>;
   focus(): Promise<void>;
 }
-const settled = () => new Promise<void>((done) => setTimeout(done, 0));
+const settled = async (): Promise<void> => void (await vi.advanceTimersByTimeAsync(100));
 /** ウィンドウを開き、新しい会話のタブを出す。 */
 async function open(): Promise<Opened> {
   const storage = temporaryDir();
@@ -135,14 +138,58 @@ describe('Autoモードの確認', () => {
     expect(isShown(window)).toBe(false);
   });
 
-  it('ほかのウィンドウで確かめたら、手前にしたときに聞かずに従う', async () => {
+  it('ほかのウィンドウで確かめたら、聞かずに追いつく。オフにすると、どちらの表示も消える', async () => {
     const [one, other] = [await open(), await open()];
     ask.mockResolvedValueOnce(TURN_ON as never);
     mock.settings.set('autoMode', true);
     await one.change();
-    await other.focus();
+    mock.window.state.focused = false;
+    await other.change();
+    await vi.advanceTimersByTimeAsync(RECHECK_MS);
     expect(ask).toHaveBeenCalledTimes(1);
-    expect(isShown(other)).toBe(true);
+    expect([isShown(one), isShown(other)]).toEqual([true, true]);
+    mock.settings.delete('autoMode');
+    await one.change();
+    await other.change();
+    expect([isShown(one), isShown(other)]).toEqual([false, false]);
+  });
+
+  it('ほかのウィンドウで確かめた直後は、表示と同じく、まだ聞く', async () => {
+    mock.window.state.focused = false;
+    const other = await open();
+    mock.settings.set('autoMode', true);
+    await other.change();
+    await memory.update('autoMode.confirmed', true);
+    // タブを開き直すと、画面は今の値を読む
+    other.panel.receive({ type: 'ready' });
+    expect(isShown(other)).toBe(false);
+  });
+
+  it('2つのウィンドウで聞いているとき、片方で確かめれば、もう片方で断ってもオフに戻さない', async () => {
+    const [one, other] = [await open(), await open()];
+    let cancel: (() => void) | undefined;
+    ask.mockReturnValueOnce(new Promise((done) => (cancel = () => done(undefined))));
+    mock.settings.set('autoMode', true);
+    await one.change();
+    ask.mockResolvedValueOnce(TURN_ON as never);
+    await other.change();
+    await vi.advanceTimersByTimeAsync(RECHECK_MS);
+    expect(isShown(one)).toBe(true);
+    cancel?.();
+    await settled();
+    expect(mock.settings.get('autoMode')).toBe(true);
+    expect([isShown(one), isShown(other)]).toEqual([true, true]);
+  });
+
+  it('確かめてある設定で開き直したウィンドウでも、オフにすると止まる', async () => {
+    await memory.update('autoMode.confirmed', true);
+    mock.settings.set('autoMode', true);
+    const window = await open();
+    expect(isShown(window)).toBe(true);
+    mock.settings.delete('autoMode');
+    await window.change();
+    expect(isShown(window)).toBe(false);
+    expect(memory.get('autoMode.confirmed')).toBeUndefined();
   });
 
   it('聞いている間に設定が戻ったら、後からオンにしても覚えない', async () => {

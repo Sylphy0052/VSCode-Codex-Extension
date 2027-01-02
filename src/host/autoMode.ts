@@ -4,40 +4,65 @@ import { isAutoSet, turnAutoOff } from './settings';
 
 const CONFIRMED = 'autoMode.confirmed';
 const TURN_ON = 'オンにする';
+/** ほかのウィンドウで確かめたかを見直す間隔。確かめても、知らせは届かない。 */
+export const RECHECK_MS = 2_000;
 
 /**
  * 設定は利用者のファイルなので、AIが動かしたスクリプトでも書き換わる。スクリプトの中は審査から見えず、
  * 設定だけで働くと、AIが自分で全部の確認を外せてしまう。
  */
 export class AutoMode {
+  /** このウィンドウで働いているか。変えたら必ず画面を描き直し、表示と実際の動きをずらさない。 */
+  private isActive: boolean;
   /** 設定がオンになってから、このウィンドウで聞いたか。 */
   private hasAsked = false;
-  /** 画面へ最後に伝えた値。ほかのウィンドウで確かめると、知らせなしに変わる。 */
-  private shown: boolean;
+  private timer: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly memory: vscode.Memento,
     private readonly onChange: () => void,
   ) {
-    this.shown = this.isOn();
+    this.isActive = this.isConfirmed();
   }
 
-  readonly isOn = (): boolean => isAutoSet() && this.memory.get(CONFIRMED) === true;
+  /** 画面の表示と、聞くかどうかの判定の両方が読む。 */
+  readonly isOn = (): boolean => this.isActive && isAutoSet();
 
   /** 起動したとき、設定が変わったとき、ウィンドウを手前にしたときに呼ぶ。 */
   async check(): Promise<void> {
     if (!isAutoSet()) {
       this.hasAsked = false;
       // 次にオンになったら、もう一度聞く
-      if (this.memory.get(CONFIRMED) !== undefined) await this.memory.update(CONFIRMED, undefined);
-    } else if (!this.isOn() && !this.hasAsked && vscode.window.state.focused) {
+      if (this.memory.get(CONFIRMED) !== undefined) void this.memory.update(CONFIRMED, undefined);
+    } else if (!this.isConfirmed() && !this.hasAsked && vscode.window.state.focused) {
       this.hasAsked = true;
       await this.ask();
     }
-    this.tell();
+    this.follow();
+  }
+
+  dispose(): void {
+    clearTimeout(this.timer);
+  }
+
+  private isConfirmed(): boolean {
+    return isAutoSet() && this.memory.get(CONFIRMED) === true;
+  }
+
+  private follow(): void {
+    const isConfirmed = this.isConfirmed();
+    if (isConfirmed !== this.isActive) {
+      this.isActive = isConfirmed;
+      this.onChange();
+    }
+    clearTimeout(this.timer);
+    if (isConfirmed || !isAutoSet()) return;
+    this.timer = setTimeout(() => this.follow(), RECHECK_MS);
   }
 
   private async ask(): Promise<void> {
+    // 答えを待つ間も、ほかのウィンドウで確かめれば働かせる
+    this.follow();
     const detail =
       '設定の「Agent Sessions: Auto Mode」がオンになった。権限が「確認を省く」の会話では、pushやマージも、取り消せない操作も、聞かずに実行する。自分でオンにした覚えが無ければキャンセルする。設定はオフへ戻る。';
     const answer = await vscode.window.showWarningMessage(
@@ -46,15 +71,9 @@ export class AutoMode {
       TURN_ON,
     );
     // 聞いている間に、設定を戻したか、ほかのウィンドウで確かめた
-    if (!isAutoSet() || this.isOn()) return;
+    if (!isAutoSet() || this.isConfirmed()) return;
     if (answer === TURN_ON) await this.memory.update(CONFIRMED, true);
     else await turnOff();
-  }
-
-  private tell(): void {
-    if (this.isOn() === this.shown) return;
-    this.shown = !this.shown;
-    this.onChange();
   }
 }
 

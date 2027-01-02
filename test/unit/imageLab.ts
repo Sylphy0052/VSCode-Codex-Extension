@@ -43,6 +43,8 @@ export class FakeCodex {
   replies: Record<string, Raw> = {};
   /** 発言が届いたら、すぐ届ける項目。 */
   items: Raw[] = [done()];
+  /** 画像を届けたら、すぐ応答を終えるか。終えないと、量の知らせを待たれる。 */
+  isEnding = true;
 
   get run(): CodexRun {
     const last = this.runs.at(-1);
@@ -64,7 +66,14 @@ export class FakeCodex {
   readonly connect: Connect = ({ cwd, onMessage, onExit }) => {
     const run: CodexRun = {
       ...{ calls: [], isStopped: false, cwd, inputs: [], mode: statSync(cwd).mode & 0o777 },
-      note: (method, params) => onMessage({ method, params: { threadId: 'th1', ...params } }),
+      note: (method, params) => {
+        const tell = (name: string, more: Raw): void =>
+          onMessage({ method: name, params: { threadId: 'th1', ...more } });
+        tell(method, params);
+        const item = params['item'] as Raw | undefined;
+        const isDrawn = method === 'item/completed' && item?.['type'] === 'imageGeneration';
+        if (isDrawn && this.isEnding) tell('turn/completed', { ...params, turn: {} });
+      },
       exit: (reason) => onExit({ reason, code: 1 }),
     };
     this.runs.push(run);

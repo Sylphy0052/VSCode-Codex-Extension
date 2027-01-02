@@ -69,6 +69,8 @@ export interface HubHooks {
   takeBase?: NonNullable<ConversationOptions['takeBase']>;
   /** 日報の記録に1行を足す。 */
   log?: NonNullable<ConversationOptions['log']>;
+  /** 使った量を記録する。 */
+  spend?: NonNullable<ConversationOptions['spend']>;
   /** AIが、HTMLの資料を会話の隣に開くよう頼んだ。 */
   openDocument(id: string, path: string): void;
   /** 会話を、新しい会話へ引き継いだ。isAuto: 利用者が頼まずに、自動で始めた物か。 */
@@ -95,6 +97,7 @@ export class ConversationHub {
   private readonly catalogs = new Map<string, Promise<Catalog>>();
   /** 読んだ利用枠。アカウントごとの物なので、作業場所では分けない。 */
   private readonly usages = new Map<CliId, { at: number; reading: Promise<Usage> }>();
+  private readonly closing = new AbortController();
   /** HTTPで話すCLIのための、ツールの受け口。初めて要るときに開く。 */
   private readonly toolServer = new ToolServer();
   private readonly listings: Listings;
@@ -340,6 +343,7 @@ export class ConversationHub {
 
   dispose(): void {
     this.isDisposed = true;
+    this.closing.abort(new Error('ウィンドウを閉じたので、やめた'));
     for (const timer of this.timers) clearInterval(timer);
     this.signal.dispose();
     for (const conversation of this.live.values()) conversation.dispose();
@@ -396,6 +400,8 @@ export class ConversationHub {
       isAutoHandoff: () => this.hooks.isAutoHandoff?.() === true,
       ...(takeBase === undefined ? {} : { takeBase }),
       log: (line) => this.hooks.log?.(line),
+      spend: (entry) => this.hooks.spend?.(entry),
+      closing: this.closing.signal,
       makeTools: (speaker) =>
         createTools(speaker, {
           store: this.store,

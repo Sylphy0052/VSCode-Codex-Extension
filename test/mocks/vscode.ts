@@ -259,7 +259,9 @@ export const workspace = {
   getConfiguration: () => ({
     get: (name: string) => settings.get(name),
     inspect: (name: string) => ({ globalValue: settings.get(name) }),
-    update: (name: string, value: unknown): Promise<void> => {
+    update: (name: string, value: unknown, target?: unknown): Promise<void> => {
+      // 読むのは利用者の設定だけなので、ほかへ書いても変わらない
+      if (target !== ConfigurationTarget.Global) return Promise.resolve();
       if (value === undefined) settings.delete(name);
       else settings.set(name, value);
       return Promise.resolve();

@@ -183,6 +183,7 @@ describe('「CLIの管理」のタブ', () => {
       extensionUri: vscode.Uri.file('/ext'),
       hub,
       command: (each) => (each === 'claude' ? path : '/none/cli'),
+      usage: () => Promise.resolve({ problem: 'このテストでは読まない' }),
       run: (_path, args) =>
         Promise.resolve(args[0] === '--version' ? { code: 0, output: '1.2.3' } : status),
       settleMs: 0,
