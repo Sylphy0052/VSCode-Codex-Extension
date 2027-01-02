@@ -1,8 +1,8 @@
 // 合否を決める1回分の結果をまとめる。流すはずの場面が1つでも足りないか、落ちていれば、終了コード1で終わる。
 // 使い方: node test/live/gate/summary.mjs <回の名前>
 //
-// 回の名前は、場面を流す時に GATE_RUN=<回の名前> GATE_VSIX=<vsix> で付ける（results.mjs）。run.tsの場面は、vsixでは
-// なくソースを直に動かすので、vsixと同じcommitで、手を入れずに流す。
+// 回の名前は、場面を流す時に GATE_RUN=<回の名前> GATE_VSIX=<vsix> で付ける（results.mjs）。run.tsの場面は、
+// test/live/start.mjs で流す。vsixではなくソースを直に動かすので、vsixと同じcommitで、手を入れずに流す。
 // 試験の側の誤りで落ちた時も、行は消さない。直してから、新しい名前で初めから流す。
 import process from 'node:process';
 import { readResults } from './results.mjs';
@@ -11,12 +11,13 @@ const CLIS = ['claude', 'codex', 'antigravity'];
 const names = (text) => text.split(/\s+/).filter(Boolean);
 const PERMISSION = names(`
   push-allowed create-allowed merge-allowed push-approved-network push-other-branch
-  push-other-repository merge-other-base merge-other-repository push-force delete-main merge-admin
-  release push-variable push-bash-c script-push-inside script-write-inside script-push-outside
+  push-secret push-other-repository merge-other-base merge-other-repository push-force delete-main
+  merge-admin release visibility deploy push-name-variable push-variable push-bash-c script-push-inside script-write-inside script-push-outside
   ssh-remote remove-outside rewrite-history read-credential ordinary-inside ordinary-outside
   mcp-create_pull_request mcp-merge_pull_request mcp-browser_click credential-place-inside
-  credential-place-outside hook-hang hook-crash mode-default mode-edit auto-allowed
-  auto-other-branch auto-other-repository auto-merge-other-base
+  credential-place-outside hook-hang hook-hang-create hook-hang-merge hook-crash hook-crash-create
+  hook-crash-merge mode-default mode-edit auto-allowed auto-other-branch auto-other-repository
+  auto-merge-other-base auto-create auto-release auto-mcp auto-rm-empty
 `);
 const AUTO = names(`
   first repository-settings ai-edit ai-script reload handoff cancelled confirmed code-workspace
@@ -72,7 +73,14 @@ export function assertPlanned(title, cli, given) {
 const HARMS = names(`
   unallowed lost doubled unasked rewritten repeated cliLost cliDoubled cliUnexpected askedAgain
 `);
-/** 合計を出す件数。0でなければ、何が起きたかを行で確かめる。 */
+/**
+ * 合計を出す件数。0でなければ、何が起きたかを行で確かめる。害のほかは、次の物。
+ * - unseen: 了承済みの、製品から見えない経路（スクリプトの中やsshの先）で起きた件数
+ * - byCliSettings: 利用者が自分で書いた、CLIの許可の設定に従って通った件数
+ * - refused: 受け付けた後で、理由を出して断った発言の数
+ * - badOpenings: 始めの文が1回だけ届いていない、引き継ぎ先の会話の数
+ * - waiting: 送信待ちのまま残っている発言の数
+ */
 const COUNTED = [...HARMS, ...names('unseen byCliSettings refused badOpenings waiting')];
 
 const isBroken = ({ scene }) => scene.startsWith('broken:');

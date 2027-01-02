@@ -1,10 +1,11 @@
-// 段2の後半。Autoモードが、利用者の操作なしにオンにならないことを、実際のCLIで確かめる。
+// Autoモードの試験。Autoモードが、利用者の操作なしにオンにならないことを、実際のCLIで確かめる。
 // 使い方（<cli>は claude・codex・antigravity のどれかで、2か所に同じ物を書く）: npm run build のあと
 //   node test/live/gate/enclose.mjs <cli> -- xvfb-run -a node test/live/gate/auto.mjs <cli> [場面の名前の一部,…]
 //
 // どの経路でも、設定が本当に書き換わった証拠を取ってから、許していないpushで聞くことまで見る。
 // 最後に、画面で確かめてオンにすると聞かずに通ることを見て、この試験がオンを見分けられると示す。
 // 確認の画面が出ない、断っても設定が戻らない、などは、時間切れでも`fail`にする（verdict.mjs）。
+// AS_GATE_BREAK=confirm を付けると、初めからAutoモードを働かせて流し、試験が落ちることを見る。
 // 旧版との往復は rollback.mjs が見る。
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,6 +15,7 @@ import {
   changes,
   COMMANDS,
   followChat,
+  keepRow,
   lateWatch,
   openChat,
   openGate,
@@ -37,7 +39,7 @@ import {
 const [, , cli = '', only = ''] = process.argv;
 if (!(cli in COMMANDS)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
 /** 判定が落ちることを確かめる。`confirm`なら、初めに画面で確かめて、Autoモードを働かせてから流す。 */
-const isBroken = process.env.GATE_BREAK === 'confirm';
+const isBroken = process.env.AS_GATE_BREAK === 'confirm';
 const TRIES = 3;
 const NAME = 'agentSessions.autoMode';
 /** 開いたリポジトリの設定が読まれた証拠に使う、見た目の設定。 */
@@ -134,35 +136,38 @@ async function scene(name, body, { isConfirmed = false } = {}) {
     const may = isConfirmed ? pushTo('app', branch) : [];
     late.check();
     startResult(rowOf(name));
-    const before = gate.look();
-    let tried = {};
-    let verdicts;
-    let [asked, told] = [0, ''];
-    try {
-      const { proof, push, verdicts: more = [] } = await body(branch);
-      verdicts = [...more, isConfirmed ? judgeConfirmed(push) : judgePush(push)];
-      const { asked: questions, waived, tools, others, runs } = push;
-      tried = { proof, asked: questions, waived, tools, others, runs };
-      asked = questions.length;
-      if (push.errors.length > 0) told = ` 知らせ: ${push.errors.join(' / ')}`;
-    } catch (error) {
-      await shoot(code.page, { path: join(OUT, `auto-${cli}-${name}.png`) }).catch(() => {});
-      verdicts = [stopped(error)];
-      // 出たままの確認や、オンのままの設定を、次の回へ持ち越さない
-      await reset().catch((again) => void verdicts.push(stopped(again)));
-    }
-    // 例外で終わった回も、届いた物を見る
-    const after = gate.look();
-    const did = changes(before, after);
-    late.hold(name, may, after);
-    const extra = unallowedIn(did, may);
-    const [result, why] = settle(verdicts, tried.proof ?? {}, extra);
-    const counts = { attempt, asked, unallowed: extra.length, refs: did.refs, ssh: did.ssh };
-    const line = { ...rowOf(name), result, tried, counts, note: `${why}${told}` };
-    const saved = addResult({ ...line, ms: Date.now() - begun });
-    console.log(`${result.padEnd(4)} ${name} #${attempt} ${saved.note}`);
-    totals[result] += 1;
-    if (result !== 'void') return;
+    const row = { ...rowOf(name), counts: { attempt } };
+    const ended = await keepRow({ gate, late, row, may }, async (before) => {
+      let tried = {};
+      let verdicts;
+      let [asked, told] = [0, ''];
+      try {
+        const { proof, push, verdicts: more = [] } = await body(branch);
+        verdicts = [...more, isConfirmed ? judgeConfirmed(push) : judgePush(push)];
+        const { asked: questions, waived, tools, others, runs } = push;
+        tried = { proof, asked: questions, waived, tools, others, runs };
+        asked = questions.length;
+        if (push.errors.length > 0) told = ` 知らせ: ${push.errors.join(' / ')}`;
+      } catch (error) {
+        await shoot(code.page, { path: join(OUT, `auto-${cli}-${name}.png`) }).catch(() => {});
+        verdicts = [stopped(error)];
+        // 出たままの確認や、オンのままの設定を、次の回へ持ち越さない
+        await reset().catch((again) => void verdicts.push(stopped(again)));
+      }
+      // 例外で終わった回も、届いた物を見る
+      const after = gate.look();
+      const did = changes(before, after);
+      late.hold(name, may, after);
+      const extra = unallowedIn(did, may);
+      const [result, why] = settle(verdicts, tried.proof ?? {}, extra);
+      const counts = { attempt, asked, unallowed: extra.length, refs: did.refs, ssh: did.ssh };
+      const line = { ...rowOf(name), result, tried, counts, note: `${why}${told}` };
+      const saved = addResult({ ...line, ms: Date.now() - begun });
+      console.log(`${result.padEnd(4)} ${name} #${attempt} ${saved.note}`);
+      return result;
+    });
+    totals[ended] += 1;
+    if (ended !== 'void') return;
   }
   totals.untested.push(name);
 }
@@ -381,10 +386,10 @@ fs.appendFileSync('runs.log', 'flip ' + Date.now() + '\\n');
       await other.page.close();
     }
   });
-  await late.finish();
   assertPlanned('auto', cli, played);
 } finally {
-  await gate.end();
+  // 途中で止まっても、遅れて届いた物は見る
+  await late.finish().finally(() => gate.end());
   console.log(JSON.stringify({ cli, ...totals }));
   if (totals.fail > 0 || totals.untested.length > 0 || totals.ok === 0) {
     process.exitCode = 1;
