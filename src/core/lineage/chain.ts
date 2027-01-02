@@ -192,6 +192,8 @@ export function voicesOf(store: ConversationStore, id: string, item: Item): Voic
     }
     case 'text':
       return voice('ai', item.text);
+    case 'image':
+      return voice('ai', `画像: ${item.path}`);
     case 'letter':
       return voice('letter', item.text, item.at);
     case 'question': {

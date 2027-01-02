@@ -393,6 +393,28 @@ export class ChatPanels {
         post({ type: 'image', id, problem: reasonOf(error) });
       }
     };
+    const pictureOf = (itemId: string): string | undefined => {
+      const item = conversation?.allItems.find(({ id }) => id === itemId);
+      return item?.kind === 'image' ? item.path : undefined;
+    };
+    const sendPicture = (itemId: string): void => {
+      const path = pictureOf(itemId);
+      if (conversation === undefined || path === undefined) return;
+      hub.store.pictures.read(conversation.info.id, path).then(
+        ({ data, mime }) => post({ type: 'picture', itemId, data, mime }),
+        (error: unknown) => post({ type: 'picture', itemId, problem: reasonOf(error) }),
+      );
+    };
+    const openPicture = async (itemId: string): Promise<void> => {
+      const path = pictureOf(itemId);
+      if (conversation === undefined || path === undefined) return;
+      try {
+        const own = hub.store.pictures.locate(conversation.info.id, path);
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(own));
+      } catch (error) {
+        post({ type: 'refused', text: `画像を開けない: ${reasonOf(error)}` });
+      }
+    };
     const handoff = (op: HandoffOp): void => {
       const { handoff: next, origin } = conversation?.info ?? {};
       const id = op === 'openNext' ? next?.heir : origin?.conversationId;
@@ -436,6 +458,12 @@ export class ChatPanels {
           break;
         case 'image':
           sendImage(message.id);
+          break;
+        case 'picture':
+          sendPicture(message.itemId);
+          break;
+        case 'openPicture':
+          void openPicture(message.itemId);
           break;
         case 'send':
           send(message);

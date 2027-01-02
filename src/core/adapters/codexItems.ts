@@ -2,6 +2,7 @@
 import type { Question } from '../../shared/model';
 import type { Edit } from '../edits';
 import { COMPACTED } from '../speech';
+import { pictureFailure } from './codexPicture';
 import { list, near, oneLine, record, showInput, text, type Raw } from './raw';
 
 export interface ShownItem {
@@ -73,6 +74,15 @@ export function describeItem(item: Raw, cwd: string): ShownItem | undefined {
         detail: showInput(record(item['arguments'])),
         output: text(record(item['error'])['message']) || content.join('\n'),
         isFailed,
+      };
+    }
+    case 'imageGeneration': {
+      const [detail, reason] = [text(item['revisedPrompt']), pictureFailure(item)];
+      return {
+        title: '画像の生成',
+        ...(detail === '' ? {} : { detail }),
+        ...(reason === undefined ? {} : { output: reason }),
+        isFailed: isFailed || reason !== undefined,
       };
     }
     case 'contextCompaction':

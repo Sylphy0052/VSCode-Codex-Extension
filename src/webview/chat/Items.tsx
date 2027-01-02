@@ -5,7 +5,8 @@ import { CLI_NAMES, type AgentStatus, type FromChat, type Item } from '../../sha
 import { renderMarkdown } from '../common/markdown';
 import { EMPTY_DRAFT, PermissionBody, QuestionBody, type AnswerDraft } from '../common/requests';
 import { Images } from './Images';
-import type { ImageState } from './state';
+import { Picture } from './Picture';
+import type { ImageState, PictureState } from './state';
 
 type Post = (message: FromChat) => void;
 type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
@@ -13,12 +14,13 @@ type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
 export interface ItemProps {
   item: Item;
   images: Readonly<Record<string, ImageState>>;
+  picture?: PictureState | undefined;
   post: Post;
   draft?: AnswerDraft | undefined;
   onDraft(itemId: string, draft: AnswerDraft): void;
 }
 
-export function ItemView({ item, images, post, draft, onDraft }: ItemProps) {
+export function ItemView({ item, images, picture, post, draft, onDraft }: ItemProps) {
   switch (item.kind) {
     case 'user':
       // 待ち行列に移した。そちらに出す
@@ -65,6 +67,8 @@ export function ItemView({ item, images, post, draft, onDraft }: ItemProps) {
       return <TextItem item={item} post={post} />;
     case 'tool':
       return <ToolItem item={item} />;
+    case 'image':
+      return <Picture item={item} state={picture} post={post} />;
     case 'agent':
       return <AgentItem item={item} />;
     case 'permission':

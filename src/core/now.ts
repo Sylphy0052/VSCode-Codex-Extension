@@ -86,6 +86,7 @@ function beforeOf(items: Item[], request: ItemOf<'permission' | 'question'>): st
         if (item.delivery !== 'queued') return undefined;
         break;
       case 'letter':
+      case 'image':
         return undefined;
       case 'tool':
       case 'agent':

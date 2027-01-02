@@ -132,7 +132,7 @@ function toolItem(update: Raw, cwd: string): Extract<PastItem, { kind: 'tool' }>
   };
 }
 
-const BRAIN = join(homedir(), '.gemini', 'antigravity-cli', 'brain');
+export const BRAIN = join(homedir(), '.gemini', 'antigravity-cli', 'brain');
 
 export const transcriptOf = (ref: string, name: 'transcript' | 'transcript_full'): string =>
   join(BRAIN, ref, '.system_generated', 'logs', `${name}.jsonl`);

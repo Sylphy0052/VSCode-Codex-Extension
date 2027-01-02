@@ -1,12 +1,25 @@
 /** 記録のファイルの読み書き。途中で落ちても、書きかけの中身を読ませない。 */
 import { randomUUID } from 'node:crypto';
-import { linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { isAbsolute, relative } from 'node:path';
 
 export function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'ENOENT';
 }
 function isExisting(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'EEXIST';
+}
+
+/** リンクをたどった先が、この場所の中か。場所が無ければ違う。 */
+export function isInside(folder: string, real: string): boolean {
+  let root: string;
+  try {
+    root = realpathSync(folder);
+  } catch {
+    return false;
+  }
+  const inside = relative(root, real);
+  return inside !== '' && !isAbsolute(inside) && inside.split(/[\\/]/)[0] !== '..';
 }
 
 /** 無ければundefined。壊れていて読めないときは投げる。 */

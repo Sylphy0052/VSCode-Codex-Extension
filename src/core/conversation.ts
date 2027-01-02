@@ -752,6 +752,9 @@ export class Conversation {
         }
         break;
       }
+      case 'image':
+        this.addImage(event);
+        break;
       case 'agent':
         this.talk.addAgent(event);
         this.record.update({ runningTool: this.record.runningTool });
@@ -788,6 +791,19 @@ export class Conversation {
         this.onFailure(event);
         break;
     }
+  }
+
+  /** AIが作った画像を写して出す。元のファイルは、後で消えることがある。 */
+  private addImage(event: Extract<AgentEvent, { type: 'image' }>): void {
+    let path: string;
+    try {
+      path = this.options.store.pictures.add(this.info.id, event.source);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.talk.notice('error', `AIが作った画像を出せない: ${redact(reason)}`);
+      return;
+    }
+    this.talk.addImage(event, path);
   }
 
   private onPlan(event: Extract<AgentEvent, { type: 'plan' }>): void {

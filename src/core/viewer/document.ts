@@ -1,20 +1,9 @@
 /** AIが画面に開こうとしたHTMLの資料が、開いてよい場所にあるかを確かめる。 */
 import { realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fromWslPath } from '../../shared/htmlPaths';
-
-/** リンクをたどった先が、この場所の中か。場所が無ければ違う。 */
-function isInside(folder: string, real: string): boolean {
-  let root: string;
-  try {
-    root = realpathSync(folder);
-  } catch {
-    return false;
-  }
-  const inside = relative(root, real);
-  return inside !== '' && !isAbsolute(inside) && inside.split(/[\\/]/)[0] !== '..';
-}
+import { isInside } from '../files';
 
 /** 開いてよい資料の絶対パスか、断る理由。開いてよいのは、会話の作業場か一時フォルダーの中だけ。 */
 export function findDocument(path: string, cwd: string): { path: string } | { refusal: string } {

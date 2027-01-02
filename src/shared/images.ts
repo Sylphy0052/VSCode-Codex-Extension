@@ -12,6 +12,8 @@ const MB = 1024 * 1024;
 export const MAX_IMAGE = 5 * MB;
 export const MAX_IMAGES = 5;
 export const MAX_IMAGE_TOTAL = 10 * MB;
+/** AIが作った画像と、直すために渡す画像の、1枚の上限。 */
+export const MAX_PICTURE = 30 * MB;
 export const TOO_LARGE = `画像が大きすぎる。1枚${MAX_IMAGE / MB}MBまで`;
 
 export type ImageExtension = keyof typeof IMAGE_TYPES;

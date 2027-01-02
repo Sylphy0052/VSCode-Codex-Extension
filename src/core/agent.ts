@@ -12,11 +12,12 @@ import type {
   Usage,
 } from '../shared/model';
 import type { Edit } from './edits';
+import type { PictureSource } from './image/box';
 import type { ImageFile } from './images';
 import type { PastList, PastRecord, PastSession } from './past';
 import type { Action, Verdict } from './review/review';
 
-/** CLIから届く出来事は、この15種だけ。 */
+/** CLIから届く出来事は、この16種だけ。 */
 export type AgentEvent =
   /** 応答が始まった。裏の作業が終わったときなど、発言を送らなくても始まることがある。 */
   | { type: 'begin' }
@@ -38,6 +39,8 @@ export type AgentEvent =
       /** 計画の承認を求めるツールそのものか。返事を待つ間に終わる。 */
       isApproval?: true;
     }
+  /** AIが画像を作った。会話の側が、元の物を保存領域へ写す。 */
+  | { type: 'image'; id: string; source: PictureSource; title?: string }
   /** 下位のエージェントの状態が変わった。応答が終わった後にも届く。idが道具と同じなら、その道具が始めた物。 */
   | {
       type: 'agent';

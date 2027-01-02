@@ -12,6 +12,7 @@
  *                      notices/      利用者へ知らせた印（notices.ts）
  *                      handoffs/     新しい会話へ引き継いだ結果（handoff/box.ts）
  *                      images/       発言に付けた画像（images.ts）
+ *                      generated/    AIが作った画像（image/box.ts）
  *                      owner.json    会話を動かしているウィンドウ（marks.ts）
  * images/                              まだ送っていない画像（images.ts）
  * starts/<CLI>.json                   次の会話の初めの値（starts.ts）
@@ -48,6 +49,7 @@ import { EditBox } from './edits';
 import { createOnce, isMissing, readJson, replace } from './files';
 import { FlowBox } from './flow';
 import { HandoffBox } from './handoff/box';
+import { PictureBox } from './image/box';
 import { ImageBox } from './images';
 import { assertId, isId, LetterBox } from './letters';
 import { Marks } from './marks';
@@ -184,6 +186,7 @@ export class ConversationStore {
   /** 待ち行列から送った物と、応答の途中へ伝えた物を、1回だけ届けた印。 */
   readonly queued = new LetterBox((id) => this.path(id, 'queue'));
   readonly notices = new NoticeBox((id) => this.path(id, 'notices'));
+  readonly pictures = new PictureBox((id) => this.path(id));
   readonly edits = new EditBox((id) => this.path(id, 'edits'));
   readonly flow = new FlowBox((id) => this.path(id, 'flow.jsonl'));
   readonly handoffs = new HandoffBox((id) => this.path(id, 'handoffs'));

@@ -172,7 +172,7 @@ function typeOf(id: string): string {
 }
 
 /** 中身の始めを見て決める。名前や、画面が言う種類は信じない。 */
-function extensionOf(data: Uint8Array): ImageExtension | undefined {
+export function extensionOf(data: Uint8Array): ImageExtension | undefined {
   const head = Buffer.from(data.subarray(0, 12)).toString('latin1');
   if (head.startsWith('\x89PNG\r\n\x1a\n')) return 'png';
   if (head.startsWith('\xff\xd8\xff')) return 'jpg';

@@ -8,6 +8,8 @@ type Told<K extends ToChat['type'], P extends string> = Pick<
 export type FilesState = Told<'files', 'query' | 'paths' | 'problem' | 'note'>;
 /** 文に付いた画像。 */
 export type ImageState = Told<'image', 'src' | 'problem'>;
+/** AIが作った画像の中身か、出せない理由。 */
+export type PictureState = Told<'picture', 'data' | 'mime' | 'problem'>;
 /** 選べるモデルか、読めなかった理由。 */
 export type CatalogState = Pick<Extract<ToChat, { type: 'catalog' }>, 'catalog' | 'problem'>;
 
@@ -27,6 +29,8 @@ export interface ChatView {
   /** 頼んで、まだ届いていなければ無い。 */
   changes?: ChangesState;
   images: Readonly<Record<string, ImageState>>;
+  /** 鍵は、項目の番号。 */
+  pictures: Readonly<Record<string, PictureState>>;
   /** できなかった理由。次に何かを送るまで出す。 */
   refused?: string | undefined;
 }
@@ -35,8 +39,8 @@ export interface ChatView {
 export function reduce(view: ChatView | undefined, message: ToChat): ChatView | undefined {
   if (message.type === 'reset') {
     const { meta, items, clis } = message;
-    const { catalogs = {}, usages = {}, images = {} } = view ?? {};
-    return { meta, items, clis, catalogs, usages, images };
+    const { catalogs = {}, usages = {}, images = {}, pictures = {} } = view ?? {};
+    return { meta, items, clis, catalogs, usages, images, pictures };
   }
   if (view === undefined) return view;
   if (message.type === 'catalog') {
@@ -54,6 +58,9 @@ export function reduce(view: ChatView | undefined, message: ToChat): ChatView | 
   if (message.type === 'changes') return { ...view, changes: message };
   if (message.type === 'image') {
     return { ...view, images: { ...view.images, [message.id]: message } };
+  }
+  if (message.type === 'picture') {
+    return { ...view, pictures: { ...view.pictures, [message.itemId]: message } };
   }
   // 文に入れる物は、入力欄が受け取る
   if (message.type === 'insert') {
