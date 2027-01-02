@@ -1,6 +1,8 @@
 /** 場所だけで、利用者に聞くと決まる物。認証情報と、守りの設定。 */
-import { readlinkSync, realpathSync } from 'node:fs';
+import { lstatSync, readlinkSync } from 'node:fs';
 import { posix } from 'node:path';
+
+const ABSOLUTE = /^(?:\/|[A-Za-z]:\/)/;
 
 export interface Place {
   /** コマンドが動く場所。`cd`の先が読めなければundefined。 */
@@ -12,15 +14,19 @@ export interface Place {
   temps: readonly string[];
 }
 
-/** Windowsの書き方もそろえた、絶対の場所。相対で、今いる場所が分からなければundefined。 */
-export function locate(path: string, place: Pick<Place, 'cwd' | 'home'>): string | undefined {
+/** Windowsの書き方をそろえた、絶対の場所。`..`は残す。相対で、今いる場所が分からなければundefined。 */
+function unfold(path: string, place: Pick<Place, 'cwd' | 'home'>): string | undefined {
   const plain = path
     .replace(/\\/g, '/')
     .replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, place.home.replace(/\\/g, '/'));
-  if (/^(?:\/|[A-Za-z]:\/)/.test(plain)) return posix.normalize(plain);
-  return place.cwd === undefined
-    ? undefined
-    : posix.normalize(`${place.cwd.replace(/\\/g, '/')}/${plain}`);
+  if (ABSOLUTE.test(plain)) return plain;
+  return place.cwd === undefined ? undefined : `${place.cwd.replace(/\\/g, '/')}/${plain}`;
+}
+
+/** 絶対の場所。相対で、今いる場所が分からなければundefined。 */
+export function locate(path: string, place: Pick<Place, 'cwd' | 'home'>): string | undefined {
+  const at = unfold(path, place);
+  return at === undefined ? undefined : posix.normalize(at);
 }
 
 /** これより長い場所は、どのOSでも開けない。 */
@@ -28,46 +34,84 @@ const MAX_PATH = 4096;
 /** リンクが輪になっていれば、たどるのをやめる。 */
 const MAX_LINKS = 40;
 
-const linkOf = (path: string): string | undefined => {
-  try {
-    return readlinkSync(path).replace(/\\/g, '/');
-  } catch {
-    return undefined;
-  }
-};
+/** 1つの場所を調べた結果。リンクなら先、無ければfalse、ほかの物はtrue。 */
+type Found = string | boolean;
 
-/** 絶対の場所の、リンクをたどった先。まだ無い物は、ある親までたどる。先がまだ無いリンクも、先を返す。 */
-export function realOf(path: string): string {
-  if (path.length > MAX_PATH) return path;
-  let [at, rest, links] = [path, '', 0];
-  for (;;) {
-    try {
-      return posix.join(realpathSync.native(at).replace(/\\/g, '/'), rest);
-    } catch {
-      const link = links < MAX_LINKS ? linkOf(at) : undefined;
-      const parent = posix.dirname(at);
-      if (link !== undefined) {
-        at = posix.resolve(parent, link);
-        links += 1;
-      } else if (parent === at) return path;
-      else [at, rest] = [parent, posix.join(posix.basename(at), rest)];
-    }
+function lookAt(path: string): Found {
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat === undefined) return false;
+    return stat.isSymbolicLink() ? readlinkSync(path).replace(/\\/g, '/') : true;
+  } catch {
+    return false;
   }
 }
 
-/** 1回の審査（`Place`1つ）で見た場所。長い文では、同じ場所が何万回も出る。 */
-const seen = new WeakMap<object, Map<string, readonly string[]>>();
+/**
+ * 絶対の場所の、リンクをたどった先。前から1段ずつ見るので、`リンク/..`は、リンクの先の親になる。
+ * まだ無い物と、先がまだ無いリンクでも、できたときの場所を返す。known: 調べた結果の控え。
+ */
+export function realOf(given: string, known = new Map<string, Found>()): string {
+  const path = given.replace(/\\/g, '/');
+  if (path.length > MAX_PATH) return posix.normalize(path);
+  const rootOf = (at: string): string => /^[A-Za-z]:\//.exec(at)?.[0] ?? '/';
+  const partsOf = (at: string): string[] => at.split('/').reverse();
+  let at = rootOf(path);
+  const rest = partsOf(path.slice(at === '/' ? 0 : at.length));
+  let [links, isMissing] = [0, false];
+  for (let part = rest.pop(); part !== undefined; part = rest.pop()) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      at = at === rootOf(at) ? at : posix.dirname(at);
+      isMissing = false;
+      continue;
+    }
+    const next = posix.join(at, part);
+    const found = isMissing ? false : (known.get(next) ?? lookAt(next));
+    if (!isMissing) known.set(next, found);
+    if (typeof found !== 'string') {
+      at = next;
+      isMissing = found === false;
+      continue;
+    }
+    links += 1;
+    if (links > MAX_LINKS) return posix.normalize(path);
+    if (ABSOLUTE.test(found)) at = rootOf(found);
+    rest.push(...partsOf(ABSOLUTE.test(found) ? found.slice(at === '/' ? 0 : at.length) : found));
+  }
+  return at;
+}
+
+/** 1回の審査（`Place`1つ）で調べた結果。長い文では、同じ場所が何万回も出る。 */
+const seen = new WeakMap<object, Map<string, Found>>();
+function seenIn(place: object): Map<string, Found> {
+  const known = seen.get(place) ?? new Map<string, Found>();
+  seen.set(place, known);
+  return known;
+}
 
 /** 見分ける場所。書いてある場所のほかに、リンクをたどった先も見る。 */
-function placesOf(path: string, place: Pick<Place, 'cwd' | 'home'>): readonly string[] {
-  const known = seen.get(place) ?? new Map<string, readonly string[]>();
-  seen.set(place, known);
-  const at = locate(path, place);
+function placesOf(path: string, place: Pick<Place, 'cwd' | 'home'>): string[] {
+  const at = unfold(path, place);
   // 今いる場所が分からなくても、名前だけで分かる物がある
-  const places =
-    known.get(path) ?? (at === undefined ? [`/${path}`] : [...new Set([at, realOf(at)])]);
-  known.set(path, places);
-  return places;
+  return at === undefined ? [`/${path}`] : [posix.normalize(at), realOf(at, seenIn(place))];
+}
+
+/** ホームの下の決まった場所と、リンクをたどった先。 */
+const inHome = (place: Pick<Place, 'cwd' | 'home'>, names: readonly string[]): string[] =>
+  names
+    .map((each) => `${place.home}/${each}`)
+    .flatMap((each) => [each, realOf(each, seenIn(place))]);
+
+/** 消す対象の、親までのリンクをたどった場所。最後がリンクなら、消えるのはリンクだけ。中身を消すなら、最後もたどる。 */
+export function removedAt(path: string, place: Place, isInside: boolean): string | undefined {
+  const at = unfold(path, place);
+  if (at === undefined) return undefined;
+  const known = seenIn(place);
+  const plain = at.replace(/\/+$/, '');
+  return isInside || plain !== at
+    ? realOf(plain, known)
+    : posix.join(realOf(posix.dirname(at), known), posix.basename(at));
 }
 
 /** `parent`より下か。同じ場所は含めない。 */
@@ -136,9 +180,8 @@ const HOME_SECRETS = (
 /** この下をまとめて探すと、認証情報が読めるか。 */
 export function holdsCredentials(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {
   if (locate(path, place) === undefined) return false;
-  return placesOf(path, place).some((at) =>
-    HOME_SECRETS.some((each) => contains(at, `${place.home}/${each}`)),
-  );
+  const own = inHome(place, HOME_SECRETS);
+  return placesOf(path, place).some((at) => own.some((each) => contains(at, each)));
 }
 
 const matches = (paths: readonly string[], patterns: readonly RegExp[]): boolean =>
@@ -154,10 +197,8 @@ export function isCredential(path: string, place: Pick<Place, 'cwd' | 'home'>): 
 /** 書き込むと、ほかのコマンドの代わりに動くか。動かすだけなら聞かないので、守りの設定とは分ける。 */
 export function isLauncher(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {
   if (locate(path, place) === undefined) return false;
-  const homes = [place.home, realOf(place.home)];
-  return placesOf(path, place).some((at) =>
-    homes.some((home) => HOME_GUARDS.some((each) => contains(`${home}/${each}`, at))),
-  );
+  const own = inHome(place, HOME_GUARDS);
+  return placesOf(path, place).some((at) => own.some((each) => contains(each, at)));
 }
 
 export function isGuard(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {

@@ -17,6 +17,8 @@ import {
   isGuard,
   isLauncher,
   locate,
+  realOf,
+  removedAt,
   type Place,
 } from './paths';
 import { erasesData, isRemote, isSqlClient, reviewRemote } from './remote';
@@ -103,18 +105,29 @@ function staysInside(target: Word, place: Place): boolean {
   return isOwnPath(target.text, place);
 }
 
-/** 決まった場所が、作業場所か一時フォルダーの下に収まるか。 */
+/** `*`だけの段は、その1つ上を丸ごと指すのと同じ。その段から後ろを除く。 */
+function beforeWild(path: string): string {
+  const parts = path.split(/[\\/]/);
+  const wild = parts.findIndex((part) => /^[.*?{},[\]!]*[*?][.*?{},[\]!]*$/.test(part));
+  return wild < 0 ? path : parts.slice(0, wild).join('/');
+}
+
+/** 決まった場所が、作業場所か一時フォルダーの下に収まるか。途中のリンクをたどった先でも見る。 */
 export function isOwnPath(target: string, place: Place): boolean {
   const path = locate(target, place);
   if (path === undefined) return false;
-  const parts = path.split('/');
-  // `*`だけの段は、その1つ上を丸ごと指すのと同じ
-  const wild = parts.findIndex((part) => /^[.*?{},[\]!]*[*?][.*?{},[\]!]*$/.test(part));
-  const fixed = wild < 0 ? path : parts.slice(0, wild).join('/');
-  if (/\/\.git(?:\/|$)/i.test(fixed)) return false;
-  if (/\/\.?worktrees?(?:\/[^/]+)?\/?$/.test(fixed)) return false;
-  const isOwn = !contains(place.root, place.home) && isBelow(fixed, place.root);
-  return isOwn || place.temps.some((temp) => isBelow(fixed, temp));
+  const fixed = beforeWild(path);
+  // 相対の`*`だけなら、今いる場所の中身
+  const own = beforeWild(target);
+  const real = removedAt(own === '' ? '.' : own, place, own !== target);
+  if (real === undefined) return false;
+  const isOwn = (at: string, of: (path: string) => string): boolean => {
+    if (/\/\.git(?:\/|$)/i.test(at) || /\/\.?worktrees?(?:\/[^/]+)?\/?$/.test(at)) return false;
+    const root = of(place.root);
+    const isBelowRoot = !contains(root, of(place.home)) && isBelow(at, root);
+    return isBelowRoot || place.temps.some((temp) => isBelow(at, of(temp)));
+  };
+  return isOwn(fixed, (each) => each) && isOwn(real, realOf);
 }
 
 /** `$X/…`のように、変数が空だと根元からの場所になるか。 */

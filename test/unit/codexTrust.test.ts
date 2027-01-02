@@ -108,7 +108,9 @@ async function begin(mode: Mode, tools?: FakeTools, servers?: FakeServers): Prom
           }));
         const results: Record<string, Raw> = {
           'config/read': {
-            ...{ config: { shell_environment_policy: { exclude: ['MINE'] } }, layers },
+            config: { shell_environment_policy: { exclude: ['MINE'] } },
+            // 頼まなければ、層は返らない
+            layers: (params as Raw)['includeLayers'] === true ? layers : null,
           },
           'hooks/list': { data: [{ hooks: [...own, ...hooks], errors: [] }] },
           'model/list': { data: [], nextCursor: null },
@@ -187,6 +189,10 @@ const outside = (id: number, itemId: string, command: string): void =>
 const answerTo = (id: number): unknown =>
   sent.findLast((m) => m['id'] === id && m['method'] === undefined)?.['result'];
 
+/** 一時フォルダーの下か。そこに隠す物があると、隠し方が変わる。 */
+const isTemporary = (path: string): boolean =>
+  [tmpdir(), '/tmp'].some((each) => `${path}/`.startsWith(`${each}/`));
+
 describe('Codexの「確認を省く」の設定', () => {
   it('作業場所だけに書ける囲いで開き、認証を隠し、許可を代わりに返すフックを止める', async () => {
     hooks = [{ key: 'user:0', eventName: 'permissionRequest', command: 'x' }];
@@ -218,7 +224,7 @@ describe('Codexの「確認を省く」の設定', () => {
     expect(opened['developerInstructions']).toContain('require_escalated');
   });
 
-  it.runIf(process.platform === 'linux')(
+  it.runIf(process.platform === 'linux' && ![process.cwd(), homedir()].some(isTemporary))(
     '隠す物が書ける場所に無ければ、読む禁止を使わずに隠し、許した操作が通信できるようにする',
     async () => {
       // 一時フォルダーの外に、受け口を置く
@@ -555,6 +561,39 @@ describe('聞かれずに囲いの外へ出るコマンド', () => {
     expect((await held).decision).toBe('deny');
   });
 
+  it('届く相手を広げた後も、外で動く物として審査する。CLIを起こし直すと、広げた分は消える', async () => {
+    await begin('trust');
+    const networkApprovalContext = { host: 'example.com', protocol: 'https' };
+    request(1, 'item/commandExecution/requestApproval', {
+      ...{ itemId: 'a', networkApprovalContext, command: 'npm test' },
+    });
+    answer(true);
+    events = [];
+    const held = bash('b', inline);
+    await waitFor('permission');
+    answer(false);
+    expect((await held).decision).toBe('deny');
+    session.send('次', 'edit');
+    await settle(30);
+    session.send('次', 'trust');
+    await settle(30);
+    events = [];
+    expect((await bash('c', inline)).decision).toBeUndefined();
+    expect(events.filter((e) => e.type === 'permission')).toEqual([]);
+  });
+
+  it('Autoモードで囲いの範囲を広げた後も、外で動く物として審査する', async () => {
+    isAuto = true;
+    await begin('trust');
+    await bash('a', inline);
+    expect(events.filter((e) => e.type === 'waived')).toEqual([]);
+    request(1, 'item/permissions/requestApproval', { itemId: 'b', permissions: {} });
+    expect(answerTo(1)).toBeDefined();
+    events = [];
+    await bash('c', inline);
+    expect(events.filter((e) => e.type === 'waived')).toHaveLength(1);
+  });
+
   it('変更の先がリンクなら、先の実体で審査する。囲いに拒まれた後のやり直しでも見る', async () => {
     const [work, other] = [temporaryDir(), temporaryDir()];
     await begin('trust');
@@ -581,6 +620,19 @@ describe('聞かれずに囲いの外へ出るコマンド', () => {
     await vi.waitFor(() => expect(events.filter((e) => e.type === 'permission')).toHaveLength(2));
     answer(false);
     expect((await held).decision).toBe('deny');
+    // 消す・移す変更は、`rm`と同じ厳しさで、リンクの先の場所を見る
+    symlinkSync(join(homedir(), 'どこにも無い'), join(work, 'away'));
+    for (const change of [
+      `*** Delete File: ${join(work, 'away/a')}`,
+      `*** Update File: ${join(work, 'away/a')}\n*** Move to: ${join(work, 'a')}\n+x`,
+    ]) {
+      events = [];
+      const command = `*** Begin Patch\n${change}\n*** End Patch`;
+      const removal = useTool(change, 'apply_patch', { command });
+      await waitFor('permission');
+      answer(false);
+      expect((await removal).decision).toBe('deny');
+    }
   });
 });
 

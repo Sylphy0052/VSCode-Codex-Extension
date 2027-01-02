@@ -27,7 +27,7 @@ export class CodexReview {
   private readonly commands = new Map<string, string>();
   /** 通したMCPの呼び出し。要求には番号が無いので、中身で見分ける。 */
   private tools: string[] = [];
-  /** 利用者が、囲いの範囲か、届く相手を広げたか。広げた分は、後のコマンドが聞かれずに使う。 */
+  /** 囲いの範囲か、届く相手を広げたか。広げた分は、後のコマンドが聞かれずに使う。 */
   private isWidened = false;
 
   /** mayLeave: 利用者の許可ルールがあり、聞かれずに囲いを抜けるコマンドがあるか。 */
@@ -43,7 +43,7 @@ export class CodexReview {
     this.isWidened = false;
   }
 
-  /** 利用者が許した要求。囲いを広げる物なら覚える。 */
+  /** 利用者か、Autoモードが許した要求。囲いを広げる物なら覚える。 */
   onAllowed(method: string, params: Raw): void {
     const isWider =
       method === 'item/permissions/requestApproval' ||

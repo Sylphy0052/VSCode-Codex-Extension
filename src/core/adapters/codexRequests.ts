@@ -209,6 +209,7 @@ export class CodexRequests {
         ? this.review.request(method, params, { change, shown, agent })
         : undefined;
     if (verdict !== undefined && verdict.how !== 'ask') {
+      if (verdict.how === 'allow') this.review.onAllowed(method, params);
       rpc.respond(id, decision(method, params, verdict.how === 'allow'));
       return;
     }

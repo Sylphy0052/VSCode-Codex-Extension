@@ -1,9 +1,16 @@
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { hasRules, readable, ruleFolders, sightOf } from '../../src/core/adapters/codexSight';
+import { realOf } from '../../src/core/review/paths';
 import { temporaryDir } from './helpers';
+
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>();
+  return { ...real, readdirSync: vi.fn(real.readdirSync) };
+});
 
 const put = (path: string): string => {
   mkdirSync(dirname(path), { recursive: true });
@@ -14,7 +21,17 @@ const isIn = (path: string, folder: string): boolean =>
   path === folder || path.startsWith(folder === sep ? sep : `${folder}${sep}`);
 /** 並べた場所のどれかをたどれば、中身を読めるか。囲いは、リンクの先の実体を見せる。 */
 const isShown = (places: readonly string[], path: string): boolean =>
-  places.some((place) => isIn(path, place) || isIn(realpathSync(path), realpathSync(place)));
+  places.some((place) => isIn(path, place) || isIn(realpathSync(path), realOf(place)));
+/** そのフォルダーの中だけ、読むのに失敗させる。 */
+const failIn = (folder: string, code: string): void => {
+  const real = vi.mocked(fs.readdirSync).getMockImplementation() as typeof fs.readdirSync;
+  const fail = ((path: string): string[] => {
+    if (path === folder) throw Object.assign(new Error(code), { code });
+    return real(path);
+  }) as unknown as typeof fs.readdirSync;
+  vi.mocked(fs.readdirSync).mockImplementation(fail);
+  onTestFinished(() => void vi.mocked(fs.readdirSync).mockImplementation(real));
+};
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -73,8 +90,42 @@ describe.skipIf(process.platform === 'win32')('Codexの囲いの中から見せ�
     expect(isShown(places, join(at, 'store/a'))).toBe(true);
   });
 
+  it('中身の一覧を読めない親でも、隠す物までの道の隣を見せる', () => {
+    const at = home();
+    put(join(at, '.ssh/id'));
+    put(join(at, 'work/a.ts'));
+    failIn(dirname(at), 'EACCES');
+    expect(readable([join(at, '.ssh')])).toContain(join(at, 'work'));
+  });
+
+  it('たまたま読めないだけなら、見えない物だらけで始めずに止める', () => {
+    const at = home();
+    put(join(at, '.ssh/id'));
+    failIn(at, 'EMFILE');
+    expect(() => readable([join(at, '.ssh')])).toThrow('EMFILE');
+  });
+
+  it('Codexが型紙として読む名前と、開けない物は並べない', () => {
+    const at = home();
+    for (const name of ['.ssh/id', 'a[1].pdf', 'b*', 'c?', 'd.pdf', 'closed/x'])
+      put(join(at, name));
+    chmodSync(join(at, 'closed'), 0);
+    onTestFinished(() => chmodSync(join(at, 'closed'), 0o700));
+    const own = readable([join(at, '.ssh')]).filter((each) => dirname(each) === at);
+    // 管理者は、どこでも開ける
+    const closed = process.getuid?.() === 0 ? [join(at, 'closed')] : [];
+    expect(own.sort()).toEqual([...closed, join(at, 'd.pdf')]);
+  });
+
+  it('作業場所がリンクでも、先の実体の中に隠す物があれば、読む禁止で隠す', () => {
+    const link = join(temporaryDir(), 'link');
+    symlinkSync(join(homedir(), 'どこにも無い'), link);
+    expect(sightOf(link, [join(homedir(), 'どこにも無い/.ssh')], 'linux').isSealed).toBe(true);
+    expect(sightOf(link, [join(homedir(), 'ほか/.ssh')], 'linux').isSealed).toBe(false);
+  });
+
   it('作業場所と一時フォルダーだけに書け、読む禁止は1つも書かない', () => {
-    const { filesystem, isSealed } = sightOf('/work', [join(homedir(), '.ssh')], 'linux');
+    const { filesystem, isSealed } = sightOf('/work', ['/home/どこにも無い/.ssh'], 'linux');
     expect(isSealed).toBe(false);
     expect(filesystem).toMatchObject({ ':minimal': 'read', '/work': 'write', ':tmpdir': 'write' });
     // 1つでもあると、許したコマンドも通信できない
@@ -130,6 +181,14 @@ describe('利用者の許可ルールの有無', () => {
     }
     put(join(own, 'rules/README.md'));
     expect(hasRules(folders)).toBe(false);
+  });
+
+  it('置き場所の中を見られなければ、あるとみなす', () => {
+    const folder = join(temporaryDir(), 'rules');
+    put(join(folder, 'README.md'));
+    expect(hasRules([folder])).toBe(false);
+    failIn(folder, 'EACCES');
+    expect(hasRules([folder])).toBe(true);
   });
 
   it('層を読めないか、置き場所が分からない層があれば、あるとみなす', () => {

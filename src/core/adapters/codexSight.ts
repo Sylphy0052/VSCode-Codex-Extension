@@ -5,7 +5,7 @@
  * 通信は切れたままで、禁止した場所も読めない。許した`git push`も`gh`も必ず失敗する（0.180.0の
  * `sandbox_override_for_first_attempt`と実物で確かめた）。なので、禁止を書かずに、隠す物のほかを並べる。
  */
-import { accessSync, constants, existsSync, readdirSync } from 'node:fs';
+import { accessSync, constants, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { realOf } from '../review/paths';
@@ -14,6 +14,12 @@ import { list, record, text, type Raw } from './raw';
 
 /** Codexが、囲いの中の物を自分で作る場所。並べると、外の物で上書きしてしまう。 */
 const MADE = ['/dev', '/proc'];
+
+/** Codexが、場所ではなく型紙として読む文字。読んでよい場所に1つでもあると、会話が始まらない。 */
+const PATTERN = /[*?[\]]/;
+
+/** 中身を見られないと決まっている失敗。ほかの失敗は、たまたま読めないだけかもしれない。 */
+const CLOSED = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM']);
 
 const isIn = (path: string, folder: string): boolean =>
   path === folder || path.startsWith(folder.endsWith(sep) ? folder : `${folder}${sep}`);
@@ -34,14 +40,15 @@ const isOpen = (path: string): boolean =>
 function namesIn(folder: string): string[] {
   try {
     return readdirSync(folder);
-  } catch {
-    return [];
+  } catch (error) {
+    if (CLOSED.has(text((error as NodeJS.ErrnoException).code))) return [];
+    throw error;
   }
 }
 
 /**
  * 隠す物のほかの、読んでよい場所。隠す物の親だけを開いて、その中身を1つずつ並べる。
- * 後からできた物は並ばないので、次に会話を開くまで、囲いの中からは無いように見える。
+ * 後からできた物と、名前に`*?[]`がある物は並ばないので、囲いの中からは無いように見える。
  */
 export function readable(hidden: readonly string[]): string[] {
   const all = [...new Set(hidden.flatMap(bothOf))];
@@ -55,10 +62,10 @@ export function readable(hidden: readonly string[]): string[] {
     return [...new Set([...namesIn(folder), ...ways])].flatMap((name) => {
       const path = join(folder, name);
       const real = realOf(path);
-      if (!existsSync(path) || MADE.includes(path) || isHidden(path) || isHidden(real)) return [];
+      if (MADE.includes(path) || isHidden(path) || isHidden(real)) return [];
       if (isAbove(path)) return open(path);
       // 隠す物の親へのリンクは、並べると中身が全部見える
-      return isAbove(real) || !isOpen(path) ? [] : [path];
+      return isAbove(real) || PATTERN.test(path) || !isOpen(path) ? [] : [path];
     });
   };
   return open(sep);

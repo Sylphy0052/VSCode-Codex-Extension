@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { reviewCommand } from '../../src/core/review/command';
 import { BLIND_REASON, placeOf, review } from '../../src/core/review/review';
 import { parse } from '../../src/core/review/shell';
@@ -808,6 +808,8 @@ describe('向け替えの読み方', () => {
 });
 
 describe('リンクの先', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   /** 作業場所に、よその場所へのリンクを置く。先は、まだ無くてもよい。 */
   function linked(to: string): { work: string; how: (command: string) => string } {
     const work = temporaryDir();
@@ -845,12 +847,57 @@ describe('リンクの先', () => {
     expect([write(loop.work, 'link'), write(loop.work, 'link/a')]).toEqual(['allow', 'allow']);
   });
 
-  it('長い場所でも、すぐに終わる', () => {
+  it('消す物は、リンクの先の場所で見る。リンクだけを消すのは聞かない', () => {
+    const other = join(homedir(), 'どこにも無い', 'a');
+    const { work, how } = linked(other);
+    const remove = (path: string): string => {
+      const at = join(work, path);
+      return review({ kind: 'file', path: at, isWriting: true, isRemoving: true }, work, false).how;
+    };
+    for (const command of ['rm -r link/x', 'rm -r link/', 'rm -r link/*', 'rm -r link/../x']) {
+      expect([command, how(command)]).toEqual([command, 'ask']);
+    }
+    expect(how('cd link && rm -r x')).toBe('ask');
+    expect(remove('link/x')).toBe('ask');
+    expect([how('rm link'), how('rm -r ./x'), remove('link')]).toEqual(Array(3).fill('allow'));
+  });
+
+  it('`リンク/..`と、リンクの中の相対リンクは、リンクの先から数える', () => {
+    const other = temporaryDir();
+    mkdirSync(join(other, '.claude/hooks'), { recursive: true });
+    const { work, how } = linked(join(other, '.claude/hooks'));
+    expect(write(work, 'x')).toBe('allow');
+    expect(how('echo x >> link/../settings.json')).toBe('ask');
+    symlinkSync('../settings.json', join(other, '.claude/hooks/near'));
+    const near = linked(join(other, '.claude/hooks/near'));
+    expect(write(near.work, 'link')).toBe('ask');
+    symlinkSync('../plain.json', join(other, '.claude/hooks/plain'));
+    const plain = linked(join(other, '.claude/hooks/plain'));
+    expect(write(plain.work, 'link')).toBe('allow');
+  });
+
+  it('ホームや、その下の決まった場所がリンクでも、先の実体で見る', () => {
+    const [real, places] = [temporaryDir(), temporaryDir()];
+    for (const name of ['.ssh', 'dotfiles/bin']) mkdirSync(join(real, name), { recursive: true });
+    symlinkSync(join(real, 'dotfiles/bin'), join(real, 'bin'));
+    symlinkSync(real, join(places, 'home'));
+    vi.stubEnv('HOME', join(places, 'home'));
+    vi.stubEnv('USERPROFILE', join(places, 'home'));
+    const how = (command: string): string =>
+      review({ kind: 'command', command, isContained: false }, CWD, false).how;
+    expect(how(`grep -r x ${real}`)).toBe('ask');
+    expect(how(`cp a ${join(real, 'dotfiles/bin/git')}`)).toBe('ask');
+    expect(how(`cp a ${join(real, 'dotfiles/git')}`)).toBe('allow');
+  });
+
+  it('場所が長くても、たくさんあっても、すぐに終わる', () => {
     const started = Date.now();
     for (const count of [1_900, 50_000]) {
       const command = `cat ${'a/'.repeat(count)}`;
       review({ kind: 'command', command, isContained: false }, CWD, false);
     }
+    const many = Array.from({ length: 3_000 }, (_, i) => `rm -r a${i}/b/c`).join('\n');
+    review({ kind: 'command', command: many, isContained: false }, CWD, false);
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 });
