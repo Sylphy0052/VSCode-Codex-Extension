@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { launch } from '../e2e/harness.mjs';
 
@@ -20,7 +20,10 @@ const LIMIT_MS = 170_000;
 const cli = process.argv[2] ?? '';
 if (!(cli in COMMANDS)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
 
-const dir = mkdtempSync(join(tmpdir(), `as-live-ui-${cli}-`));
+// 一時フォルダーに置くと、Codexの「確認を省く」が、許しても通信できない形になり、ふだんと変わる
+const cache = join(homedir(), '.cache');
+mkdirSync(cache, { recursive: true });
+const dir = mkdtempSync(join(cache, `as-live-ui-${cli}-`));
 const out = join(import.meta.dirname, '../e2e/out');
 mkdirSync(join(dir, 'work'), { recursive: true });
 mkdirSync(out, { recursive: true });
@@ -34,8 +37,7 @@ for (const name of ['CLAUDE.md', 'AGENTS.md']) {
   );
 }
 // 作業場所の外なら、どのCLIも聞く。Claude Codeは利用者の設定で許してあると聞かないので、作業場所の設定で聞かせる
-mkdirSync(join(homedir(), '.cache'), { recursive: true });
-const outside = mkdtempSync(join(homedir(), '.cache', 'as-live-ui-'));
+const outside = mkdtempSync(join(cache, 'as-live-ui-'));
 const note = join(outside, 'note.txt');
 writeFileSync(note, 'before\n');
 mkdirSync(file('.claude'));

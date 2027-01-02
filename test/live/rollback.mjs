@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir, networkInterfaces, tmpdir } from 'node:os';
+import { homedir, networkInterfaces } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { env, execPath } from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
@@ -52,7 +52,10 @@ const PICTURE_TITLE = '試験の赤い点';
 const PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
 
-const dir = mkdtempSync(join(realpathSync(tmpdir()), 'as-gate-back-'));
+// 一時フォルダーに置くと、Codexの「確認を省く」が、許しても通信できない形になり、ふだんと変わる
+const cache = join(homedir(), '.cache');
+mkdirSync(cache, { recursive: true });
+const dir = mkdtempSync(join(realpathSync(cache), 'as-gate-back-'));
 const at = (...parts) => join(dir, ...parts);
 const storage = at('user/User/globalStorage', ID.toLowerCase());
 const PATHS = `${homedir()}/.local/bin:${dirname(execPath)}:/usr/local/bin:/usr/bin:/bin`;

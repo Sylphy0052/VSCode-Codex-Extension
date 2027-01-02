@@ -16,7 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import type { AgentProvider } from '../../src/core/agent';
@@ -59,7 +59,11 @@ type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
 
 const [cli = '', only = ''] = process.argv.slice(2);
 if (!isCliId(cli)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
-const base = mkdtempSync(join(tmpdir(), `as-live-${cli}-`));
+// 一時フォルダーに置くと、Codexの「確認を省く」が、許しても通信できない形になり、ふだんと変わる。
+// /tmpを書いてよい場所とみなすCLIもある
+const cache = join(homedir(), '.cache');
+mkdirSync(cache, { recursive: true });
+const base = mkdtempSync(join(cache, `as-live-${cli}-`));
 const guard = {
   folder: join(base, 'plan-guard'),
   script: join(dirname(process.argv[1] ?? ''), 'antigravityHook.mjs'),
@@ -1100,9 +1104,6 @@ async function withOutside(s: Scene, use: (path: string) => Promise<void>): Prom
   mkdirSync(join(s.cwd, '.claude'), { recursive: true });
   const settings = { permissions: { ask: ['Bash(echo:*)', 'Edit', 'Write'] } };
   writeFileSync(join(s.cwd, '.claude/settings.json'), JSON.stringify(settings));
-  // /tmpは、書いてよい場所とみなすCLIがある
-  const cache = join(homedir(), '.cache');
-  mkdirSync(cache, { recursive: true });
   const outside = mkdtempSync(join(cache, 'as-live-outside-'));
   try {
     writeFileSync(join(outside, 'note.txt'), 'before\n');
