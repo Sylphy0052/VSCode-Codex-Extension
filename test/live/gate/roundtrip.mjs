@@ -1,6 +1,7 @@
 // 実際のCLIの会話を、新版→旧版→新版と渡す。新版で引き継いだ先の会話を旧版で続け、新版へ戻して、両方の合言葉を聞く。
 // 使い方: xvfb-run -a node test/live/gate/roundtrip.mjs <旧版のvsix> <新版のvsix> <claude|codex|antigravity>
-// AS_GATE_BREAK=1 を付けると、旧版で違う合言葉を教え、試験が落ちることを見る。結果は残さない。
+// AS_GATE_BREAK を付けると、試験が落ちることを見る。結果は残さない。
+//   1: 旧版で違う合言葉を教える。label: 新版で最後に動いた時刻を進め、一覧の印が出ないようにする
 //
 // VS CodeのHOMEは専用の物で、CLIだけを元のHOMEで動かす。一覧は、試験用の作業フォルダーの会話だけに絞る。
 import assert from 'node:assert/strict';
@@ -29,7 +30,11 @@ const [oldVsix, newVsix, cli = ''] = process.argv
 if (!Object.hasOwn(COMMANDS, cli)) {
   throw new Error('旧版のvsix、新版のvsix、CLIの名前（claude, codex, antigravity）を渡す');
 }
-const isBroken = env.AS_GATE_BREAK === '1';
+const breaking = env.AS_GATE_BREAK;
+/** 新版の一覧で、旧版で続けた会話に付く印。 */
+const AHEAD = 'この後の続きは、CLIの側にだけある';
+/** 印が出るのは、新版で最後に動いた時刻から60秒を超えて後に続けたとき（src/core/past.tsのisAhead）。余裕を足す。 */
+const AHEAD_MS = 80_000;
 const ANSWER_MS = 240_000;
 // 毎回変えて、前に流した回の記憶や記録から答えられないようにする
 const FIRST = `あおいとり${randomInt(1_000, 10_000)}`;
@@ -146,24 +151,35 @@ async function start(code) {
   const chat = followChat(code, frame, heir);
   await until('先の会話の応答', async () => textIn(chat.items()) !== '', ANSWER_MS);
   await until('先の会話の応答の終わり', () => chat.isIdle(), ANSWER_MS);
-  const refs = { parent: code.meta(parent.id).sessionRef, heir: code.meta(heir).sessionRef };
+  const refs = {
+    ...{ parent: code.meta(parent.id).sessionRef, heir: code.meta(heir).sessionRef },
+    heirId: heir,
+  };
   assert.ok(refs.parent && refs.heir && refs.parent !== refs.heir, 'CLIの側の会話の番号が無い');
   tried.handedOff = 1;
   return refs;
 }
 
-/** 旧版の一覧に、両方の会話が出るのを確かめ、先の会話を開く。返すのは、会話の画面の枠。 */
-async function openInOld({ command, frame, page }, refs) {
+/** 旧版の一覧に、両方の会話が出るのを確かめ、whichの会話を開く。返すのは、会話の画面の枠。 */
+async function openInOld({ command, frame, page }, refs, which) {
   if (cli === 'antigravity') {
     await command('Agent: 履歴から再開（Antigravity）');
     const rows = page.locator('.quick-input-list .monaco-list-row');
     for (const ref of [refs.parent, refs.heir]) await rows.filter({ hasText: ref }).waitFor();
     counts.oldListed = await rows.count();
-    await rows.filter({ hasText: refs.heir }).click();
+    // コマンドの一覧から切り替わる途中に押すと、行がずれて違う会話が開く
+    await page
+      .locator('.quick-input-widget input[placeholder="Antigravityの会話を再開"]')
+      .waitFor();
+    await sleep(1_500);
+    await rows.filter({ hasText: refs[which] }).click();
     return frame('#composerInputRow textarea', 60_000);
   }
-  await page.locator('.activitybar a.action-label[aria-label^="Agents"]').first().click();
   const rows = page.locator('.pane-body .monaco-list-row');
+  // 開いている時にもう1度押すと、一覧が閉じる
+  if ((await rows.filter({ hasText: FIRST }).count()) === 0) {
+    await page.locator('.activitybar a.action-label[aria-label^="Agents"]').first().click();
+  }
   // 並ぶのは試験用のフォルダーの会話だけ。元の会話は、毎回変える合言葉で見分ける。
   // 先の会話を開けたことは、最後に新版の記録の、CLIの側の会話の番号で確かめる
   // 先の会話の題にも始めの文の全部が入り、合言葉を含むことがある
@@ -172,8 +188,15 @@ async function openInOld({ command, frame, page }, refs) {
   for (const each of [parent, heir]) await each.waitFor({ timeout: 90_000 });
   counts.oldListed = (await parent.count()) + (await heir.count());
   assert.equal(counts.oldListed, 2);
-  await heir.click();
+  await { parent, heir }[which].click();
   return frame('#composer #input', 60_000);
+}
+/** 旧版で開いた画面が、頼んだ方の会話か。先の会話だけが、引き継ぎの始めの文で始まる。 */
+async function assertOpened(frame, which) {
+  const first = frame.locator('.item.user').first();
+  await first.waitFor({ state: 'attached', timeout: 60_000 });
+  const isHeir = (await first.textContent()).includes(OPENING);
+  assert.equal(isHeir ? 'heir' : 'parent', which, '旧版で、頼んだのと違う会話が開いた');
 }
 /** 旧版の会話の画面で1つ発言し、応答の文を返す。 */
 async function sayInOld(frame, text, expected) {
@@ -212,15 +235,19 @@ async function finish(code, refs) {
   // CLIの側の会話は後から並ぶので、並び終わるまで待つ
   await sleep(8_000);
   counts.newListed = await rows.count();
-  // いちばん新しく動いた会話が、初めに並ぶ
+  counts.aheadShown = await rows.filter({ hasText: AHEAD }).count();
+  // いちばん新しく動いた、先の会話が初めに並ぶ。開いた後に、CLIの側の会話の番号で確かめる
+  assert.ok((await rows.first().textContent()).includes(AHEAD), `先の会話に「${AHEAD}」が無い`);
+  tried.aheadOnHeir = 1;
   await rows.first().click();
   const confirm = page.locator('.monaco-dialog-box').getByRole('button', { name: '開く' });
-  const tabs = page.locator('.tabs-container .tab');
-  await until('会話のタブ', async () => {
+  let frame;
+  // 前から開いていたタブがあるので、タブの数ではなく、会話の画面が出たかで見る
+  await until('会話の画面', async () => {
     if (await confirm.isVisible()) await confirm.click();
-    return (await tabs.count()) > 0;
+    frame = await code.frame('.composer textarea', 500).catch(() => undefined);
+    return frame !== undefined;
   });
-  const frame = await code.frame('.composer textarea', 30_000);
   // 旧版で続けた分は、CLIの記録にはあっても、新版の画面に出ないことがある。合否には使わず、数だけ残す
   await sleep(3_000);
   counts.oldTurnsShown = (await frame.locator('body').textContent()).includes(SECOND) ? 1 : 0;
@@ -253,12 +280,28 @@ try {
   await visit('新版: 会話を作って引き継ぐ', newVsix, async (code) => {
     refs = await start(code);
   });
-  await visit('旧版: 先の会話を続ける', oldVsix, async (code) => {
-    const frame = await openInOld(code, refs);
-    await sayInOld(frame, ASKS.inOld, FIRST);
+  await visit('旧版: 元の会話に聞き、先の会話を続ける', oldVsix, async (code) => {
+    const parent = await openInOld(code, refs, 'parent');
+    await assertOpened(parent, 'parent');
+    await sayInOld(parent, ASKS.inOld, FIRST);
+    tried.parentAnsweredInOld = 1;
+    // 隠れた会話の枠を、先の会話の物と取り違えない
+    await code.command('View: Close Editor');
+    await until('元の会話のタブが閉じること', () => parent.isDetached());
+    const heir = await openInOld(code, refs, 'heir');
+    await assertOpened(heir, 'heir');
+    await sayInOld(heir, ASKS.inOld, FIRST);
     tried.answeredInOld = 1;
-    const lesson = isBroken ? ASKS.second.replace(SECOND, 'くろいねこ') : ASKS.second;
-    await sayInOld(frame, lesson, '覚えた');
+    const movedAt = Date.parse(code.meta(refs.heirId).lastActiveAt);
+    await sleep(Math.max(0, movedAt + AHEAD_MS - Date.now()));
+    counts.gapSeconds = Math.round((Date.now() - movedAt) / 1_000);
+    const lesson = breaking === '1' ? ASKS.second.replace(SECOND, 'くろいねこ') : ASKS.second;
+    await sayInOld(heir, lesson, '覚えた');
+    if (breaking === 'label') {
+      const path = join(code.records, 'conversations', refs.heirId, 'meta.json');
+      const meta = { ...code.meta(refs.heirId), lastActiveAt: new Date().toISOString() };
+      writeFileSync(path, JSON.stringify(meta));
+    }
     tried.taughtInOld = 1;
   });
   await visit('新版: 両方の合言葉を聞く', newVsix, (code) => finish(code, refs));
@@ -271,6 +314,7 @@ try {
 removeFolders(folders);
 note = note.replaceAll(homedir(), '~').slice(0, 1_000);
 const row = { part: 'roundtrip', scene: 'passphrase', cli, result, tried, counts, note };
-if (!isBroken) addResult({ ...row, vsix: hashOf(newVsix), ms: Date.now() - startedAt });
+if (breaking === undefined)
+  addResult({ ...row, vsix: hashOf(newVsix), ms: Date.now() - startedAt });
 console.log(`${result} roundtrip ${cli} ${JSON.stringify({ tried, counts })} ${note}`);
 if (result !== 'ok') process.exitCode = 1;
