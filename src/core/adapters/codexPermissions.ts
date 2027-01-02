@@ -210,8 +210,25 @@ function inherited(registered: Raw): Raw {
 }
 
 /**
- * 都度起動のMCPサーバーの受け口。利用者の登録に同じ名前があれば、そちらの代わりに使われるので、許可と制限を写す。
- * 会話間のツールと違い、聞かずに通す指定は足さない。
+ * 登録を止める指定。つなぎ方も写す。起動の引数で渡した登録は、表ごと置き換わるので、`enabled`だけにすると
+ * 設定を読めずに会話が開けない。
+ */
+const switchedOff = ({ command, url }: Raw): Raw => ({
+  ...(typeof command === 'string' ? { command } : typeof url === 'string' ? { url } : {}),
+  enabled: false,
+});
+
+/** まだ使われていない名前。 */
+function spareName(name: string, taken: ReadonlySet<string>): string {
+  let spare = `${name}_on_demand`;
+  while (taken.has(spare)) spare += '_';
+  return spare;
+}
+
+/**
+ * 都度起動のMCPサーバーの受け口。会話間のツールと違い、聞かずに通す指定は足さない。
+ * 利用者の登録に同じ名前があれば、登録を止めて、受け口は別の名前で渡す。許可と制限は、受け口の側へ写す。
+ * 同じ名前で渡すと、Codexは設定ファイルの登録と欄ごとに混ぜ、`command`と`url`がそろって会話が開けない（0.180.0）。
  */
 export async function onDemandServers(
   servers: AgentStart['servers'],
@@ -220,10 +237,16 @@ export async function onDemandServers(
 ): Promise<Raw> {
   const made: Raw = {};
   if (servers === undefined) return made;
+  const all = record(config['mcp_servers']);
+  const taken = new Set([...Object.keys(all), ...servers.names]);
   for (const name of servers.names) {
     const { url, token } = await servers.endpoint(name);
-    const registered = record(record(config['mcp_servers'])[name]);
-    made[name] = {
+    const isRegistered = Object.hasOwn(all, name);
+    const registered = record(all[name]);
+    const given = isRegistered ? spareName(name, taken) : name;
+    taken.add(given);
+    if (isRegistered) made[name] = switchedOff(registered);
+    made[given] = {
       ...inherited(registered),
       ...(mode === 'plan' ? strict(registered) : {}),
       url,
