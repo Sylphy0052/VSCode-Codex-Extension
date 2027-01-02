@@ -192,6 +192,32 @@ describe('Autoモードの確認', () => {
     expect([isShown(one), isShown(other)]).toEqual([true, true]);
   });
 
+  it('片方で確かめた後でも、もう片方で「オフに戻す」を押せば、両方で止まる', async () => {
+    const [one, other] = [await open(), await open()];
+    let turnOff: (() => void) | undefined;
+    ask.mockReturnValueOnce(new Promise((done) => (turnOff = () => done('オフに戻す' as never))));
+    mock.settings.set('autoMode', true);
+    await one.change();
+    ask.mockResolvedValueOnce(TURN_ON as never);
+    await other.change();
+    turnOff?.();
+    await settled();
+    expect(mock.settings.has('autoMode')).toBe(false);
+    await one.change();
+    await other.change();
+    expect([isShown(one), isShown(other)]).toEqual([false, false]);
+  });
+
+  it('働いている間に、ほかのウィンドウが確かめた印を消したら、止まる', async () => {
+    await memory.update('autoMode.confirmed', true);
+    mock.settings.set('autoMode', true);
+    const window = await open();
+    expect(isShown(window)).toBe(true);
+    await memory.update('autoMode.confirmed', undefined);
+    await vi.advanceTimersByTimeAsync(RECHECK_MS);
+    expect(isShown(window)).toBe(false);
+  });
+
   it('確かめてある設定で開き直したウィンドウでも、オフにすると止まる', async () => {
     await memory.update('autoMode.confirmed', true);
     mock.settings.set('autoMode', true);
