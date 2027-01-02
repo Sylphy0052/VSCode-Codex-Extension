@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fromWslPath } from '../../shared/htmlPaths';
 import { IMAGE_TYPES, MAX_PICTURE } from '../../shared/images';
 import { isInside, isMissing } from '../files';
@@ -57,8 +57,16 @@ export class PictureBox {
     return path;
   }
 
-  /** AIが渡した場所の画像。会話の作業場所か、この会話の保存領域の中だけを読む。使えなければ、理由を投げる。 */
-  pick(conversationId: string, cwd: string, path: string): Picture {
+  /**
+   * AIが渡した場所の画像。読むのは、会話の作業場所・この会話の保存領域・引き継いだ前の会話（ancestors）の画像の控えだけ。
+   * 使えなければ、理由を投げる。
+   */
+  pick(
+    conversationId: string,
+    cwd: string,
+    path: string,
+    ancestors: readonly string[] = [],
+  ): Picture {
     const local = fromWslPath(path);
     // Windowsでは、確かめるだけで、その名前のサーバーへ利用者の認証を送る
     if (/^[\\/]{2}/.test(local)) throw new Error('ほかの機械の画像は使えない');
@@ -70,8 +78,9 @@ export class PictureBox {
         isMissing(error) ? 'その場所にファイルが無い' : 'その場所のファイルを確かめられない',
       );
     }
-    if (![cwd, this.folderOf(conversationId)].some((folder) => isInside(folder, real))) {
-      throw new Error('会話の作業場所と、この会話の保存領域の外にある');
+    const isOwn = [cwd, this.folderOf(conversationId)].some((folder) => isInside(folder, real));
+    if (!isOwn && !ancestors.some((id) => this.isMadeIn(id, real))) {
+      throw new Error('会話の作業場所と、この会話と引き継いだ前の会話で作った画像の、外にある');
     }
     return readPicture(real);
   }
@@ -100,6 +109,15 @@ export class PictureBox {
     return { data: new Uint8Array(bytes), mime: IMAGE_TYPES[extension] };
   }
 
+  /** realが、その会話の画像の控えそのものか。控えのフォルダーが、外へのリンクに替わっていたら違う。 */
+  private isMadeIn(conversationId: string, real: string): boolean {
+    try {
+      const folder = join(realpathSync(this.folderOf(conversationId)), 'generated');
+      return dirname(real) === folder && NAME.test(basename(real));
+    } catch {
+      return false; // 会話の記録が無い
+    }
+  }
   private made(conversationId: string): string {
     return join(this.folderOf(conversationId), 'generated');
   }

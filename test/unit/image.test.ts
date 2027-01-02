@@ -4,11 +4,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentProvider } from '../../src/core/agent';
 import type { Conversation } from '../../src/core/conversation';
@@ -69,6 +70,18 @@ async function draw(args: Args = {}) {
 }
 const folderOf = (chat: Conversation): string => join(root, 'conversations', chat.info.id);
 const pictures = (chat: Conversation) => itemsOf(chat.allItems, 'image');
+/** 引き継がせて、引き継ぎ先と、そのAIへ届いた始めの文を返す。 */
+async function pass(parent: Conversation): Promise<{ child: Conversation; opening: string }> {
+  const { length } = clis.claude.starts;
+  clis.claude.emit({ type: 'end', interrupted: false });
+  expect(parent.handoff.reserve()).toBeUndefined();
+  await vi.waitFor(() => expect(clis.claude.starts).toHaveLength(length + 1));
+  const child = hub.open(parent.info.handoff?.heir ?? '');
+  if (child === undefined) throw new Error('引き継ぎ先が無い');
+  clis.claude.starts.at(-1)?.onSession(`ref-${length + 1}`);
+  const opening = clis.claude.sent.findLast((each) => each.type === 'send');
+  return { child, opening: opening?.text ?? '' };
+}
 /** Codexへ発言が届くまで待つ。 */
 const sent = (count = 1): Promise<void> =>
   vi.waitFor(() => {
@@ -181,6 +194,93 @@ describe('画像を作る', () => {
     codex.items = [done({ revisedPrompt: `鍵は ${FAKE_KEY}` })];
     expect((await draw()).text).not.toContain(FAKE_KEY);
     expect(JSON.stringify(chat.allItems)).not.toContain(FAKE_KEY);
+  });
+});
+
+describe('引き継ぎ先の会話', () => {
+  it('何回引き継いでも、前の会話で作った画像の場所を知り、直せる', async () => {
+    const first = open();
+    codex.items = [done({ result: picture('png', 'first').toString('base64') })];
+    await draw();
+    // 場所は、利用者の最後の発言より前の物も渡す
+    clis.claude.emit({ type: 'end', interrupted: false });
+    first.send('ありがとう', 'default');
+    const second = await pass(first);
+    codex.items = [done({ result: picture('png', 'second').toString('base64') })];
+    await draw();
+    const third = await pass(second.child);
+
+    const paths = [first, second.child].map((chat) => pictures(chat)[0]?.path ?? '');
+    expect(second.opening).toContain(`- ${paths[0]}: 青い丸の絵`);
+    for (const path of paths) expect(third.opening).toContain(`- ${path}: 青い丸の絵`);
+
+    expect((await draw({ images: paths })).isError).toBe(false);
+    expect(codex.run.inputs.map(({ data }) => data)).toEqual([
+      picture('png', 'first'),
+      picture('png', 'second'),
+    ]);
+  });
+
+  it('前の会話の、控え以外のファイルと、外へのリンクと、ほかの会話の画像は断る', async () => {
+    const other = open();
+    await draw();
+    const parent = open();
+    await draw();
+    const made = pictures(parent)[0]?.path ?? '';
+    const { child } = await pass(parent);
+    const folder = folderOf(parent);
+    const generated = join(folder, 'generated');
+    const name = (letter: string): string => `${letter.repeat(32)}.png`;
+    const put = (...place: string[]): string => {
+      const path = join(...place);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, picture());
+      return path;
+    };
+    const outside = put(temporaryDir(), name('a'));
+    symlinkSync(outside, join(generated, name('b')));
+    codex.runs.length = 0;
+    const refused = async (path: string): Promise<void> => {
+      const answer = await draw({ images: [path] });
+      expect(answer).toEqual({ isError: true, text: expect.stringContaining('外にある') });
+    };
+    await refused(pictures(other)[0]?.path ?? '');
+    await refused(put(folder, 'images', name('c')));
+    await refused(put(folder, name('c')));
+    await refused(put(generated, 'deep', name('c')));
+    await refused(put(generated, 'note.png'));
+    await refused(join(generated, name('b')));
+    await refused(join(generated, '..', '..', other.info.id, 'generated', basename(made)));
+    // 控えのフォルダーごと、外へのリンクに替わった
+    rmSync(generated, { recursive: true });
+    symlinkSync(dirname(outside), generated);
+    await refused(join(generated, name('a')));
+    expect(codex.runs).toEqual([]);
+    expect(pictures(child)).toEqual([]);
+  });
+
+  it('旧版の記録にある番号を、この版の会話の番号としては使わない', async () => {
+    const other = open();
+    await draw();
+    codex.runs.length = 0;
+    const chat = open();
+    clis.claude.starts.at(-1)?.onSession('ref-old');
+    expect(chat.info.sessionRef).toBe('ref-old');
+    mkdirSync(join(root, 'handoff', 'sessions'), { recursive: true });
+    const link = { kind: 'handoffIn', provider: 'claude', at: 1, parent: other.info.id };
+    writeFileSync(join(root, 'handoff', 'sessions', 'ref-old.jsonl'), JSON.stringify(link));
+    const { text } = await draw({ images: [pictures(other)[0]?.path ?? ''] });
+    expect(text).toContain('外にある');
+    expect(codex.runs).toEqual([]);
+  });
+
+  it('引き継ぎ元からは、引き継ぎ先の画像を使えない', async () => {
+    const parent = open();
+    const { child } = await pass(parent);
+    await draw();
+    const path = pictures(child)[0]?.path ?? '';
+    const { box, id } = { box: hub.store.pictures, id: parent.info.id };
+    expect(() => box.pick(id, cwd, path)).toThrow('外にある');
   });
 });
 

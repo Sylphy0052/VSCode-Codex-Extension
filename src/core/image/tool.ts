@@ -16,7 +16,7 @@ export const imageTool = (run: Tool['run']): Tool => ({
       images: {
         ...{ type: 'array', items: { type: 'string' }, maxItems: MAX_INPUTS },
         description:
-          '直したいか、手本にする画像の場所。このツールが返した場所か、会話の作業場所の中のpng・jpeg・webp。1枚30MBまで',
+          '直したいか、手本にする画像の場所。このツールが返した場所（引き継いだ前の会話の物も使える）か、会話の作業場所の中のpng・jpeg・webp。1枚30MBまで',
       },
     },
     required: ['prompt'],

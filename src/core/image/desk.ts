@@ -23,12 +23,13 @@ interface Place {
   box: PictureBox;
   /** Codexを使えない理由。 */
   blocked(): string | undefined;
-  /** この会話から外へ送ってよいかを確かめる。だめなら、理由を投げる。 */
-  check(): Promise<unknown>;
+  /** この会話から外へ送ってよいかを確かめ、引き継いだ前の会話の番号を返す。だめなら、理由を投げる。 */
+  check(): Promise<readonly string[]>;
 }
 interface Order {
   prompt: string;
-  images: readonly Picture[];
+  /** 直すか手本にする画像の場所。 */
+  paths: readonly string[];
 }
 const reasonOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -45,12 +46,17 @@ export class ImageDesk {
     args: Raw,
     { signal, box, blocked, check }: Place,
   ): Promise<Made> {
-    const order = readOrder(args, (path) => box.pick(id, cwd, path));
+    const { prompt, paths } = readOrder(args);
     const reason = blocked();
     if (reason !== undefined) throw new Refusal(`Codexを使えないので、画像を作れない: ${reason}`);
     const before = this.last.get(id) ?? Promise.resolve();
     // 頼まれた順に並べるため、確かめるのを待つ前に列に入る
-    const making = Promise.all([check(), before]).then(() => this.draw(id, order, box, signal));
+    const ready = check().then((ancestors) =>
+      readImages(paths, (path) => box.pick(id, cwd, path, ancestors)),
+    );
+    const making = Promise.all([ready, before]).then(([images]) =>
+      this.draw(id, prompt, images, box, signal),
+    );
     const ended = Promise.allSettled([before, making]);
     this.last.set(id, ended);
     void ended.then(() => {
@@ -62,20 +68,20 @@ export class ImageDesk {
 
   private async draw(
     id: string,
-    order: Order,
+    prompt: string,
+    pictures: readonly Picture[],
     box: PictureBox,
     signal: AbortSignal,
   ): Promise<Made> {
     const cwd = box.workFolder(id);
     try {
-      const images = order.images.map(({ data, extension }, at) => {
+      const images = pictures.map(({ data, extension }, at) => {
         const path = join(cwd, `${at + 1}.${extension}`);
         writeFileSync(path, data, { mode: 0o600, flag: 'wx' });
         return path;
       });
       const drawn = await drawCodex(this.options, {
-        ...{ cwd, images, signal },
-        prompt: order.prompt,
+        ...{ cwd, images, signal, prompt },
       });
       if (signal.aborted) throw new Error(STOPPED);
       return { path: box.add(id, drawn.source), said: toPast(drawn.said) };
@@ -98,8 +104,8 @@ function whenStopped(signal: AbortSignal): Promise<never> {
   });
 }
 
-/** 外へ送る前に、全部を確かめる。画像はここで読み、後で差し替えられた物を送らない。 */
-function readOrder(args: Raw, pick: (path: string) => Picture): Order {
+/** 頼みを、外へ送る前に確かめる。 */
+function readOrder(args: Raw): Order {
   const { images = [] } = args;
   const prompt = typeof args['prompt'] === 'string' ? args['prompt'].trim() : '';
   if (prompt === '') throw new Refusal('promptに、作る画像の説明を書く');
@@ -112,19 +118,22 @@ function readOrder(args: Raw, pick: (path: string) => Picture): Order {
   if (!Array.isArray(images) || images.length > MAX_INPUTS) {
     throw new Refusal(`imagesは、${MAX_INPUTS}枚までの配列で渡す`);
   }
-  return {
-    prompt,
-    images: images.map((path: unknown, at) => {
-      if (typeof path !== 'string' || path === '') {
-        throw new Refusal('imagesには、画像のファイルの場所を文で渡す');
-      }
-      try {
-        return pick(path);
-      } catch (error) {
-        throw new Refusal(
-          `imagesの${at + 1}枚目を使えないので、何も送っていない: ${reasonOf(error)}`,
-        );
-      }
-    }),
-  };
+  const paths = images.map((path: unknown) => {
+    if (typeof path === 'string' && path !== '') return path;
+    throw new Refusal('imagesには、画像のファイルの場所を文で渡す');
+  });
+  return { prompt, paths };
+}
+
+/** 順番を待つ前に全部を読み、待つ間に差し替えられた物を送らない。 */
+function readImages(paths: readonly string[], pick: (path: string) => Picture): Picture[] {
+  return paths.map((path, at) => {
+    try {
+      return pick(path);
+    } catch (error) {
+      throw new Refusal(
+        `imagesの${at + 1}枚目を使えないので、何も送っていない: ${reasonOf(error)}`,
+      );
+    }
+  });
 }

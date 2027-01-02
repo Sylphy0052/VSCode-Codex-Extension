@@ -313,10 +313,12 @@ class PeerTools implements ToolLink {
       const made = await desk.make(this.speaker.info(), args, {
         ...{ signal, box: store.pictures },
         blocked: () => blocked('codex'),
-        check: () =>
-          this.lineage(
+        check: async () => {
+          const { generations } = await this.lineage(
             '手元のモデルだけで動かした会話が混じるので、画像は作れない。利用者にそう伝える',
-          ),
+          );
+          return generations.flatMap(({ id, isOwn }) => (isOwn === true ? [id] : []));
+        },
       });
       this.speaker.putPicture(made.path, made.said || text(args['prompt']));
       return describeMade(made);

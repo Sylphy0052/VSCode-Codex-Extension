@@ -338,6 +338,9 @@ export class Handoff {
         : { plan: { ...plan, markdown: saved?.markdown ?? `${plan.summary}\n${NO_PLAN_FILE}` } }),
       // 後で変えた物を、後ろに並べる
       files: [...new Set(paths.reverse())].reverse(),
+      pictures: items.flatMap((item) =>
+        item.kind === 'image' ? [{ path: item.path, title: item.title ?? '' }] : [],
+      ),
       isCut: ended !== undefined && ended.how !== 'done',
     };
   }

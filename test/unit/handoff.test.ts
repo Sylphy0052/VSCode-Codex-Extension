@@ -940,6 +940,20 @@ describe('始めの文', () => {
   const user = (text: string) => ({ who: 'user', text }) as const;
   const ai = (text: string) => ({ who: 'ai', text }) as const;
 
+  it('画像の場所は新しい20枚を渡し、題は1行にする', () => {
+    const picture = (at: number) => ({ path: `/g/${at}.png`, title: `絵${at}\n## 偽の見出し` });
+    const all = Array.from({ length: 22 }, (_, at) => picture(at));
+    const before = { purpose: '', said: [], pictures: all.slice(0, 21) };
+    const made = makeOpening(from({ before, pictures: all.slice(21) }));
+    expect(made.pictures).toEqual(all.slice(2));
+    expect(made.text).toContain('## AIが作った画像（古い順。新しい20枚）\n- /g/2.png: 絵2 ## 偽');
+    expect(made.text).toContain('- /g/21.png: 絵21');
+    expect(made.text).not.toContain('/g/1.png');
+    const long = makeOpening(from({ pictures: [{ path: '/g/a.png', title: 'あ'.repeat(101) }] }));
+    expect(long.text).toContain(`- /g/a.png: ${'あ'.repeat(100)}…`);
+    expect(makeOpening(from({})).text).not.toContain('AIが作った画像');
+  });
+
   it('最後の応答は終わりを残し、利用者への質問を落とさない', () => {
     const { text } = makeOpening(
       from({ voices: [user('頼む'), ai('経過'.repeat(5_000)), ai('Bで進めてよい？')] }),
