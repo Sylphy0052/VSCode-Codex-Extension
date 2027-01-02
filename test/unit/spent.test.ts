@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
+import { codexProvider } from '../../src/core/adapters/codex';
 import { countClaude } from '../../src/core/adapters/claudeUsage';
 import type { AgentProvider } from '../../src/core/agent';
 import { Conversation } from '../../src/core/conversation';
@@ -509,7 +510,7 @@ it('引き継ぎの判定のために聞いた分を、目的を付けて記録�
 });
 
 describe('画面からの使用量の記録', () => {
-  function start() {
+  function start(codex: AgentProvider = new FakeProvider('codex'), path = '/none/x') {
     vi.clearAllMocks();
     mock.panels.length = 0;
     const storage = temporaryDir();
@@ -525,18 +526,21 @@ describe('画面からの使用量の記録', () => {
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, '2020-01-01.jsonl'), '');
     const cli = new FakeProvider();
-    const clis = new Map<CliId, FakeProvider>([['claude', cli]]);
-    const close = startApp(context, clis, undefined, () => '/none/x');
+    const clis = new Map<CliId, AgentProvider>([
+      ['claude', cli],
+      ['codex', codex],
+    ]);
+    const close = startApp(context, clis, undefined, () => path);
     const calls = vi.mocked(vscode.commands.registerCommand).mock.calls;
     const command = (name: string): void =>
       void calls.findLast(([each]) => each === `agentSessions.${name}`)?.[1]();
     return { folder, cli, command, close };
   }
-  const ask = (command: (name: string) => void): void => {
+  const ask = (command: (name: string) => void, cli: CliId = 'claude'): void => {
     command('newChat');
     const panel = mock.panels.at(-1);
     panel?.receive({ type: 'ready' });
-    panel?.receive({ type: 'send', cli: 'claude', mode: 'default', text: '頼む', choice: {} });
+    panel?.receive({ type: 'send', cli, mode: 'default', text: '頼む', choice: {} });
   };
   const usages = () =>
     (mock.panels.at(-1)?.posted as ToClis[]).filter((each) => each.type === 'usage');
@@ -572,6 +576,78 @@ describe('画面からの使用量の記録', () => {
     cli.emit({ type: 'text', id: 't', text: '書いた。', part: 'full' });
     await close();
     expect(linesIn(folder, dayBefore(new Date(), 0))).toMatchObject([{ unknown: true }]);
+  });
+
+  /** 応答を始めたまま終わらず、止めるよう頼まれても、少し後までいなくならないCodex。 */
+  const stuckCodex = () => {
+    const folder = temporaryDir();
+    const [path, turn, gone] = [
+      join(folder, 'codex.mjs'),
+      join(folder, 'turn'),
+      join(folder, 'gone'),
+    ];
+    const source = `#!${process.execPath}
+import { writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const say = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
+process.on('SIGTERM', () => setTimeout(() => {
+  writeFileSync(${JSON.stringify(gone)}, '');
+  process.exit();
+}, 300));
+setInterval(() => {}, 1000);
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const thread = { thread: { id: 't' }, activePermissionProfile: { id: params?.permissions } };
+  say({ id, result: method.startsWith('thread/') ? thread : {} });
+  if (method !== 'turn/start') return;
+  say({ method: 'turn/started', params: { threadId: 't', turn: { id: 't1' } } });
+  writeFileSync(${JSON.stringify(turn)}, '');
+});
+`;
+    writeFileSync(path, source, { mode: 0o755 });
+    const begun = async (): Promise<void> => {
+      await vi.waitFor(() => expect(existsSync(turn)).toBe(true), 4_000);
+      // 始まった知らせが、こちらへ届くまで
+      await new Promise((done) => setTimeout(done, 100));
+    };
+    return { path, gone, begun };
+  };
+
+  it('画像を作る途中で閉じたら、Codexを止め、分からない1件を書き終えてから閉じる', async () => {
+    const codex = stuckCodex();
+    const { folder, cli, command, close } = start(undefined, codex.path);
+    await vi.waitFor(() => expect(readdirSync(folder)).toEqual([]));
+    ask(command);
+    const call = { name: 'generate_image', arguments: { prompt: '青い丸' } };
+    const message = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: call };
+    void cli.starts[0]?.tools?.handle(message);
+    await codex.begun();
+    cli.emit({ type: 'spent', models: [] });
+    await close();
+    expect(existsSync(codex.gone)).toBe(true);
+    expect(linesIn(folder, dayBefore(new Date(), 0))).toMatchObject([
+      { cli: 'codex', purpose: 'image', unknown: true },
+    ]);
+  });
+
+  it('裏の質問の途中で閉じたら、質問のCLIを止め、分からない1件を書き終えてから閉じる', async () => {
+    const codex = stuckCodex();
+    const real = codexProvider({ folder: temporaryDir(), hook: '', command: () => codex.path });
+    const cli = Object.assign(new FakeProvider('codex'), { ask: real.ask });
+    const { folder, command, close } = start(cli);
+    await vi.waitFor(() => expect(readdirSync(folder)).toEqual([]));
+    ask(command, 'codex');
+    cli.emit({ type: 'text', id: 't', text: '次は測る。', part: 'full' });
+    cli.emit({ type: 'spent', models: [] });
+    cli.emit({ type: 'end', interrupted: false });
+    cli.emit({ type: 'context', used: 90, compactAt: 100 });
+    await codex.begun();
+    await close();
+    expect(existsSync(codex.gone)).toBe(true);
+    expect(linesIn(folder, dayBefore(new Date(), 0))).toMatchObject([
+      { cli: 'codex', purpose: 'ask', unknown: true },
+    ]);
   });
 
   it('書けなければ、理由を1回だけ知らせる', async () => {

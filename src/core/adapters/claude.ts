@@ -66,9 +66,9 @@ export function claudeProvider(options: ClaudeOptions): AgentProvider {
     listPast: listClaude,
     readPast: ({ ref }) => readClaude(ref),
     // 使った量は、その会話の次の応答の累計に混ざって届く（2.1.358）ので、onSpentは呼ばない
-    ask: async ({ cwd, ref, question }) => {
+    ask: async ({ cwd, ref, question, signal }) => {
       const requests = [{ subtype: 'initialize' }, { subtype: ASIDE, question }];
-      const resume = { args: ['--resume', ref], limitMs: ASIDE_MS };
+      const resume = { args: ['--resume', ref], limitMs: ASIDE_MS, ...(signal && { signal }) };
       const [, answer] = await askClaude(options, cwd, requests, resume);
       return answerIn(record(answer));
     },

@@ -991,6 +991,7 @@ describe('Antigravityへの、流れに残さない質問', () => {
     refusals: string[] = [],
     onSpent: (models: unknown) => void = () => undefined,
     usage: Raw | null = USAGE,
+    signal?: AbortSignal,
   ): Promise<string> | undefined =>
     antigravityProvider({
       command: () => 'agy',
@@ -1012,6 +1013,7 @@ describe('Antigravityへの、流れに残さない質問', () => {
               if (hasGuard) writeFileSync(seenFile(askFolder(folder), 'fork1'), '');
               updates.forEach((each) => line.onMessage(each));
             }
+            if (method === 'session/prompt' && signal !== undefined) return;
             const result = { sessionId: 'fork1', stopReason: 'end_turn', usage };
             line.onMessage({ id, result });
           });
@@ -1019,7 +1021,7 @@ describe('Antigravityへの、流れに残さない質問', () => {
         };
         return { send, stop: () => void (it.isStopped = true) };
       },
-    }).ask?.({ cwd: '/work', ref: 's1', question: '型は？', onSpent });
+    }).ask?.({ cwd: '/work', ref: 's1', question: '型は？', onSpent, ...(signal && { signal }) });
 
   it('使った量は、答えを使わないときも1回だけ知らせる', async () => {
     const onSpent = vi.fn();
@@ -1033,6 +1035,17 @@ describe('Antigravityへの、流れに残さない質問', () => {
     expect(onSpent.mock.calls).toEqual([[[{ model: '', isUnknown: true }]]]);
     await expect(askWith([], true, ['断る'], onSpent)).rejects.toThrow('断る');
     expect(onSpent).toHaveBeenCalledTimes(1);
+  });
+
+  it('答えを待つ間に取りやめたら、CLIを止め、量が分からないと知らせる', async () => {
+    const onSpent = vi.fn();
+    const closing = new AbortController();
+    const answer = askWith([say('型')], true, [], onSpent, USAGE, closing.signal);
+    await vi.waitFor(() => expect(calls('session/prompt')).toHaveLength(1));
+    closing.abort(new Error('閉じた'));
+    await expect(answer).rejects.toThrow('閉じた');
+    expect(run().isStopped).toBe(true);
+    expect(onSpent.mock.calls).toEqual([[[{ model: '', isUnknown: true }]]]);
   });
 
   it('全部の道具を断る見張りを付けた複製に聞き、複製の番号を残す', async () => {

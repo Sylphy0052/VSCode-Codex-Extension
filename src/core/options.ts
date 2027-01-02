@@ -39,6 +39,8 @@ export interface ConversationOptions {
   log?(line: WorkLine): void;
   /** 使った量を記録する。投げない。無ければ記録しない。 */
   spend?(entry: UsageEntry): void;
+  /** このウィンドウを閉じる知らせ。会話のCLIとは別に動かしている用事も、これで止める。 */
+  closing?: AbortSignal;
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
   makeTools?(speaker: Speaker): ToolLink;
   /** 都度起動のMCPサーバーの受け口を作る。利用者が設定に書いていなければ無い。 */

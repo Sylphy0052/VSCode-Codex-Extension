@@ -21,7 +21,7 @@ const FORK_WAIT_MS = 1_000;
 
 export function askAntigravity(
   { command, connect, guard }: AntigravityOptions,
-  { cwd, ref, question, onSpent }: Parameters<NonNullable<AgentProvider['ask']>>[0],
+  { cwd, ref, question, onSpent, signal }: Parameters<NonNullable<AgentProvider['ask']>>[0],
 ): Promise<string> {
   const folder = askFolder(guard.folder);
   mkdirSync(folder, { recursive: true });
@@ -41,7 +41,14 @@ export function askAntigravity(
       ran = text(update['name']) || '名前は不明';
     }
   };
-  const options = { command, connect, cwd, onNotification, limitMs: ASK_MS };
+  const options = {
+    command,
+    connect,
+    cwd,
+    onNotification,
+    limitMs: ASK_MS,
+    ...(signal && { signal }),
+  };
   return withRpc({ ...options, args: ['acp', '--add-dir', folder] }, async (rpc) => {
     await greetAntigravity(rpc);
     const id = await forkOf(rpc, { cwd, mcpServers: [], sessionId: ref });

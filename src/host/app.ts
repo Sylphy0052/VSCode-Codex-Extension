@@ -42,6 +42,8 @@ import { webGptHost } from './webGptPrompts';
 const STORE_FOLDER = 'v2';
 /** 終わるときに、止めた物がいなくなるのを待つ長さ。VS Codeは5秒で打ち切る。 */
 const SETTLE_MS = 4_000;
+/** その後に、記録を書き終えるのを待つ時間。合わせて、VS Codeが待つ5秒に収める。 */
+const WRITE_MS = 500;
 /** 使った量の記録。会話の記録とは別に、日付で片付ける。 */
 const USAGE_FOLDER = 'usage';
 
@@ -231,8 +233,10 @@ export function startApp(
       // VS Codeはこの後にsubscriptionsも片付ける。同じ順に片付け、2度呼ばれても困らない物だけをここに置く
       for (const each of [notifier, watch, clis, hub]) each.dispose();
     } finally {
-      // 途中で閉じた応答の記録も、書き終えるのを待つ
-      await Promise.all([settle(SETTLE_MS), usageLog.settled(), workLog.settled()]);
+      await settle(SETTLE_MS);
+      // 途中で閉じた物の使用量は、CLIを止めた後に足される
+      const written = Promise.all([usageLog.settled(), workLog.settled()]);
+      await Promise.race([written, new Promise((done) => setTimeout(done, WRITE_MS))]);
     }
   };
 }

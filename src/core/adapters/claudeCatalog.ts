@@ -85,17 +85,25 @@ export function askClaude(
   options: ClaudeOptions,
   cwd: string,
   requests: Raw[],
-  { args = [], limitMs = LIMIT_MS }: { args?: string[]; limitMs?: number } = {},
+  {
+    args = [],
+    limitMs = LIMIT_MS,
+    signal,
+  }: { args?: string[]; limitMs?: number; signal?: AbortSignal } = {},
 ): Promise<Raw[]> {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const answers = new Map<string, Raw>();
     const ids: string[] = requests.map(() => randomUUID());
     const connect = options.connect ?? ((o) => new LineProcess(o));
     const finish = (act: () => void): void => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       process.stop();
       act();
     };
+    const onAbort = (): void => finish(() => reject(signal?.reason as Error));
+    signal?.addEventListener('abort', onAbort);
     const timer = setTimeout(
       () => finish(() => reject(new Error('Claude Codeが時間内に返事をしなかった'))),
       limitMs,

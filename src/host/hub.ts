@@ -97,6 +97,7 @@ export class ConversationHub {
   private readonly catalogs = new Map<string, Promise<Catalog>>();
   /** 読んだ利用枠。アカウントごとの物なので、作業場所では分けない。 */
   private readonly usages = new Map<CliId, { at: number; reading: Promise<Usage> }>();
+  private readonly closing = new AbortController();
   /** HTTPで話すCLIのための、ツールの受け口。初めて要るときに開く。 */
   private readonly toolServer = new ToolServer();
   private readonly listings: Listings;
@@ -342,6 +343,7 @@ export class ConversationHub {
 
   dispose(): void {
     this.isDisposed = true;
+    this.closing.abort(new Error('ウィンドウを閉じたので、やめた'));
     for (const timer of this.timers) clearInterval(timer);
     this.signal.dispose();
     for (const conversation of this.live.values()) conversation.dispose();
@@ -399,6 +401,7 @@ export class ConversationHub {
       ...(takeBase === undefined ? {} : { takeBase }),
       log: (line) => this.hooks.log?.(line),
       spend: (entry) => this.hooks.spend?.(entry),
+      closing: this.closing.signal,
       makeTools: (speaker) =>
         createTools(speaker, {
           store: this.store,

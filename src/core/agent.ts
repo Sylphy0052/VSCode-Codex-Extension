@@ -272,6 +272,8 @@ export interface AgentProvider {
     question: string;
     /** 質問に使った量か、分からなかったこと。会話の次の累計に混ざるCLIでは呼ばない。 */
     onSpent?(models: (Spent | Unmeasured)[]): void;
+    /** 取りやめの知らせ。届いたらCLIを止め、その理由を投げる。 */
+    signal?: AbortSignal;
   }): Promise<string>;
   /** 前のやり取り。読めなければ投げる。 */
   readPast(past: Pick<PastSession, 'cwd' | 'ref'>): Promise<PastRecord>;

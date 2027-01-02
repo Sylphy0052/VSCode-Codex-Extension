@@ -126,6 +126,7 @@ export class Conversation {
       allowedPublishing: () => options.allowedPublishing?.() ?? [],
       isAutoHandoff: () => options.isAutoHandoff?.() === true,
       takeBase: options.takeBase,
+      closing: options.closing,
       makeTools: () => options.makeTools?.(this.speaker),
       makeServers: (place) => options.makeServers?.(place),
       handle: (event) => this.handle(event),

@@ -28,7 +28,7 @@ export const closedThread = (config: Raw): Raw => ({
 
 export function askCodex(
   { command, connect }: CodexOptions,
-  { cwd, ref, question, onSpent }: Parameters<NonNullable<AgentProvider['ask']>>[0],
+  { cwd, ref, question, onSpent, signal }: Parameters<NonNullable<AgentProvider['ask']>>[0],
 ): Promise<string> {
   const spending = new CodexUsage();
   let model = '';
@@ -52,7 +52,14 @@ export function askCodex(
     if (method === 'item/completed' && item['type'] === 'agentMessage') answer = text(item['text']);
     if (method === 'turn/completed') finish(record(params['turn']));
   };
-  const options = { command, connect, cwd, onNotification, limitMs: ASK_MS };
+  const options = {
+    command,
+    connect,
+    cwd,
+    onNotification,
+    limitMs: ASK_MS,
+    ...(signal && { signal }),
+  };
   return withRpc({ ...options, args: ['app-server'] }, async (rpc) => {
     await greetCodex(rpc);
     const { config } = await rpc.call('config/read', { cwd, includeLayers: false });

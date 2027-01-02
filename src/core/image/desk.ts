@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { Raw } from '../adapters/raw';
 import { Refusal } from '../peers/mcp';
 import { toPast } from '../peers/words';
+import { track } from '../processGroup';
 import { hasSecret } from '../redact';
 import type { UsageEntry } from '../usageLog';
 import type { Picture, PictureBox } from './box';
@@ -91,7 +92,7 @@ export class ImageDesk {
         writeFileSync(path, data, { mode: 0o600, flag: 'wx' });
         return path;
       });
-      const drawn = await drawCodex(this.options, {
+      const drawing = drawCodex(this.options, {
         ...{ cwd, images, signal, prompt },
         // Codexの量だが、頼んだ会話の番号で残す
         onSpent: (spent) =>
@@ -100,6 +101,7 @@ export class ImageDesk {
             models: [spent],
           }),
       });
+      const drawn = await track(drawing);
       if (signal.aborted) throw new Error(STOPPED);
       return { path: box.add(id, drawn.source), said: toPast(drawn.said) };
     } catch (error) {

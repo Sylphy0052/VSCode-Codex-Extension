@@ -1055,6 +1055,23 @@ describe('会話間のツール', () => {
     expect(events).toEqual([]);
   });
 
+  it('別のプロセスでの質問は、取りやめの知らせで止め、その理由を投げる', async () => {
+    const stop = vi.fn();
+    const asked = claudeProvider({
+      command: () => 'claude',
+      connect: () => ({ send: () => true, stop }),
+    });
+    const closing = new AbortController();
+    const query = { cwd: '/work', ref: 's1', question: '型は？', signal: closing.signal };
+    const answer = asked.ask?.(query);
+    expect(stop).not.toHaveBeenCalled();
+    closing.abort(new Error('閉じた'));
+    await expect(answer).rejects.toThrow('閉じた');
+    expect(stop).toHaveBeenCalledTimes(1);
+    await expect(asked.ask?.(query)).rejects.toThrow('閉じた');
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   it('動いていない会話には、記録を残さない別のプロセスで質問する', async () => {
     const provider = claudeProvider({
       command: () => 'claude',

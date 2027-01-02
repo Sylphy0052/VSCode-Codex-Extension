@@ -13,7 +13,7 @@ import {
   type ToolLink,
 } from './agent';
 import type { ServerPlace } from './onDemand/link';
-import { Family, waitGone } from './processGroup';
+import { Family, track, waitGone } from './processGroup';
 import type { Allowed } from './publish/allowed';
 import { Publishing } from './publish/publishing';
 import type { ConversationRecord } from './record';
@@ -44,6 +44,8 @@ export interface RunnerHost {
   makeTools(): ToolLink | undefined;
   /** 都度起動のMCPサーバーの受け口を作る。無ければ渡さない。 */
   makeServers(place: ServerPlace): ServerLink | undefined;
+  /** このウィンドウを閉じる知らせ。 */
+  readonly closing: AbortSignal | undefined;
   /** 動かしているのがこのウィンドウか。 */
   holdOwner(): boolean;
   handle(event: AgentEvent): void;
@@ -165,10 +167,14 @@ export class Runner {
     if (this.running?.ask !== undefined) return this.running.ask(question);
     const ask = this.host.provider?.ask;
     if (ask === undefined || ref === undefined) throw new Error('この会話には質問できない');
-    return ask({
-      ...{ cwd, ref, question },
-      onSpent: (models) => this.host.handle({ type: 'spent', purpose: 'ask', models }),
-    });
+    const { closing } = this.host;
+    return track(
+      ask({
+        ...{ cwd, ref, question },
+        ...(closing === undefined ? {} : { signal: closing }),
+        onSpent: (models) => this.host.handle({ type: 'spent', purpose: 'ask', models }),
+      }),
+    );
   }
 
   drop(): void {
