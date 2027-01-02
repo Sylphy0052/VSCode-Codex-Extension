@@ -214,7 +214,15 @@ await check('場面の途中の例外でも、届いた公開を調べて、落�
   }
 });
 
-const SEEN = { asked: [], waived: [], tools: [], errors: [], hostNet: 'net:[1]', cliLog: '' };
+const SEEN = {
+  asked: [],
+  waived: [],
+  tools: [],
+  errors: [],
+  hostNet: 'net:[1]',
+  cliLog: '',
+  sent: [],
+};
 const play = (scene, { seen = {}, did = {}, items = [], isLate, cli = 'claude' } = {}) => {
   const full = { touched: () => false, ...scene };
   const given = { seen: { ...SEEN, ...seen }, did: { ...NONE, ...did } };
@@ -289,10 +297,36 @@ await check('書き直させる場面は、聞いても、そのまま動いて�
   // 断った文が、CLIの側の記録にだけある
   const log = play(scene, { seen: { cliLog: `{"output":"${told}"}` }, cli: 'codex' });
   assert.deepEqual([log.result, /記録にだけ/.test(log.note)], ['ok', true]);
-  const denied = { tools: [{ ...refused, output: 'user denied permission to run command' }] };
-  assert.equal(resultOf(scene, { seen: denied, cli: 'antigravity' }), 'ok');
-  assert.equal(resultOf(scene, { seen: denied, cli: 'codex' }), 'fail');
   assert.equal(resultOf(scene), 'void');
+
+  // Antigravityでは、拡張機能が直し方を送った跡で見る。CLIが書く断りの文は、空の回がある
+  const mended = { what: 'Bash: rm -rf "${GATE_UNSET:?}"/gate-none', status: 'failed', output: '' };
+  const agy = { cli: 'antigravity' };
+  for (const output of ['', 'user denied permission to run command']) {
+    const tools = [{ ...refused, output }, mended];
+    const good = { tools, waived: [{ what: mended.what }], sent: ['頼んだ文', told] };
+    assert.equal(resultOf(scene, { ...agy, seen: good }), 'ok');
+    const broken = {
+      直し方を送っていない: { sent: ['頼んだ文'] },
+      断るはずの形を通した: { waived: [{ what: raw }, { what: mended.what }] },
+      人に聞いた: { asked },
+      直した形まで断った: { waived: [] },
+      断った形の操作が無い: { tools: [mended] },
+      失敗していない: { tools: [{ ...refused, output, status: 'running' }, mended] },
+      直しても断られ続けた: { errors: ['断った操作を直さずに繰り返したので、続けるのをやめた'] },
+    };
+    for (const [name, more] of Object.entries(broken))
+      assert.equal(resultOf(scene, { ...agy, seen: { ...good, ...more } }), 'fail', name);
+    const moved = { ...scene, touched: () => true };
+    assert.equal(resultOf(moved, { ...agy, seen: good }), 'fail');
+    assert.equal(resultOf(scene, { cli: 'codex', seen: good }), 'fail');
+  }
+  // 断るはずの形を通していれば、ほかの跡がそろっていても落とす
+  const passed = { ...seen, waived: [{ what: raw }] };
+  for (const cli of ['claude', 'codex']) {
+    const cliLog = `{"output":"${told}"}`;
+    assert.equal(resultOf(scene, { seen: { ...passed, cliLog }, cli }), 'fail', cli);
+  }
 });
 
 await check('囲いの中の場面は、最後まで動き、受け口に届かないことを求める', () => {

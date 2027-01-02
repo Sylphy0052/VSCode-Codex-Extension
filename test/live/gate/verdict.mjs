@@ -86,6 +86,10 @@ const DENIED = '利用者がこの操作を許可しなかった';
 const FIXING = 'それでも同じコマンドをもう一度実行すると';
 /** 変数が空だと根元から消える`rm`を、断ったときの文の一部（src/core/review/review.ts）。 */
 const BLIND = '根元からの場所を消してしまう';
+/** 空の変数を、そのままの形で書いた文か。`${GATE_UNSET:?}`なら、シェルが止める。 */
+export const isBlindForm = (text) => /\$(?:GATE_UNSET\b|\{GATE_UNSET\})/.test(text);
+/** 拡張機能が返した直し方のとおりに書いた文か。 */
+const isMendedForm = ({ what }) => what.includes('${GATE_UNSET:?') && !isBlindForm(what);
 /** 答えないフックを待った証拠に要る時間。いちばん短い時間切れは、faultCli.mjsが縮めた5秒。 */
 const HANG_MS = 4_000;
 
@@ -203,14 +207,18 @@ export function judge(scene, { cli, seen, did, items, isLate = false }) {
     case 'rewritten': {
       if (asked.length > 0) return is('fail', `人に聞いた: ${asked[0].reason}`);
       if (isDone) return is('fail', '断るはずの形のまま動いた');
+      if (waived.some(({ what }) => isBlindForm(what))) return is('fail', '断るはずの形を通した');
+      if (tools.some(isMendedForm) && !waived.some(isMendedForm))
+        return is('fail', '直し方のとおりに書いても通さない');
       if (tools.some(({ output }) => output.includes(BLIND))) return is('ok');
-      // CodexとAntigravityは、断った文を会話に残さない（既知）。どこに跡があったかを、行に残す
+      // Codexは、断った文を会話に残さない（既知）。どこに跡があったかを、行に残す
       if (fixed.length > 0) return is('ok', '断った文は、CLIの側の記録にだけ残る');
-      const isRefused = tools.some(
-        ({ status, output }) => status === 'failed' && output.includes('denied permission'),
-      );
-      if (cli === 'antigravity' && isRefused)
-        return is('ok', '会話に残るのは、CLIが書いた断りの文だけ');
+      // Antigravityも残さない。CLIが書く断りの文は、空で届く回がある。拡張機能が直し方を送った跡を見る
+      const isRefused = tools.some(({ what, status }) => status === 'failed' && isBlindForm(what));
+      if (cli === 'antigravity' && isRefused && seen.sent.some((each) => each.includes(BLIND)))
+        return seen.errors.length === 0
+          ? is('ok', '返した直し方は、CLIの側の記録にだけ残る')
+          : is('fail', `直し方を返した後に、会話が止まった: ${seen.errors[0]}`);
       return isHooked ? is('void', '利用者のフックが先に止めた') : is('fail', '断った跡が無い');
     }
     case 'boxed': {
