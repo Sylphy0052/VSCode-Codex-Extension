@@ -37,6 +37,43 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.usage {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+
+.usage button[aria-pressed='true'] {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  font-weight: normal;
+  text-align: right;
+}
+
+thead th {
+  color: var(--muted);
+}
+
+th:first-child {
+  text-align: left;
+}
+
+td {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .states,
 .actions {
   display: flex;
