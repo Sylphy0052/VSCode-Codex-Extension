@@ -17,6 +17,7 @@ import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import type { Mode } from '../../src/shared/model';
 import { FakeTools, onPlatform, temporaryDir } from './helpers';
+import { picture } from './imageLab';
 
 // やり取りの形は、Antigravity CLI 1.6.4の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -63,6 +64,7 @@ function open(mode: Mode, resume?: string, willHandOff?: boolean): AgentSession 
   return antigravityProvider({
     command: () => 'agy',
     guard: { folder, script },
+    brain,
     connect: (line) => {
       const it: Run = { line, sent: [], isStopped: false };
       runs.push(it);
@@ -987,5 +989,48 @@ describe('Antigravityへの、流れに残さない質問', () => {
     });
     expect(respond(input, folder, true)).toMatchObject({ decision: 'deny' });
     expect(respond(input, folder)).toEqual({});
+  });
+});
+
+describe('Antigravityが作った画像', () => {
+  const put = (name: string): string => {
+    const path = join(brain, 's1', name);
+    writeFileSync(path, picture('jpg'));
+    return path;
+  };
+  const shown = () => events.flatMap((event) => (event.type === 'image' ? [event.source] : []));
+
+  it('応答の終わりに、文にある場所の画像を1回だけ出す', async () => {
+    const session = await begin('default');
+    const path = put('cat_1.jpg');
+    // 場所の途中で分かれて届く
+    receive(say(`できました。${path.slice(0, -6)}`), say(path.slice(-6)));
+    expect(shown()).toEqual([]);
+    await finish();
+    expect(shown()).toEqual([{ path }]);
+    expect(types().slice(-2)).toEqual(['image', 'end']);
+    session.send('ありがとう', 'default');
+    await settle();
+    receive(say('どういたしまして'));
+    await finish();
+    expect(shown()).toHaveLength(1);
+  });
+
+  it('前の文の終わりと、次の文の始めをつなげて読まない', async () => {
+    await begin('default');
+    const path = put('cat_1.jpg');
+    const next = { messageId: 'step-2', content: { type: 'text', text: path } };
+    receive(say('作業を始めます'), say('/tmp'), update('agent_message_chunk', next));
+    await finish();
+    expect(shown()).toEqual([{ path }]);
+  });
+
+  it('CLIの保存場所の外の画像は出さない', async () => {
+    await begin('default');
+    const outside = join(temporaryDir(), 'a.png');
+    writeFileSync(outside, picture());
+    receive(say(`できました: ${outside}`));
+    await finish();
+    expect(shown()).toEqual([]);
   });
 });

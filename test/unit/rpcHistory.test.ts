@@ -90,6 +90,21 @@ describe('Codexの前の会話', () => {
     expect(answers).toEqual(['1の答え', '2の答え', '3の答え']);
   });
 
+  it('画像の生成は、中身を写さずに、道具の1行にする', async () => {
+    const made = { type: 'imageGeneration', status: 'completed', revisedPrompt: '青い丸' };
+    const failure = { type: 'usageLimitExceeded', limitId: 'i', resetsAt: null };
+    const items = [
+      { ...made, result: 'iVBORw0KGgo=', failure: null },
+      { ...made, status: 'failed', result: '', failure },
+    ];
+    const { options } = cli(() => ({ data: [{ items }], nextCursor: null }));
+    const tool = { kind: 'tool', title: '画像の生成', detail: '青い丸' };
+    expect((await readCodex(options, { cwd: CWD, ref: 'a' })).items).toEqual([
+      { ...tool, status: 'done' },
+      { ...tool, status: 'failed', output: 'Codexの利用枠が残っていない' },
+    ]);
+  });
+
   it.each([
     ['断られたら', new Error('thread not loaded'), 'thread not loaded'],
     ['CLIが止まったら', undefined, 'CLIが止まった'],

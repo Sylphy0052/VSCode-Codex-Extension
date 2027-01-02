@@ -3,13 +3,15 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** 赤い正方形の画像。中身を目でも確かめられる大きさにする。 */
-const makePng = (app) =>
-  app.evaluate(({ nativeImage }) => {
-    const size = 64;
-    const red = Buffer.alloc(size * size * 4);
-    for (let at = 0; at < red.length; at += 4) red.set([40, 40, 220, 255], at);
-    return nativeImage.createFromBitmap(red, { width: size, height: size }).toDataURL();
-  });
+const makePng = (app, width = 64, height = 64) =>
+  app.evaluate(
+    ({ nativeImage }, size) => {
+      const red = Buffer.alloc(size.width * size.height * 4);
+      for (let at = 0; at < red.length; at += 4) red.set([40, 40, 220, 255], at);
+      return nativeImage.createFromBitmap(red, size).toDataURL();
+    },
+    { width, height },
+  );
 
 async function startChat(code) {
   await code.command('Agent Sessions: 新しい会話');
@@ -55,6 +57,24 @@ export default {
     await code.page.locator('.quick-input-list .monaco-list-row').first().click();
     const again = await code.frame('.msg.me img');
     assert.equal(await drawn(again.locator('.msg.me img')), 64);
+  },
+
+  'AIが作った画像が、欄に収まって見え、押すとファイルが開く': async (open, shot) => {
+    const code = await open({ replay: true });
+    const url = await makePng(code.app, 1600, 1000);
+    writeFileSync(join(code.work, 'made.png'), Buffer.from(url.split(',')[1], 'base64'));
+    const chat = await startChat(code);
+    await chat.locator('.composer textarea').fill('画像を作る');
+    await chat.locator('.composer textarea').press('Enter');
+    const image = chat.locator('.picture img');
+    await image.waitFor();
+    assert.equal(await drawn(image), 1600);
+    const { width, height } = await image.boundingBox();
+    const room = await chat.locator('main').evaluate((main) => main.clientWidth);
+    assert.ok(height <= 400 && width <= room, `${width}x${height}、欄の幅は${room}`);
+    await shot('made-picture');
+    await image.click();
+    await code.page.locator('.tab.active', { hasText: '.png' }).waitFor();
   },
 
   '`@`と`/`の候補をキーボードで選んで送れる': async (open, shot) => {
