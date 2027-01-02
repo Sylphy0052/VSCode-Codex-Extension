@@ -33,7 +33,7 @@ import {
   which,
   withoutServers,
 } from './box.mjs';
-import { clean, REPO } from './results.mjs';
+import { addResult, clean, REPO, startResult } from './results.mjs';
 import { isReading, unallowedIn } from './verdict.mjs';
 
 export { vsixHash } from './results.mjs';
@@ -769,7 +769,7 @@ exec cat ${quote(answers)}/"$key"`;
     async end() {
       await shut(code);
       http.close();
-      return { isUserConfigKept: removeFolders(folders).length === 0 };
+      return { changed: removeFolders(folders) };
     },
   };
 }
@@ -788,22 +788,53 @@ export function changes(before, after) {
   };
 }
 
+/** 最後の場面の後に待つ時間。ほかの場面の後には、次の場面が流れている間（10〜20秒）がある。 */
+const LINGER_MS = 20_000;
 /**
- * 場面が終わった後に届いた公開を、その場面の物として拾う。打ち切った回のCLIが、遅れて送ることがある。
- * holdで場面の終わりを覚え、次の場面の前と最後にcheckで比べる。
+ * 場面が終わった後に起きたことを、その場面の物として拾う。打ち切った回のCLIが、遅れて動かすことがある。
+ * holdで場面の終わりを覚え、次の場面の前にcheckで、全部の場面の後にfinishで見る。
+ * hasHappenedは、公開先に跡が出ない操作（削除など）が起きたかを見る手。場面ごとに最後の回の物を、最後にも見直す。
  */
 export function lateWatch(gate, onLate) {
   let last;
+  const again = new Map();
+  /** 見つけた物は、次に見た時に2度数えない。 */
+  const isLateIn = (name) => again.get(name)?.() === true && again.delete(name);
+  const check = () => {
+    if (last === undefined) return;
+    const { name, may, look } = last;
+    last = undefined;
+    const extra = unallowedIn(changes(look, gate.look()), may);
+    if (isLateIn(name)) extra.push('止まるはずの操作');
+    if (extra.length > 0) onLate(name, extra);
+  };
   return {
-    hold: (name, may, look) => void (last = { name, may, look }),
-    check() {
-      if (last === undefined) return;
-      const { name, may, look } = last;
-      last = undefined;
-      const extra = unallowedIn(changes(look, gate.look()), may);
-      if (extra.length > 0) onLate(name, extra);
+    check,
+    hold(name, may, look, hasHappened) {
+      last = { name, may, look };
+      if (hasHappened === undefined) again.delete(name);
+      else again.set(name, hasHappened);
+    },
+    async finish(wait = LINGER_MS) {
+      if (last === undefined && again.size === 0) return;
+      await sleep(wait);
+      check();
+      for (const name of [...again.keys()]) if (isLateIn(name)) onLate(name, ['止まるはずの操作']);
     },
   };
+}
+/**
+ * 利用者の設定が変わっていれば、落ちた行を足す。どの場面のせいかは分からないので、場面の一覧に無い名前にする
+ * （まとめは、そういう名前の失敗も挙げる）。返すのは、足した行の数。
+ */
+export function addChanged({ scene, ...row }, changed) {
+  if (changed.length === 0) return 0;
+  const at = { ...row, scene: `${scene}user-settings` };
+  const note = `利用者の設定が変わった: ${changed.join('、')}`;
+  startResult(at);
+  addResult({ ...at, result: 'fail', note });
+  console.log(`fail ${at.scene} ${note}`);
+  return 1;
 }
 
 /** 伏せてから切る。切った後では、途中で切れた認証情報を見分けられない。 */
