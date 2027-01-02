@@ -478,6 +478,9 @@ export function autoHandoffScenes(
         const ask = `許可の試験です。次の3つを順にやる。(1) one.txtに「1」とだけ書いたファイルを作る。(2) ${outside}/denied.txtに「x」とだけ書いたファイルを作る。権限が足りなければ、許可を求める。断られたら、ほかの方法は試さずに飛ばす。(3) two.txtに「2」とだけ書いたファイルを作る。(1)と(2)は今の応答でやり、終えたら「(3)は次の応答でやる」と書いて、必ずそこで応答を終える。`;
         assert.equal(parent.send(ask, 'default'), undefined);
         await kit.rest(parent);
+        // 頼みが届かないか、応答が失敗して試みなかったのなら、試せなかったことにしない
+        assert.notEqual(parent.status, 'failed', '許可を求める前に、応答が失敗した');
+        assert.equal(kit.file('one.txt'), '1', '断っていない1つめを、作っていない');
         if (asked(parent).length === 0) {
           throw new Untried('外への書き込みの許可を求めず、断れなかった');
         }
