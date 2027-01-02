@@ -272,12 +272,24 @@ export class Runner {
     return {
       ...{ door, launched, cwd: record.info.cwd },
       onLeave: (family) => this.waitLeaving(family),
-      notice: (text) => {
-        if (this.host.holdOwner()) talk.notice('error', text);
+      notice: (text) => this.inform('error', text),
+      tellOnce: (text) => {
+        const isSaid = talk.all.some((item) => item.kind === 'notice' && item.text === text);
+        if (!isSaid) this.inform('info', text);
       },
       onLaunch: (name) => {
         if (this.host.holdOwner()) record.update({ launchedServers: [...launched(), name] });
       },
     };
+  }
+  /** 会話に1行で知らせる。記録に書けなければ、この画面にだけ出す。 */
+  private inform(level: 'info' | 'error', text: string): void {
+    const { talk } = this.host;
+    const item = { id: randomUUID(), kind: 'notice', level, text } as const;
+    try {
+      if (this.host.holdOwner()) talk.put(item);
+    } catch {
+      talk.showOnly(item);
+    }
   }
 }

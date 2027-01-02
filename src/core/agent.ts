@@ -189,6 +189,8 @@ export interface ServerLink {
   ): Promise<Record<string, unknown> | undefined>;
   /** HTTPで話すCLIに渡す、そのサーバーの受け口。 */
   endpoint(name: string): Promise<{ url: string; token: string }>;
+  /** サーバーのことを利用者に知らせる。同じ文は、1つの会話で1度だけ出す。 */
+  tellOnce(text: string): void;
   /** 動いている呼び出しを取りやめる。本体は止めない。 */
   cancel(): void;
   close(): void;

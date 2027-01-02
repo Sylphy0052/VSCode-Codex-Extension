@@ -19,7 +19,7 @@ const LABEL = 'MCPの本体';
 export interface BodyHost {
   /** 本体を動かす場所。 */
   readonly cwd: string;
-  /** 本体を止め始めた。familyは、子孫も含めていなくなったかを見るための控え。 */
+  /** 本体を止め始めたか、本体が自分で落ちた。familyは、子孫も含めていなくなったかを見るための控え。 */
   onLeave(family: Family): void;
 }
 
@@ -197,11 +197,14 @@ export class Body {
     this.child?.send({ jsonrpc: '2.0', id, ...answer });
   }
 
-  /** 自分で止めずに終わった。親を失って残った物も止める。 */
+  /** 自分で止めずに終わった。親を失って残った物も止め、いなくなるまで引き継ぎを待たせる。 */
   private onExit(reason: string): void {
     this.end(this.withErrors(reason.split('\n')[0] ?? ''));
     const pid = this.child?.pid;
-    if (pid !== undefined) void sweep(new Family(pid), 0);
+    if (pid === undefined) return;
+    const family = new Family(pid);
+    void sweep(family, 0);
+    this.host.onLeave(family);
   }
 
   private end(reason: string): void {

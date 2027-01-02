@@ -24,8 +24,10 @@ export interface ServerPlace {
   readonly door: Pick<ToolLink, 'endpoint' | 'serve'>;
   /** 本体を止め始めた。いなくなるまで、引き継ぎを待たせる。 */
   onLeave(family: Family): void;
-  /** 利用者に知らせる。 */
+  /** 利用者に知らせる。記録に残せなくても投げない。 */
   notice(text: string): void;
+  /** この会話でまだ出していなければ、利用者に知らせる。CLIを動かし直しても、繰り返さない。 */
+  tellOnce(text: string): void;
   /** この会話で、本体を起動したことのあるサーバーの名前。CLIを動かし直しても残る。 */
   launched(): readonly string[];
   onLaunch(name: string): void;
@@ -84,6 +86,10 @@ export class OnDemandLink implements ServerLink {
   async endpoint(name: string): Promise<{ url: string; token: string }> {
     const { url, token } = await this.place.door.endpoint();
     return { url: `${url}/${name}`, token };
+  }
+
+  tellOnce(text: string): void {
+    this.place.tellOnce(text);
   }
 
   /** 呼び出しだけをやめる。一覧をやめると、CLIは、このサーバーをこの後ずっと使えないとみなす。 */
@@ -183,7 +189,10 @@ export class OnDemandLink implements ServerLink {
     }
   }
   private async listing(server: OnDemandServer, signal: AbortSignal): Promise<Listing> {
-    return this.listings.known(server, this.place.cwd) ?? (await this.listings.fetch(server, this.host, signal));
+    return (
+      this.listings.known(server, this.place.cwd) ??
+      (await this.listings.fetch(server, this.host, signal))
+    );
   }
 
   /** 本体の返事を、画像やエラーも含めてそのまま返す。CLIに直接つないだときと同じにする。 */
@@ -216,8 +225,15 @@ export class OnDemandLink implements ServerLink {
       if (this.place.launched().includes(name)) this.unsaid.add(name);
       else this.place.onLaunch(name);
     };
-    // 起動できない理由は、待っている呼び出しへ返る
-    body.ready.then(onReady, () => undefined);
+    // 起動できない理由は、待っている呼び出しへ返る。受け手のいない失敗を残すと、拡張機能の全部に響く
+    body.ready
+      .then(onReady, () => undefined)
+      .catch((error: unknown) => {
+        const reason = toLabel(error instanceof Error ? error.message : String(error), MAX_REASON);
+        this.place.notice(
+          `MCP「${name}」を起動したことを記録できない。次に起動し直しても、前の状態が無いことがAIに伝わらない: ${reason}`,
+        );
+      });
     return body;
   }
 }
