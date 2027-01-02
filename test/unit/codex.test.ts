@@ -1158,6 +1158,38 @@ describe('会話間のツール', () => {
     },
   );
 
+  it.each([
+    ['道具の名前', { matcher: '^mcp__browser__click$' }, true],
+    ['サーバーの名前だけ', { matcher: '.*browser.*' }, true],
+    ['MCPの道具の全部', { matcher: 'mcp__.*' }, true],
+    ['登録の道具を動かすフック', { matcher: null, server: 'browser' }, true],
+    ['切ってあるフック', { matcher: 'mcp__browser__.*', enabled: false }, false],
+    ['ほかの道具', { matcher: 'Bash' }, false],
+    ['条件なし', { matcher: null }, false],
+  ])(
+    '登録の名前に頼るフックがあれば、登録のほうを使わせて知らせる（%s）',
+    async (_, hook, isKept) => {
+      servers = new FakeServers(['browser', 'graph']);
+      results['config/read'] = { config: { mcp_servers: { browser: { command: 'x' } } } };
+      results['hooks/list'] = { data: [{ hooks: [{ key: 'k', enabled: true, ...hook }] }] };
+      await begin('default');
+      expect(Object.keys(serversIn())).toEqual(
+        isKept ? ['graph'] : ['browser', 'browser_on_demand', 'graph'],
+      );
+      expect(servers.told).toEqual(isKept ? [expect.stringContaining('（browser）')] : []);
+    },
+  );
+
+  it('登録が無ければ、フックの条件に名前があっても、同じ名前で渡す', async () => {
+    servers = new FakeServers(['browser']);
+    results['hooks/list'] = {
+      data: [{ hooks: [{ key: 'k', enabled: true, matcher: 'mcp__browser__.*' }] }],
+    };
+    await begin('default');
+    expect(Object.keys(serversIn())).toEqual(['browser']);
+    expect(servers.told).toEqual([]);
+  });
+
   it('受け口の別の名前は、登録とも、ほかの都度起動のサーバーとも重ねない', async () => {
     servers = new FakeServers(['browser', 'browser_on_demand_']);
     const own = { command: 'x' };

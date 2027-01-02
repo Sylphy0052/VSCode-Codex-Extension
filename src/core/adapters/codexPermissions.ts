@@ -226,22 +226,40 @@ function spareName(name: string, taken: ReadonlySet<string>): string {
 }
 
 /**
+ * このサーバーの名前に頼るフックがあるか。受け口は別の名前になるので、道具を止めるフックが当たらず、通ってしまう。
+ * 条件は正規表現なので、MCPの道具を指していそうな物は、広めに当てはまるとみなす。
+ */
+const isHooked = (name: string, hooks: readonly Raw[]): boolean =>
+  hooks.some(({ enabled, matcher, server }) => {
+    if (enabled === false) return false;
+    const on = text(matcher);
+    return server === name || on.includes('mcp_') || on.includes(name);
+  });
+
+/**
  * 都度起動のMCPサーバーの受け口。会話間のツールと違い、聞かずに通す指定は足さない。
  * 利用者の登録に同じ名前があれば、登録を止めて、受け口は別の名前で渡す。許可と制限は、受け口の側へ写す。
  * 同じ名前で渡すと、Codexは設定ファイルの登録と欄ごとに混ぜ、`command`と`url`がそろって会話が開けない（0.180.0）。
+ * found: `hooks/list`が返した、作業場所のフック。名前に頼る物があれば、登録のほうをそのまま使わせる。
  */
 export async function onDemandServers(
   servers: AgentStart['servers'],
-  config: Raw,
-  mode: Mode,
+  { config, found, mode }: { config: Raw; found: unknown; mode: Mode },
 ): Promise<Raw> {
   const made: Raw = {};
   if (servers === undefined) return made;
   const all = record(config['mcp_servers']);
+  const hooks = list(record(found)['hooks']).map(record);
   const taken = new Set([...Object.keys(all), ...servers.names]);
   for (const name of servers.names) {
-    const { url, token } = await servers.endpoint(name);
     const isRegistered = Object.hasOwn(all, name);
+    if (isRegistered && isHooked(name, hooks)) {
+      servers.tellOnce(
+        `Codexの登録に同じ名前のMCPサーバー（${name}）があり、フックの条件にMCPのツールの名前があるので、都度起動にしない。都度起動にするには、Codexの登録を消す`,
+      );
+      continue;
+    }
+    const { url, token } = await servers.endpoint(name);
     const registered = record(all[name]);
     const given = isRegistered ? spareName(name, taken) : name;
     taken.add(given);

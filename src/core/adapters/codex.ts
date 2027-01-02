@@ -366,7 +366,7 @@ class CodexSession implements AgentSession {
     const { tools, servers: onDemand } = this.start;
     const mine = {
       ...(await peerServer(tools)),
-      ...(await onDemandServers(onDemand, config, this.mode)),
+      ...(await onDemandServers(onDemand, { config, found, mode: this.mode })),
     };
     if (Object.keys(mine).length > 0) {
       const base = record(settings['config']);
