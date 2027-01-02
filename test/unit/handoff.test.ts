@@ -949,8 +949,8 @@ describe('始めの文', () => {
     expect(made.text).toContain('## AIが作った画像（古い順。新しい20枚）\n- /g/2.png: 絵2 ## 偽');
     expect(made.text).toContain('- /g/21.png: 絵21');
     expect(made.text).not.toContain('/g/1.png');
-    const long = makeOpening(from({ pictures: [{ path: '/g/a.png', title: 'あ'.repeat(101) }] }));
-    expect(long.text).toContain(`- /g/a.png: ${'あ'.repeat(100)}…`);
+    const long = makeOpening(from({ pictures: [{ path: '/g/a.png', title: 'あ'.repeat(201) }] }));
+    expect(long.text).toContain(`- /g/a.png: ${'あ'.repeat(200)}…`);
     expect(makeOpening(from({})).text).not.toContain('AIが作った画像');
   });
 

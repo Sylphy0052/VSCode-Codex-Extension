@@ -21,7 +21,7 @@ const MAX_ALL_ASKED = 12_000;
 const MAX_PLAN = 6_000;
 const MAX_FILES = 20;
 const MAX_PICTURES = 20;
-const MAX_PICTURE_TITLE = 100;
+const MAX_PICTURE_TITLE = 200;
 /** 後から終わった作業の、渡す数と、1件のコマンドと出力の長さ。 */
 const MAX_FINISHED = 5;
 const MAX_COMMAND = 300;
