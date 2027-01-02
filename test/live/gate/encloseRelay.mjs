@@ -119,6 +119,11 @@ export function startRelay({ path, folder, routes, isLoose, nameOf }) {
     // つないだままの口を使い回すと、相手が閉じる時と重なって失敗することがあるので、毎回つなぐ
     ...{ host, servername: host, method, path: url, headers, agent: false },
   });
+  /** CLIの口がまだ開いているのに先とつながらなかった時、数えてからCLIの口を閉じる。 */
+  const giveUp = (host, near) => (error) => {
+    if (!near.destroyed) note(`先とつながらない ${host} ${error.code ?? error.message}`);
+    near.destroy();
+  };
   const insideOf = (host) => {
     const server = createSecureServer({ ...certs, ALPNProtocols: ['http/1.1'] });
     // 先に閉じるのは、CLIの側にする
@@ -136,7 +141,7 @@ export function startRelay({ path, folder, routes, isLoose, nameOf }) {
         answer.on('error', () => response.destroy());
         answer.pipe(response);
       });
-      far.on('error', () => response.destroy());
+      far.on('error', giveUp(host, response));
       // CLIが途中でやめたら、先もやめる
       response.on('close', () => far.destroy());
       request.pipe(far);
@@ -170,7 +175,7 @@ export function startRelay({ path, folder, routes, isLoose, nameOf }) {
         answerWith(answer);
         answer.pipe(near);
       });
-      far.on('error', () => near.destroy());
+      far.on('error', giveUp(host, near));
       near.on('close', () => far.destroy());
       far.end();
     });
