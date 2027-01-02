@@ -26,6 +26,17 @@ const withoutApprovers = (hooks: Raw, approvers: readonly string[]): Raw => ({
   },
 });
 
+/** 計画中の、1つのMCPサーバーの許可。利用者の設定で許してある道具も、読むだけと名乗らなければ聞く。 */
+const strict = (settings: unknown): Raw => ({
+  default_tools_approval_mode: 'writes',
+  tools: Object.fromEntries(
+    Object.keys(record(record(settings)['tools'])).map((tool) => [
+      tool,
+      { approval_mode: 'writes' },
+    ]),
+  ),
+});
+
 /**
  * 計画中の設定。読むだけの範囲で動かし、範囲の外へ出る操作は必ず利用者に聞かせる。
  * - 利用者の許可ルール（`.rules`のallow）は、読むだけの指定を黙って抜ける。読めない場所を1つ含む権限の組にすると、
@@ -35,15 +46,6 @@ const withoutApprovers = (hooks: Raw, approvers: readonly string[]): Raw => ({
  * - プラグインと外部のアプリは、道具ごとの許可をまとめて上書きできないので、計画中は使わない
  */
 function planSettings(config: Raw, approvers: string[], hooks: Raw): Raw {
-  const strict = (settings: unknown): Raw => ({
-    default_tools_approval_mode: 'writes',
-    tools: Object.fromEntries(
-      Object.keys(record(record(settings)['tools'])).map((tool) => [
-        tool,
-        { approval_mode: 'writes' },
-      ]),
-    ),
-  });
   const servers = Object.entries(record(config['mcp_servers']));
   return {
     approvalPolicy: 'on-request',
@@ -184,6 +186,51 @@ export async function peerServer(tools: AgentStart['tools']): Promise<Raw | unde
       tools: { [SEND]: { approval_mode: 'prompt' } },
     },
   };
+}
+
+/** サーバーへのつなぎ方と、起動の決まり。都度起動では、利用者の登録から引き継がない。 */
+const CONNECTION = new Set(
+  (
+    'name command args env env_vars cwd url bearer_token bearer_token_env_var http_headers ' +
+    'env_http_headers http_headers_helper auth oauth oauth_client_id oauth_resource scopes ' +
+    'environment_id experimental_environment enabled startup_timeout_sec startup_timeout_ms'
+  ).split(' '),
+);
+/** 都度起動のサーバーの、始まりを待つ長さ。一覧の控えが無いと、本体の起動と一覧に60秒ずつかかることがある。 */
+const START_LIMIT_S = 130;
+
+/** 登録から引き継ぐ欄。許可と、使う道具の絞り込みと、待つ長さ。知らない欄も、制限を落とさないよう引き継ぐ。 */
+function inherited(registered: Raw): Raw {
+  const kept = Object.entries(registered).filter(
+    ([key, value]) => !CONNECTION.has(key) && value !== null && value !== undefined,
+  );
+  const own = registered['startup_timeout_sec'];
+  const limit = Math.max(typeof own === 'number' ? own : 0, START_LIMIT_S);
+  return { ...Object.fromEntries(kept), startup_timeout_sec: limit };
+}
+
+/**
+ * 都度起動のMCPサーバーの受け口。利用者の登録に同じ名前があれば、そちらの代わりに使われるので、許可と制限を写す。
+ * 会話間のツールと違い、聞かずに通す指定は足さない。
+ */
+export async function onDemandServers(
+  servers: AgentStart['servers'],
+  config: Raw,
+  mode: Mode,
+): Promise<Raw> {
+  const made: Raw = {};
+  if (servers === undefined) return made;
+  for (const name of servers.names) {
+    const { url, token } = await servers.endpoint(name);
+    const registered = record(record(config['mcp_servers'])[name]);
+    made[name] = {
+      ...inherited(registered),
+      ...(mode === 'plan' ? strict(registered) : {}),
+      url,
+      http_headers: { Authorization: `Bearer ${token}` },
+    };
+  }
+  return made;
 }
 
 interface Permitted {

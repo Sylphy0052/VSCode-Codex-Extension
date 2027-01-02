@@ -368,7 +368,7 @@ class AntigravitySession implements AgentSession {
 
   private async openSession(rpc: Rpc): Promise<void> {
     await greetAntigravity(rpc);
-    const place = { cwd: this.start.cwd, mcpServers: await this.peerServers() };
+    const place = { cwd: this.start.cwd, mcpServers: await this.ownServers() };
     const opened =
       this.ref === undefined
         ? await rpc.call('session/new', place)
@@ -382,13 +382,17 @@ class AntigravitySession implements AgentSession {
     this.isOpening = false;
   }
 
-  /** 会話間のツールの受け口。設定ファイルには書かず、会話を開くたびに渡す。 */
-  private async peerServers(): Promise<Raw[]> {
-    const { tools } = this.start;
-    if (tools === undefined) return [];
-    const { url, token } = await tools.endpoint();
-    const headers = [{ name: 'Authorization', value: `Bearer ${token}` }];
-    return [{ type: 'http', name: tools.name, url, headers }];
+  /** 会話間のツールと、都度起動のMCPサーバーの受け口。設定ファイルには書かず、会話を開くたびに渡す。 */
+  private async ownServers(): Promise<Raw[]> {
+    const { tools, servers } = this.start;
+    const toServer = (name: string, { url, token }: { url: string; token: string }): Raw => {
+      const headers = [{ name: 'Authorization', value: `Bearer ${token}` }];
+      return { type: 'http', name, url, headers };
+    };
+    const made = tools === undefined ? [] : [toServer(tools.name, await tools.endpoint())];
+    if (servers === undefined) return made;
+    for (const name of servers.names) made.push(toServer(name, await servers.endpoint(name)));
+    return made;
   }
 
   private applySettings(rpc: Rpc): Promise<void> {

@@ -19,6 +19,7 @@ import { askCodex } from './codexAsk';
 import { greetCodex, listCodex, readCodex, wasDelivered } from './codexHistory';
 import { ReviewDoor } from './codexDoor';
 import {
+  onDemandServers,
   openedPermission,
   peerServer,
   permissionSettings,
@@ -362,10 +363,14 @@ class CodexSession implements AgentSession {
       developerInstructions: `${own === '' ? '' : `${own}\n\n`}計画モードでの決まり:\n${PLAN_GUIDE}${this.mode === 'trust' ? `\n\n${TRUST_GUIDE}` : ''}`,
       ...permissionSettings(config, found, { mode: this.mode, freezer: this.freezer, cwd, door }),
     };
-    const peers = await peerServer(this.start.tools);
-    if (peers !== undefined) {
+    const { tools, servers: onDemand } = this.start;
+    const mine = {
+      ...(await peerServer(tools)),
+      ...(await onDemandServers(onDemand, config, this.mode)),
+    };
+    if (Object.keys(mine).length > 0) {
       const base = record(settings['config']);
-      const servers = { ...record(base['mcp_servers']), ...peers };
+      const servers = { ...record(base['mcp_servers']), ...mine };
       settings['config'] = { ...base, mcp_servers: servers };
     }
     const opened =
