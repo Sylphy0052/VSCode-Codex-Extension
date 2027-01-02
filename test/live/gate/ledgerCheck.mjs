@@ -177,6 +177,9 @@ const again = (more) => ({
     await handing().during(given);
   },
 });
+const unreadable = () => {
+  throw new Error('控え損ねた');
+};
 const NEXT = 'やめた後の頼み';
 /** 動いているCLIの代わり。自分の組を率いる。 */
 const startCli = () => spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
@@ -352,6 +355,13 @@ const CASES = [
     },
     'fail',
     /^前の会話を止めずに移した$/,
+  ],
+  [
+    '止め始めた時の様子を、試験の側が控え損ねた',
+    'handoffRest',
+    { ...handing(), clis: { held: unreadable, started: () => [] } },
+    'void',
+    /^引き継ぎの始まりを控えられない: 控え損ねた$/,
   ],
   [
     '止め始めた後に、前の会話が残りを書いた',

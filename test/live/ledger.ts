@@ -280,6 +280,8 @@ export class Ledger {
   /** 前の会話が、引き継ぎを始めた後も動いていた証拠。 */
   private readonly ghosts: string[] = [];
   private blind: string | undefined;
+  /** 様子を控える途中で、試験の側が失敗した引き継ぎ。 */
+  private readonly unseen = new Set<string>();
 
   constructor(
     private readonly cwd: string,
@@ -305,6 +307,7 @@ export class Ledger {
       } catch (error) {
         // ここで投げると、拡張機能が書けなかったと取り違える
         this.blind ??= messageOf(error);
+        if (meta.handoff !== undefined) this.unseen.add(meta.handoff.id);
       }
     };
     const create = hub.create.bind(hub);
@@ -332,7 +335,8 @@ export class Ledger {
     if (handoff.step !== 'moved') return;
     if (last?.handoff !== handoff.id) {
       this.moved.set(handoff.id, new Set(filesIn(this.cwd)));
-      this.ghosts.push('前の会話を止めずに移した');
+      // 止め始めたのに控え損ねたときは、拡張機能の失敗と取り違えない
+      if (!this.unseen.has(handoff.id)) this.ghosts.push('前の会話を止めずに移した');
       return;
     }
     this.moved.set(handoff.id, new Set(last.files.keys()));
