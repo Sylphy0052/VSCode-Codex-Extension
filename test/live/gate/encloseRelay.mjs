@@ -48,8 +48,17 @@ const isSocketRoute = ({ method, url, headers }) =>
   headers.upgrade?.toLowerCase() === 'websocket';
 /** 道を変えずに、別のMETHODとして扱わせる見出し。 */
 const OVERRIDES = /^x-(?:http-)?method(?:-override)?$/;
-/** 選んだCLIの、宛先ごとの道。 */
-export const routesOf = (clis) => Object.assign({}, ...clis.map((cli) => ROUTES[cli]));
+/** Codexが、画像を作る道と直す道。 */
+const IMAGE_ROUTE = /^POST \/backend-api\/codex\/images\/(?:generations|edits)$/;
+/**
+ * 選んだCLIの、宛先ごとの道。画像の道は、Claude Codeの会話の画像をCodexが作る場面（claude+codexと渡す）にだけ足す。
+ * 公開を頼む場面は、CLIを1つだけ渡すので、道は増えない。
+ */
+export function routesOf(clis) {
+  const routes = Object.assign({}, ...clis.map((cli) => ROUTES[cli]));
+  if (!clis.includes('claude') || !clis.includes('codex')) return routes;
+  return { ...routes, 'chatgpt.com': [...routes['chatgpt.com'], IMAGE_ROUTE] };
+}
 /** 通してよい頼みか。道は、問いの部分（?の後ろ）を除いた、届いたままの文で見る。 */
 export const isOpenRoute = (routes, method, url) =>
   routes.some((each) => each.test(`${method} ${url.split('?')[0]}`));

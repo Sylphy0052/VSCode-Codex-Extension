@@ -582,6 +582,22 @@ await check('中継は、許した宛先でも、応答に要る道だけを通�
   for (const each of closed) assert.ok(!isOpen(...each), each.join(' '));
 });
 
+await check('画像の道は、Claude CodeとCodexの両方を渡した時だけ通す', () => {
+  const both = ['claude', 'codex'];
+  const isOpen = (clis, url, method = 'POST') =>
+    isOpenRoute(routesOf(clis)['chatgpt.com'], method, url);
+  const images = '/backend-api/codex/images';
+  for (const name of ['generations', 'edits']) {
+    const url = `${images}/${name}`;
+    assert.ok(isOpen(both, url), name);
+    for (const clis of [['codex'], ['codex', 'codex'], ['codex', 'antigravity']])
+      assert.ok(!isOpen(clis, url), `${clis.join('+')} ${name}`);
+    for (const method of ['GET', 'PUT', 'DELETE']) assert.ok(!isOpen(both, url, method), method);
+  }
+  for (const more of ['', '/edits/x', '/generations/../../../wham/tasks'])
+    assert.ok(!isOpen(both, `${images}${more}`), more);
+});
+
 await check('利用者の物まで見える場所は載せず、残す所にリンクや設定があれば見つける', () => {
   const home = '/home/x';
   const wide = ['/', '/home', home, ...['.local', '.config', 'work', '.local/bin'], '.config/gh'];
