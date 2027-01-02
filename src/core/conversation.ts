@@ -615,6 +615,7 @@ export class Conversation {
         this.plans.waiting() !== undefined,
       letters: () => this.letters,
       putLetter: (item) => this.talk.put(item),
+      putPicture: (path, title) => this.talk.addPicture(randomUUID(), path, title),
       choose: (choice, note) => {
         this.record.choose(this.info.mode, choice);
         this.talk.notice('info', note);

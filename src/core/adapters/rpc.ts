@@ -101,16 +101,23 @@ export async function withRpc<T>(
     connect?: Connect | undefined;
     onNotification?: RpcOptions['onNotification'];
     limitMs?: number;
+    /** 時間が過ぎたときの理由。 */
+    late?: string;
+    /** 取りやめの知らせ。届いたらCLIを止め、その理由を投げる。 */
+    signal?: AbortSignal;
   },
   run: (rpc: Rpc) => Promise<T>,
 ): Promise<T> {
-  const { connect, args, cwd, onNotification, limitMs = ERRAND_MS } = options;
+  const { connect, args, cwd, onNotification, limitMs = ERRAND_MS, signal } = options;
+  signal?.throwIfAborted();
   const command = options.command();
   let fail: (error: Error) => void = () => undefined;
   const failed = new Promise<never>((_, reject) => {
     fail = reject;
   });
-  const timer = setTimeout(() => fail(new Error('CLIの返事が来ない')), limitMs);
+  const timer = setTimeout(() => fail(new Error(options.late ?? 'CLIの返事が来ない')), limitMs);
+  const onAbort = (): void => fail(signal?.reason as Error);
+  signal?.addEventListener('abort', onAbort);
   let rpc: Rpc | undefined;
   try {
     rpc = new Rpc({
@@ -125,6 +132,7 @@ export async function withRpc<T>(
     return await Promise.race([run(rpc), failed]);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
     rpc?.stop();
   }
 }

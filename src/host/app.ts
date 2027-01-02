@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { AgentProvider } from '../core/agent';
+import { ImageDesk } from '../core/image/desk';
 import { OldRecords } from '../core/lineage/old';
 import { withoutLinks } from '../core/notices';
 import { redact } from '../core/redact';
@@ -63,6 +64,7 @@ export function startApp(
     log: (line) => workLog.add(line),
     old: new OldRecords(globalStorageUri.fsPath),
     webGpt: new WebGptDesk(webGptHost),
+    images: new ImageDesk({ command: () => command('codex') }),
   });
   sweepImages(store);
   let focusedAt = vscode.window.state.focused ? Date.now() : undefined;

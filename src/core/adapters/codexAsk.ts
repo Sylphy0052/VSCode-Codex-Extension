@@ -12,6 +12,18 @@ export function serversOff(config: Raw): Raw {
   return Object.fromEntries(names.map((name) => [name, { enabled: false }]));
 }
 
+/** 残らない会話の設定。中の文に何が書いてあっても、作業場所の変更と、ほかの道具や通信を使わせない。 */
+export const closedThread = (config: Raw): Raw => ({
+  ...{ approvalPolicy: 'never', sandbox: 'read-only' },
+  config: {
+    mcp_servers: serversOff(config),
+    web_search: 'disabled',
+    agents: { enabled: false },
+    tools: { view_image: false },
+    features: { plugins: false, apps: false, hooks: false, shell_tool: false },
+  },
+});
+
 export function askCodex(
   { command, connect }: CodexOptions,
   { cwd, ref, question }: { cwd: string; ref: string; question: string },
@@ -34,15 +46,7 @@ export function askCodex(
     const { config } = await rpc.call('config/read', { cwd, includeLayers: false });
     const opened = await rpc.call('thread/fork', {
       ...{ threadId: ref, ephemeral: true, excludeTurns: true, cwd },
-      // 質問の文に何が書いてあっても、作業場所を変えさせない
-      ...{ approvalPolicy: 'never', sandbox: 'read-only' },
-      config: {
-        mcp_servers: serversOff(record(config)),
-        web_search: 'disabled',
-        agents: { enabled: false },
-        tools: { view_image: false },
-        features: { plugins: false, apps: false, hooks: false, shell_tool: false },
-      },
+      ...closedThread(record(config)),
     });
     fork = text(record(opened['thread'])['id']);
     if (fork === '') throw new Error('Codexが会話を複製できなかった');
