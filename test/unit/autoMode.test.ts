@@ -84,7 +84,9 @@ describe('Autoモードの確認', () => {
     ask.mockResolvedValueOnce(TURN_ON as never);
     mock.settings.set('autoMode', true);
     await first.change();
-    expect(ask.mock.calls).toEqual([[expect.any(String), expect.anything(), TURN_ON]]);
+    expect(ask.mock.calls).toEqual([
+      [expect.any(String), expect.anything(), 'オフに戻す', TURN_ON],
+    ]);
     expect(ask.mock.calls[0]?.[1]).toMatchObject({ modal: true });
     expect(isShown(first)).toBe(true);
 
@@ -101,6 +103,15 @@ describe('Autoモードの確認', () => {
     expect(isShown(window)).toBe(false);
     cancel?.();
     await settled();
+    expect(isShown(window)).toBe(false);
+    expect(mock.settings.has('autoMode')).toBe(false);
+  });
+
+  it('「オフに戻す」でも、設定をオフへ戻す', async () => {
+    const window = await open();
+    ask.mockResolvedValueOnce('オフに戻す' as never);
+    mock.settings.set('autoMode', true);
+    await window.change();
     expect(isShown(window)).toBe(false);
     expect(mock.settings.has('autoMode')).toBe(false);
   });

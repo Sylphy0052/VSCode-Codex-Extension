@@ -4,6 +4,7 @@ import { isAutoSet, turnAutoOff } from './settings';
 
 const CONFIRMED = 'autoMode.confirmed';
 const TURN_ON = 'オンにする';
+const TURN_OFF = 'オフに戻す';
 /** ほかのウィンドウで確かめたかを見直す間隔。確かめても、知らせは届かない。 */
 export const RECHECK_MS = 2_000;
 
@@ -13,7 +14,7 @@ export const RECHECK_MS = 2_000;
  */
 export class AutoMode {
   /** このウィンドウで働いているか。変えたら必ず画面を描き直し、表示と実際の動きをずらさない。 */
-  private isActive: boolean;
+  private isActive = false;
   /** 設定がオンになってから、このウィンドウで聞いたか。 */
   private hasAsked = false;
   private timer: NodeJS.Timeout | undefined;
@@ -21,9 +22,7 @@ export class AutoMode {
   constructor(
     private readonly memory: vscode.Memento,
     private readonly onChange: () => void,
-  ) {
-    this.isActive = this.isConfirmed();
-  }
+  ) {}
 
   /** 画面の表示と、聞くかどうかの判定の両方が読む。 */
   readonly isOn = (): boolean => this.isActive && isAutoSet();
@@ -64,10 +63,12 @@ export class AutoMode {
     // 答えを待つ間も、ほかのウィンドウで確かめれば働かせる
     this.follow();
     const detail =
-      '設定の「Agent Sessions: Auto Mode」がオンになった。権限が「確認を省く」の会話では、pushやマージも、取り消せない操作も、聞かずに実行する。自分でオンにした覚えが無ければキャンセルする。設定はオフへ戻る。';
+      '設定の「Agent Sessions: Auto Mode」がオンになった。権限が「確認を省く」の会話では、pushやマージも、取り消せない操作も、聞かずに実行する。自分でオンにした覚えが無ければ、オフに戻す。';
     const answer = await vscode.window.showWarningMessage(
       'Autoモードをオンにする？',
       { modal: true, detail },
+      // 初めに選ばれているのは1つめ。文を打っている間に出ても、Enterでオンにならない
+      TURN_OFF,
       TURN_ON,
     );
     // 聞いている間に、設定を戻したか、ほかのウィンドウで確かめた
