@@ -204,6 +204,8 @@ describe('旧版の設定', () => {
       'codex.model': 'machine-overridable',
       'codex.reasoningEffort': 'machine-overridable',
       'agent.sessionAutoName.enabled': 'window',
+      'agent.activityLog.enabled': 'window',
+      'agent.activityLog.dir': 'machine',
     });
   });
 
