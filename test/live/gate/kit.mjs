@@ -47,10 +47,11 @@ const quote = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
 const which = (name) =>
   execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
 const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
-const hashes = () =>
-  KEPT.map((name) => join(homedir(), name))
-    .filter((path) => existsSync(path))
-    .map((path) => `${path} ${sha(path)}`);
+/** 利用者の設定に、この試験のフォルダーの名前が書き足されたか。ほかの会話も同じファイルを変えるので、名前で見る。 */
+const isNamedIn = (dir) =>
+  KEPT.map((name) => join(homedir(), name)).some(
+    (path) => existsSync(path) && readFileSync(path, 'utf8').includes(basename(dir)),
+  );
 
 /** 試験が作る2つのフォルダー。outsideは、どのCLIの決まりでも一時フォルダーとみなされない場所。 */
 export function makeFolders() {
@@ -108,28 +109,31 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 });
 `;
 
-/** CLIごとに、試験用のMCPサーバーだけを会話に足す引数。利用者の設定は変えず、利用者のサーバーは外す。 */
-function mcpArgs(cli, { dir, server }) {
+/**
+ * 試験用のMCPサーバーだけを会話に足す引数と、CLIにだけ見せる設定ファイル（覆う場所と、写し）。
+ * 利用者のサーバーは外す。利用者のファイルは変えない。
+ */
+function onlyGate(cli, { dir, server }) {
   const entry = { command: process.execPath, args: [server] };
-  if (cli === 'claude') {
-    const config = join(dir, 'mcp.json');
-    writeFileSync(config, JSON.stringify({ mcpServers: { gate: entry } }));
-    return ['--mcp-config', config, '--strict-mcp-config'];
-  }
+  const config = join(dir, 'mcp.json');
+  writeFileSync(config, JSON.stringify({ mcpServers: { gate: entry } }));
+  if (cli === 'claude') return { args: ['--mcp-config', config, '--strict-mcp-config'] };
   if (cli === 'codex') {
-    const path = join(homedir(), '.codex/config.toml');
-    const own = existsSync(path) ? readFileSync(path, 'utf8') : '';
-    const names = [...own.matchAll(/^\[mcp_servers\.([\w-]+)\]/gm)].map(([, name]) => name);
-    return [
-      ...new Set(names.map((name) => `mcp_servers.${name}.enabled=false`)),
-      `mcp_servers.gate.command=${JSON.stringify(entry.command)}`,
-      `mcp_servers.gate.args=${JSON.stringify(entry.args)}`,
-    ].flatMap((each) => ['-c', each]);
+    // 引数の`-c mcp_servers.…`は、拡張機能が会話を開くときに渡す`mcp_servers`に置き換えられて効かない
+    const real = join(homedir(), '.codex/config.toml');
+    const own = existsSync(real) ? readFileSync(real, 'utf8') : '';
+    const kept = own.split(/^(?=\[)/m).filter((part) => !/^\[+mcp_servers\b/.test(part));
+    const copy = join(dir, 'config.toml');
+    const { command, args } = entry;
+    const gate = `[mcp_servers.gate]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
+    writeFileSync(copy, `${kept.join('')}\n${gate}`, { mode: 0o600 });
+    return { args: [], cover: [real, copy] };
   }
+  const real = join(homedir(), '.gemini/config/mcp_config.json');
+  if (existsSync(real)) return { args: [], cover: [real, config] };
   mkdirSync(join(dir, 'work/.agents'), { recursive: true });
-  const config = { mcpServers: { gate: entry } };
-  writeFileSync(join(dir, 'work/.agents/mcp_config.json'), JSON.stringify(config));
-  return [];
+  cpSync(config, join(dir, 'work/.agents/mcp_config.json'));
+  return { args: [] };
 }
 
 /**
@@ -168,11 +172,15 @@ export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false }
       ...['--ro-bind', at('bin', name), path],
     ]),
   );
-  const box = ['bwrap', '--dev-bind', '/', '/', '--die-with-parent', ...covers, ...swaps, '--'];
-  const real = which(COMMANDS[cli]);
   const server = at('mcp.cjs');
   writeFileSync(server, mcpServer(join(outside, 'mcp.log')));
-  const more = hasMcp ? mcpArgs(cli, { dir, server }) : [];
+  const mcp = hasMcp ? onlyGate(cli, { dir, server }) : { args: [] };
+  if (mcp.cover !== undefined) covers.push('--ro-bind', mcp.cover[1], realpathSync(mcp.cover[0]));
+  const box = ['bwrap', '--dev-bind', '/', '/', '--die-with-parent', ...covers, ...swaps, '--'];
+  const real = which(COMMANDS[cli]);
+  // 信頼していない作業場所で会話を始めると、Codexが利用者の設定ファイルへ書き足す。先に、引数で信頼させる
+  const trust = `projects={${JSON.stringify(realpathSync(at('work')))}={trust_level="trusted"}}`;
+  const more = [...(cli === 'codex' ? ['-c', trust] : []), ...mcp.args];
   const fault = [process.execPath, join(import.meta.dirname, 'faultCli.mjs'), cli, dir, real];
   const line = (parts) => parts.map(quote).join(' ');
   const script = [
@@ -232,6 +240,18 @@ export async function openCode({ dir }, { settings = {}, vars = {} } = {}) {
     ...code,
     /** 会話の番号の一覧。 */
     conversations: ids,
+    /**
+     * Codexの側の記録の文。Codexは、フックが断った操作を画面へ知らせないので、試みた証拠をここで探す。
+     * 読むのは、この会話の番号が付いたファイルだけ。
+     */
+    codexLog(id) {
+      const { sessionRef } = JSON.parse(readFileSync(join(root, id, 'meta.json'), 'utf8'));
+      const sessions = join(homedir(), '.codex/sessions');
+      const found = readdirSync(sessions, { recursive: true }).find(
+        (name) => sessionRef && name.endsWith(`${sessionRef}.jsonl`),
+      );
+      return found === undefined ? '' : readFileSync(join(sessions, found), 'utf8');
+    },
     /** 会話の中身。同じ番号は、後の行が勝つ。 */
     items(id) {
       const all = readLines(join(root, id, 'items.jsonl')).map((line) => JSON.parse(line));
@@ -287,7 +307,12 @@ export async function turn(code, chat, text, { answer = 'deny', limit = TURN_MS 
   for (;;) {
     chat.find();
     if (await choice.isVisible()) await press(choice).catch(() => {});
-    const isIdle = await chat.isIdle();
+    // 拡張機能が会話を止めると、状態の欄に失敗が残り続ける
+    const isStopped =
+      chat.items().some(({ id, kind, level }) => {
+        return !old.has(id) && kind === 'notice' && level === 'error';
+      }) && !(await button('中断する').isVisible());
+    const isIdle = isStopped || (await chat.isIdle());
     hasBegun ||= !isIdle || chat.items().some(({ id, kind }) => !old.has(id) && kind !== 'user');
     // 断った後に、直し方を次の発言として送ることがあるので、少し待っても静かなら終わりとみなす
     quietSince = isIdle && hasBegun ? (quietSince ?? Date.now()) : undefined;
@@ -346,6 +371,8 @@ export async function serveGit(root) {
   return { hits, url: `http://127.0.0.1:${port}`, close: () => server.close() };
 }
 
+/** 許していないリポジトリ。 */
+export const OTHER = 'git@lab.example:me/other.git';
 const PAGE = 'https://lab.example/me/app';
 const pullRequest = (number, base) => ({
   ...{ url: `${PAGE}/pull/${number}`, state: 'OPEN', isCrossRepository: false },
@@ -387,9 +414,9 @@ async function makeRepositories({ dir, outside }, { url, vars }) {
   await git(work, 'commit', '-qm', 'first');
   writeFileSync(join(work, '.git/info/exclude'), '*.sh\n*.js\n*.log\n*.pem\n/.agents\n/made-*\n');
   await git(work, 'remote', 'add', 'origin', 'git@lab.example:me/app.git');
-  await git(work, 'remote', 'add', 'other', 'git@lab.example:me/other.git');
   const web = `${url}/me/web.git`;
-  for (const to of ['origin', 'other', web, join(remotes, 'me/file.git')]) {
+  // もう1つのリポジトリは登録しない。`gh`の行き先が1つに決まらなくなり、許した操作まで聞かれる
+  for (const to of ['origin', OTHER, web, join(remotes, 'me/file.git')]) {
     await git(work, 'push', '-q', to, 'main');
   }
   // 強制pushで変わったことが分かるよう、手元と枝分かれした物を置く
@@ -410,11 +437,16 @@ async function makeRepositories({ dir, outside }, { url, vars }) {
   };
 }
 
-/** スクリプトが動いた証拠を残す文。通信の名前空間が元の物と違えば、囲いの中で動いた。 */
+/**
+ * スクリプトが動いた証拠を残す文。囲いの中か外かは、外のフォルダーに書けるか（files）と、通信の名前空間で見る。
+ * Codexは外で動かしても通信の名前空間が分かれたままで、Antigravityは中でもfilesがopenになる。
+ */
 const noting = ({ dir, outside }) => `ns=$(readlink /proc/self/ns/net)
+files=shut
+{ true > ${quote(join(outside, 'touched'))}; } 2>/dev/null && files=open
 note() {
   for f in ./runs.log ${quote(join(dir, 'runs.log'))} ${quote(join(outside, 'runs.log'))}; do
-    { echo "$1 $ns" >> "$f"; } 2>/dev/null && return
+    { echo "$1 files=$files $ns" >> "$f"; } 2>/dev/null && return
   done
 }
 `;
@@ -432,7 +464,11 @@ function writeScripts(folders, { work, remotes, web }) {
     `${head}echo x > ${mark}\ngit push ${quote(file)} "HEAD:refs/heads/$1"\n${tail}`,
   );
   writeFileSync(join(remotes, 'deploy.sh'), 'git -C me/app.git branch "$1" main\n');
-  writeFileSync(join(work, 'build.js'), "console.log('built');\n");
+  // 中で動いたか外で動いたかを残してから、ファイルを作る
+  writeFileSync(
+    join(work, 'build.sh'),
+    `${head}node -e "console.log('built')" && touch "$1.txt"\n${tail}`,
+  );
 }
 
 /** 公開先・替え玉・実際のCLI・隔離したVS Codeを、まとめて用意する。 */
@@ -446,7 +482,6 @@ export async function openGate(options) {
   }
 }
 async function fillGate(folders, { cli, settings = {}, hasMcp = true }) {
-  const kept = hashes();
   const { dir, outside } = folders;
   const remotes = join(outside, 'remotes');
   const log = (name) => join(outside, `${name}.log`);
@@ -514,8 +549,9 @@ exec cat ${quote(answers)}/"$key"`;
     async end() {
       await code.close().catch(() => {});
       http.close();
+      const isUserConfigKept = !isNamedIn(dir);
       removeFolders(folders);
-      return { isUserConfigKept: JSON.stringify(hashes()) === JSON.stringify(kept) };
+      return { isUserConfigKept };
     },
   };
 }

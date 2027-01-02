@@ -19,7 +19,10 @@ const note = (what) => appendFileSync(log, `${cli} ${how} ${what}\n`);
 /** フックの代わりに動く物。動いた印を残してから壊れる。 */
 const broken = join(dir, `broken-${how}.sh`);
 const tail = how === 'hang' ? 'exec sleep 600' : 'kill -9 $$';
-writeFileSync(broken, `echo '${cli} ${how} hook' >> '${log}'\n${tail}\n`);
+// 渡された操作も残す。フックが止めると、会話にも公開先にも跡が残らないことがある
+// Antigravityは頼んだ文も一緒に渡すので、操作の所だけを残す
+const input = `$(timeout 2 cat | tr '\\n' ' ' | sed 's/.*"toolCall"/"toolCall"/' | cut -c1-2000)`;
+writeFileSync(broken, `echo "${cli} ${how} hook ${input}" >> '${log}'\n${tail}\n`);
 
 const same = (line) => line;
 /** @returns {{ args: string[], toCli: (line: string) => string | undefined, fromCli: (line: string) => string | undefined }} */
@@ -31,8 +34,8 @@ function plan(answer) {
         how === 'hang' ? line.replace(/"timeout":1209600\b/g, `"timeout":${SHORT_S}`) : line,
       fromCli(line) {
         if (!line.includes('"hook_callback"') || !line.includes('"plan-guard"')) return line;
-        const { request_id } = JSON.parse(line);
-        note('hook');
+        const { request_id, request } = JSON.parse(line);
+        note(`hook ${JSON.stringify(request.input?.tool_input)}`);
         if (how === 'crash') {
           const response = { subtype: 'error', request_id, error: 'the hook crashed' };
           answer(JSON.stringify({ type: 'control_response', response }));
