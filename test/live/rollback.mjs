@@ -125,7 +125,8 @@ function databases() {
   return [at('user/User/globalStorage/state.vscdb'), ...paths.filter((path) => existsSync(path))];
 }
 function stateIn(path, change) {
-  const db = new DatabaseSync(path);
+  // 開いているVS Codeが書いている間は待つ
+  const db = new DatabaseSync(path, { timeout: 10_000 });
   try {
     const row = db.prepare('select value from ItemTable where key = ?').get(ID);
     const state = JSON.parse(String(row?.value ?? '{}'));
@@ -287,6 +288,8 @@ async function visit(label, act, more = {}) {
 const openSide = (page, name) =>
   page.locator(`.activitybar a.action-label[aria-label^="${name}"]`).first().click();
 const row = (page, text) => page.locator('.pane-body .monaco-list-row', { hasText: text });
+/** 前の会話の一覧に、CLIの側の会話が並ぶのを待つ長さ。拡張機能は、CLIの返事を30秒まで待つ。 */
+const LISTING_MS = 40_000;
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 async function until(what, isDone) {
   for (const end = Date.now() + 20_000; !(await isDone()); await pause(200)) {
@@ -559,7 +562,7 @@ try {
         await old.waitFor();
         // CLIの側の会話は後から並び、行がずれる。並び終わるまで押さない
         const rows = page.locator('.quick-input-list .monaco-list-row');
-        await rows.filter({ hasText: OLD_TEXT }).waitFor();
+        await rows.filter({ hasText: OLD_TEXT }).waitFor({ timeout: LISTING_MS });
         await pause(1_000);
         tried.newVersionListed = [NEW_TEXT, OLD_TEXT];
       });
@@ -683,7 +686,9 @@ async function swapWhileOpen(code) {
       .locator('.activitybar a.action-label[aria-label^="Agent Sessions"]')
       .waitFor({ timeout: 40_000 });
     await window.command('Agent Sessions: 前の会話を開く');
-    await window.page.locator('.quick-input-list .monaco-list-row', { hasText: text }).waitFor();
+    await window.page
+      .locator('.quick-input-list .monaco-list-row', { hasText: text })
+      .waitFor({ timeout: LISTING_MS });
     await window.page.keyboard.press('Escape');
   };
   await check('rollbackWindows', async ({ tried }) => {
