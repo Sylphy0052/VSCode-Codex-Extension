@@ -84,7 +84,7 @@ HTMLの資料（`src/webview/viewer/`）は、中のスクリプトを動かす�
 - テスト名は振る舞いを日本語で書く
 - Arrange-Act-Assertで組み、異常系を入れる
 - `test/unit/`と`test/e2e/`は、実CLIを起動せずにテストする。CLIのやり取りは、本物を動かして得た形を使う
-- CLIの実装を変えたら`npm run test:live`と`npm run test:live:ui`も通す。どちらも、利用者の鍵も公開先への道も無い囲い（`test/live/gate/enclose.mjs`）の中で動く。2つのCLIが要る場面の流し方は、`test/live/start.mjs`の冒頭にある。ログイン済みのCLIが要り、利用枠を使うので、`npm run check`には入れていない
+- CLIの実装を変えたら`npm run test:live`と`npm run test:live:ui`も通す。どちらも、利用者の鍵も公開先への道も無い囲い（`test/live/gate/enclose.mjs`）の中で動く。流し方と合否の決まりは、[`test/live/gate/README.md`](test/live/gate/README.md)にある。ログイン済みのCLIが要り、利用枠を使うので、`npm run check`には入れていない
 - 挙動を変えるPRで足すテストの条件は[AGENTS.md](AGENTS.md)にある
 
 ## 変更を入れるときの流れ
