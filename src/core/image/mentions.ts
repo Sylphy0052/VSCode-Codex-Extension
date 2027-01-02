@@ -21,7 +21,7 @@ const MAX_TRIES = 1_000;
 /** その読み方の場所には、ファイルが無いと分かる失敗。 */
 const ABSENT = new Set(['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'ERR_INVALID_ARG_VALUE']);
 
-/** ファイルの時刻は、時計より少し前の値になることがある。早めに見て、重なった分は会話の側で除く。 */
+/** ファイルの時刻は、時計より少し前の値になることがある。早めに見て、重なった分は呼ぶ側で除く。 */
 const CLOCK_GAP_MS = 50;
 
 export interface Found {

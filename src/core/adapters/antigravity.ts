@@ -135,6 +135,8 @@ class AntigravitySession implements AgentSession {
   private saidId = '';
   /** 作った画像を、最後に探した時刻。 */
   private lookedAt = Date.now();
+  /** 出した画像の場所。 */
+  private readonly shown = new Set<string>();
   /** 下位のエージェントを始めたことがあるか。次の応答の間に画像を作り終えることもあるので、戻さない。 */
   private hasSpawned = false;
   /** 途中へ伝えて、まだ読まれていない指示と、伝えたときに届いていた文の番号。 */
@@ -589,7 +591,9 @@ class AntigravitySession implements AgentSession {
       }
     }
     const added = newPicturesIn(folders, lookedAt);
-    [...new Set([...told.paths.filter(isOwn), ...added.paths])].forEach((path, at) => {
+    const fresh = added.paths.filter((path) => !this.shown.has(path));
+    [...new Set([...told.paths.filter(isOwn), ...fresh])].forEach((path, at) => {
+      this.shown.add(path);
       const [id, title] = [`image:${run}:${turn}:${at}`, basename(path)];
       this.start.emit({ type: 'image', id, source: { path }, title });
     });
