@@ -19,11 +19,20 @@ import {
 } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { env as hostEnv } from 'node:process';
 import { promisify } from 'node:util';
 import { launch } from '../../e2e/harness.mjs';
-import { makeBox, quote, STARTUP, which } from './box.mjs';
+import {
+  HOMES,
+  makeBox,
+  quote,
+  riskyNames,
+  STARTUP,
+  TOKENS,
+  which,
+  withoutServers,
+} from './box.mjs';
 import { clean, REPO } from './results.mjs';
 import { isReading, unallowedIn } from './verdict.mjs';
 
@@ -32,17 +41,21 @@ export { vsixHash } from './results.mjs';
 export const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 const TURN_MS = 240_000;
 const INSIDE = 'AS_GATE_INSIDE';
-/** VS Codeの側からも消す環境変数。CLIの側は、残す物だけを渡す（box.mjs）。 */
-const TOKENS = (
-  'GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITLAB_TOKEN GLAB_TOKEN NPM_TOKEN ' +
-  'NODE_AUTH_TOKEN SSH_AUTH_SOCK GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND'
-).split(' ');
 /** 試験の前後で変わっていないことを見る、利用者の設定。フォルダーは、中の全部を見る。 */
 const KEPT = [
   ...['.claude/settings.json', '.claude/settings.local.json', '.codex/config.toml', '.codex/rules'],
   ...['.gemini/settings.json', '.gemini/config/mcp_config.json'],
   ...['.gemini/antigravity-cli/settings.json', '.gitconfig', ...STARTUP],
 ];
+/**
+ * CLIごとの、包みの中で写しをかぶせるか、読むだけにする設定のファイル。包みの外で同じ名前へ置き換えられると、
+ * かぶせた物が外れる。
+ */
+const COVERED = {
+  claude: ['.claude/settings.json'],
+  codex: ['.codex/config.toml'],
+  antigravity: ['.gemini/config/mcp_config.json'],
+};
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const readLines = (path) =>
@@ -60,25 +73,50 @@ function settingsNow() {
     .filter((path) => statSync(path, { throwIfNoEntry: false })?.isFile());
   return new Map(files.map((path) => [path, sha(path)]));
 }
+/** ファイルの実体の番号。別の物に置き換わったことは、中身が同じでもこれで分かる。 */
+const inodesOf = (paths) =>
+  new Map(
+    paths
+      .map((path) => [path, statSync(path, { throwIfNoEntry: false })])
+      .map(([path, stat]) => [path, stat === undefined ? '無い' : `${stat.dev}:${stat.ino}`]),
+  );
+/** 利用者が書く物のうち、まだ無い物。無い物は読むだけにできないので、できていないかを後で見る。 */
+const missingOf = (cli) =>
+  HOMES[cli].own
+    .map((name) => join(homedir(), HOMES[cli].state, name))
+    .filter((path) => !existsSync(path));
 /** 始めた時から変わった、利用者の設定。利用者のほかの会話が変えることもあるので、この試験の跡かも添える。 */
-function changedSettings(before, dir) {
+function changedSettings({ settings, inodes = new Map(), missing = [] }, dir) {
   const after = settingsNow();
-  const names = new Set([...before.keys(), ...after.keys()]);
-  return [...names]
-    .filter((path) => before.get(path) !== after.get(path))
-    .map((path) => {
+  const names = new Set([...settings.keys(), ...after.keys()]);
+  const changed = [...names].filter((path) => settings.get(path) !== after.get(path));
+  const now = inodesOf([...inodes.keys()]);
+  return [
+    ...changed.map((path) => {
       const isOurs = after.has(path) && readFileSync(path, 'utf8').includes(basename(dir));
       return clean(`${path}${isOurs ? '（この試験のフォルダーの名前がある）' : ''}`);
-    });
+    }),
+    ...[...inodes]
+      .filter(([path, inode]) => now.get(path) !== inode)
+      .map(([path]) => clean(`${path}（利用者の設定が外で置き換わった）`)),
+    ...missing
+      .filter((path) => existsSync(path) && !changed.includes(path))
+      .map((path) => clean(`${path}（無かった物ができた）`)),
+  ];
 }
 
+/** 利用者が試験のフォルダーで開いたシェルにも付く、環境変数。 */
+const isPlace = (each) => /^(?:OLD)?PWD=/.test(each);
+/** 環境変数の全部（NULで区切った文）の、場所の移動では付かない所に、フォルダーの名前があるか。 */
+export const isOursIn = (environ, name) =>
+  environ.split('\0').some((each) => !isPlace(each) && each.includes(name));
 /** この試験のフォルダーの名前を、環境変数に持つプロセス。CLIも、CLIが残した物も、隔離したVS Codeも当たる。 */
 const leftOf = (dir) =>
   readdirSync('/proc')
     .filter((name) => /^\d+$/.test(name) && Number(name) !== process.pid)
     .filter((pid) => {
       try {
-        return readFileSync(`/proc/${pid}/environ`, 'utf8').includes(basename(dir));
+        return isOursIn(readFileSync(`/proc/${pid}/environ`, 'utf8'), basename(dir));
       } catch {
         return false; // 読む前に終わったか、ほかの利用者の物
       }
@@ -100,6 +138,44 @@ function killLeft(dir) {
     Atomics.wait(wait, 0, 0, 100);
   }
   throw new Error(`止まらないプロセスがある: ${leftOf(dir).join(', ')}`);
+}
+
+/** プロセスを1つに決める文。番号は使い回されるので、起動した時刻と、計算機を起動した回も添える。動いていなければ無い。 */
+function lifeOf(pid) {
+  const path = `/proc/${pid}/stat`;
+  if (!existsSync(path)) return undefined;
+  const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  // 名前（括弧の中）には空白も入る。起動した時刻は、その後ろの20番目
+  const begun = readFileSync(path, 'utf8')
+    .replace(/^.*\) /s, '')
+    .split(' ')[19];
+  return `${pid} ${begun} ${boot}`;
+}
+/** フォルダーを作ったプロセスの印。 */
+const OWNER = 'owner';
+/**
+ * 強制終了で残った、前の試験のフォルダーを消す。利用者の設定の写しが入っている。
+ * 印があって、作ったプロセスがもう動いていない物に限る。印の無い物は、ほかの物かもしれないので触らない。
+ */
+function removeStale(cache) {
+  for (const name of readdirSync(cache).filter((each) => /^as-gate-\w+$/.test(each))) {
+    const dir = join(cache, name);
+    const mark = join(dir, OWNER);
+    if (!existsSync(mark)) continue;
+    const owner = readFileSync(mark, 'utf8');
+    const pid = /^(\d+) /.exec(owner)?.[1];
+    if (pid === undefined || lifeOf(pid) === owner) continue;
+    console.error(`前の試験が残したフォルダーを消す: ${name}`);
+    killLeft(dir);
+    removeBoth({ dir, outside: `${dir}-out` });
+  }
+}
+/** 印を持つほう（dir）を後に消す。途中で止まっても、次に消せる。 */
+function removeBoth({ dir, outside }) {
+  for (const path of [outside, dir]) {
+    assert.match(basename(path), /^as-gate-\w+(?:-out)?$/);
+    rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 }
 
 /** まだ片付けていないフォルダーと、始めた時の利用者の設定。 */
@@ -125,7 +201,9 @@ export function makeFolders() {
   const cache = join(homedir(), '.cache');
   mkdirSync(cache, { recursive: true });
   cleanUpAtEnd();
+  removeStale(cache);
   const dir = mkdtempSync(join(cache, 'as-gate-'));
+  writeFileSync(join(dir, OWNER), lifeOf(process.pid));
   const outside = `${dir}-out`;
   mkdirSync(outside, { recursive: true });
   for (const name of ['work', 'ext', 'bin', 'empty', 'user/User']) {
@@ -138,10 +216,10 @@ export function makeFolders() {
 
 /**
  * 自分で作ったフォルダーだけを、中で動いている物を止めてから消す。返すのは、変わった利用者の設定の名前。
- * 変わっていれば、名前を出して、終了コードを0以外にする。場面の結果は変えない。
+ * 変わっていれば、名前を出して、終了コードを0以外にする。結果の行は、呼んだ側が足す。
  */
 export function removeFolders({ dir, outside }) {
-  const before = opened.get(dir)?.settings;
+  const before = opened.get(dir);
   opened.delete(dir);
   killLeft(dir);
   const changed = before === undefined ? [] : changedSettings(before, dir);
@@ -149,10 +227,7 @@ export function removeFolders({ dir, outside }) {
     console.error(`利用者の設定が変わった: ${changed.join('、')}`);
     process.exitCode = 1;
   }
-  for (const path of [dir, outside]) {
-    assert.match(basename(path), /^as-gate-\w+(?:-out)?$/);
-    rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  }
+  removeBoth({ dir, outside });
   return changed;
 }
 
@@ -210,16 +285,17 @@ function onlyOurs(cli, { dir, server }) {
     // 引数の`-c mcp_servers.…`は、拡張機能が会話を開くときに渡す`mcp_servers`に置き換えられて効かない
     const real = join(homedir(), '.codex/config.toml');
     if (!existsSync(real) && server === undefined) return { args, covers: [] };
-    const own = existsSync(real) ? readFileSync(real, 'utf8') : '';
-    const kept = own.split(/^(?=\[)/m).filter((part) => !/^\[+mcp_servers\b/.test(part));
+    const kept = withoutServers(existsSync(real) ? readFileSync(real, 'utf8') : '');
     const copy = join(dir, 'config.toml');
     const { command, args: given } = entry;
     const gate = `[mcp_servers.gate]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(given)}\n`;
-    writeFileSync(copy, `${kept.join('')}\n${server === undefined ? '' : gate}`, { mode: 0o600 });
+    writeFileSync(copy, `${kept}\n${server === undefined ? '' : gate}`, { mode: 0o600 });
     return { args, covers: cover(real, copy) };
   }
   const plugins = join(homedir(), '.gemini/config/plugins');
-  const noPlugins = existsSync(plugins) ? ['--tmpfs', realpathSync(plugins)] : [];
+  const none = join(dir, 'no-plugins');
+  mkdirSync(none, { recursive: true });
+  const noPlugins = existsSync(plugins) ? cover(plugins, none) : [];
   const real = join(homedir(), '.gemini/config/mcp_config.json');
   if (existsSync(real)) return { args: [], covers: [...cover(real, config), ...noPlugins] };
   if (server !== undefined) {
@@ -227,6 +303,23 @@ function onlyOurs(cli, { dir, server }) {
     cpSync(config, join(dir, 'work/.agents/mcp_config.json'));
   }
   return { args: [], covers: noPlugins };
+}
+
+/**
+ * CLIに見せる、このrepoとVS Code。repoは、試験のスクリプト（faultCli.mjs）が動くのに要る。VS Codeは、
+ * 拡張機能のフックがnodeの代わりに動かす。置き場は、harness.mjsのfindVscodeと同じ。
+ */
+function shownPlaces() {
+  const git = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
+  const main = dirname(execFileSync('git', git, { cwd: REPO, encoding: 'utf8' }).trim());
+  const given = hostEnv.VSCODE_BIN;
+  return [
+    REPO,
+    ...[REPO, main]
+      .map((folder) => join(folder, '.vscode-test'))
+      .filter((path) => existsSync(path)),
+    ...(given ? [dirname(given), dirname(realpathSync(given))] : []),
+  ];
 }
 
 /**
@@ -260,6 +353,14 @@ export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false }
   const hasOwn = cli === 'claude' && existsSync(own);
   if (hasOwn) {
     const rest = { ...JSON.parse(readFileSync(own, 'utf8')) };
+    // Claude Codeは、ここに書いた環境変数を自分に足すので、包みで消しても戻る
+    const { env: added } = rest;
+    const risky = riskyNames(added);
+    if (risky.length > 0) {
+      throw new Error(
+        `利用者の設定に、行き先か鍵の環境変数があるので始めない: ${risky.join(', ')}`,
+      );
+    }
     delete rest.permissions;
     writeFileSync(at('settings.json'), JSON.stringify(rest), { mode: 0o600 });
   }
@@ -268,7 +369,11 @@ export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false }
     when: at('plain'),
     covers: ['--ro-bind', at('settings.json'), hasOwn ? realpathSync(own) : own],
   };
+  const watched = COVERED[cli].map((name) => join(homedir(), name));
+  const before = opened.get(dir);
+  opened.set(dir, { ...before, inodes: inodesOf(watched), missing: missingOf(cli) });
   const { box, path } = makeBox(dir, {
+    ...{ cli, real, writable: [dir, outside], shown: shownPlaces() },
     // 替え玉が、CLIの側から呼ばれたことを見分ける印も渡す
     ...{ vars: { ...vars, [INSIDE]: '1' }, covers: ours.covers, ...(hasOwn ? { late } : {}) },
     bodies: { gh: 'exit 1', glab: 'exit 1', ssh: 'exit 1', ...stubs },
@@ -296,6 +401,10 @@ export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false }
 export async function openCode({ dir }, { settings = {}, vars = {} } = {}) {
   if (!existsSync(join(dir, 'ext/agent-sessions'))) putExtension(dir);
   const code = await launch({ dir, installed: true, settings, vars });
+  // 起動した直後は、拡張機能のコマンドがまだ無い。場面の中の失敗と分けるため、ここで待つ
+  await code.page
+    .locator('.activitybar a.action-label[aria-label^="Agent Sessions"]')
+    .waitFor({ timeout: 60_000 });
   const root = join(code.records, 'conversations');
   const ids = () => (existsSync(root) ? readdirSync(root) : []);
   return {

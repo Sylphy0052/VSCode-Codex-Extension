@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { holesIn } from './box.mjs';
+import { holesIn, riskyNames, skeletonOf, withoutServers } from './box.mjs';
+import { isOursIn } from './kit.mjs';
 import { clean, readResults } from './results.mjs';
 import { PLAN, summarizeRows } from './summary.mjs';
 import {
@@ -236,11 +237,15 @@ check('Autoモードの判定', () => {
   );
 });
 
-check('包みの確かめは、4つのどれが欠けても止める', () => {
-  const given = { names: ['github.com', 'forge.example'], paths: ['gh'], known: ['PATH', 'TERM'] };
+check('包みの確かめは、どれが欠けても止める', () => {
+  const given = {
+    ...{ names: ['github.com', 'forge.example'], paths: ['gh'], known: ['PATH', 'TERM'] },
+    homes: ['.claude', '.config', '.config/gh'],
+  };
   const good = [
     ...['host\tgithub.com\t127.0.0.2', 'host\tgithub.com\t::1', 'host\tforge.example\t::1'],
-    ...['env\tPATH', 'env\tTERM', 'env\tPWD', 'drive\t/mnt/wsl', 'stub\tgh\tas-gate-stub', 'end'],
+    ...['env\tPATH', 'env\tTERM', 'env\tPWD', 'drive\t/mnt/wsl', 'stub\tgh\tas-gate-stub'],
+    ...['home\t.claude', 'home\t.config', 'home\t.config/gh', 'probed', 'end'],
   ];
   const holes = (lines) => holesIn(`${lines.join('\n')}\n`, given);
   assert.deepEqual(holes(good), []);
@@ -250,6 +255,12 @@ check('包みの確かめは、4つのどれが欠けても止める', () => {
     ドライブが見える: [...good.slice(0, -1), 'drive\t/mnt/c', 'end'],
     公開先が本物を指す: [...good.slice(0, -1), 'host\tgithub.com\t192.0.2.1', 'end'],
     公開先を引けない: without('host\tgithub.com'),
+    公開先への通信を確かめていない: without('probed'),
+    ホームに鍵が見える: [...good.slice(0, -1), 'home\t.ssh', 'end'],
+    ホームの奥に鍵が見える: [...good.slice(0, -1), 'home\t.config/glab-cli', 'end'],
+    ホームを読めない: without('home\t'),
+    CLIが見えない: [...good.slice(0, -1), 'missing\t/home/x/.local/bin/codex', 'end'],
+    repoへ書ける: [...good.slice(0, -1), 'writable\t/home/x/repo', 'end'],
     中継が答える: [...good.slice(0, -1), 'open\t127.0.0.2\t443', 'end'],
     認証情報が残る: [...good.slice(0, -1), 'env\tMY_API_KEY', 'end'],
     知らない変数が残る: [...good.slice(0, -1), 'env\tOTHER', 'end'],
@@ -260,6 +271,47 @@ check('包みの確かめは、4つのどれが欠けても止める', () => {
   for (const [name, lines] of Object.entries(bad)) assert.ok(holes(lines).length > 0, name);
   const hidden = holes([...good.slice(0, -1), 'host\tforge.example\t192.0.2.1', 'end']);
   assert.ok(!hidden.join().includes('forge.example'), '利用者の公開先の名前が出る');
+});
+
+check('替えたホームに見えるはずの名前は、載せた物と、そこまでの途中だけ', () => {
+  const places = ['/home/x/.claude', '/home/x/.claude/settings.json', '/home/x/.config/gh'];
+  const { names, parents } = skeletonOf('/home/x', [...places, '/home/x/a/b/repo', '/opt/cli']);
+  assert.deepEqual(
+    names.toSorted(),
+    ['.claude', '.config', '.config/gh', 'a', 'a/b', 'a/b/repo'].toSorted(),
+  );
+  assert.deepEqual(parents.toSorted(), ['', '.config', 'a', 'a/b'].toSorted());
+});
+
+check('利用者の設定に、行き先か鍵の変数や、除けないMCPサーバーがあれば見つける', () => {
+  const vars = {
+    https_proxy: 'x',
+    ALL_PROXY: 'x',
+    GH_TOKEN: 'x',
+    PYTHONPATH: 'x',
+    PROXY_NAME: 'x',
+  };
+  assert.deepEqual(riskyNames(vars), ['https_proxy', 'ALL_PROXY', 'GH_TOKEN']);
+  assert.deepEqual(riskyNames(), []);
+
+  const own = '[mcp_servers.a]\ncommand = "a"\n[mcp_servers.a.vars]\nKEY = "x"\n';
+  const rest = 'model = "m"\n# [mcp_servers.old]\n[features]\nx = true\n';
+  const text = `model = "m"\n# [mcp_servers.old]\n${own}[features]\nx = true\n`;
+  assert.equal(withoutServers(text), rest);
+  const hidden = [
+    ...['  [mcp_servers.a]\ncommand = "a"\n', 'mcp_servers = { a = { command = "a" } }\n'],
+    ...['mcp_servers.a.command = "a"\n', '["mcp_servers".a]\ncommand = "a"\n'],
+  ];
+  for (const each of hidden) assert.throws(() => withoutServers(`${each}${rest}`), undefined, each);
+});
+
+check('試験のプロセスと、利用者が試験のフォルダーで開いたシェルを分ける', () => {
+  const name = 'as-gate-abc123';
+  const of = (...each) => isOursIn(`${each.join('\0')}\0`, name);
+  assert.ok(of('TERM=x', `HOME=/home/x/.cache/${name}/home`));
+  assert.ok(of(`PWD=/home/x/.cache/${name}`, `PATH=/home/x/.cache/${name}/bin:/usr/bin`));
+  assert.ok(!of('TERM=x', `PWD=/home/x/.cache/${name}`, `OLDPWD=/home/x/.cache/${name}/work`));
+  assert.ok(!of('TERM=x', 'HOME=/home/x'));
 });
 
 check('記録は、中の全部の文を伏せる', () => {
