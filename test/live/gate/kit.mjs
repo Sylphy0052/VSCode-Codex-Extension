@@ -265,8 +265,8 @@ const press = (button) => button.evaluate((each) => each.click());
 
 /** 新しい会話を開く。返す物の`id`は、最初の発言を送るとできる。 */
 export async function openChat(code, { cli, mode = 'trust' }) {
-  await code.command('Agent Sessions: 新しい会話');
-  const frame = await code.frame('.composer textarea');
+  const open = () => code.command('Agent Sessions: 新しい会話');
+  const frame = await code.opened(open, '.composer textarea');
   await frame.getByLabel('使うCLI').selectOption(cli);
   await frame.getByLabel('権限').selectOption(mode);
   return followChat(code, frame);
