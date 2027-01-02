@@ -9,6 +9,8 @@ import {
   type LoginState,
   type ToClis,
 } from '../../shared/model';
+import type { Period, UsageView } from '../../shared/spent';
+import { Periods, Usage } from './Usage';
 
 type Confirm = Extract<ToClis, { type: 'confirm' }>;
 type Post = (message: FromClis) => void;
@@ -27,12 +29,19 @@ const STATES: Record<AffectedChat['state'], string> = {
 
 export function App({ post }: { post: Post }) {
   const [clis, setClis] = useState<CliView[] | undefined>(undefined);
+  const [usage, setUsage] = useState<UsageView | undefined>(undefined);
+  const [period, setPeriod] = useState<Period>('week');
   const [confirm, setConfirm] = useState<Confirm | undefined>(undefined);
   /** 会話を止めて、ログアウトのコマンドが終わるのを待っているCLI。 */
   const [leaving, setLeaving] = useState<CliId | undefined>(undefined);
   const [failure, setFailure] = useState<string | undefined>(undefined);
   useEffect(() => {
     const receive = ({ data }: MessageEvent<ToClis>): void => {
+      if (data.type === 'usage') {
+        // ログアウトの途中の表示には関わらない
+        setUsage(data.usage);
+        return;
+      }
       if (data.type === 'clis') setClis(data.clis);
       setConfirm((now) =>
         data.type === 'clis' ? now : data.type === 'confirm' ? data : undefined,
@@ -59,8 +68,17 @@ export function App({ post }: { post: Post }) {
           ログアウトしていない。{failure}
         </p>
       )}
+      <Periods usage={usage} period={period} onChange={setPeriod} />
       {clis.map((view) => (
-        <Cli key={view.cli} view={view} post={post}>
+        <Cli
+          key={view.cli}
+          view={view}
+          post={post}
+          usage={
+            usage !== undefined &&
+            'tables' in usage && <Usage table={usage.tables[period][view.cli]} />
+          }
+        >
           {leaving === view.cli && <p role="status">会話を止めている。止まったらログアウトする</p>}
           {confirm?.cli === view.cli && (
             <Logout
@@ -83,9 +101,11 @@ export function App({ post }: { post: Post }) {
 interface CliProps {
   view: CliView;
   post: Post;
+  /** 使った量の表。まだ読んでいないか、読めなければ無い。 */
+  usage: preact.ComponentChildren;
   children: preact.ComponentChildren;
 }
-function Cli({ view: { cli, info, isReading }, post, children }: CliProps) {
+function Cli({ view: { cli, info, isReading }, post, usage, children }: CliProps) {
   const name = CLI_NAMES[cli];
   return (
     <section class="cli" aria-label={name} aria-busy={isReading}>
@@ -96,6 +116,7 @@ function Cli({ view: { cli, info, isReading }, post, children }: CliProps) {
         <Info info={info} isReading={isReading} post={post} />
       )}
       {children}
+      {usage}
       {info !== undefined && <Limits info={info} />}
     </section>
   );

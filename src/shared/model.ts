@@ -1,5 +1,7 @@
 /** 本体と画面の両方で使う型。VS CodeにもNode.jsにも頼らない。 */
 
+import type { UsageView } from './spent';
+
 export type CliId = 'claude' | 'codex' | 'antigravity';
 export const CLI_NAMES: Record<CliId, string> = {
   claude: 'Claude Code',
@@ -724,6 +726,7 @@ export interface AffectedChat {
 }
 export type ToClis =
   | { type: 'clis'; clis: CliView[] }
+  | { type: 'usage'; usage: UsageView }
   /** isChanged: 前に見せた後に、止まる会話か、読めない会話が増えた。 */
   | {
       type: 'confirm';

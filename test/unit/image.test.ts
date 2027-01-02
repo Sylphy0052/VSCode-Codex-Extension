@@ -14,8 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { AgentProvider } from '../../src/core/agent';
 import type { Conversation } from '../../src/core/conversation';
 import { ImageDesk } from '../../src/core/image/desk';
+import { drawCodex } from '../../src/core/image/draw';
 import { OldRecords } from '../../src/core/lineage/old';
 import { ConversationStore } from '../../src/core/store';
+import type { UsageEntry } from '../../src/core/usageLog';
 import { ConversationHub } from '../../src/host/hub';
 import { CLI_NAMES, type CliId } from '../../src/shared/model';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
@@ -31,8 +33,10 @@ let codex: FakeCodex;
 let clis: Record<CliId, FakeProvider>;
 let hub: ConversationHub;
 let blocked: string | undefined;
+let spent: UsageEntry[];
 
 beforeEach(() => {
+  spent = [];
   [root, cwd, codex, blocked] = [temporaryDir(), temporaryDir(), new FakeCodex(), undefined];
   clis = {
     claude: new FakeProvider('claude'),
@@ -44,7 +48,10 @@ beforeEach(() => {
     ...{ onReveal: () => undefined, onUndelivered: () => undefined },
     openDocument: () => undefined,
     old: new OldRecords(root),
-    images: new ImageDesk({ command: () => 'codex', connect: codex.connect }),
+    images: new ImageDesk({
+      ...{ command: () => 'codex', connect: codex.connect },
+      spend: (entry) => void spent.push(entry),
+    }),
   });
   onTestFinished(() => hub.dispose());
 });
@@ -506,5 +513,111 @@ describe('同時に頼まれた画像', () => {
     expect((await draw()).isError).toBe(false);
     codex.runs[0]?.note('item/completed', { item: done() });
     expect((await first).isError).toBe(false);
+  });
+});
+
+describe('画像の生成に使った量', () => {
+  const used = (turnId: string, input: number): void => {
+    const counts = { inputTokens: input, cachedInputTokens: 1, outputTokens: 2 };
+    codex.run.note('thread/tokenUsage/updated', {
+      ...{ turnId, tokenUsage: { total: counts, last: counts } },
+    });
+  };
+  const head = (chat: Conversation) => ({
+    ...{ at: expect.any(Date) as Date, cli: 'codex', conversation: chat.info.id, purpose: 'image' },
+  });
+  /** 時計を止めたまま、届いた物を処理させる。 */
+  const pass = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  /** 画像を届け、応答は終えない所まで進める。 */
+  const drawn = async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    [codex.items, codex.isEnding] = [[], false];
+    const chat = open();
+    const settled = vi.fn();
+    const drawing = draw();
+    void drawing.then(settled);
+    await sent();
+    await pass();
+    used('old', 900);
+    codex.run.note('turn/started', { turn: { id: 't1' } });
+    codex.item(done());
+    await pass();
+    expect(settled).not.toHaveBeenCalled();
+    expect(codex.run.isStopped).toBe(false);
+    return {
+      chat,
+      drawing,
+      unknown: [{ ...head(chat), models: [{ model: '', isUnknown: true }] }],
+    };
+  };
+
+  it('画像が届いた後の量の知らせを待ってから止め、頼んだ会話の番号で記録する。応答の前の知らせは数えない', async () => {
+    const { chat, drawing } = await drawn();
+    used('t1', 901);
+    expect((await drawing).isError).toBe(false);
+    expect(codex.run.isStopped).toBe(true);
+    const counts = { input: 1, cacheRead: 0, cacheWrite: 0, output: 0 };
+    expect(spent).toEqual([{ ...head(chat), models: [{ model: '', ...counts }] }]);
+  });
+
+  it.each<[string, () => unknown]>([
+    ['応答が終わった', () => codex.end()],
+    ['10秒たった', () => vi.advanceTimersByTimeAsync(10_000)],
+    [
+      '2枚目を作り始めた',
+      () => codex.run.note('item/started', { item: { type: 'imageGeneration', id: 'ig2' } }),
+    ],
+    ['CLIが落ちた', () => codex.run.exit('落ちた')],
+  ])('量が届かないまま%sら、画像を渡し、量が分からない1件にする', async (how, finish) => {
+    const { drawing, unknown } = await drawn();
+    await finish();
+    await pass();
+    if (how !== 'CLIが落ちた') expect(codex.run.isStopped).toBe(true);
+    expect((await drawing).isError).toBe(false);
+    expect(spent).toEqual(unknown);
+  });
+
+  it('画像が届いた直後に中断したら、画像を残さず、量が分からない1件だけを残す', async () => {
+    const { chat, drawing, unknown } = await drawn();
+    chat.halt();
+    await pass();
+    expect((await drawing).isError).toBe(true);
+    expect(codex.run.isStopped).toBe(true);
+    expect(pictures(chat)).toEqual([]);
+    expect(spent).toEqual(unknown);
+  });
+
+  it('量を待つ間に中断したら、できた画像を返さず、中断の理由を投げる', async () => {
+    [codex.items, codex.isEnding] = [[], false];
+    const stop = new AbortController();
+    const onSpent = vi.fn();
+    const drawing = drawCodex(
+      { command: () => 'codex', connect: codex.connect },
+      { ...{ cwd, prompt: '青い丸', images: [] }, signal: stop.signal, onSpent },
+    );
+    await sent();
+    await pass();
+    codex.run.note('turn/started', { turn: { id: 't1' } });
+    codex.item(done());
+    stop.abort(new Error('中断'));
+    await expect(drawing).rejects.toThrow('中断');
+    expect(onSpent.mock.calls).toEqual([[{ model: '', isUnknown: true }]]);
+  });
+
+  it('10秒たつまでは、量の知らせを待つ', async () => {
+    const { drawing } = await drawn();
+    await vi.advanceTimersByTimeAsync(9_900);
+    expect(codex.run.isStopped).toBe(false);
+    used('t1', 901);
+    expect((await drawing).isError).toBe(false);
+  });
+
+  it('応答を始める前に失敗したら、記録しない', async () => {
+    codex.replies = { 'account/read': { account: null, requiresOpenaiAuth: true } };
+    open();
+    expect((await draw()).isError).toBe(true);
+    expect(spent).toEqual([]);
   });
 });

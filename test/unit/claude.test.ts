@@ -1055,6 +1055,23 @@ describe('会話間のツール', () => {
     expect(events).toEqual([]);
   });
 
+  it('別のプロセスでの質問は、取りやめの知らせで止め、その理由を投げる', async () => {
+    const stop = vi.fn();
+    const asked = claudeProvider({
+      command: () => 'claude',
+      connect: () => ({ send: () => true, stop }),
+    });
+    const closing = new AbortController();
+    const query = { cwd: '/work', ref: 's1', question: '型は？', signal: closing.signal };
+    const answer = asked.ask?.(query);
+    expect(stop).not.toHaveBeenCalled();
+    closing.abort(new Error('閉じた'));
+    await expect(answer).rejects.toThrow('閉じた');
+    expect(stop).toHaveBeenCalledTimes(1);
+    await expect(asked.ask?.(query)).rejects.toThrow('閉じた');
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   it('動いていない会話には、記録を残さない別のプロセスで質問する', async () => {
     const provider = claudeProvider({
       command: () => 'claude',
@@ -1074,5 +1091,74 @@ describe('会話間のツール', () => {
     expect(line.args).toEqual(
       expect.arrayContaining(['--no-session-persistence', '--resume', 's1']),
     );
+  });
+});
+
+describe('Claude Codeの使った量', () => {
+  const result = (output: number, own: number): Raw => ({
+    ...{ type: 'result', subtype: 'success', result: '' },
+    modelUsage: { haiku: { inputTokens: 1, outputTokens: output, costUSD: output } },
+    usage: { input_tokens: 0, output_tokens: own },
+  });
+  const outputs = (): unknown[] =>
+    events.flatMap((each) =>
+      each.type === 'spent' ? each.models.map((m) => ('output' in m ? m.output : '不明')) : [],
+    );
+
+  it('応答の終わりごとに、増えた分を、終わりより先に知らせる', () => {
+    receive(result(10, 10), result(15, 5));
+    expect(events.map(({ type }) => type)).toEqual(['spent', 'end', 'spent', 'end']);
+    expect(events[0]).toEqual({
+      type: 'spent',
+      models: [
+        { ...{ model: 'haiku', input: 1, cacheRead: 0, cacheWrite: 0 }, output: 10, costUsd: 10 },
+      ],
+    });
+    expect(outputs()).toEqual([10, 5]);
+  });
+
+  it('再開したら、渡された前の累計から数え、新しい累計を返す', () => {
+    const onTotals = vi.fn();
+    const before = { haiku: { input: 1, cacheRead: 0, cacheWrite: 0, output: 10, costUsd: 10 } };
+    const begin = (more: object): void =>
+      void provider.start({
+        ...{ cwd: '/work', mode: 'default', resume: 's1', onSession: () => undefined },
+        ...{ onTotals, emit: (event) => void events.push(event) },
+        ...more,
+      });
+    begin({ totals: before });
+    // 本体の分は4で、残りは脇の質問など
+    receive(result(15, 4));
+    expect(outputs()).toEqual([5]);
+    expect(onTotals).toHaveBeenCalledWith({
+      haiku: { input: 1, cacheRead: 0, cacheWrite: 0, output: 15, costUsd: 15 },
+    });
+  });
+
+  it('数えたことの無い会話を再開したら、拡張機能が数え始める前の分を入れない', () => {
+    provider.start({
+      ...{ cwd: '/work', mode: 'default', resume: 's1', onSession: () => undefined },
+      emit: (event) => void events.push(event),
+    });
+    receive(result(20, 3), result(24, 4));
+    expect(outputs()).toEqual([3, 4]);
+  });
+
+  it('使った分が無ければ、無いと知らせる。中断して累計が増えなければ、分からないので知らせない', () => {
+    receive(result(10, 10), result(10, 0), { ...result(10, 0), modelUsage: {} });
+    const spent = () => events.filter(({ type }) => type === 'spent');
+    expect(spent().slice(1)).toEqual([
+      { type: 'spent', models: [] },
+      { type: 'spent', models: [] },
+    ]);
+    const halt = (output: number): void => {
+      session.send('頼む', 'plan');
+      session.interrupt();
+      receive({ ...result(output, 0), subtype: 'error_during_execution', is_error: true });
+    };
+    halt(10);
+    expect(spent()).toHaveLength(3);
+    halt(12);
+    expect(outputs()).toEqual([10, 2]);
   });
 });

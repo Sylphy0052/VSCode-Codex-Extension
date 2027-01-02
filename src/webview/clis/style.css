@@ -29,12 +29,57 @@ h2 {
 
 .cli {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-bottom: 16px;
   padding: 16px;
   border: 1px solid var(--border);
   border-radius: 6px;
   overflow-wrap: anywhere;
+}
+
+.usage {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+
+.usage button[aria-pressed='true'] {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+}
+
+/* 狭い幅では、画面ではなく表だけを横に動かす。 */
+.scroll {
+  overflow-x: auto;
+  overflow-wrap: break-word;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  font-weight: normal;
+  text-align: right;
+}
+
+thead th {
+  color: var(--muted);
+}
+
+th:first-child {
+  min-width: 7em;
+  text-align: left;
+}
+
+td {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .states,

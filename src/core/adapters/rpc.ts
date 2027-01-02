@@ -140,7 +140,8 @@ export async function withRpc<T>(
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
     rpc?.stop();
-    if (options.waitsGone === true) await whenGone(rpc?.pid);
+    // 閉じるときは、止めたCLIがいなくなるまで、閉じるのを待たせる
+    if (options.waitsGone === true || signal?.aborted === true) await whenGone(rpc?.pid);
   }
 }
 

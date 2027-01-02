@@ -1373,3 +1373,145 @@ describe('Codexの画像の生成', () => {
     ]);
   });
 });
+
+describe('Codexの使った量', () => {
+  /** [入力, うちキャッシュ読み, キャッシュ書き, 出力] */
+  type Row = [number, number, number, number];
+  const counts = ([inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens]: Row) => ({
+    ...{ inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens },
+  });
+  const used = (total: Row, last: Row, turnId = 'turn1', threadId = 'th1'): Raw => ({
+    method: 'thread/tokenUsage/updated',
+    params: { threadId, turnId, tokenUsage: { total: counts(total), last: counts(last) } },
+  });
+  const spent = () => events.filter((each) => each.type === 'spent');
+  const tokens = (input: number, cacheRead: number, cacheWrite: number, output: number) => ({
+    ...{ input, cacheRead, cacheWrite, output },
+  });
+  const turn = (method: string, threadId: string, id: string): Raw => ({
+    method,
+    params: { threadId, turn: { id, status: 'completed' } },
+  });
+
+  it('応答中の知らせのたびに増えた分を数え、入力からキャッシュ読みを引く', async () => {
+    await begin('default');
+    receive(used([100, 60, 5, 10], [100, 60, 5, 10]), used([250, 180, 5, 30], [1, 1, 1, 1]));
+    expect(spent()).toEqual([
+      { type: 'spent', models: [{ model: '', ...tokens(40, 60, 5, 10) }] },
+      { type: 'spent', models: [{ model: '', ...tokens(30, 120, 0, 20) }] },
+    ]);
+  });
+
+  it('開き直したときに送り直す累計は数えず、次の差の元にする', async () => {
+    const session = open('default', 'th1');
+    await settle();
+    receive(used([1000, 0, 0, 100], [50, 0, 0, 5], 'old'));
+    session.send('続けて', 'default');
+    await settle();
+    // 応答が始まった後に届いても、前の応答の番号なら数えない
+    receive(used([1000, 0, 0, 100], [50, 0, 0, 5], 'old'));
+    expect(spent()).toEqual([]);
+    receive(used([1010, 0, 0, 102], [3, 0, 0, 1]));
+    expect(spent()).toMatchObject([{ models: [tokens(10, 0, 0, 2)] }]);
+  });
+
+  it('前の累計を知らないまま届いたか、累計が減ったら、最後の1回の分を数える', async () => {
+    await begin('default');
+    receive(used([1000, 0, 0, 100], [50, 0, 0, 5]), used([20, 0, 0, 200], [20, 0, 0, 2]));
+    expect(spent()).toMatchObject([
+      { models: [tokens(50, 0, 0, 5)] },
+      { models: [tokens(20, 0, 0, 2)] },
+    ]);
+  });
+
+  it('下位のエージェントの分も足す。モデルは、分かればその名前にする', async () => {
+    await begin('default');
+    const child = { type: 'subAgentActivity', kind: 'started', agentPath: '/root/a' };
+    receive(
+      item('started', { ...child, id: 'c', agentThreadId: 'th2', model: 'light' }),
+      turn('turn/started', 'th2', 't2'),
+      used([10, 0, 0, 1], [10, 0, 0, 1], 't2', 'th2'),
+      turn('turn/started', 'th3', 't3'),
+      used([7, 0, 0, 1], [7, 0, 0, 1], 't3', 'th3'),
+      used([5, 0, 0, 1], [5, 0, 0, 1]),
+    );
+    expect(spent()).toMatchObject([
+      { models: [{ model: 'light', input: 10 }] },
+      { models: [{ model: '', input: 7 }] },
+      { models: [{ model: '', input: 5 }] },
+    ]);
+    expect(spent().some((each) => 'purpose' in each)).toBe(false);
+  });
+
+  it('題の分は、目的と、頼んだモデルを付ける', async () => {
+    results['model/list'] = { data: [{ id: 'gpt-6-luna' }] };
+    const session = await begin('default');
+    receive(end('completed'));
+    results['thread/start'] = { thread: { id: 'side' } };
+    void session.title?.('索引を作って');
+    await settle();
+    receive(
+      turn('turn/started', 'side', 't9'),
+      used([9, 4, 0, 1], [9, 4, 0, 1], 't9', 'side'),
+      turn('turn/completed', 'side', 't9'),
+    );
+    expect(spent()).toEqual([
+      { type: 'spent', purpose: 'title', models: [{ model: 'gpt-6-luna', ...tokens(5, 4, 0, 1) }] },
+    ]);
+  });
+
+  it.each<[string, (session: AgentSession) => void]>([
+    ['応答が終わった', () => receive(turn('turn/completed', 'side', 't9'))],
+    ['止める', (session) => session.beforeStop?.()],
+    ['権限を変えてCLIを作り直す', (session) => session.send('計画して', 'plan')],
+  ])(
+    '題の量が届かないまま%sとき、分からない1件を、目的を付けて1回だけ知らせる',
+    async (_, finish) => {
+      results['model/list'] = { data: [{ id: 'gpt-6-luna' }] };
+      const session = await begin('default');
+      receive(end('completed'));
+      results['thread/start'] = { thread: { id: 'side' } };
+      void session.title?.('索引を作って')?.catch(() => undefined);
+      await settle();
+      receive(turn('turn/started', 'side', 't9'));
+      const unknown = { model: 'gpt-6-luna', isUnknown: true };
+      finish(session);
+      expect(spent()).toEqual([{ type: 'spent', purpose: 'title', models: [unknown] }]);
+      session.beforeStop?.();
+      expect(spent()).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ['複製への質問は、複製の応答の分だけを、答えられなくても数える', true],
+    ['複製への質問の量が届かなければ、分からないと知らせる', false],
+  ])('%s', async (_, isTold) => {
+    results['thread/fork'] = { thread: { id: 'th9' }, model: 'm9' };
+    const connect = (line: LineProcessOptions) => ({
+      send: (message: unknown): boolean => {
+        const { id, method } = message as { id?: number; method: string };
+        if (id === undefined) return true;
+        queueMicrotask(() => {
+          line.onMessage({ id, result: results[method] ?? {} });
+          if (method === 'thread/fork') {
+            line.onMessage(used([500, 0, 0, 50], [500, 0, 0, 50], 'old', 'th9'));
+          }
+          if (method !== 'turn/start') return;
+          line.onMessage(turn('turn/started', 'th9', 't1'));
+          if (isTold) line.onMessage(used([520, 15, 0, 53], [1, 1, 1, 1], 't1', 'th9'));
+          line.onMessage(turn('turn/completed', 'th9', 't1'));
+        });
+        return true;
+      },
+      stop: () => undefined,
+    });
+    const provider = codexProvider({
+      ...{ folder: temporaryDir(), hook: '', command: () => 'codex', connect },
+    });
+    const onSpent = vi.fn();
+    const query = { cwd: '/work', ref: 'th1', question: '型は？', onSpent };
+    await expect(provider.ask?.(query)).rejects.toThrow('答えを返さなかった');
+    const told = isTold ? tokens(5, 15, 0, 3) : { isUnknown: true };
+    expect(onSpent.mock.calls).toEqual([[[{ model: 'm9', ...told }]]]);
+  });
+});

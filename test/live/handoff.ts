@@ -9,6 +9,7 @@ import type { ImageDesk } from '../../src/core/image/desk';
 import { OldRecords } from '../../src/core/lineage/old';
 import type { OnDemandServer } from '../../src/core/onDemand/servers';
 import { isGroupAlive } from '../../src/core/processGroup';
+import type { UsageEntry } from '../../src/core/usageLog';
 import { ConversationStore } from '../../src/core/store';
 import { ConversationHub } from '../../src/host/hub';
 import type { CliId, ItemOf } from '../../src/shared/model';
@@ -45,6 +46,8 @@ export class Kit {
   images: ImageDesk | undefined;
   /** 会話に渡す、都度起動のMCPサーバー。 */
   servers: readonly OnDemandServer[] = [];
+  /** 使った量の知らせ。 */
+  spend: ((entry: UsageEntry) => void) | undefined;
 
   constructor(
     readonly s: Place,
@@ -87,6 +90,7 @@ export class Kit {
         canRename: () => false,
         isAutoHandoff: () => this.isAuto,
         onDemandServers: () => this.servers,
+        spend: (entry) => this.spend?.(entry),
         old: new OldRecords(join(this.root, 'old')),
         ...(this.images === undefined ? {} : { images: this.images }),
       },

@@ -160,6 +160,13 @@ async function writePlan(markdown: string): Promise<void> {
   await finish();
 }
 
+/** 1.6.7の応えに付く、使った量。 */
+const USAGE = {
+  ...{ inputTokens: 10, cachedReadTokens: 20, cachedWriteTokens: 3 },
+  ...{ outputTokens: 7, thoughtTokens: 5, totalTokens: 37 },
+};
+const SPENT = { model: '', input: 10, cacheRead: 20, cacheWrite: 3, output: 7 };
+
 describe('Antigravityの裏の作業', () => {
   it('拡張機能が引き継ぐ会話だけ、利用者のフックにそう知らせる', () => {
     vi.stubEnv('AGENT_EXTENSION_AUTO_HANDOFF', '1');
@@ -982,6 +989,9 @@ describe('Antigravityへの、流れに残さない質問', () => {
     updates: Raw[],
     hasGuard = true,
     refusals: string[] = [],
+    onSpent: (models: unknown) => void = () => undefined,
+    usage: Raw | null = USAGE,
+    signal?: AbortSignal,
   ): Promise<string> | undefined =>
     antigravityProvider({
       command: () => 'agy',
@@ -1003,13 +1013,40 @@ describe('Antigravityへの、流れに残さない質問', () => {
               if (hasGuard) writeFileSync(seenFile(askFolder(folder), 'fork1'), '');
               updates.forEach((each) => line.onMessage(each));
             }
-            line.onMessage({ id, result: { sessionId: 'fork1', stopReason: 'end_turn' } });
+            if (method === 'session/prompt' && signal !== undefined) return;
+            const result = { sessionId: 'fork1', stopReason: 'end_turn', usage };
+            line.onMessage({ id, result });
           });
           return true;
         };
         return { send, stop: () => void (it.isStopped = true) };
       },
-    }).ask?.({ cwd: '/work', ref: 's1', question: '型は？' });
+    }).ask?.({ cwd: '/work', ref: 's1', question: '型は？', onSpent, ...(signal && { signal }) });
+
+  it('使った量は、答えを使わないときも1回だけ知らせる', async () => {
+    const onSpent = vi.fn();
+    await expect(askWith([], true, [], onSpent)).rejects.toThrow('答えを返さなかった');
+    expect(onSpent.mock.calls).toEqual([[[SPENT]]]);
+  });
+
+  it('質問を渡した後に量が届かなければ、分からないと知らせる。渡す前の失敗は数えない', async () => {
+    const onSpent = vi.fn();
+    expect(await askWith([say('型')], true, [], onSpent, null)).toBe('型');
+    expect(onSpent.mock.calls).toEqual([[[{ model: '', isUnknown: true }]]]);
+    await expect(askWith([], true, ['断る'], onSpent)).rejects.toThrow('断る');
+    expect(onSpent).toHaveBeenCalledTimes(1);
+  });
+
+  it('答えを待つ間に取りやめたら、CLIを止め、量が分からないと知らせる', async () => {
+    const onSpent = vi.fn();
+    const closing = new AbortController();
+    const answer = askWith([say('型')], true, [], onSpent, USAGE, closing.signal);
+    await vi.waitFor(() => expect(calls('session/prompt')).toHaveLength(1));
+    closing.abort(new Error('閉じた'));
+    await expect(answer).rejects.toThrow('閉じた');
+    expect(run().isStopped).toBe(true);
+    expect(onSpent.mock.calls).toEqual([[[{ model: '', isUnknown: true }]]]);
+  });
 
   it('全部の道具を断る見張りを付けた複製に聞き、複製の番号を残す', async () => {
     expect(await askWith([say('Peer'), say('型')])).toBe('Peer型');
@@ -1238,5 +1275,40 @@ describe('Antigravityが作った画像', () => {
     receive(say(`できました: ${outside}`));
     await finish();
     expect(shown()).toEqual([]);
+  });
+});
+
+describe('Antigravityの使った量', () => {
+  const answer = async (at: number, result: Raw): Promise<void> => {
+    receive({ id: calls('session/prompt').at(at)?.['id'], result });
+    await settle();
+  };
+  const spent = () => events.filter((each) => each.type === 'spent');
+
+  it('応答ごとの分をそのまま、終わりより先に知らせる', async () => {
+    await begin('default');
+    await answer(0, { stopReason: 'end_turn', usage: USAGE });
+    expect(events).toEqual([
+      { type: 'spent', models: [SPENT] },
+      { type: 'end', interrupted: false },
+    ]);
+  });
+
+  it('途中へ伝えて分かれた応答は、それぞれの分を1回ずつ数える', async () => {
+    const session = await begin('default');
+    session.tell('t1', '急ぎ');
+    await answer(0, { stopReason: 'end_turn', usage: USAGE });
+    await answer(1, { stopReason: 'end_turn', usage: { ...USAGE, outputTokens: 9 } });
+    expect(spent()).toEqual([
+      { type: 'spent', models: [SPENT] },
+      { type: 'spent', models: [{ ...SPENT, output: 9 }] },
+    ]);
+  });
+
+  it('中断して量が付いていなければ、数えない', async () => {
+    const session = await begin('default');
+    session.interrupt();
+    await answer(0, { stopReason: 'cancelled' });
+    expect(events).toEqual([{ type: 'end', interrupted: true }]);
   });
 });

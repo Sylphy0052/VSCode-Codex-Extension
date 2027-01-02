@@ -1,6 +1,6 @@
 // 「CLIの管理」を、本物のVS Codeで操作する。CLIは偽物で、利用者の認証には触れない。
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -113,6 +113,61 @@ export default {
       await claude.getByText('ログイン済み（fake.ai）').waitFor();
       await claude.getByRole('button', { name: 'ログアウト' }).click();
       await confirm.getByText('動いている会話と、返事待ちの会話は無い').waitFor();
+    }),
+
+  '幅600pxでも、使用量の表がはみ出さない': (open, shot) =>
+    withClis(open, {}, async (code) => {
+      const folder = join(code.records, 'usage');
+      mkdirSync(folder, { recursive: true });
+      const now = new Date();
+      const two = (value) => String(value).padStart(2, '0');
+      const day = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+      const line = (more) =>
+        JSON.stringify({
+          ...{ v: 1, at: now.toISOString(), cli: 'claude', conversation: 'c', model: 'm' },
+          ...more,
+        });
+      const many = { input: 123_456, cacheRead: 987_654_321, cacheWrite: 45_678_901 };
+      const used = { ...many, output: 7_654_321 };
+      const rows = [
+        line({ ...used, model: 'claude-opus-5-6-20261015', costUsd: 1234.56 }),
+        line({ ...used, model: 'claude-opus-5-6-20261015' }),
+        line({ ...used, model: 'claude-haiku-4-5-20251001', costUsd: 0.001, purpose: 'title' }),
+        line({ unknown: true }),
+        line({ ...used, cli: 'codex', model: 'gpt-6.2-sol-codex-preview', purpose: 'image' }),
+        line({ cli: 'codex', unknown: true, purpose: 'image' }),
+        '{"v":1,"書きかけ',
+      ];
+      writeFileSync(join(folder, `${day}.jsonl`), `${rows.join('\n')}\n`);
+
+      await code.page.setViewportSize({ width: 600, height: 900 });
+      await code.command('Agent Sessions: CLIの管理を開く');
+      const clis = await code.frame('.clis');
+      const table = section(clis, 'Claude Code');
+      await table.getByText('$1234.56 + 不明').waitFor();
+      await clis.getByText('読めない記録が1行').waitFor();
+      const widths = (selector) =>
+        clis
+          .locator(selector)
+          .first()
+          .evaluate((e) => [e.scrollWidth, e.clientWidth]);
+      // サイドバーが開いていて狭いときは、表だけが横に動く
+      const [whole, shown] = await widths('html');
+      assert.ok(whole <= shown, `画面が横に動く: ${whole} > ${shown}`);
+      await shot('clis-usage-600-sidebar');
+      await code.page.keyboard.press('Control+B');
+      await code.page.locator('.part.sidebar').waitFor({ state: 'hidden' });
+      await code.page.keyboard.press('Control+Alt+B');
+      await code.page.locator('.part.auxiliarybar').waitFor({ state: 'hidden' });
+      // 左の帯の分を足して、画面の中身を600pxにする
+      await code.page.setViewportSize({ width: 660, height: 900 });
+      await section(clis, 'Claude Code').locator('.scroll').scrollIntoViewIfNeeded();
+      await shot('clis-usage-600');
+      const [, width] = await widths('html');
+      assert.ok(width > 560 && width <= 610, `幅が${width}px`);
+      assert.deepEqual(await overflow(clis), []);
+      const [all, seen] = await widths('.scroll');
+      assert.ok(all <= seen, `表が収まらない: ${all} > ${seen}`);
     }),
 
   ...Object.fromEntries(

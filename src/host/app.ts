@@ -7,6 +7,8 @@ import { settle } from '../core/processGroup';
 import { redact } from '../core/redact';
 import { ConversationStore } from '../core/store';
 import { WebGptDesk } from '../core/webgpt/desk';
+import { sweepUsage, UsageLog } from '../core/usageLog';
+import { readUsage } from '../core/usageReport';
 import { WorkLog } from '../core/workLog';
 import type { CliId } from '../shared/model';
 import { BoardWatch } from './boardWatch';
@@ -40,6 +42,10 @@ import { webGptHost } from './webGptPrompts';
 const STORE_FOLDER = 'v2';
 /** 終わるときに、止めた物がいなくなるのを待つ長さ。VS Codeは5秒で打ち切る。 */
 const SETTLE_MS = 4_000;
+/** その後に、記録を書き終えるのを待つ時間。合わせて、VS Codeが待つ5秒に収める。 */
+const WRITE_MS = 500;
+/** 使った量の記録。会話の記録とは別に、日付で片付ける。 */
+const USAGE_FOLDER = 'usage';
 
 /**
  * 返すのは、拡張機能の終わりに呼ぶ後始末。CLIとMCPサーバーの本体を止め、起動した物も含めていなくなるのを待つ。
@@ -58,7 +64,16 @@ export function startApp(
     vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath,
     firstChoice,
   );
-  const workLog = new WorkLog(workLogPlace, warnUnlogged);
+  let isClosed = false;
+  subscriptions.push({ dispose: () => void (isClosed = true) });
+  // 閉じるときに書く物もある。書けなくても、閉じた後には知らせない
+  const warnLog = (name: string) => (reason: string) => {
+    if (!isClosed) warnUnlogged(name, reason);
+  };
+  const workLog = new WorkLog(workLogPlace, warnLog('日報の記録'));
+  const usageFolder = vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER, USAGE_FOLDER).fsPath;
+  const usageLog = new UsageLog(usageFolder, warnLog('使用量の記録'));
+  void sweepUsage(usageFolder, new Date());
   const hub = new ConversationHub(store, providers, {
     onReveal: (id) => chats.reveal(id),
     onUndelivered: (...notice) => void warnUndelivered(...notice),
@@ -71,9 +86,13 @@ export function startApp(
     allowedPublishing: () => publishingSetting().allowed,
     onDemandServers: () => onDemandSetting().servers,
     log: (line) => workLog.add(line),
+    spend: (entry) => usageLog.add(entry),
     old: new OldRecords(globalStorageUri.fsPath),
     webGpt: new WebGptDesk(webGptHost),
-    images: new ImageDesk({ command: () => command('codex') }),
+    images: new ImageDesk({
+      command: () => command('codex'),
+      spend: (entry) => usageLog.add(entry),
+    }),
   });
   sweepImages(store);
   let focusedAt = vscode.window.state.focused ? Date.now() : undefined;
@@ -127,7 +146,13 @@ export function startApp(
     openChat: (id) => chats.reveal(id),
     openNow: () => now.show(),
   });
-  const clis = new CliPanel({ extensionUri, hub, command });
+  const clis = new CliPanel({
+    ...{ extensionUri, hub, command },
+    usage: async () => {
+      await usageLog.settled();
+      return readUsage(usageFolder, new Date());
+    },
+  });
   const sidebar = new Sidebar({
     extensionUri,
     watch,
@@ -209,6 +234,9 @@ export function startApp(
       for (const each of [notifier, watch, clis, hub]) each.dispose();
     } finally {
       await settle(SETTLE_MS);
+      // 途中で閉じた物の使用量は、CLIを止めた後に足される
+      const written = Promise.all([usageLog.settled(), workLog.settled()]);
+      await Promise.race([written, new Promise((done) => setTimeout(done, WRITE_MS))]);
     }
   };
 }
@@ -260,10 +288,10 @@ function sweepImages(store: ConversationStore): void {
   }
 }
 
-/** 1つのウィンドウで1回だけ呼ばれる。 */
-function warnUnlogged(reason: string): void {
+/** 記録ごとに、1つのウィンドウで1回だけ呼ばれる。 */
+function warnUnlogged(what: string, reason: string): void {
   void vscode.window.showWarningMessage(
-    `日報の記録を書けない。会話はそのまま続く。この知らせは、ウィンドウを開き直すまで出さない: ${withoutLinks(reason)}`,
+    `${what}を書けない。会話はそのまま続く。この知らせは、ウィンドウを開き直すまで出さない: ${withoutLinks(reason)}`,
   );
 }
 

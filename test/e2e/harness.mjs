@@ -148,6 +148,8 @@ export async function launch(options = {}) {
     app,
     ...(await view(await app.firstWindow())),
     dir,
+    /** 拡張機能が記録を置くフォルダー。 */
+    records,
     work: at('work'),
     /** 同じプロファイルで、別のフォルダーかワークスペースのウィンドウを足す。 */
     openWindow: async (path) => {
