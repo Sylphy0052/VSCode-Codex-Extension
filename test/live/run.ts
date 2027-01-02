@@ -37,6 +37,7 @@ import { autoHandoffScenes } from './autoHandoff';
 import { handoffScenes } from './handoff';
 import { imageScenes } from './image';
 import { onDemandScenes } from './onDemand';
+import { usageScenes } from './usage';
 import { mentionOf } from '../../src/shared/typing';
 import {
   CLI_NAMES,
@@ -245,6 +246,7 @@ const scenes: Record<string, (s: Scene) => Promise<void>> = {
   ...handoffScenes((command) => createProviders(command, guard), live.id, COMMANDS[live.id]),
   ...imageScenes((command) => createProviders(command, guard), live.id, COMMANDS[live.id]),
   ...onDemandScenes((command) => createProviders(command, guard), live.id, COMMANDS[live.id]),
+  ...usageScenes((command) => createProviders(command, guard), live.id, COMMANDS[live.id]),
   // 別のウィンドウから送った文が、1回だけ届き、CLIの記録から見つかる
   window: async (s) => {
     s.send('「はい」とだけ答えて。');
