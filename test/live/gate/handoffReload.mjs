@@ -154,6 +154,29 @@ export function makeReload({ cli, folders, ask, until, textOf, hasFile, breakWor
   const sees = (frame, name) =>
     frame.getByRole('button', { name, exact: true }).first().isVisible();
 
+  /**
+   * 製品は、読み込み直した後に、ひとりでに続けない。始めの文がどこまで届いたかで変わる画面の案内のとおりに、
+   * 利用者が続ける。返すのは、した操作。
+   */
+  async function goOn(code, heir) {
+    const delivery = () => openingOf(code, heirOf(code))?.delivery;
+    await until('届いたかの確かめ', MOVE_MS, () => delivery() !== 'sending');
+    await sleep(3_000);
+    assert.notEqual(look(code).heir, 'running', '利用者が続ける前に、引き継ぎ先が動き出した');
+    for (const name of ['確かめて送り直す', '続けて送る']) {
+      if (!(await sees(heir, name))) continue;
+      await press(heir, name);
+      return name;
+    }
+    await heir.getByText('続けるときは「続けて」と送る').first().waitFor();
+    // 2回目は、1回目と違う文にする。同じ文が2回届いたことと見分ける
+    const text = accepted.includes(GO_ON) ? `${GO_ON}。` : GO_ON;
+    await heir.locator('.composer textarea').fill(text);
+    accepted.push(text);
+    await press(heir, '送る');
+    return text;
+  }
+
   async function play(code, tried, counts) {
     const parent = await openChat(code, { cli });
     const first = await turn(code, parent, ask);
@@ -171,7 +194,6 @@ export function makeReload({ cli, folders, ask, until, textOf, hasFile, breakWor
     );
     await Promise.all([stopping, code.command('Agent Sessions: 新しい会話へ引き継ぐ')]);
     tried.stoppingReload = await stopping;
-    assert.ok(!hasFile('two.txt'), '引き継ぎを始めた後に、元の会話が残りを書いた');
     // 止めている途中なら、拡張機能は引き継ぎをやめて知らせる。利用者が引き継ぎ直す
     let heir;
     const settled = () => ['なし', 'moved'].includes(look(code).step);
@@ -181,13 +203,14 @@ export function makeReload({ cli, folders, ask, until, textOf, hasFile, breakWor
       const again = await code.frame('.composer textarea', MOVE_MS);
       await again.getByText('引き継ぎの途中で会話が閉じたので').first().waitFor();
       assert.equal(heirOf(code), undefined, 'やめたのに、引き継ぎ先がある');
+      assert.ok(!hasFile('two.txt'), '引き継ぎを始めた後に、元の会話が残りを書いた');
       await code.command('Agent Sessions: 新しい会話へ引き継ぐ');
     } else {
+      parentAtMove = new Map(fingerprint(code));
       const moved = await code.frame('button:has-text("続きを開く")', MOVE_MS);
       await press(moved, '続きを開く');
       heir = await code.frame(HEIR, MOVE_MS);
-      await until('「続けて送る」', MOVE_MS, () => sees(heir, '続けて送る'));
-      await press(heir, '続けて送る');
+      tried.goOnAfterStopping = await goOn(code, heir);
     }
 
     tried.heirReload = await reloadWhen(
@@ -197,30 +220,14 @@ export function makeReload({ cli, folders, ask, until, textOf, hasFile, breakWor
         step === 'moved' && status === 'running' && opening === 'sent',
       ({ ended }) => ended === 'done',
     );
-    parentAtMove = new Map(fingerprint(code));
+    parentAtMove ??= new Map(fingerprint(code));
     if (tried.heirReload.last.ended === 'done') {
       throw new Untried('読み込み直す前に、引き継ぎ先の応答が終わっていた');
     }
-    // 製品は、ひとりでに続けない。画面の案内のとおりに、利用者が続ける
     heir = await code.frame(HEIR, MOVE_MS);
     const heirId = heirOf(code);
-    await until('届いたかの確かめ', MOVE_MS, () => openingOf(code, heirId)?.delivery !== 'sending');
-    await sleep(3_000);
-    assert.notEqual(look(code).heir, 'running', '利用者が続ける前に、引き継ぎ先が動き出した');
-    const madeBefore = hasFile('two.txt');
-    if (await sees(heir, '確かめて送り直す')) {
-      tried.goOn = '確かめて送り直す';
-      await press(heir, '確かめて送り直す');
-    } else if (await sees(heir, '続けて送る')) {
-      tried.goOn = '続けて送る';
-      await press(heir, '続けて送る');
-    } else {
-      await heir.getByText('続けるときは「続けて」と送る').first().waitFor();
-      tried.goOn = GO_ON;
-      await heir.locator('.composer textarea').fill(GO_ON);
-      accepted.push(GO_ON);
-      await press(heir, '送る');
-    }
+    counts.twoBeforeGoOn = hasFile('two.txt') ? 1 : 0;
+    tried.goOnAfterHeir = await goOn(code, heir);
     const isIdle = async () => (await heir.locator('.composer .status').innerText()).trim() === '';
     const endedAt = metaOf(code, heirId).ended?.at;
     const isDone = async () => {
@@ -230,7 +237,6 @@ export function makeReload({ cli, folders, ask, until, textOf, hasFile, breakWor
     };
     await until('残りの作業', WORK_MS, isDone);
     assert.equal(textOf('two.txt'), '2', '応答は終わったが、残りの作業が済んでいない');
-    Object.assign(counts, { twoBeforeGoOn: madeBefore ? 1 : 0 });
     breakWork();
     // 終わった後に、もう1度始めないことも見る
     await sleep(5_000);
