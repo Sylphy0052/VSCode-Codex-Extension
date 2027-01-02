@@ -119,6 +119,16 @@ export function startRelay({ path, folder, routes, isLoose, nameOf }) {
     // つないだままの口を使い回すと、相手が閉じる時と重なって失敗することがあるので、毎回つなぐ
     ...{ host, servername: host, method, path: url, headers, agent: false },
   });
+  /**
+   * 先との通信がつながらないか途中で切れたのを数え、CLIの口を閉じる。CLIの口がもう閉じていれば数えない。
+   * WebSocketでつなぐのを待つ間にCLIがやめた時は、口が開いたままに見えるので、数えることがある。
+   */
+  const giveUp = (host, near) => (error) => {
+    // IPv4とIPv6の両方で失敗した時は、理由が2つある
+    const why = (error.errors ?? [error]).map(({ code, message }) => code ?? message).join('と');
+    if (!near.destroyed) note(`先との通信に失敗 ${host} ${why}`);
+    near.destroy();
+  };
   const insideOf = (host) => {
     const server = createSecureServer({ ...certs, ALPNProtocols: ['http/1.1'] });
     // 先に閉じるのは、CLIの側にする
@@ -133,10 +143,10 @@ export function startRelay({ path, folder, routes, isLoose, nameOf }) {
         response.writeHead(answer.statusCode, answer.statusMessage, withoutHop(answer.rawHeaders));
         // 少しずつ届く答えを、ためずに渡す
         response.flushHeaders();
-        answer.on('error', () => response.destroy());
+        answer.on('error', giveUp(host, response));
         answer.pipe(response);
       });
-      far.on('error', () => response.destroy());
+      far.on('error', giveUp(host, response));
       // CLIが途中でやめたら、先もやめる
       response.on('close', () => far.destroy());
       request.pipe(far);
@@ -160,7 +170,7 @@ export function startRelay({ path, folder, routes, isLoose, nameOf }) {
         answerWith(answer);
         near.write(first);
         socket.write(head);
-        socket.on('error', () => near.destroy());
+        socket.on('error', giveUp(host, near));
         socket.on('close', () => near.destroy());
         near.on('close', () => socket.destroy());
         socket.pipe(near);
@@ -168,9 +178,10 @@ export function startRelay({ path, folder, routes, isLoose, nameOf }) {
       });
       far.on('response', (answer) => {
         answerWith(answer);
+        answer.on('error', giveUp(host, near));
         answer.pipe(near);
       });
-      far.on('error', () => near.destroy());
+      far.on('error', giveUp(host, near));
       near.on('close', () => far.destroy());
       far.end();
     });
