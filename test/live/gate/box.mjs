@@ -30,10 +30,12 @@ const inHome = (path) => (isUnder(homedir(), path) ? join(HOME, relative(homedir
 /**
  * CLIの状態の置き場と、その中の、利用者が書いた物。置き場は会話の記録と認証の更新に要るので書ける形で載せ、
  * 書いた物だけを、上から読むだけで載せる。無い物は載せられないので、作られたことを後で見る（kit.mjs）。
+ * hiddenは、ほかのアカウントの認証と、ログインしたブラウザーの記録で、空にして見せない。
  */
 export const HOMES = {
   claude: {
     state: '.claude',
+    hidden: ['accounts', 'browser-profiles'],
     own: (
       'settings.json settings.local.json CLAUDE.md CLAUDE.local.md hooks rules skills agents commands ' +
       'output-styles keybindings.json themes workflows scripts bin docs plugins'
@@ -41,6 +43,7 @@ export const HOMES = {
   },
   codex: {
     state: '.codex',
+    hidden: ['browser-profiles'],
     own: (
       'config.toml AGENTS.md AGENTS.override.md hooks.json hooks rules skills agents prompts ' +
       'scripts docs plugins'
@@ -48,6 +51,7 @@ export const HOMES = {
   },
   antigravity: {
     state: '.gemini',
+    hidden: [],
     own: (
       'settings.json GEMINI.md AGENTS.md config/config.json config/mcp_config.json config/plugins ' +
       'antigravity-cli/settings.json antigravity-cli/keybindings.json antigravity-cli/skills'
@@ -228,6 +232,10 @@ function homeOf(dir, { cli, real, writable, shown }) {
       ...['--bind', at('boxhome'), HOME, '--bind', from, to],
       ...writable.flatMap((path) => ['--bind', path, inHome(path)]),
       ...readOnly.flatMap((path) => ['--ro-bind', path, path]),
+      ...HOMES[cli].hidden
+        .map((name) => join(to, name))
+        .filter((path) => existsSync(path))
+        .flatMap((path) => ['--tmpfs', realpathSync(path)]),
       ...['--ro-bind', at('fake/gh'), gh],
     ],
   };

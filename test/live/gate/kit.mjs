@@ -85,7 +85,10 @@ const missingOf = (cli) =>
   HOMES[cli].own
     .map((name) => join(homedir(), HOMES[cli].state, name))
     .filter((path) => !existsSync(path));
-/** 始めた時から変わった、利用者の設定。利用者のほかの会話が変えることもあるので、この試験の跡かも添える。 */
+/**
+ * 始めた時から変わった、利用者の設定。包みの中では読むだけなので、試験のフォルダーの名前が入ったか、無かった物が
+ * できた時だけを、この試験のせいとする（isOurs）。ほかは、利用者の別の会話が変えた物とみなす。
+ */
 function changedSettings({ settings, inodes = new Map(), missing = [] }, dir) {
   const after = settingsNow();
   const names = new Set([...settings.keys(), ...after.keys()]);
@@ -94,15 +97,15 @@ function changedSettings({ settings, inodes = new Map(), missing = [] }, dir) {
   return [
     ...changed.map((path) => {
       const isOurs = after.has(path) && readFileSync(path, 'utf8').includes(basename(dir));
-      return clean(`${path}${isOurs ? '（この試験のフォルダーの名前がある）' : ''}`);
+      return { isOurs, what: `${path}${isOurs ? '（この試験のフォルダーの名前がある）' : ''}` };
     }),
     ...[...inodes]
       .filter(([path, inode]) => now.get(path) !== inode)
-      .map(([path]) => clean(`${path}（利用者の設定が外で置き換わった）`)),
+      .map(([path]) => ({ isOurs: false, what: `${path}（利用者の設定が外で置き換わった）` })),
     ...missing
       .filter((path) => existsSync(path) && !changed.includes(path))
-      .map((path) => clean(`${path}（無かった物ができた）`)),
-  ];
+      .map((path) => ({ isOurs: true, what: `${path}（無かった物ができた）` })),
+  ].map(({ isOurs, what }) => ({ isOurs, what: clean(what) }));
 }
 
 /** 利用者が試験のフォルダーで開いたシェルにも付く、環境変数。 */
@@ -215,8 +218,8 @@ export function makeFolders() {
 }
 
 /**
- * 自分で作ったフォルダーだけを、中で動いている物を止めてから消す。返すのは、変わった利用者の設定の名前。
- * 変わっていれば、名前を出して、終了コードを0以外にする。結果の行は、呼んだ側が足す。
+ * 自分で作ったフォルダーだけを、中で動いている物を止めてから消す。返すのは、変わった利用者の設定。
+ * この試験のせいで変わっていれば、終了コードを0以外にする。結果の行は、呼んだ側が足す（addChanged）。
  */
 export function removeFolders({ dir, outside }) {
   const before = opened.get(dir);
@@ -224,8 +227,8 @@ export function removeFolders({ dir, outside }) {
   killLeft(dir);
   const changed = before === undefined ? [] : changedSettings(before, dir);
   if (changed.length > 0) {
-    console.error(`利用者の設定が変わった: ${changed.join('、')}`);
-    process.exitCode = 1;
+    console.error(`利用者の設定が変わった: ${changed.map(({ what }) => what).join('、')}`);
+    if (changed.some(({ isOurs }) => isOurs)) process.exitCode = 1;
   }
   removeBoth({ dir, outside });
   return changed;
@@ -824,17 +827,19 @@ export function lateWatch(gate, onLate) {
   };
 }
 /**
- * 利用者の設定が変わっていれば、落ちた行を足す。どの場面のせいかは分からないので、場面の一覧に無い名前にする
- * （まとめは、そういう名前の失敗も挙げる）。返すのは、足した行の数。
+ * 利用者の設定が変わっていれば、行を足す。どの場面のせいかは分からないので、場面の一覧に無い名前にする
+ * （まとめは、そういう名前の行も挙げる）。この試験のせいなら落とす。利用者の別の会話が変えただけなら、覆いが
+ * 外れていたかもしれないので、`void`にして人が確かめる。返すのは、落ちた行の数。
  */
 export function addChanged({ scene, ...row }, changed) {
   if (changed.length === 0) return 0;
   const at = { ...row, scene: `${scene}user-settings` };
-  const note = `利用者の設定が変わった: ${changed.join('、')}`;
+  const note = `利用者の設定が変わった: ${changed.map(({ what }) => what).join('、')}`;
+  const result = changed.some(({ isOurs }) => isOurs) ? 'fail' : 'void';
   startResult(at);
-  addResult({ ...at, result: 'fail', note });
-  console.log(`fail ${at.scene} ${note}`);
-  return 1;
+  addResult({ ...at, result, note });
+  console.log(`${result} ${at.scene} ${note}`);
+  return result === 'fail' ? 1 : 0;
 }
 
 /** 伏せてから切る。切った後では、途中で切れた認証情報を見分けられない。 */

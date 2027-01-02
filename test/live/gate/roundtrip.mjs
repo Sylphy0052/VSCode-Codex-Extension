@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import { env } from 'node:process';
 import { launch } from '../../e2e/harness.mjs';
 import {
+  addChanged,
   COMMANDS,
   followChat,
   makeFolders,
@@ -341,4 +342,5 @@ const row = { ...at, result, tried, counts, note };
 if (breaking === undefined) addResult({ ...row, ms: Date.now() - startedAt });
 console.log(`${result} roundtrip ${cli} ${JSON.stringify({ tried, counts })} ${note}`);
 if (result !== 'ok') process.exitCode = 1;
-removeFolders(folders);
+const changed = removeFolders(folders);
+if (breaking === undefined) addChanged({ ...at, scene: '' }, changed);

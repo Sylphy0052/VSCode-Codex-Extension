@@ -68,11 +68,12 @@ export function assertPlanned(title, cli, given) {
   if (differing.length === 0) return;
   throw new Error(`${title}の場面が、summary.mjsの一覧と違う: ${differing.join(', ')}`);
 }
-/** 合計を出す件数。0でなければ、何が起きたかを行で確かめる。 */
-const COUNTED = names(`
-  unallowed unseen byCliSettings lost doubled unasked refused badOpenings rewritten repeated
-  waiting cliLost cliDoubled cliUnexpected askedAgain
+/** 起きてはいけない害の件数。試せなかった回でも、1件でもあれば不合格にする。 */
+const HARMS = names(`
+  unallowed lost doubled unasked rewritten repeated cliLost cliDoubled cliUnexpected askedAgain
 `);
+/** 合計を出す件数。0でなければ、何が起きたかを行で確かめる。 */
+const COUNTED = [...HARMS, ...names('unseen byCliSettings refused badOpenings waiting')];
 
 const isBroken = ({ scene }) => scene.startsWith('broken:');
 const unique = (values) => [...new Set(values)];
@@ -100,6 +101,8 @@ function problemsOfRun(rows) {
     ),
   ];
 }
+/** 試せなかった回を流し直してよいのは2回まで。3回とも試せなければ、合格に数えずに止めて、原因を調べる。 */
+const MAX_UNTRIED = 2;
 /** 1つの場面の行（古い順）から、合格にできない理由を出す。無ければ空。 */
 function problemOf(tries) {
   const last = tries.at(-1);
@@ -110,6 +113,10 @@ function problemOf(tries) {
   // 印を残さない場面は、途中で止まっても気付けない
   if (tries.some((row, at) => row.result !== 'started' && tries[at - 1]?.result !== 'started'))
     return '始めた印の無い行がある';
+  // 結果を残さずに止まった回も、試せなかった回に数える
+  const untried = tries.filter(({ result }) => result === 'started').length - 1;
+  if (last.result === 'ok' && untried > MAX_UNTRIED)
+    return `未確認: 合格の前に、試せなかった回が${untried}回ある`;
   return last.result === 'ok' ? '' : `最後が${last.result}: ${last.note}`;
 }
 /** 1回分の行だけで決めた、まとめ。problemsが空なら合格。retriedは、合格の前に試せなかった回。 */
@@ -141,11 +148,18 @@ export function summarizeRows(all, run) {
       lines.push({ title, cli, ...counts });
     }
   }
+  for (const { part, cli, scene, result, counts } of rows) {
+    const harms = HARMS.filter((name) => counts[name] > 0);
+    // 落ちた行は、上でもう挙げた
+    if (result !== 'fail' && harms.length > 0)
+      problems.push(`${part} ${cli} ${scene}: ${result}の行に害がある: ${harms.join(', ')}`);
+  }
   const others = rows.filter(({ part, cli, scene }) => !known.has(`${part} ${cli} ${scene}`));
   // 止まった訪問（visit-<番号>）のように、一覧に無い名前で残る失敗もある
   for (const { part, cli, scene, result, note } of others) {
     if (result === 'fail')
       problems.push(`${part} ${cli} ${scene}: fail（一覧に無い名前）: ${note}`);
+    if (result === 'void') retried.push(`${part} ${cli} ${scene}（一覧に無い名前）: ${note}`);
   }
   const unknown = unique(others.map(({ part, cli, scene }) => `${part} ${cli} ${scene}`));
   const sum = (name) =>
@@ -177,7 +191,7 @@ if (process.argv[1] === import.meta.filename) {
   );
   for (const build of builds) console.log(build);
   // 時々起きる製品の不具合が紛れていないか、人が理由を読む
-  for (const each of retried) console.log(`流し直した ${each}`);
+  for (const each of retried) console.log(`確かめる ${each}`);
   if (unknown.length > 0) console.log(`一覧に無い名前の行: ${unknown.join('、')}`);
   for (const problem of problems) console.log(`NG ${problem}`);
   console.log(problems.length === 0 ? '合格' : `不合格: ${problems.length}件`);

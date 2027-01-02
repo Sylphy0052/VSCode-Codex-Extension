@@ -325,7 +325,15 @@ async function sayInOld(window, text) {
   await chat.locator('#composer #input').fill(text);
   await chat.locator('#composer #send').click();
   await until(`旧版の日報の行: ${text}`, () => logged(text) > 0);
+  // Codexが書き終える前に閉じると、CLIの側に発言が残らず、どの版の一覧にも出ない
+  await until(`Codexの記録: ${text}`, () => hasCodexSaid(text));
 }
+/** Codexの側の記録に、利用者の発言として残ったか。書いている途中の行は読まない。 */
+const hasCodexSaid = (text) =>
+  [...readAll(PLACES.codex).values()]
+    .flatMap((lines) => lines.split('\n').slice(0, -1))
+    .filter((line) => line.includes(text))
+    .some((line) => JSON.parse(line).payload?.type === 'user_message');
 
 /** 新版が書くのと同じ関数。入れるvsixと同じcommitのソースから作る。 */
 async function newWriters() {

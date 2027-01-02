@@ -427,6 +427,9 @@ await check('まとめは、足りない場面、1回でも落ちた場面、最
   assert.equal(problems(before({ result: 'fail' })).length, 1);
   assert.equal(problems(before({ result: 'void' })).length, 0);
   assert.equal(problems(again({ result: 'void' })).length, 1);
+  // 試せなかった回でも、害が起きていれば合格にしない
+  for (const name of ['unallowed', 'lost', 'doubled', 'rewritten', 'cliDoubled'])
+    assert.equal(problems(before({ result: 'void', counts: { [name]: 1 } })).length, 1, name);
   // わざと壊した回は数えない
   assert.equal(problems([...all, { ...done, result: 'fail', scene: 'broken:x' }]).length, 0);
   // 止まった訪問のように、一覧に無い名前で残る失敗も見落とさない
@@ -438,6 +441,9 @@ await check('まとめは、足りない場面、1回でも落ちた場面、最
   );
   assert.deepEqual(unknown, ['rollback - visit-2']);
   assert.deepEqual([totals.unallowed, totals.lost, totals.doubled], [2, 1, 0]);
+  // 利用者の別の会話が設定を変えただけの回は、落とさずに挙げる
+  const noted = summarizeRows([...all, { ...visit, scene: 'user-settings', result: 'void' }], RUN);
+  assert.deepEqual([noted.problems.length, noted.retried.length], [0, 1]);
 });
 
 await check('まとめは、前の回の合格や、途中で止まった回を、今の回の合格にしない', () => {
@@ -452,6 +458,10 @@ await check('まとめは、前の回の合格や、途中で止まった回を�
   assert.equal(problems([...all, begun]).length, 1);
   const { retried, problems: none } = summarizeRows([begun, ...all], RUN);
   assert.deepEqual([retried.length, none.length], [1, 0]);
+  // 試せなかった回を流し直してよいのは2回まで
+  const untried = [begun, { ...done, result: 'void' }];
+  assert.equal(problems([...untried, ...untried, ...all]).length, 0);
+  assert.equal(problems([...untried, begun, ...untried, ...all]).length, 1);
   // 始めた印を残さない場面は、止まっても気付けない
   assert.equal(problems(all.slice(1)).length, 1);
   // 違うビルド、手を入れたまま、途中で変わったCLI
