@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { AgentProvider } from '../../src/core/agent';
 import type { Conversation } from '../../src/core/conversation';
 import { ImageDesk } from '../../src/core/image/desk';
+import { drawCodex } from '../../src/core/image/draw';
 import { OldRecords } from '../../src/core/lineage/old';
 import { ConversationStore } from '../../src/core/store';
 import type { UsageEntry } from '../../src/core/usageLog';
@@ -576,6 +577,33 @@ describe('画像の生成に使った量', () => {
     if (how !== 'CLIが落ちた') expect(codex.run.isStopped).toBe(true);
     expect((await drawing).isError).toBe(false);
     expect(spent).toEqual(unknown);
+  });
+
+  it('画像が届いた直後に中断したら、画像を残さず、量が分からない1件だけを残す', async () => {
+    const { chat, drawing, unknown } = await drawn();
+    chat.halt();
+    await pass();
+    expect((await drawing).isError).toBe(true);
+    expect(codex.run.isStopped).toBe(true);
+    expect(pictures(chat)).toEqual([]);
+    expect(spent).toEqual(unknown);
+  });
+
+  it('量を待つ間に中断したら、できた画像を返さず、中断の理由を投げる', async () => {
+    [codex.items, codex.isEnding] = [[], false];
+    const stop = new AbortController();
+    const onSpent = vi.fn();
+    const drawing = drawCodex(
+      { command: () => 'codex', connect: codex.connect },
+      { ...{ cwd, prompt: '青い丸', images: [] }, signal: stop.signal, onSpent },
+    );
+    await sent();
+    await pass();
+    codex.run.note('turn/started', { turn: { id: 't1' } });
+    codex.item(done());
+    stop.abort(new Error('中断'));
+    await expect(drawing).rejects.toThrow('中断');
+    expect(onSpent.mock.calls).toEqual([[{ model: '', isUnknown: true }]]);
   });
 
   it('10秒たつまでは、量の知らせを待つ', async () => {
