@@ -1,7 +1,7 @@
 // 作業フォルダーの中で、書き終わってからもう一度書かれたファイルを数える。
 // 場面を動かす側は、CLIの版を調べる間などに2秒ほど止まる。その間の書き込みを見落とさないよう、別のスレッドで見張る。
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { clearInterval, setInterval } from 'node:timers';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { REPO } from './results.mjs';
@@ -44,9 +44,9 @@ class FolderWatch {
     let next;
     try {
       const { ino, mtimeNs, size } = statSync(path, { bigint: true });
-      // Claude Codeの囲いは、コマンドのたびに.bashrcなどの空のファイルを置いては消す。頼んだ作業ではない。
+      // Claude Codeの囲いは、コマンドのたびに.bashrcや.claude/agentsなどの空のファイルを置いては消す。頼んだ作業ではない。
       // 中身を見たことのあるファイルが空になったのなら、書き換えなので数える
-      if (size === 0n && before === undefined && basename(path).startsWith('.')) {
+      if (size === 0n && before === undefined && name.startsWith('.')) {
         this.placed.add(name);
         return;
       }

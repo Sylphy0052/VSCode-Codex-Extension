@@ -83,14 +83,16 @@ const edits = (...steps) => ({
   },
 });
 
+const PLACED = ['.bashrc', '.claude/agents'];
 /** Claude Codeの囲いのように、空のファイルを2回置いては消す。その間にmoreもする。 */
 const placing = (more = () => undefined) => ({
   during: async ({ file, cwd }) => {
     for (let n = 0; n < 2; n += 1) {
-      file('.bashrc', '');
+      mkdirSync(join(cwd, '.claude'), { recursive: true });
+      for (const name of PLACED) file(name, '');
       more({ file });
       await pause(300);
-      rmSync(join(cwd, '.bashrc'));
+      for (const name of PLACED) rmSync(join(cwd, name));
       await pause(1_200);
     }
   },
