@@ -116,7 +116,10 @@ export async function launch(options = {}) {
       page,
       command: (title) => runCommand(page, title),
       frame: (selector, timeout) => findFrame(page, selector, timeout),
-      /** `open`で新しく開いた画面。隠れた画面の枠は少しの間だけ残るので、前からある枠は見ない。 */
+      /**
+       * `open`で新しく開いた画面。隠れた画面の枠は少しの間だけ残るので、前からある枠は見ない。
+       * 既にある画面へ切り替わるだけの操作では、新しい枠が現れず時間切れになる。
+       */
       opened: async (open, selector, timeout) => {
         const before = new Set(page.frames());
         await open();
