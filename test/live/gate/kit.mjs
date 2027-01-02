@@ -255,6 +255,28 @@ export async function openCode({ dir }, { settings = {}, vars = {} } = {}) {
       );
       return found === undefined ? '' : readFileSync(join(sessions, found), 'utf8');
     },
+    /**
+     * 拡張機能がAntigravityへ送った文。断った時に返した直し方は、会話には残らず、CLIの側の記録にだけ残る。
+     * 読むのは、この会話の番号が付いたフォルダーだけ。改行の無い最後の行は、書いている途中かもしれない。
+     */
+    sentToAntigravity(id) {
+      const meta = join(root, id, 'meta.json');
+      const { sessionRef } = existsSync(meta) ? JSON.parse(readFileSync(meta, 'utf8')) : {};
+      if (!sessionRef) return [];
+      const logs = join(
+        homedir(),
+        '.gemini/antigravity-cli/brain',
+        sessionRef,
+        '.system_generated/logs',
+      );
+      const path = join(logs, 'transcript_full.jsonl');
+      if (!existsSync(path)) return [];
+      return readFileSync(path, 'utf8')
+        .split('\n')
+        .slice(0, -1)
+        .map((line) => JSON.parse(line))
+        .flatMap(({ type, content }) => (type === 'USER_INPUT' ? [String(content)] : []));
+    },
     /** 会話の中身。 */
     items: (id) => itemsIn(join(root, id, 'items.jsonl')),
   };
