@@ -578,6 +578,7 @@ describe('「CLIの管理」の入口', () => {
     });
     activate({
       extensionUri: vscode.Uri.file('/ext'),
+      globalState: new mock.FakeMemento(),
       globalStorageUri: vscode.Uri.file(temporaryDir()),
       subscriptions,
     } as unknown as vscode.ExtensionContext);

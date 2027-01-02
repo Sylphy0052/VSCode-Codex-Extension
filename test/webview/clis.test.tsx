@@ -17,8 +17,8 @@ const text = () => document.body.textContent ?? '';
 const button = (name: string): HTMLButtonElement | undefined =>
   [...document.querySelectorAll('button')].find((each) => each.textContent === name);
 const click = (name: string) => act(() => button(name)?.click());
-beforeEach(() => {
-  render(null, document.body);
+beforeEach(async () => {
+  await act(() => render(null, document.body));
   posted = [];
 });
 

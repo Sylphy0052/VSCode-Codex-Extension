@@ -38,8 +38,8 @@ const button = (label: string) =>
 const click = (label: string) => act(() => button(label)?.click());
 const target = () => document.querySelector('select')?.value;
 
-beforeEach(() => {
-  render(null, document.body);
+beforeEach(async () => {
+  await act(() => render(null, document.body));
   posted = [];
   saved = undefined;
 });

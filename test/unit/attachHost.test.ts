@@ -31,6 +31,7 @@ function boot(): void {
   onTestFinished(() => subscriptions.forEach((s) => s.dispose()));
   const context = {
     extensionUri: vscode.Uri.file('/ext'),
+    globalState: new mock.FakeMemento(),
     globalStorageUri: vscode.Uri.file(storage),
     subscriptions,
   };

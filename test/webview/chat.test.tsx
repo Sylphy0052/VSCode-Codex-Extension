@@ -72,8 +72,8 @@ async function click(label: string) {
 }
 const labels = () => [...document.querySelectorAll('button')].map((b) => b.textContent);
 
-beforeEach(() => {
-  render(null, document.body);
+beforeEach(async () => {
+  await act(() => render(null, document.body));
   [posted, listed, asked, drafting] = [[], [], [], []];
   saved = [];
   window.scrollTo = vi.fn();
@@ -155,7 +155,7 @@ describe('入力欄', () => {
     await show([]);
     await type('書きかけ');
     expect(saved.at(-1)).toMatchObject({ draft: '書きかけ' });
-    render(null, document.body);
+    await act(() => render(null, document.body));
     await show([], {}, saved.at(-1));
     expect(composer()?.value).toBe('書きかけ');
   });
@@ -166,7 +166,7 @@ describe('入力欄', () => {
     await type('あい');
     await type(' ');
     expect(drafting).toEqual([false, true, false]);
-    render(null, document.body);
+    await act(() => render(null, document.body));
     drafting = [];
     await show([], {}, { draft: '途中' });
     await press({ key: 'Enter' });
@@ -394,7 +394,7 @@ describe('経過', () => {
       other.dispatchEvent(new Event('input', { bubbles: true }));
     });
     const kept = saved.at(-1);
-    render(null, document.body);
+    await act(() => render(null, document.body));
     await show([item], { status: 'waiting' }, kept);
     await click('答える');
     expect(posted.at(-1)).toMatchObject({ answer: { answers: { q1: ['紫'] } } });
@@ -519,7 +519,7 @@ describe('待ち行列', () => {
     await clickIn(0, '直す');
     await type('途中まで直した', editBox());
     const state = saved.at(-1);
-    render(null, document.body);
+    await act(() => render(null, document.body));
     await open({ queue: { entries: [...entries], held: 'editing' } }, state);
     expect(editBox()?.value).toBe('途中まで直した');
     expect(labels()).not.toContain('続けて送る');
@@ -957,14 +957,14 @@ describe('会話の全変更', () => {
   it('画面が作り直されても開いたままで、読み直す。閉じた後は開かない', async () => {
     await openPanel([file('a.ts')]);
     const state = saved.at(-1);
-    render(null, document.body);
+    await act(() => render(null, document.body));
     posted = [];
     await show([], {}, state);
     expect(posted).toEqual([{ type: 'ready' }, { type: 'changes' }]);
     expect(panel()).toContain('変更を読んでいる');
     await click('変更を閉じる');
     const closed = saved.at(-1);
-    render(null, document.body);
+    await act(() => render(null, document.body));
     posted = [];
     await show([], {}, closed);
     expect(posted).toEqual([{ type: 'ready' }]);

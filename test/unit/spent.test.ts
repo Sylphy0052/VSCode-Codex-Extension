@@ -519,6 +519,7 @@ describe('画面からの使用量の記録', () => {
     mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
     const context = {
       extensionUri: vscode.Uri.file('/ext'),
+      globalState: new mock.FakeMemento(),
       globalStorageUri: vscode.Uri.file(storage),
       subscriptions,
     } as unknown as vscode.ExtensionContext;

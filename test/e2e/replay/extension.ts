@@ -337,6 +337,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const provider: AgentProvider = {
     id: 'claude',
     start: (options) => new ReplaySession(options),
+    trustBlocked: () => undefined,
     catalog: () =>
       Promise.resolve({
         models: [

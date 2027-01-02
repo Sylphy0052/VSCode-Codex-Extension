@@ -174,6 +174,18 @@ export const settings = new Map<string, unknown>();
 export const terminals: { options: Record<string, unknown>; show: () => void }[] = [];
 export const terminalListeners: Listener<unknown>[] = [];
 
+export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 };
+/** 拡張機能が持つ値。同じ物を渡せば、ウィンドウを開き直したことになる。 */
+export class FakeMemento {
+  private readonly values = new Map<string, unknown>();
+  get(name: string): unknown {
+    return this.values.get(name);
+  }
+  update(name: string, value: unknown): Promise<void> {
+    this.values.set(name, value);
+    return Promise.resolve();
+  }
+}
 export const window = {
   state: { focused: false },
   onDidChangeWindowState: (listener: Listener<{ focused: boolean }>) => {
@@ -247,6 +259,13 @@ export const workspace = {
   getConfiguration: () => ({
     get: (name: string) => settings.get(name),
     inspect: (name: string) => ({ globalValue: settings.get(name) }),
+    update: (name: string, value: unknown, target?: unknown): Promise<void> => {
+      // 読むのは利用者の設定だけなので、ほかへ書いても変わらない
+      if (target !== ConfigurationTarget.Global) return Promise.resolve();
+      if (value === undefined) settings.delete(name);
+      else settings.set(name, value);
+      return Promise.resolve();
+    },
   }),
 };
 export const openExternal = vi.fn((_uri: Uri) => Promise.resolve(true));
