@@ -291,8 +291,8 @@ const row = (page, text) => page.locator('.pane-body .monaco-list-row', { hasTex
 /** 前の会話の一覧に、CLIの側の会話が並ぶのを待つ長さ。拡張機能は、CLIの返事を30秒まで待つ。 */
 const LISTING_MS = 40_000;
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
-async function until(what, isDone) {
-  for (const end = Date.now() + 20_000; !(await isDone()); await pause(200)) {
+async function until(what, isDone, ms = 20_000) {
+  for (const end = Date.now() + ms; !(await isDone()); await pause(200)) {
     if (Date.now() > end) throw new Error(`${what}が来ない`);
   }
 }
@@ -318,15 +318,17 @@ async function sayInNew(chat, text) {
   await chat.locator('.composer textarea').press('Enter');
   await chat.getByText(text).first().waitFor();
 }
+/** 旧版がCodexを立ち上げ、発言を書き終えるまで待つ長さ。計算機が混むと遅れるので、長めに取る。 */
+const OLD_SAY_MS = 60_000;
 /** 旧版のCodexの会話の画面から、文を送る。つながらなくても、発言は日報の記録に残る。 */
 async function sayInOld(window, text) {
   await window.command('Agent: 新しい会話（Codex）');
   const chat = await window.frame('#composer #input', 30_000);
   await chat.locator('#composer #input').fill(text);
   await chat.locator('#composer #send').click();
-  await until(`旧版の日報の行: ${text}`, () => logged(text) > 0);
+  await until(`旧版の日報の行: ${text}`, () => logged(text) > 0, OLD_SAY_MS);
   // Codexが書き終える前に閉じると、CLIの側に発言が残らず、どの版の一覧にも出ない
-  await until(`Codexの記録: ${text}`, () => hasCodexSaid(text));
+  await until(`Codexの記録: ${text}`, () => hasCodexSaid(text), OLD_SAY_MS);
 }
 /**
  * Codexの側の記録に、利用者の発言が出来事として残ったか。書いている途中の行は読まない。
