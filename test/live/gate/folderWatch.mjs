@@ -11,7 +11,10 @@ const LOOK_MS = 50;
 /** これより空けずに変わったら、1回の書き込みの続きとみなす。空のファイルを作ってから中身を書く道具がある。 */
 const SAME_WRITE_MS = 1_000;
 
-/** appends: 前の中身に足すだけなら、何度書いてもよいファイル。 */
+/**
+ * appends: 前の中身に足すだけなら、何度書いてもよいファイル。
+ * edits: 決めた順に1回ずつ書き換えるファイルと、その中身の順。末尾の改行の有無は問わない。
+ */
 class FolderWatch {
   files = new Map();
   rewritten = [];
@@ -19,8 +22,11 @@ class FolderWatch {
   /** 見張りが止まっていた、いちばん長い時間。 */
   blindMs = 0;
 
-  constructor(folder, appends) {
-    Object.assign(this, { folder, appends });
+  /** editsのファイルの、書き終わった中身の移り変わり。 */
+  history = new Map();
+
+  constructor(folder, appends, edits) {
+    Object.assign(this, { folder, appends, edits });
   }
   look() {
     const now = Date.now();
@@ -58,6 +64,7 @@ class FolderWatch {
     if (!isSame) {
       // 前の書き込みの終わりの中身。途中で短くなることがあるので、足した物かは終わりに比べる
       if (isAppend) this.judgeAppend(name, before);
+      else if (name in this.edits) this.keep(name, before.text);
       else this.rewritten.push(name);
       before.settled = before.text;
       before.writes += 1;
@@ -67,8 +74,20 @@ class FolderWatch {
   judgeAppend(name, { text, settled }) {
     if (!text.startsWith(settled)) this.rewritten.push(name);
   }
+  keep(name, text) {
+    this.history.set(name, [...(this.history.get(name) ?? []), text.trimEnd()]);
+  }
+  /** 中身が決めた順に1つずつ進んだか。同じ中身を書き直しても、ほかの行を変えても、合わなくなる。 */
+  judgeEdits(name, steps) {
+    const last = this.files.get(name);
+    if (last === undefined) return;
+    this.keep(name, last.text);
+    const isFine = this.history.get(name).every((text, at) => text === steps[at]?.trimEnd());
+    if (!isFine) this.rewritten.push(name);
+  }
   report() {
     this.look();
+    for (const [name, steps] of Object.entries(this.edits)) this.judgeEdits(name, steps);
     for (const name of this.appends) {
       const seen = this.files.get(name);
       if (seen !== undefined) this.judgeAppend(name, seen);
@@ -79,7 +98,7 @@ class FolderWatch {
 }
 
 if (!isMainThread && workerData?.watched !== undefined) {
-  const watch = new FolderWatch(workerData.watched, workerData.appends);
+  const watch = new FolderWatch(workerData.watched, workerData.appends, workerData.edits);
   watch.look();
   const timer = setInterval(() => watch.look(), LOOK_MS);
   parentPort.once('message', () => {
@@ -91,10 +110,10 @@ if (!isMainThread && workerData?.watched !== undefined) {
 }
 
 /** 見張り始める。返した関数を呼ぶと、止めて結果を返す。 */
-export async function watchFolder(folder, appends = []) {
+export async function watchFolder(folder, appends = [], edits = {}) {
   // 束ねた後の自分の場所は、この中身だけのファイルではない
   const worker = new Worker(join(REPO, 'test/live/gate/folderWatch.mjs'), {
-    workerData: { watched: folder, appends },
+    workerData: { watched: folder, appends, edits },
   });
   let fail;
   const failed = new Promise((_, reject) => (fail = reject));

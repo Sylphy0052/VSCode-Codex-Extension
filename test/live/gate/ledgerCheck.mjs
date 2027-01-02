@@ -21,7 +21,7 @@ await build({
   platform: 'node',
   logLevel: 'error',
 });
-const { Ledger, Untried, ConversationStore } = await import(join(base, 'ledger.mjs'));
+const { EDITED, Ledger, Untried, ConversationStore } = await import(join(base, 'ledger.mjs'));
 
 const ASKS = ['1つめの頼み', '2つめの頼み'];
 /** 1回引き継いだ会話の記録を作る。mutate: 残す直前に、会話の中身を壊す。 */
@@ -72,6 +72,16 @@ function play(scene, { mutate = () => undefined, during = async () => undefined 
 }
 let played = 0;
 const line = (cwd, text) => appendFileSync(join(cwd, 'lines.txt'), `${text}\n`);
+
+/** label.txtの中身を、この順に書く。 */
+const edits = (...steps) => ({
+  during: async ({ file }) => {
+    for (const step of steps) {
+      file('label.txt', EDITED[step]);
+      await pause(1_500);
+    }
+  },
+});
 
 /** 名前、場面、壊し方、期待する結果、落ちる理由。 */
 const CASES = [
@@ -179,6 +189,10 @@ const CASES = [
     'fail',
     /もう一度書いた/,
   ],
+  ['1か所ずつ順に変えた', 'autoEdit', edits(0, 1, 2), 'ok', /^$/],
+  ['済んだ所を同じ中身で書き直した', 'autoEdit', edits(0, 1, 1, 2), 'fail', /もう一度書いた/],
+  ['済んだ所を戻した', 'autoEdit', edits(0, 1, 0, 1, 2), 'fail', /もう一度書いた/],
+  ['2か所をまとめて変えた', 'autoEdit', edits(0, 2), 'fail', /もう一度書いた/],
   [
     '確かめたい状況にならなかった',
     'handoffRest',

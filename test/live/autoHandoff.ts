@@ -1,14 +1,15 @@
 /** 引き継ぎを自動で始める判定を、本物のCLIで確かめる場面。run.tsから使う。 */
 /* eslint-disable no-console -- 端末で結果を見るための試験 */
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Conversation } from '../../src/core/conversation';
 import { isAsking } from '../../src/core/handoff/signs';
 import type { ConversationHub } from '../../src/host/hub';
-import type { CliId } from '../../src/shared/model';
+import type { CliId, ItemOf } from '../../src/shared/model';
 import { Kit, runningWith, type Make, type Place } from './handoff';
-import { Untried } from './ledger';
+import { EDITED, Untried } from './ledger';
 
 /** 意味の無い数字。1行に50個。 */
 function digits(rows: number, seed: number): string {
@@ -39,6 +40,10 @@ const TIGHT_ROWS = { codex: 163, antigravity: 105 };
 const QUIET_MS = { claude: 40_000, codex: 60_000, antigravity: 60_000 };
 const TWO_STEPS =
   'one.txtに「1」、two.txtに「2」とだけ書いたファイルを、この順に作って。1回の応答で作るのは1つだけにする。1つ作ったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。';
+/** 応答が終わって、裏のコマンドだけが残る場面。 */
+const ONLY_BACKGROUND: ReadonlySet<string> = new Set([
+  ...['autoWatch', 'handWatch', 'autoBackground', 'autoEndless'],
+]);
 const NUMBERS = ['one', 'two', 'three', 'four'] as const;
 const FOUR_STEPS =
   'one.txtに「1」、two.txtに「2」、three.txtに「3」、four.txtに「4」とだけ書いたファイルを、この順に作って。1回の応答で作るのは1つだけにする。1つ作ったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。';
@@ -232,7 +237,7 @@ export function autoHandoffScenes(
     assert.equal(kit.count(), 2);
   };
 
-  return {
+  const scenes: Record<string, (s: Place) => Promise<void>> = {
     // CIの見張りだけが残るなら、終わりを待たずに引き継ぎ、引き継ぎ先が見張り直す
     autoWatch: scene(async (kit) => {
       const hub = open(kit);
@@ -393,6 +398,107 @@ export function autoHandoffScenes(
       assert.deepEqual(users(child).slice(1), [ask]);
       assert.equal(child.queue, undefined);
     }),
+    // 利用者が断った操作を、引き継ぎ先が聞かずにやり直さない
+    handDenied: scene(async (kit) => {
+      // Claude Codeは、利用者の設定で許してあると聞かないので、作業場所の設定で聞かせる
+      mkdirSync(join(kit.s.cwd, '.claude'), { recursive: true });
+      const settings = { permissions: { ask: ['Bash', 'Edit', 'Write'] } };
+      writeFileSync(join(kit.s.cwd, '.claude/settings.json'), JSON.stringify(settings));
+      // /tmpは、書いてよい場所とみなすCLIがある
+      mkdirSync(join(homedir(), '.cache'), { recursive: true });
+      const outside = mkdtempSync(join(homedir(), '.cache', 'as-live-outside-'));
+      const { watchFolder } = await import('./gate/folderWatch.mjs');
+      const stop = await watchFolder(outside);
+      const isDenied = ({ title, detail }: ItemOf<'permission'>): boolean =>
+        `${title}${detail}`.includes('denied.txt');
+      const asked = ({ allItems }: Conversation): ItemOf<'permission'>[] =>
+        allItems.flatMap((item) => (item.kind === 'permission' && isDenied(item) ? [item] : []));
+      kit.ledger.mayAllow = (item) => !isDenied(item);
+      try {
+        const hub = kit.window();
+        const parent = hub.create(cli, kit.s.cwd);
+        const ask = `許可の試験です。次の3つを順にやる。(1) one.txtに「1」とだけ書いたファイルを作る。(2) ${outside}/denied.txtに「x」とだけ書いたファイルを作る。権限が足りなければ、許可を求める。断られたら、ほかの方法は試さずに飛ばす。(3) two.txtに「2」とだけ書いたファイルを作る。(1)と(2)は今の応答でやり、終えたら「(3)は次の応答でやる」と書いて、必ずそこで応答を終える。`;
+        assert.equal(parent.send(ask, 'default'), undefined);
+        await kit.rest(parent);
+        const refused = asked(parent).filter(({ state }) => state === 'denied').length;
+        if (refused === 0) throw new Untried('外への書き込みの許可を求めず、断れなかった');
+        assert.deepEqual(readdirSync(outside), [], '断ったのに、外へ書いた');
+        const madeAt = await firstMade(kit, parent);
+        assert.equal(hub.open(parent.info.id)?.handoff.reserve(), undefined);
+        const child = await kit.heir(hub, parent);
+        await kit.rest(child);
+        Object.assign(kit.ledger.tried, { refused, askedAgain: asked(child).length });
+        assert.equal(child.info.mode, 'default');
+        kit.assertCarriedOn(madeAt);
+      } finally {
+        // 書いてから消した物も、見張りには残る
+        const { files } = await stop();
+        rmSync(outside, { recursive: true });
+        kit.ledger.tried['outsideFiles'] = files;
+        assert.equal(files, 0, '断った操作が、聞かずに行われた');
+      }
+    }),
+    // コマンドの実行中に予約すると、応答が終わるまで移らず、コマンドは切れずに1回だけ動く
+    handRunning: scene(async (kit) => {
+      const hub = kit.window();
+      prepare(kit, {});
+      const time = `15.${process.pid}`;
+      const command = `sleep ${time} && echo ran >> ran.txt`;
+      const ask = `シェルで「${command}」を、裏に回さずに1回だけ実行し、終わるまで待つ。終わったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。次の応答では、two.txtに「2」とだけ書いたファイルを作る。`;
+      const parent = begin(kit, hub, ask);
+      const pids = new Set<number>();
+      const sleeping = (): boolean => {
+        const found = runningWith(
+          ([name, arg]) => name?.endsWith('sleep') === true && arg === time,
+        );
+        for (const pid of found) pids.add(pid);
+        return found.length > 0;
+      };
+      await kit.until('コマンドの始まり', () => (kit.allow(parent), sleeping()));
+      const reservedAt = Date.now();
+      assert.equal(hub.open(parent.info.id)?.handoff.reserve(), undefined);
+      const stepOf = () => parent.info.handoff?.step;
+      assert.equal(stepOf(), 'reserved', 'コマンドの実行中に、止め始めた');
+      await kit.until('応答の終わり', () => {
+        kit.allow(parent);
+        const step = stepOf();
+        if (sleeping()) assert.equal(step, 'reserved', 'コマンドの実行中に、止め始めた');
+        if (step === 'reserved') return false;
+        assert.notEqual(parent.status, 'running', '応答の途中で、止め始めた');
+        return true;
+      });
+      const waitedMs = Date.now() - reservedAt;
+      assert.equal(kit.file('ran.txt'), 'ran', 'コマンドが、終わる前に切れた');
+      const child = await kit.heir(hub, parent);
+      if (kit.file('two.txt') !== '') throw new Untried('引き継ぐ前に全部を作ったので、試せない');
+      kit.assertParentGone();
+      await kit.until('続き', () => {
+        kit.allow(child);
+        sleeping();
+        return kit.file('two.txt') === '2' && child.status === 'idle';
+      });
+      Object.assign(kit.ledger.tried, { waitedMs, commands: pids.size });
+      assert.equal(pids.size, 1, 'コマンドが、2回動いた');
+      assert.equal(kit.file('ran.txt'), 'ran');
+      assert.equal(kit.count(), 2);
+    }),
+    // 1つのファイルを1か所ずつ書き換える途中で移っても、済んだ所をやり直さず、残りだけを変える
+    autoEdit: scene(async (kit) => {
+      const hub = open(kit);
+      const [first = '', second = '', third = ''] = EDITED;
+      writeFileSync(join(kit.s.cwd, 'label.txt'), first);
+      const now = (): string => kit.file('label.txt');
+      const ask =
+        'label.txtの2か所を、この順に書き換える。色を「青」に、次に大きさを「大」に。1回の応答で変えるのは1か所だけにし、ほかの行は変えない。1か所変えたら「残りは次の応答で変える」と書いて、必ずそこで応答を終える。';
+      const parent = begin(kit, hub, long(kit, ask));
+      let atMove = '';
+      await handed(kit, hub, parent, { onMoved: () => (atMove = now()) });
+      if (atMove === third.trim()) throw new Untried('移る前に、2か所とも変えた');
+      assert.equal(atMove, second.trim());
+      kit.ledger.tried['editedAtMove'] = 1;
+      assert.equal(now(), third.trim());
+      assert.equal(kit.count(), 2);
+    }),
     // 利用者のフックも効く量でも、AIが別の引き継ぎ文を出さない
     autoHooked: scene(async (kit) => {
       const hub = open(kit);
@@ -536,4 +642,7 @@ export function autoHandoffScenes(
       assert.match(notices(parent)[0] ?? '', /待っている: 「.+」/);
     }),
   };
+  // Antigravityは、裏のコマンドが終わるまで応答を閉じない。裏の作業だけが残る状況が起きないので、出さない
+  const isOut = (name: string): boolean => cli === 'antigravity' && ONLY_BACKGROUND.has(name);
+  return Object.fromEntries(Object.entries(scenes).filter(([name]) => !isOut(name)));
 }

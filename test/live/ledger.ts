@@ -23,12 +23,22 @@ export const MOVES: Readonly<Record<string, number>> = {
   ...{ autoWatch: 1, autoNext: 1, autoLong: 1, autoHooked: 1, autoBackground: 1, autoAnswer: 1 },
   ...{ autoDocument: 1, autoPlan: 1, autoSpeak: 1, autoReopen: 1, autoChain: 2, autoAppend: 1 },
   ...{ autoDone: 0, autoStray: 0, autoStop: 0, autoEndless: 0 },
-  ...{ handWatch: 1, handNext: 1, handHeld: 1, onDemandHandoff: 1, imageHeir: 1 },
+  ...{ handWatch: 1, handNext: 1, handHeld: 1, handDenied: 1, handRunning: 1, autoEdit: 1 },
+  ...{ onDemandHandoff: 1, imageHeir: 1 },
 };
 /** 受け付けた発言が、届かないまま終わってよい場面。引き継いだ親へ別のウィンドウから送った物で、理由が会話に出る。 */
 const CAN_REFUSE: ReadonlySet<string> = new Set(['handoffTwoWindows']);
 /** 1行ずつ書き足す頼みなので、同じファイルに何度も書く。前の中身に足すだけなら許し、書き直しは許さない。 */
 const APPENDS: Readonly<Record<string, readonly string[]>> = { autoAppend: ['lines.txt'] };
+/** 1か所ずつ2回書き換える頼み。中身がこの順に1回ずつ進むことだけを許す。 */
+export const EDITED: readonly string[] = [
+  ['赤', '小'],
+  ['青', '小'],
+  ['青', '大'],
+].map(([color, size]) => `名前: 見本\n色: ${color}\n個数: 3\n大きさ: ${size}\n備考: そのまま\n`);
+const EDITS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  autoEdit: { 'label.txt': EDITED },
+};
 
 /** 見張りがこれより長く止まると、2回の書き込みを1回と数えうる。 */
 const BLIND_MS = 1_000;
@@ -96,6 +106,8 @@ export class Ledger {
   /** 場面が残す、操作が実際に試みられた証拠。 */
   readonly tried: Record<string, unknown> = {};
   readonly accepted: string[] = [];
+  /** 許可を求められたとき、許すか。 */
+  mayAllow = (_asked: ItemOf<'permission'>): boolean => true;
   private readonly chats = new Map<Conversation, ConversationHub>();
 
   constructor(
@@ -150,7 +162,7 @@ export class Ledger {
     const { watchFolder } = await import('./gate/folderWatch.mjs');
     const commit = commitOf();
     const started = Date.now();
-    const stop = await watchFolder(this.cwd, APPENDS[name]);
+    const stop = await watchFolder(this.cwd, APPENDS[name], EDITS[name]);
     let error: unknown;
     try {
       await run();
@@ -214,10 +226,11 @@ export class Ledger {
     }
     await pause(AFTER_MS);
   }
-  private allow(chat: Conversation): void {
+  /** 求められている許可の全部に答える。 */
+  allow(chat: Conversation): void {
     for (const item of chat.allItems) {
       if (item.kind !== 'permission' || item.state !== 'waiting') continue;
-      chat.answer(item.id, { kind: 'permission', allow: true });
+      chat.answer(item.id, { kind: 'permission', allow: this.mayAllow(item) });
     }
   }
 }

@@ -10,4 +10,5 @@ export interface WatchReport {
 export function watchFolder(
   folder: string,
   appends?: readonly string[],
+  edits?: Readonly<Record<string, readonly string[]>>,
 ): Promise<() => Promise<WatchReport>>;

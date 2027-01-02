@@ -135,10 +135,7 @@ export class Kit {
     throw new Error(`${what}が来ない`);
   }
   allow(conversation: Conversation): void {
-    for (const item of conversation.allItems) {
-      if (item.kind !== 'permission' || item.state !== 'waiting') continue;
-      conversation.answer(item.id, { kind: 'permission', allow: true });
-    }
+    this.ledger.allow(conversation);
   }
   /** 許可を求められるたびに許し、応答が終わるか止まるまで待つ。 */
   async rest(conversation: Conversation): Promise<void> {
