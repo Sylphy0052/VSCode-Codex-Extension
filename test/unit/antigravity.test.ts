@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { antigravityProvider } from '../../src/core/adapters/antigravity';
@@ -1123,6 +1131,41 @@ describe('Antigravityが作った画像', () => {
     receive(say(paths.join('\n')));
     await finish();
     expect(shown()).toEqual(paths.slice(0, 2).map((path) => ({ path })));
+  });
+
+  it('文に場所が無くても、前の応答の後に増えた画像を、作った順に出す', async () => {
+    put('old.jpg');
+    utimesSync(join(brain, 's1', 'old.jpg'), 1, 1);
+    const session = await begin('default');
+    const [child, other] = [idOf('a'), idOf('b')];
+    spawn('s1', [child]);
+    receive(tool('t1', 'invoke_subagent', { Role: '絵' }, 'completed'));
+    const first = putIn(child);
+    utimesSync(first, new Date(), new Date(Date.now() + 1_000));
+    const second = put('cat_1.jpg');
+    utimesSync(second, new Date(), new Date(Date.now() + 2_000));
+    putIn(other);
+    writeFileSync(join(brain, 's1', 'plan.md'), '計画');
+    symlinkSync(join(brain, other, 'a.jpg'), join(brain, 's1', 'link.jpg'));
+    receive(say('できた'));
+    await finish();
+    expect(shown()).toEqual([{ path: first }, { path: second }]);
+    for (const path of [first, second]) utimesSync(path, 1, 1);
+    session.send('ありがとう', 'default');
+    await settle();
+    receive(say('どういたしまして'));
+    await finish();
+    expect(shown()).toHaveLength(2);
+  });
+
+  it('増えた画像を探せなければ知らせる', async () => {
+    await begin('default');
+    chmodSync(join(brain, 's1'), 0);
+    receive(say('できた'));
+    await finish();
+    chmodSync(join(brain, 's1'), 0o700);
+    const lost = events.find(({ type }) => type === 'imageLost');
+    expect(lost).toEqual({ type: 'imageLost', reason: expect.stringContaining('EACCES') });
   });
 
   it('下位のエージェントの記録を読めなければ知らせ、この会話の画像は出す', async () => {

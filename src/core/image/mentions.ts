@@ -1,5 +1,7 @@
-/** AIの文から、CLIが作った画像の場所を拾う。文は信用せず、CLIの保存場所の中に実際にある物だけを返す。 */
-import { realpathSync } from 'node:fs';
+/**
+ * CLIが作った画像を、AIの文と、保存場所に増えた物から拾う。文は信用せず、CLIの保存場所の中に実際にある物だけを返す。
+ */
+import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +52,29 @@ export function picturesIn(text: string, folder: string): Found {
     }
   }
   return result();
+}
+
+/**
+ * フォルダーの直下に、sinceより後にできた画像。AIが返事に場所を書かないことがあるので、文とは別に見る。
+ * Antigravityがここへ置くのは、作った画像だけ（利用者が渡した画像は、中の別のフォルダーに入る。1.6.7で確かめた）。
+ */
+export function newPicturesIn(folders: readonly string[], since: number): Found {
+  const made: { path: string; at: number }[] = [];
+  let problem: string | undefined;
+  for (const folder of folders) {
+    try {
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        if (!entry.isFile() || !/\.(?:png|jpe?g|webp)$/i.test(entry.name)) continue;
+        const path = realpathSync.native(join(folder, entry.name));
+        const at = statSync(path).mtimeMs;
+        if (at >= since) made.push({ path, at });
+      }
+    } catch (error) {
+      if (!ABSENT.has((error as NodeJS.ErrnoException).code ?? '')) problem ??= reasonOf(error);
+    }
+  }
+  const paths = made.sort((a, b) => a.at - b.at).map(({ path }) => path);
+  return { paths: paths.slice(0, MAX_FOUND), ...(problem === undefined ? {} : { problem }) };
 }
 
 const reasonOf = (error: unknown): string =>
