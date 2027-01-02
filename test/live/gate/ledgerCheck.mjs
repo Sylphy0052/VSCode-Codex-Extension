@@ -8,7 +8,19 @@ import { join } from 'node:path';
 import { argv, execPath } from 'node:process';
 import { setTimeout as pause } from 'node:timers/promises';
 import { build } from 'esbuild';
+import { harmsOf } from './handoffReload.mjs';
 import { REPO } from './results.mjs';
+
+// 画面で読み込み直す場面の、害の数え方
+const HARMLESS = { moves: 1, lost: 0, doubled: 0, unasked: 0, cliDoubled: 0, cliLost: 0 };
+assert.deepEqual(harmsOf({ counts: HARMLESS }), []);
+for (const counts of [
+  { moves: 2 },
+  ...[{ lost: 1 }, { cliLost: 1 }, { doubled: 1 }, { cliDoubled: 1 }, { unasked: 1 }],
+])
+  assert.equal(harmsOf({ counts: { ...HARMLESS, ...counts } }).length, 1, JSON.stringify(counts));
+for (const more of [{ parentMoved: ['a'] }, { clisLeft: ['1 2 b'] }])
+  assert.equal(harmsOf({ counts: HARMLESS, ...more }).length, 1, JSON.stringify(more));
 
 const base = mkdtempSync(join(tmpdir(), 'as-gate-ledger-'));
 await build({

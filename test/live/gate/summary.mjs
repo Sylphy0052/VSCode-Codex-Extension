@@ -54,7 +54,7 @@ export const PLAN = [
       ...(cli === 'claude' ? ['autoHooked', 'imageHeir'] : []),
     ]),
   },
-  { title: 'handoffUi', part: 'handoff', scenes: forEach(() => ['handUi']) },
+  { title: 'handoffUi', part: 'handoff', scenes: forEach(() => ['handUi', 'handUiReload']) },
   { title: 'roundtrip', part: 'roundtrip', scenes: forEach(() => ['passphrase']) },
   { title: 'rollback', part: 'rollback', scenes: { '-': ROLLBACK } },
 ];

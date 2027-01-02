@@ -1,6 +1,7 @@
 // 実際のCLIの会話を、画面のコマンドで引き継ぐ。元のタブが閉じ、先のタブが開き、残りの作業が1回だけ進むことを見る。
 // 使い方（<cli>は claude・codex・antigravity のどれかで、2か所に同じ物を書く）: npm run build のあと
-//   node test/live/gate/enclose.mjs <cli> -- xvfb-run -a node test/live/gate/handoffUi.mjs <cli>
+//   node test/live/gate/enclose.mjs <cli> -- xvfb-run -a node test/live/gate/handoffUi.mjs <cli> [handUi|handUiReload]
+//   場面を書かなければ handUi。handUiReload は、途中でウィンドウを読み込み直す（handoffReload.mjs）。
 //   GATE_VSIX=<vsix> を付けると、今のビルドの代わりに、そのvsixで動かす。
 //   AS_GATE_BREAK=1 を付けると、済んだファイルを書き直し、試験が落ちることを見る。結果は残さない。
 import assert from 'node:assert/strict';
@@ -8,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import { env } from 'node:process';
 import { watchFolder } from './folderWatch.mjs';
+import { makeReload } from './handoffReload.mjs';
 import {
   COMMANDS,
   makeFolders,
@@ -108,6 +110,20 @@ async function play(code, tried, counts) {
   assert.equal(statSync(file('one.txt')).mtimeMs, madeAt, '済んだ作業をやり直した');
 }
 
+const reload = () =>
+  makeReload({
+    ...{ cli, folders, ask: ASK, until, textOf, Untried },
+    hasFile: (name) => existsSync(file(name)),
+    breakWork: () => isBroken && writeFileSync(file('one.txt'), '1'),
+  });
+/** harms: 途中で止まった回でも、終わりに調べる害。 */
+const PLAYS = [
+  { scene: 'handUi', make: () => ({ play, harms: async () => [] }) },
+  { scene: 'handUiReload', make: reload },
+];
+const chosen = PLAYS.find(({ scene }) => scene === (process.argv[3] ?? 'handUi'));
+if (chosen === undefined) throw new Error('場面の名前を渡す: handUi, handUiReload');
+
 const startedAt = Date.now();
 const [tried, counts] = [{}, {}];
 /** 不合格の理由と、合否を決められない理由。 */
@@ -123,20 +139,30 @@ async function watching(act) {
     return undefined;
   }
 }
-const row = { part: 'handoff', scene: 'handUi', cli, vsix: vsixHash(), commit: commitOf() };
+const { scene } = chosen;
+const row = { part: 'handoff', scene, cli, vsix: vsixHash(), commit: commitOf() };
 if (!isBroken) startResult(row);
 let code;
 const stopWatch = await watching(() => watchFolder(join(folders.dir, 'work')));
 if (stopWatch !== undefined) {
+  const { play: playScene, harms } = chosen.make();
   try {
     code = await openCode(folders, prepareCli(folders, cli));
     code.page.setDefaultTimeout(20_000);
-    await play(code, tried, counts);
+    await playScene(code, tried, counts);
   } catch (error) {
     (error instanceof Untried ? doubts : failures).push(messageOf(error));
     mkdirSync(OUT, { recursive: true });
-    const path = join(OUT, `fail-handUi-${cli}.jpg`);
+    const path = join(OUT, `fail-${scene}-${cli}.jpg`);
     if (code !== undefined) await shoot(code.page, { path, quality: 60 }).catch(() => {});
+  }
+  if (code !== undefined) {
+    const isSettled = failures.length + doubts.length === 0;
+    try {
+      failures.push(...(await harms(code, counts, isSettled)));
+    } catch (error) {
+      failures.push(`害を調べられない: ${messageOf(error)}`);
+    }
   }
   const report = await watching(stopWatch);
   if (report !== undefined) {
@@ -150,7 +176,7 @@ const result = failures.length > 0 ? 'fail' : doubts.length > 0 ? 'void' : 'ok';
 const note = clean([...failures, ...doubts].join(' / ')).slice(0, 1_000);
 // 後片付けで止まっても結果が残るように、先に残す
 if (!isBroken) addResult({ ...row, result, tried, counts, note, ms: Date.now() - startedAt });
-console.log(`${result} handUi ${cli} ${JSON.stringify(counts)} ${note}`);
+console.log(`${result} ${scene} ${cli} ${JSON.stringify({ tried, counts })} ${note}`);
 if (result !== 'ok') process.exitCode = 1;
 if (code !== undefined) {
   const timer = setTimeout(() => code.app.process().kill('SIGKILL'), 15_000);
