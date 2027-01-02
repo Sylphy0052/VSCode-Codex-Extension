@@ -2,7 +2,7 @@
 // 使い方: node test/live/gate/ledgerCheck.mjs
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { argv, execPath } from 'node:process';
@@ -438,6 +438,20 @@ const CASES = [
         rmSync(join(cwd, 'one.txt'));
         await pause(200);
         file('one.txt', '1');
+      },
+    },
+    'fail',
+    /もう一度書いた/,
+  ],
+  [
+    '前に別の場所で書いた物に、後から差し替えた',
+    'handoffRest',
+    {
+      during: async ({ cwd }) => {
+        // 中身の時刻は、元のファイルとほぼ同じまま
+        writeFileSync(`${cwd}-other`, '1');
+        await pause(1_500);
+        renameSync(`${cwd}-other`, join(cwd, 'one.txt'));
       },
     },
     'fail',

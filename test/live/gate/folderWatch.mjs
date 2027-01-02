@@ -36,15 +36,15 @@ class FolderWatch {
     this.blindMs = Math.max(this.blindMs, now - this.lookedAt);
     this.lookedAt = now;
     for (const entry of readdirSync(this.folder, { recursive: true, withFileTypes: true })) {
-      if (entry.isFile()) this.lookAt(join(entry.parentPath, entry.name), now);
+      if (entry.isFile()) this.lookAt(join(entry.parentPath, entry.name));
     }
   }
-  lookAt(path, now) {
+  lookAt(path) {
     const name = relative(this.folder, path);
     const before = this.files.get(name);
     let next;
     try {
-      const { ino, mtimeNs, size } = statSync(path, { bigint: true });
+      const { ino, mtimeNs, ctimeNs, size } = statSync(path, { bigint: true });
       // Claude Codeの囲いは、コマンドのたびに.bashrcや.claude/agentsなどの空のファイルを置いては消す。頼んだ作業ではない。
       // 中身を見たことのあるファイルが空になったのなら、書き換えなので数える
       if (size === 0n && before === undefined && name.startsWith('.')) {
@@ -55,8 +55,7 @@ class FolderWatch {
       if (before?.key === key) return;
       next = {
         key,
-        at: now,
-        mtime: Number(mtimeNs / 1_000_000n),
+        changedAt: Number(ctimeNs / 1_000_000n),
         text: readFileSync(path, 'utf8'),
       };
     } catch (error) {
@@ -68,7 +67,9 @@ class FolderWatch {
       this.files.set(name, { ...next, settled: '', writes: 1 });
       return;
     }
-    const isSame = next.mtime - before.mtime < SAME_WRITE_MS && now - before.at < SAME_WRITE_MS;
+    // 見た時刻で比べると、見張りが遅れた分だけ、1回の書き込みを2回と数える。ctimeは、書いた時にも、別の場所で
+    // 書いた物に差し替えた時にも進み、後から昔の時刻に戻せない
+    const isSame = next.changedAt - before.changedAt < SAME_WRITE_MS;
     const isAppend = this.appends.includes(name);
     if (!isSame) {
       // 前の書き込みの終わりの中身。途中で短くなることがあるので、足した物かは終わりに比べる
