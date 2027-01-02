@@ -1142,14 +1142,12 @@ describe('Antigravityが作った画像', () => {
     const [child, other] = [idOf('a'), idOf('b')];
     spawn('s1', [child]);
     receive(tool('t1', 'invoke_subagent', { Role: '絵' }, 'completed'));
-    // 始めた時より後で、探す時より前
-    await new Promise((done) => setTimeout(done, 30));
     const [second, first] = [put('cat_1.jpg'), putIn(child)];
     age(first, -10);
     putIn(other);
     writeFileSync(join(brain, 's1', 'plan.md'), '計画');
     symlinkSync(join(brain, other, 'a.jpg'), join(brain, 's1', 'link.jpg'));
-    await new Promise((done) => setTimeout(done, 10));
+    await new Promise((done) => setTimeout(done, 100));
     receive(say('できた'));
     await finish();
     expect(shown()).toEqual([{ path: first }, { path: second }]);

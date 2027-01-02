@@ -21,6 +21,9 @@ const MAX_TRIES = 1_000;
 /** その読み方の場所には、ファイルが無いと分かる失敗。 */
 const ABSENT = new Set(['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'ERR_INVALID_ARG_VALUE']);
 
+/** ファイルの時刻は、時計より少し前の値になることがある。早めに見て、重なった分は会話の側で除く。 */
+const CLOCK_GAP_MS = 50;
+
 export interface Found {
   /** 古い順。同じ画像は1つにする。 */
   paths: string[];
@@ -76,7 +79,7 @@ export function newPicturesIn(folders: readonly string[], since: number): Found 
       attempt(() => {
         const path = realpathSync.native(join(folder, entry.name));
         const at = statSync(path).mtimeMs;
-        if (at >= since) made.push({ path, at });
+        if (at >= since - CLOCK_GAP_MS) made.push({ path, at });
       });
     }
   }
