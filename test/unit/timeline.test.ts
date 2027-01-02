@@ -315,6 +315,7 @@ describe('「全体」のタブ', () => {
     const subscriptions: { dispose(): unknown }[] = [];
     const context = {
       extensionUri: vscode.Uri.file('/ext'),
+      globalState: new mock.FakeMemento(),
       globalStorageUri: vscode.Uri.file(root),
       subscriptions,
     } as unknown as vscode.ExtensionContext;

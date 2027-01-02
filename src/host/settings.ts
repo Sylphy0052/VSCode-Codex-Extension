@@ -51,8 +51,10 @@ export function firstChoice(cli: CliId): Choice {
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }
 
-/** Autoモードか。開いたリポジトリがオンにできないよう、利用者の設定に書いた値だけを読む。 */
-export const isAutoOn = (): boolean => own().inspect<boolean>('autoMode')?.globalValue === true;
+/** Autoモードの設定がオンか。開いたリポジトリがオンにできないよう、利用者の設定に書いた値だけを読む。 */
+export const isAutoSet = (): boolean => own().inspect<boolean>('autoMode')?.globalValue === true;
+export const turnAutoOff = async (): Promise<void> =>
+  own().update('autoMode', undefined, vscode.ConfigurationTarget.Global);
 
 /** 長くなった会話を、自動で引き継ぐか。初めからオンで、利用者の設定に書いた値だけで切る。旧版の設定は見ない。 */
 export const isAutoHandoffOn = (): boolean =>

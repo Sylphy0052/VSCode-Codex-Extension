@@ -9,6 +9,7 @@ import { ConversationStore } from '../core/store';
 import { WebGptDesk } from '../core/webgpt/desk';
 import { WorkLog } from '../core/workLog';
 import type { CliId } from '../shared/model';
+import { AutoMode } from './autoMode';
 import { BoardWatch } from './boardWatch';
 import { CHAT_VIEW_TYPE, ChatPanels } from './chatPanels';
 import { pickConversation } from './chatPicker';
@@ -23,7 +24,6 @@ import { PLAN_VIEW_TYPE, PlanPanels } from './planPanels';
 import {
   firstChoice,
   isAutoHandoffOn,
-  isAutoOn,
   isAutoTitleOn,
   onDemandSetting,
   publishingSetting,
@@ -53,11 +53,12 @@ export function startApp(
   /** CLIの実行ファイルの場所か、探す名前。 */
   command: (cli: CliId) => string = (cli) => commandOf(() => undefined, cli),
 ): () => Promise<void> {
-  const { extensionUri, globalStorageUri, subscriptions } = context;
+  const { extensionUri, globalState, globalStorageUri, subscriptions } = context;
   const store = new ConversationStore(
     vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath,
     firstChoice,
   );
+  const autoMode = new AutoMode(globalState, () => chats.refreshAll());
   const workLog = new WorkLog(workLogPlace, warnUnlogged);
   const hub = new ConversationHub(store, providers, {
     onReveal: (id) => chats.reveal(id),
@@ -66,7 +67,7 @@ export function startApp(
     openDocument: (id, path) => viewers.show(path, id, true),
     onPassed: (from, to, isAuto) => chats.follow(from, to, isAuto),
     canRename: isAutoTitleOn,
-    isAuto: isAutoOn,
+    isAuto: autoMode.isOn,
     isAutoHandoff: isAutoHandoffOn,
     allowedPublishing: () => publishingSetting().allowed,
     onDemandServers: () => onDemandSetting().servers,
@@ -173,7 +174,7 @@ export function startApp(
       hub.refreshAll();
     }),
     vscode.workspace.onDidChangeConfiguration((change) => {
-      if (change.affectsConfiguration('agentSessions.autoMode')) chats.refreshAll();
+      if (change.affectsConfiguration('agentSessions.autoMode')) void autoMode.check();
       if (change.affectsConfiguration('agentSessions.allowedPublishing')) warnPublishing();
       if (change.affectsConfiguration('agentSessions.onDemandMcp')) warnOnDemand();
     }),
@@ -181,6 +182,7 @@ export function startApp(
       if (!focused) return;
       focusedAt = Date.now();
       announce();
+      void autoMode.check();
     }),
     vscode.commands.registerCommand('agentSessions.newChat', () => chats.create()),
     vscode.commands.registerCommand('agentSessions.openChat', pickChat),
@@ -203,6 +205,7 @@ export function startApp(
   finishHandoffs(hub);
   warnPublishing();
   warnOnDemand();
+  void autoMode.check();
   return async () => {
     try {
       // VS Codeはこの後にsubscriptionsも片付ける。同じ順に片付け、2度呼ばれても困らない物だけをここに置く

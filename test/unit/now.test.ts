@@ -29,6 +29,7 @@ function start(provider = cli): () => void {
   const subscriptions: { dispose(): unknown }[] = [];
   const context = {
     extensionUri: vscode.Uri.file('/ext'),
+    globalState: new mock.FakeMemento(),
     globalStorageUri: vscode.Uri.file(storage),
     subscriptions,
   } as unknown as vscode.ExtensionContext;

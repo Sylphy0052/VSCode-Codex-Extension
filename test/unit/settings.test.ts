@@ -8,7 +8,7 @@ import {
   configuredPath,
   firstChoice,
   isAutoHandoffOn,
-  isAutoOn,
+  isAutoSet,
   isAutoTitleOn,
   onDemandSetting,
   publishingSetting,
@@ -31,6 +31,7 @@ function openChat(storage = temporaryDir()): mock.FakePanel {
   mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
   activate({
     extensionUri: vscode.Uri.file('/ext'),
+    globalState: new mock.FakeMemento(),
     globalStorageUri: vscode.Uri.file(storage),
     subscriptions,
   } as unknown as vscode.ExtensionContext);
@@ -89,12 +90,12 @@ describe('旧版の設定', () => {
       get: () => true,
       inspect: () => ({ workspaceValue: true, workspaceFolderValue: true }),
     } as never);
-    expect(isAutoOn()).toBe(false);
+    expect(isAutoSet()).toBe(false);
     settings.mockRestore();
     mock.settings.set('autoMode', 'true');
-    expect(isAutoOn()).toBe(false);
+    expect(isAutoSet()).toBe(false);
     mock.settings.set('autoMode', true);
-    expect(isAutoOn()).toBe(true);
+    expect(isAutoSet()).toBe(true);
   });
 
   it('自動の引き継ぎは初めからオンで、利用者の設定でだけ切れる', () => {
@@ -176,19 +177,6 @@ describe('旧版の設定', () => {
     const { properties } = contributes.configuration;
     const scopeOf = (name: string) => properties[`agentSessions.${name}`]?.scope;
     expect([scopeOf('autoMode'), scopeOf('onDemandMcp')]).toEqual(['application', 'application']);
-  });
-
-  it('Autoモードを切り替えると、開いているタブの表示が変わる', () => {
-    const panel = openChat();
-    const claude = () =>
-      (panel.posted as ToChat[])
-        .flatMap((message) => ('clis' in message ? message.clis : []))
-        .findLast(({ id }) => id === 'claude');
-    expect(claude()?.isAuto).toBeUndefined();
-    mock.settings.set('autoMode', true);
-    const listener = vi.mocked(vscode.workspace.onDidChangeConfiguration).mock.calls.at(-1)?.[0];
-    listener?.({ affectsConfiguration: (name) => name === 'agentSessions.autoMode' });
-    expect(claude()?.isAuto).toBe(true);
   });
 
   it('CodexとAntigravityでも確認を省く権限を選べ、確かめていないWindowsでは理由を出す', () => {

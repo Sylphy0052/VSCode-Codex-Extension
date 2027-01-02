@@ -131,7 +131,8 @@ describe('画面から開く', () => {
     const subscriptions: { dispose(): unknown }[] = [];
     onTestFinished(() => subscriptions.forEach((s) => s.dispose()));
     const uris = { extensionUri: mock.Uri.file('/ext'), globalStorageUri: mock.Uri.file(storage) };
-    const context = { ...uris, subscriptions } as unknown as vscode.ExtensionContext;
+    const globalState = new mock.FakeMemento();
+    const context = { ...uris, globalState, subscriptions } as unknown as vscode.ExtensionContext;
     startApp(context, new Map([['claude', cli]]), takeBase);
     run('agentSessions.newChat');
     panel().receive({ type: 'ready' });

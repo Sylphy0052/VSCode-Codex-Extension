@@ -191,7 +191,11 @@ describe('拡張機能とのつなぎ', () => {
       mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(storage) }];
       const context = { extensionUri: mock.Uri.file('/ext'), subscriptions };
       startApp(
-        { ...context, globalStorageUri: mock.Uri.file(storage) } as never,
+        {
+          ...context,
+          globalState: new mock.FakeMemento(),
+          globalStorageUri: mock.Uri.file(storage),
+        } as never,
         new Map<CliId, FakeProvider>([[id, cli]]),
       );
       const commands = vi.mocked(vscode.commands.registerCommand).mock.calls;
