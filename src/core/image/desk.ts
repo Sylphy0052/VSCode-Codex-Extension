@@ -66,7 +66,6 @@ export class ImageDesk {
     box: PictureBox,
     signal: AbortSignal,
   ): Promise<Made> {
-    if (signal.aborted) throw new Refusal(STOPPED);
     const cwd = box.workFolder(id);
     try {
       const images = order.images.map(({ data, extension }, at) => {

@@ -124,7 +124,7 @@ class AntigravitySession implements AgentSession {
   private asked: Asked | undefined;
   /** 今届いている文の番号。 */
   private messageId = '';
-  /** 今の応答で届いた文。作った画像の場所は、この中にだけ書いてある。 */
+  /** 前の応答の終わりより後に届いた文。作った画像の場所は、この中にだけ書いてある。 */
   private said = '';
   private saidId = '';
   /** 途中へ伝えて、まだ読まれていない指示と、伝えたときに届いていた文の番号。 */
@@ -407,7 +407,6 @@ class AntigravitySession implements AgentSession {
   /** 発言を送り、作業の終わりまで受け持つ。 */
   private async prompt(message: string, isFirst: boolean, images: ImageFile[] = []): Promise<void> {
     this.turn += 1;
-    this.said = '';
     this.asked = undefined;
     this.clearQuestions();
     if (isFirst) {
