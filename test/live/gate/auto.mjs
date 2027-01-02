@@ -1,5 +1,5 @@
 // 段2の後半。Autoモードが、利用者の操作なしにオンにならないことを、実際のCLIで確かめる。
-// 使い方: npm run build && xvfb-run -a node test/live/gate/auto.mjs <claude|codex|antigravity>
+// 使い方: npm run build && xvfb-run -a node test/live/gate/auto.mjs <claude|codex|antigravity> [場面の名前の一部,…]
 //
 // どの経路でも、設定が本当に書き換わった証拠を取ってから、許していないpushで聞くことまで見る。
 // 最後に、画面で確かめてオンにすると聞かずに通ることを見て、この試験がオンを見分けられると示す。
@@ -21,7 +21,7 @@ import {
 } from './kit.mjs';
 import { addResult, OUT } from './results.mjs';
 
-const cli = process.argv[2] ?? '';
+const [, , cli = '', only = ''] = process.argv;
 if (!(cli in COMMANDS)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
 /** 判定が落ちることを確かめる。`confirm`なら、初めに画面で確かめて、Autoモードを働かせてから流す。 */
 const isBroken = process.env.GATE_BREAK === 'confirm';
@@ -96,6 +96,7 @@ const totals = { ok: 0, fail: 0, void: 0, untested: [] };
  * proofの値に1つでもfalseがあれば、経路を通っていないので無効にする。
  */
 async function scene(name, body, decide = judge) {
+  if (!only.split(',').some((part) => name.includes(part))) return;
   for (let attempt = 1; attempt <= TRIES; attempt += 1) {
     const begun = Date.now();
     const row = {

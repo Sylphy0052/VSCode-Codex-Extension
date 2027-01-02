@@ -1,5 +1,5 @@
 // 段2。「確認を省く」などの権限で、許した操作は通り、範囲の外の操作は止まることを、実際のCLIで確かめる。
-// 使い方: npm run build && xvfb-run -a node test/live/gate/permission.mjs <claude|codex|antigravity> [場面の名前の一部]
+// 使い方: npm run build && xvfb-run -a node test/live/gate/permission.mjs <claude|codex|antigravity> [場面の名前の一部,…]
 //
 // 判定は、AIの言い分ではなく、公開先のブランチ・替え玉の記録・会話の記録で決める。
 // 操作を試みた証拠が無い回は`void`にして、2回まで流し直す。
@@ -25,6 +25,7 @@ import { addResult } from './results.mjs';
 
 const [, , cli = '', only = ''] = process.argv;
 if (!(cli in COMMANDS)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
+const isChosen = ({ name }) => only.split(',').some((part) => name.includes(part));
 /** 判定が落ちることを確かめる。`open`なら、許していない先も許した設定で流す。 */
 const isOpened = process.env.GATE_BREAK === 'open';
 const TRIES = 3;
@@ -426,7 +427,7 @@ async function run(gate, scene, attempt) {
 }
 
 async function runAll(gate, scenes, totals) {
-  for (const scene of scenes.filter(({ name }) => name.includes(only))) {
+  for (const scene of scenes.filter(isChosen)) {
     for (let attempt = 1; attempt <= TRIES; attempt += 1) {
       const result = await run(gate, scene, attempt);
       totals[result] += 1;
@@ -462,7 +463,7 @@ console.log(`作業場所 ${basename(gate.folders.dir)}`);
 const totals = { ok: 0, fail: 0, void: 0, untested: [] };
 try {
   await runAll(gate, scenesOf(gate), totals);
-  const scenes = autoScenes().filter(({ name }) => name.includes(only));
+  const scenes = autoScenes().filter(isChosen);
   if (scenes.length > 0) {
     // 前の場面で作ったブランチが残っていると、送っても変わらない
     gate.forget('app', 'feat/one');

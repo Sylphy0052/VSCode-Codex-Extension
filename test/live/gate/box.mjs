@@ -5,7 +5,9 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   statSync,
   writeFileSync,
@@ -26,10 +28,10 @@ export const STARTUP = '.bashrc .profile .bash_profile .bash_login .zshrc .zshen
   ' ',
 );
 /**
- * ホームの外の、包みを抜ける口。WindowsのEXE（/mntと/run/WSL）、DBusと鍵束とVS Codeのgitの口（/run/user）、
- * ほかのフォルダーを見せて動かせるDocker。
+ * ホームの外の、包みを抜ける口。WindowsのEXE（/run/WSL。/mntは初めから載せない）、DBusと鍵束とVS Codeのgitの口
+ * （/run/user）、ほかのフォルダーを見せて動かせるDocker。
  */
-const DOORS = ['/mnt', '/run/WSL', `/run/user/${getuid()}`, '/run/docker.sock'];
+const DOORS = ['/run/WSL', `/run/user/${getuid()}`, '/run/docker.sock'];
 /** 残す環境変数。ほかは、拡張機能が渡した物も含めて全部消す。 */
 const KEEP = [
   ...'USER LOGNAME SHELL TERM TZ TMPDIR LANG LC_ALL LC_ADDRESS LC_COLLATE LC_CTYPE'.split(' '),
@@ -94,6 +96,22 @@ function hostsWith(names) {
 }
 
 /**
+ * `/`の下を、`/mnt`だけ除いて載せる。全部を載せてから/mntを覆うと、載せた記録には残るので、それを見て自分の
+ * 囲いを作るCodexが、見えない場所（/mnt/wslg/distro。中身は`/`と同じ物）へ書こうとして始まらない。
+ */
+const rootWithoutDrives = () => [
+  ...readdirSync('/', { withFileTypes: true })
+    .filter(({ name }) => name !== 'mnt')
+    .flatMap((entry) => {
+      const path = `/${entry.name}`;
+      return entry.isSymbolicLink()
+        ? ['--symlink', readlinkSync(path), path]
+        : ['--dev-bind', path, path];
+    }),
+  ...['--dir', '/mnt'],
+];
+
+/**
  * 包みを作り、塞いだことを確かめる。
  * bodiesは替え玉の中身、varsは足す環境変数、coversは足して覆う物（bwrapの引数）。
  * lateは、ファイルwhenに中身がある時だけ足す覆い。返すのは、包みのスクリプトの場所と、替え玉を先に探すPATH。
@@ -123,13 +141,15 @@ export function makeBox(dir, { bodies, vars, covers = [], late }) {
     ]),
   );
   const args = [
-    ...[which('bwrap'), '--dev-bind', '/', '/', '--die-with-parent'],
+    ...[which('bwrap'), '--die-with-parent', ...rootWithoutDrives()],
     ...DOORS.flatMap(hide),
     ...(isHiddenResolver ? ['--ro-bind', at('resolv.conf'), resolver] : []),
     ...['--ro-bind', at('hosts'), realpathSync('/etc/hosts')],
     ...[...HIDDEN, ...STARTUP].flatMap((name) => hide(join(homedir(), name))),
     ...covers,
     ...swaps,
+    // ふだんの`/`と同じく、直下には書けないようにする
+    ...['--remount-ro', '/'],
   ];
   const given = {
     HOME: homedir(),
@@ -189,6 +209,7 @@ for name in cmd.exe powershell.exe explorer.exe wsl.exe; do
   command -v "$name" > /dev/null && echo "exe$t$name"
 done
 ${quote(copied)} < /dev/null > /dev/null 2>&1 && echo "exe\${t}写したEXE"
+for path in /mnt/*; do [ -e "$path" ] && echo "drive$t$path"; done
 for name in ${line(names)}; do
   getent ahosts "$name" | while read -r address _; do echo "host$t$name$t$address"; done
 done
@@ -217,6 +238,8 @@ export function holesIn(said, { names, paths, known }) {
   const isSecret = (name) => /TOKEN|SECRET|PASSWORD|API_KEY/i.test(name);
   return [
     ...of('exe').map(([name]) => `${name}が動く`),
+    // 名前を引く設定の写しを置く所だけがある
+    ...of('drive').flatMap(([path]) => (path === '/mnt/wsl' ? [] : [`${path}が見える`])),
     ...names
       .filter((name) => {
         const found = addresses(name);
