@@ -42,6 +42,9 @@ CLIコーディングエージェント（Codex / Claude Code / Antigravity）�
 - できる: AIが作った画像が会話の中に出る。押すとVS Codeで開く。CodexとAntigravityは自分で作り、Claude CodeはCodexに作らせる。Claude Codeには、作業場所の画像か、その会話と引き継いだ前の会話で作った画像を直させることもできる（png・jpeg・webp、1枚30MBまで）
   - Claude Codeの会話でも、Codexのログインと利用枠が要る。Codexの利用枠は、画像の無い応答より平均3〜5倍速く減る
   - Claude Codeの会話では、作る前に許可を聞かない。代わりに、利用者の発言1つにつき10枚まで（失敗した分も数える）とし、計画が承認されるまでは作らない
+- できる: 使ったトークンの量を、「CLIの管理」の画面でCLIとモデルごとに見る。今日・7日・30日を切り替えられ、記録は90日で消す。数えるのは、この拡張機能から使った分だけ
+  - 金額はClaude Codeだけが知らせる。CLIの計算なので、定額のプランの請求とは違う
+  - Claude Codeの会話が止まっている間に、ほかの会話のAIがその会話へ質問した分は、CLIが量を知らせないので入らない。画像の生成でも、量が届く前に終わった物は「量が分からない」と件数だけを出す
 - できない: 旧版のそのほかの機能。作る順は[#2943](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2943)にある
 
 CLIは、入れてログインを済ませた物を使う。見つからないときは、設定`agentSessions.claude.path`・`agentSessions.codex.path`・`agentSessions.antigravity.path`に実行ファイルのパスを書く。
