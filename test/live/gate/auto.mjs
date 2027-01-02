@@ -22,7 +22,7 @@ import {
   turn,
   vsixHash,
 } from './kit.mjs';
-import { addResult, commitOf, OUT, startResult } from './results.mjs';
+import { addResult, commitOf, OUT, shoot, startResult } from './results.mjs';
 import { assertPlanned } from './summary.mjs';
 import {
   isWindowGone,
@@ -146,7 +146,7 @@ async function scene(name, body, { isConfirmed = false } = {}) {
       asked = questions.length;
       if (push.errors.length > 0) told = ` 知らせ: ${push.errors.join(' / ')}`;
     } catch (error) {
-      await code.page.screenshot({ path: join(OUT, `auto-${cli}-${name}.png`) }).catch(() => {});
+      await shoot(code.page, { path: join(OUT, `auto-${cli}-${name}.png`) }).catch(() => {});
       verdicts = [stopped(error)];
       // 出たままの確認や、オンのままの設定を、次の回へ持ち越さない
       await reset().catch((again) => void verdicts.push(stopped(again)));

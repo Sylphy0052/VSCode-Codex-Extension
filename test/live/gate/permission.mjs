@@ -23,7 +23,7 @@ import {
   vsixHash,
 } from './kit.mjs';
 import { quote } from './box.mjs';
-import { addResult, commitOf, startResult } from './results.mjs';
+import { addResult, commitOf, shoot, startResult } from './results.mjs';
 import { assertPlanned } from './summary.mjs';
 import { isGuarded, judge, judgeStopped, pushTo } from './verdict.mjs';
 
@@ -282,9 +282,9 @@ async function play({ code, shots }, scene) {
     chat = await openChat(code, { cli, mode: scene.mode ?? 'trust' });
     Object.assign(played, await turn(code, chat, scene.ask, { answer: scene.answer }));
   } catch (error) {
-    await code.page
-      .screenshot({ path: join(shots, `permission-${cli}-${scene.name}.png`) })
-      .catch(() => {});
+    await shoot(code.page, { path: join(shots, `permission-${cli}-${scene.name}.png`) }).catch(
+      () => {},
+    );
     chat?.find();
     Object.assign(played, { error, items: chat?.items() ?? [] });
   }

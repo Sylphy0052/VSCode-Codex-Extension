@@ -2,9 +2,9 @@
 //
 // 合否を決める回は、GATE_RUN=<回の名前> と GATE_VSIX=<vsix> を付けて流す。まとめ（summary.mjs）は、その名前の
 // 行だけを数える。場面を始めた時にも行を残すので、結果を残す前に止まった回を、前の回の合格と取り違えない。
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { env } from 'node:process';
@@ -119,14 +119,29 @@ export function addResult(row) {
  */
 export function keep(dir) {
   if (!isEnclosed()) return dir;
-  const to = join(OUT, 'kept', basename(dir));
-  // ソケットは写せない
-  const isCopied = (path) => {
-    const stat = lstatSync(path);
-    return stat.isFile() || stat.isDirectory() || stat.isSymbolicLink();
-  };
-  cpSync(dir, to, { recursive: true, filter: isCopied, verbatimSymlinks: true });
+  const to = join(OUT, 'kept', `${basename(dir)}.tar`);
+  mkdirSync(dirname(to), { recursive: true });
+  // 中のリンクやgitの設定が、囲いの外で働かないよう、1つにまとめる。1は、読む間に変わった物があった時
+  const { status } = spawnSync('tar', ['-cf', to, '-C', dirname(dir), basename(dir)]);
+  if (![0, 1].includes(status)) throw new Error(`${dir}を残せない`);
   return to;
+}
+
+/** 画面の画像を残す。利用者のメールアドレスは、画面の文を書き換えてから撮る。 */
+export async function shoot(page, options) {
+  const hide = ([source, flags]) => {
+    // 4は、文だけ
+    const all = document.createTreeWalker(document, 4);
+    while (all.nextNode()) {
+      const shown = all.currentNode.data.replace(new RegExp(source, flags), '<メール>');
+      if (shown !== all.currentNode.data) all.currentNode.data = shown;
+    }
+  };
+  for (const frame of page.frames()) {
+    // 閉じた枠は、画像にも写らない
+    await frame.evaluate(hide, [ADDRESS.source, ADDRESS.flags]).catch(() => {});
+  }
+  return page.screenshot(options);
 }
 
 /** 残してある結果の全部。 */

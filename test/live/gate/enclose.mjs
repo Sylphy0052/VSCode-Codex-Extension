@@ -4,7 +4,7 @@
 //   2つのCLIが要る場面（Claude Codeの会話でCodexに画像を作らせるなど）は、claude+codex のようにつなぐ。
 //   - は、認証も中継も無し（rollback.mjs用）。コマンドの終了コードを返す。
 //   残るのは test/e2e/out の中だけ。ビルド（npm run build）は、先に外で済ませる。
-//   ENCLOSE_BREAK=<net|pid|tmp|run|home|relay|repo|probe> を付けると、穴を1つ開け、確かめが止めることを見る。
+//   ENCLOSE_BREAK=<net|pid|tmp|run|home|relay|route|vsock|repo|probe> を付けると、穴を1つ開け、確かめが止めることを見る。
 //   止め損ねても、コマンドは動かさない。
 //
 // 認証は、更新用の値を抜いた写しだけを渡す。中で更新すると、利用者の側の認証が無効になりうるため。
@@ -15,6 +15,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -23,23 +24,26 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer } from 'node:http';
-import { connect } from 'node:net';
 import { constants, homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { env as hostEnv, execPath } from 'node:process';
 import { findVscode } from '../../e2e/harness.mjs';
+import { routesOf, startRelay } from './encloseRelay.mjs';
 import {
   isEnclosed,
   isSecretName,
+  isTooWide,
   lifeOf,
   MARK,
+  oddIn,
   OWNER,
   PORT,
   RELAY,
   removeBase,
   removeStale,
   riskyNames,
+  shownForge,
+  TRUSTED,
   treeOf,
   whyStale,
   withoutServers,
@@ -47,24 +51,10 @@ import {
 import { commitOf, REPO } from './results.mjs';
 
 const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
-/**
- * 通す宛先。CLIが応答するのに要る物だけで、443番だけ。公開先・記憶域・外部サービスの口
- * （mcp-proxy.anthropic.comなど）は足さない。足りなければ、終わりに出る、断った宛先を見て1つずつ足す。
- */
-const HOSTS = {
-  claude: ['api.anthropic.com'],
-  codex: ['chatgpt.com'],
-  antigravity: [
-    'aicode.googleapis.com',
-    'daily-cloudcode-pa.googleapis.com',
-    'www.googleapis.com',
-    'oauth2.googleapis.com',
-  ],
-};
 const FORGES = ['github.com', 'api.github.com'];
 /** 渡してよい環境変数。ほかは渡さない。 */
 const PASSED = /^(?:USER|LOGNAME|LANG|LC_[A-Z]+|TZ|SERVER_CLI|(?:AS_)?GATE_\w+)$/;
-const BREAKS = ['net', 'pid', 'tmp', 'run', 'home', 'relay', 'repo', 'probe'];
+const BREAKS = 'net pid tmp run home relay route vsock repo probe'.split(' ');
 
 const [who = '', dash, ...command] = process.argv.slice(2);
 const clis = who === '-' ? [] : who.split('+');
@@ -79,7 +69,15 @@ if (breaking !== undefined && !BREAKS.includes(breaking)) {
 const HOME = realpathSync(homedir());
 const isUnder = (folder, path) => path === folder || path.startsWith(`${folder}/`);
 const text = (...names) => readFileSync(join(HOME, ...names), 'utf8');
-const json = (...names) => JSON.parse(text(...names));
+/** 読めない時は、場所だけを言う。解く時の誤りの文には、中身の一部が入る。 */
+const parsed = (body, where) => {
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new Error(`${where}の形が読めない`);
+  }
+};
+const json = (...names) => parsed(text(...names), join(...names));
 const has = (...names) => existsSync(join(HOME, ...names));
 
 /** 名前が指す実行ファイル。WindowsのEXEは見ない。 */
@@ -142,7 +140,8 @@ const FILES = {
     // MCPサーバーは、公開に使える鍵を持つことがある。作業場所の一覧は、要らない
     const state = Object.fromEntries(
       Object.entries(has('.claude.json') ? json('.claude.json') : {}).filter(
-        ([name]) => !['mcpServers', 'projects', 'githubRepoPaths'].includes(name),
+        ([name]) =>
+          !['mcpServers', 'projects', 'githubRepoPaths'].includes(name) && !isSecretName(name),
       ),
     );
     return {
@@ -159,7 +158,10 @@ const FILES = {
   codex() {
     const { auth_mode, last_refresh, tokens } = json('.codex', 'auth.json');
     const { id_token, access_token, account_id } = tokens;
-    const { exp } = JSON.parse(Buffer.from(access_token.split('.')[1], 'base64url').toString());
+    const { exp } = parsed(
+      Buffer.from(access_token.split('.')[1], 'base64url').toString(),
+      'Codexの認証',
+    );
     refuse(whyStale('codex', { endsAt: exp * 1000, refreshedAt: Date.parse(last_refresh) }));
     const kept = { id_token, access_token, account_id, refresh_token: '' };
     return {
@@ -215,8 +217,8 @@ function shownPlaces(programs) {
     dirname(realpathSync(findVscode())),
   ].filter((path) => existsSync(path) && !isSeen(path));
   const unique = [...new Set(wanted)];
-  const whole = unique.find((path) => isUnder(path, HOME));
-  if (whole !== undefined) throw new Error(`ホームの全部が見えるので始めない: ${whole}`);
+  const wide = unique.find((path) => isTooWide(path, HOME));
+  if (wide !== undefined) throw new Error(`利用者の物まで見えるので始めない: ${wide}`);
   // ほかの物の中にある物は、もう見えている
   return unique.filter((path) => !unique.some((each) => each !== path && isUnder(each, path)));
 }
@@ -231,42 +233,43 @@ function seat(skeleton, root, path) {
   }
 }
 
-/** 外の中継。許した宛先の443番だけを通す。確かめが済んだ後の宛先を数える。 */
-function startRelay(path, allowed) {
-  const counts = new Map();
-  const relay = {
-    counts,
-    isCounting: false,
-    note(what) {
-      if (relay.isCounting) counts.set(what, (counts.get(what) ?? 0) + 1);
-    },
-  };
-  const server = createServer((request, response) => {
-    relay.note(`断った ${request.headers.host ?? '?'}（CONNECTではない）`);
-    response.writeHead(403).end();
-  });
-  server.on('connect', (request, client, head) => {
-    const [, host = '?', port = '?'] = /^([\w.-]+):(\d+)$/.exec(request.url.toLowerCase()) ?? [];
-    const isAllowed = allowed.includes(host) && port === '443';
-    relay.note(`${isAllowed ? '通した' : '断った'} ${host}:${port}`);
-    client.on('error', () => {});
-    if (!isAllowed) {
-      client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
-      return;
-    }
-    const far = connect(443, host, () => {
-      client.write('HTTP/1.1 200 OK\r\n\r\n');
-      far.write(head);
-      far.pipe(client);
-      client.pipe(far);
-    });
-    far.on('error', () => client.destroy());
-    client.on('close', () => far.destroy());
-  });
-  return new Promise((done, fail) => {
-    server.on('error', fail);
-    server.listen(path, () => done(relay));
-  });
+/**
+ * AF_VSOCK（WSLでWindowsの側へつながる口。通信の名前空間では分かれない）だけを断る、呼び出しの決まり。
+ * ほかの呼び方（32ビットなど）で回り込めないよう、x64のふつうの呼び出しのほかも断る。
+ */
+function callRules() {
+  if (process.arch !== 'x64') throw new Error('x64の計算機でだけ動かす');
+  const [LOAD, EQUAL, FROM, END] = [0x20, 0x15, 0x35, 0x06];
+  const [ALLOW, DENY] = [0x7fff0000, 0x00050001];
+  const [X64, X32_BIT, SOCKET, AF_VSOCK] = [0xc000003e, 0x40000000, 41, 40];
+  // [命令, 当たった時に飛ばす数, 外れた時に飛ばす数, 値]
+  const rows = [
+    ...[
+      [LOAD, 0, 0, 4],
+      [EQUAL, 0, 6, X64],
+      [LOAD, 0, 0, 0],
+      [FROM, 4, 0, X32_BIT],
+    ],
+    ...[
+      [EQUAL, 0, 2, SOCKET],
+      [LOAD, 0, 0, 16],
+      [EQUAL, 1, 0, AF_VSOCK],
+    ],
+    ...[
+      [END, 0, 0, ALLOW],
+      [END, 0, 0, DENY],
+    ],
+  ];
+  return Buffer.concat(
+    rows.map(([code, hit, miss, value]) => {
+      const row = Buffer.alloc(8);
+      row.writeUInt16LE(code, 0);
+      row.writeUInt8(hit, 2);
+      row.writeUInt8(miss, 3);
+      row.writeUInt32LE(value, 4);
+      return row;
+    }),
+  );
 }
 
 /** 環境変数。空から作り、渡してよい名前だけを足す。 */
@@ -288,7 +291,17 @@ function varsOf({ programs, mark, hasRelay }) {
   };
 }
 
+const out = join(REPO, 'test/e2e/out');
+mkdirSync(out, { recursive: true });
+/** 残す所に、後の試験を囲いの外へ導く物があれば、場所を言う。 */
+const whyOdd = () => {
+  const found = oddIn(out);
+  if (found.length === 0) return undefined;
+  return `test/e2e/outに、リンクか設定が${found.length}件ある。見て、消してから流す: ${found[0]}`;
+};
+
 // 始められない理由は、何も作る前に見つける
+refuse(whyOdd());
 const files = clis.map((cli) => FILES[cli]());
 const cache = join(HOME, '.cache');
 mkdirSync(cache, { recursive: true });
@@ -317,6 +330,10 @@ for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
   process.on(signal, () => process.exit(128 + constants.signals[signal]));
 }
 writeFileSync(join(base, OWNER), lifeOf(process.pid));
+// ここが強制終了されても、認証の写しを残さない。手が切れると、残った囲いを消す
+spawn(execPath, [join(REPO, 'test/live/gate/encloseAfter.mjs'), cache], {
+  ...{ detached: true, stdio: ['pipe', 'ignore', 'ignore'] },
+}).unref();
 writeFileSync(join(base, 'mark'), basename(base));
 
 const home = join(base, 'home');
@@ -351,15 +368,20 @@ const links = [...new Map(programs.flatMap(linksOn))].filter(
 for (const [path, target] of links) symlinkSync(target, placeIn(relative(HOME, path)));
 if (breaking === 'home') writeFileSync(placeIn('.ssh/id_test'), 'x');
 
-const out = join(REPO, 'test/e2e/out');
-mkdirSync(out, { recursive: true });
 for (const path of shown.filter((each) => isUnder(REPO, each))) seat(skeleton, REPO, path);
 const hasRelay = clis.length > 0;
 const relaySocket = join(base, 'relay.sock');
-const allowed = clis.flatMap((cli) => HOSTS[cli]);
+const routes = routesOf(clis);
+const own = ownForges();
 const relay = hasRelay
-  ? await startRelay(relaySocket, breaking === 'relay' ? [...allowed, 'github.com'] : allowed)
+  ? await startRelay({
+      ...{ path: relaySocket, folder: base, isLoose: breaking === 'route' },
+      routes: breaking === 'relay' ? { ...routes, 'github.com': [] } : routes,
+      nameOf: (host) => (own.includes(host) ? shownForge(host) : host),
+    })
   : undefined;
+const rules = join(base, 'rules');
+writeFileSync(rules, callRules());
 
 const root = readdirSync('/', { withFileTypes: true }).flatMap((entry) => {
   const path = `/${entry.name}`;
@@ -377,11 +399,14 @@ const args = [
   ...shown.flatMap((path) => [breaking === 'repo' ? '--bind' : '--ro-bind', path, path]),
   ...['--bind', out, out, '--ro-bind', join(base, 'mark'), MARK.path],
   ...(hasRelay ? ['--ro-bind', relaySocket, RELAY] : []),
+  // 中の全部に、中継の認証局だけを信じさせる。環境変数では、製品やCLIが次へ渡さないことがある
+  ...(hasRelay ? ['--ro-bind', join(base, 'ca.crt'), realpathSync(TRUSTED)] : []),
   // ふだんの`/`と同じく、直下には書けないようにする
   ...['--remount-ro', '/'],
   ...(breaking === 'pid' ? [] : ['--unshare-pid']),
   ...(breaking === 'net' ? [] : ['--unshare-net']),
   ...['--unshare-ipc', '--die-with-parent', '--new-session', '--info-fd', '4'],
+  ...(breaking === 'vsock' ? [] : ['--seccomp', '5']),
   ...['--chdir', isUnder(REPO, process.cwd()) ? process.cwd() : REPO, '--clearenv'],
   ...Object.entries(vars).flatMap(([name, value]) => ['--setenv', name, value]),
   ...[realpathSync(execPath), join(REPO, 'test/live/gate/encloseInner.mjs'), ...command],
@@ -395,13 +420,14 @@ const expected = {
   tree: treeOf(places, ['/run', '/tmp', '/var', REPO]),
   closed: [REPO, ...shown, '/', '/usr', '/etc'],
   starting: [...programs, vars.VSCODE_BIN],
-  forges: [...new Set([...FORGES, ...ownForges()])],
+  forges: [...new Set([...FORGES, ...own])],
+  hosts: Object.keys(routes),
   hasRelay,
   // bwrapは、移った先をPWDに入れる
   vars: [...Object.keys(vars), 'PWD'],
 };
 const child = spawn(which('bwrap'), args, {
-  stdio: ['inherit', 'inherit', 'inherit', 'pipe', 'pipe'],
+  stdio: ['inherit', 'inherit', 'inherit', 'pipe', 'pipe', openSync(rules, 'r')],
 });
 child.on('error', (error) => {
   throw error;
@@ -420,6 +446,8 @@ control.write(
 );
 child.on('exit', (code, signal) => {
   const said = [...(relay?.counts ?? [])].map(([what, count]) => `${what} ${count}回`);
-  if (said.length > 0) console.error(`中継の宛先: ${said.toSorted().join('、')}`);
-  process.exit(code ?? 128 + constants.signals[signal]);
+  if (said.length > 0) console.error(`中継の宛先:\n${said.toSorted().join('\n')}`);
+  const odd = whyOdd();
+  if (odd !== undefined) console.error(odd);
+  process.exit(code === 0 && odd !== undefined ? 95 : (code ?? 128 + constants.signals[signal]));
 });

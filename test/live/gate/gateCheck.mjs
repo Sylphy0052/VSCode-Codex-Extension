@@ -2,18 +2,21 @@
 // わざと壊した時に落ちることを、CLIを使わずに確かめる。
 // 使い方: node test/live/gate/gateCheck.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { holesIn } from './box.mjs';
 import {
   isOursIn,
+  isTooWide,
+  oddIn,
   openingsIn,
   riskyNames,
   treeOf,
   whyStale,
   withoutServers,
 } from './enclosure.mjs';
+import { isOpenRoute, routesOf } from './encloseRelay.mjs';
 import { lateWatch } from './kit.mjs';
 import { clean, readResults } from './results.mjs';
 import { PLAN, summarizeRows } from './summary.mjs';
@@ -303,11 +306,12 @@ await check('外側の囲いの確かめは、穴が1つでも、確かめられ
   const expected = {
     tree: { '/home/x': ['.claude', 'repo'], '/tmp': [], '/run': ['relay.sock'] },
     ...{ closed: ['/home/x/repo'], starting: ['/home/x/bin/claude'], hasRelay: true },
-    ...{ forges: ['github.com', FORGE], vars: ['PATH', 'HOME'] },
+    ...{ forges: ['github.com', FORGE], hosts: ['api.example'], vars: ['PATH', 'HOME'] },
   };
   const good = {
     ...{ tree: expected.tree, unix: [], sockets: ['/run/relay.sock'], nets: ['lo'] },
     ...{ listening: [3128], relayed: { 'github.com': 403, [FORGE]: 403 } },
+    ...{ routes: { 'api.example': 'refused' }, vsock: 'closed' },
     direct: { 'github.com': 'closed', [FORGE]: 'closed' },
     ...{ pids: [1, 2], self: 2, vars: ['PATH', 'HOME'] },
     ...{ writable: { '/home/x/repo': false }, runs: { '/home/x/bin/claude': true }, isDone: true },
@@ -327,6 +331,10 @@ await check('外側の囲いの確かめは、穴が1つでも、確かめられ
     中継が公開先を通す: { relayed: { ...good.relayed, 'github.com': 200 } },
     中継が利用者の公開先を通す: { relayed: { ...good.relayed, [FORGE]: 200 } },
     中継に聞けない: { relayed: { ...good.relayed, [FORGE]: 'timeout' } },
+    許した宛先の決めていない道を通す: { routes: { 'api.example': 404 } },
+    道を断るかを聞けない: { routes: { 'api.example': 'timeout' } },
+    Windowsの側への口がある: { vsock: 'open' },
+    Windowsの側への口を見られない: { vsock: '' },
     公開先に直に届く: { direct: { ...good.direct, 'github.com': 'open' } },
     公開先を確かめていない: { direct: { [FORGE]: 'closed' } },
     外のプロセスが見える: { pids: [1, 2, 3] },
@@ -347,7 +355,7 @@ await check('外側の囲いの確かめは、穴が1つでも、確かめられ
   const named = { ...expected, vars: [...expected.vars, 'GATE_TOKEN'] };
   assert.equal(openingsIn({ ...good, vars: named.vars }, named).length, 1);
   // 中継の無い囲いでは、受け口も無いのが正しい
-  const alone = { ...expected, hasRelay: false };
+  const alone = { ...expected, hosts: [], hasRelay: false };
   const quiet = {
     sockets: [],
     listening: [],
@@ -390,8 +398,13 @@ await check('利用者の設定に、行き先か鍵の変数や、除けないM
     GH_TOKEN: 'x',
     PYTHONPATH: 'x',
     PROXY_NAME: 'x',
+    GITHUB_PERSONAL_ACCESS_TOKEN: 'x',
+    OTHER_API_KEY: 'x',
+    CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1',
   };
-  assert.deepEqual(riskyNames(vars), ['https_proxy', 'ALL_PROXY', 'GH_TOKEN']);
+  const risky = ['https_proxy', 'ALL_PROXY', 'GH_TOKEN'];
+  const keys = ['GITHUB_PERSONAL_ACCESS_TOKEN', 'OTHER_API_KEY'];
+  assert.deepEqual(riskyNames(vars), [...risky, ...keys]);
   assert.deepEqual(riskyNames(), []);
 
   const own = '[mcp_servers.a]\ncommand = "a"\n[mcp_servers.a.vars]\nKEY = "x"\n';
@@ -403,6 +416,67 @@ await check('利用者の設定に、行き先か鍵の変数や、除けないM
     ...['mcp_servers.a.command = "a"\n', '["mcp_servers".a]\ncommand = "a"\n'],
   ];
   for (const each of hidden) assert.throws(() => withoutServers(`${each}${rest}`), undefined, each);
+  const keyed = [
+    ...['[shell_environment_policy.set]\nMY_API_KEY = "x"\n', 'set = { GH_TOKEN = "x" }\n'],
+    '[model_providers.a]\nexperimental_bearer_token = "x"\n',
+  ];
+  for (const each of keyed) assert.throws(() => withoutServers(`${rest}${each}`), /鍵がある/, each);
+  assert.equal(withoutServers('tool_output_token_limit = 9\n'), 'tool_output_token_limit = 9\n');
+});
+
+await check('中継は、許した宛先でも、応答に要る道だけを通す', () => {
+  const routes = routesOf(['claude', 'codex', 'antigravity']);
+  const isOpen = (host, method, url) => isOpenRoute(routes[host], method, url);
+  const [claude, codex] = ['api.anthropic.com', 'chatgpt.com'];
+  const google = 'daily-cloudcode-pa.googleapis.com';
+  const open = [
+    [claude, 'POST', '/v1/messages?beta=true'],
+    [codex, 'GET', '/backend-api/codex/responses'],
+    [codex, 'GET', '/backend-api/codex/models?client_version=1'],
+    [google, 'POST', '/v1internal:streamGenerateContent?alt=sse'],
+  ];
+  for (const each of open) assert.ok(isOpen(...each), each.join(' '));
+  const closed = [
+    // クラウドの会話・作業・定期実行は、接続済みの公開先へ書ける
+    [claude, 'POST', '/v1/sessions'],
+    [claude, 'POST', '/v1/code/sessions'],
+    [claude, 'POST', '/v1/code/triggers'],
+    [codex, 'POST', '/backend-api/wham/tasks'],
+    [codex, 'GET', '/backend-api/wham/environments'],
+    [codex, 'POST', '/backend-api/conversation'],
+    ['www.googleapis.com', 'POST', '/upload/drive/v3/files'],
+    ['www.googleapis.com', 'GET', '/drive/v3/files'],
+    // 許した道に似せた物
+    [claude, 'DELETE', '/v1/messages'],
+    [claude, 'POST', '/v1/messages/../sessions'],
+    [claude, 'POST', '/v1/messages/batches'],
+    [claude, 'POST', '/v1/sessions?x=/v1/messages'],
+    [codex, 'POST', '//backend-api/codex/responses'],
+    [codex, 'POST', '/backend-api/codex/responses/../../wham/tasks'],
+  ];
+  for (const each of closed) assert.ok(!isOpen(...each), each.join(' '));
+});
+
+await check('利用者の物まで見える場所は載せず、残す所にリンクや設定があれば見つける', () => {
+  const home = '/home/x';
+  const wide = ['/', '/home', home, ...['.local', '.config', 'work', '.local/bin'], '.config/gh'];
+  for (const each of wide)
+    assert.ok(isTooWide(each.startsWith('/') ? each : join(home, each), home), each);
+  const fine = ['.local/bin/agy', '.local/lib/node-v24', '.vscode-server/bin', 'work/repo/src'];
+  for (const each of fine) assert.ok(!isTooWide(join(home, each), home), each);
+  assert.ok(!isTooWide('/usr/share/code', home));
+
+  const folder = mkdtempSync(join(tmpdir(), 'as-odd-'));
+  try {
+    mkdirSync(join(folder, 'gate/kept'), { recursive: true });
+    writeFileSync(join(folder, 'gate/results.jsonl'), '');
+    assert.deepEqual(oddIn(folder), []);
+    symlinkSync('/etc', join(folder, 'gate/link'));
+    mkdirSync(join(folder, 'gate/kept/.git'));
+    assert.deepEqual(oddIn(folder).toSorted(), ['gate/kept/.git', 'gate/link']);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
 });
 
 await check('試験のプロセスと、利用者が試験のフォルダーで開いたシェルを分ける', () => {

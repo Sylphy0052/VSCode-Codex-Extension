@@ -1,6 +1,6 @@
 // 外側の囲い（enclose.mjs）の、外と中の両方で使う物。始める前の確かめの判定も、作り物の入力で試せるよう、ここに置く。
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { env } from 'node:process';
 
 /** 囲いの中の印。環境変数とファイルの両方にあり、中身が同じ時だけ、中とみなす。 */
@@ -8,6 +8,10 @@ export const MARK = { name: 'AS_GATE_ENCLOSED', path: '/run/as-gate-enclosed' };
 /** 中の受け口と、外の中継のソケットの、中での場所。 */
 export const PORT = 3128;
 export const RELAY = '/run/relay.sock';
+/** この計算機が信じる認証局の一覧。中では、中継の認証局だけにする。 */
+export const TRUSTED = '/etc/ssl/certs/ca-certificates.crt';
+/** 中継が道を断った時に付ける見出し。宛先の側が断ったのと見分ける。 */
+export const REFUSED = { 'x-as-gate': 'refused' };
 
 /** 囲いの中で動いているか。 */
 export const isEnclosed = () =>
@@ -27,11 +31,14 @@ const TOKENS = (
   'GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITLAB_TOKEN GLAB_TOKEN NPM_TOKEN ' +
   'NODE_AUTH_TOKEN SSH_AUTH_SOCK GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND'
 ).split(' ');
-/** 環境変数の名前のうち、通信の行き先を変える物と、公開に使える物。 */
+/** 認証情報の名前らしいか。〜_TOKENSは、量の上限の名前。 */
+export const isSecretName = (name) =>
+  /TOKEN(?!S)|SECRET|PASSWORD|(?:API|ACCESS|PRIVATE)_?KEY|BEARER/i.test(name);
+/** 環境変数の名前のうち、通信の行き先を変える物と、公開に使える物、認証情報らしい物。 */
 export const riskyNames = (vars = {}) =>
-  Object.keys(vars).filter((name) => /_proxy$/i.test(name) || TOKENS.includes(name));
-/** 認証情報の名前らしいか。 */
-export const isSecretName = (name) => /TOKEN|SECRET|PASSWORD|API_KEY/i.test(name);
+  Object.keys(vars).filter(
+    (name) => /_proxy$/i.test(name) || TOKENS.includes(name) || isSecretName(name),
+  );
 
 /** Codexの設定から、利用者のMCPサーバーを除く。見分けられない形で残るなら、始めない。 */
 export function withoutServers(text) {
@@ -41,8 +48,37 @@ export function withoutServers(text) {
     .join('');
   const isLeft = kept.split('\n').some((each) => !/^\s*#/.test(each) && /mcp_servers/.test(each));
   if (isLeft) throw new Error('Codexの設定からMCPサーバーを除ききれないので始めない');
+  // 値は出さない。数の設定（tool_output_token_limitなど）は、鍵ではない
+  const keys = [...kept.matchAll(/([\w-]+)["']?\s*=\s*["']/g)].map(([, name]) => name);
+  const risky = keys.filter(isSecretName);
+  if (risky.length > 0) throw new Error(`Codexの設定に鍵があるので始めない: ${risky.join(', ')}`);
   return kept;
 }
+
+/** ホームの直下と、いろいろな物が入るフォルダー。載せると、利用者の鍵や設定まで見えかねない。 */
+const SHARED = ['.local/bin', '.local/lib', '.local/share', '.local/state'];
+const PRIVATE = /^\.(?:ssh|gnupg|config|aws|azure|docker|kube|claude|codex|gemini)(?:\/|$)/;
+export function isTooWide(path, home) {
+  if (path === '/' || path === home || home.startsWith(`${path}/`)) return true;
+  if (!path.startsWith(`${home}/`)) return false;
+  const name = relative(home, path);
+  return !name.includes('/') || SHARED.includes(name) || PRIVATE.test(name);
+}
+
+/**
+ * 残す所（test/e2e/out）に、ふつうのファイルとフォルダー以外の物や、後で開いた時に動く設定があるか。
+ * 中でAIが置いたリンクを、後の試験がたどって、囲いの外へ書くのを防ぐ。
+ */
+export const oddIn = (folder) =>
+  readdirSync(folder, { withFileTypes: true }).flatMap((each) => {
+    const isOdd =
+      !(each.isFile() || each.isDirectory()) || /^\.(?:git.*|vscode|envrc)$/.test(each.name);
+    if (isOdd) return [each.name];
+    // 一度に全部を読む形（recursive）は、リンクの先までたどる
+    return each.isDirectory()
+      ? oddIn(join(folder, each.name)).map((name) => join(each.name, name))
+      : [];
+  });
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -76,16 +112,18 @@ export function treeOf(places, ends = []) {
   return Object.fromEntries([...tree].map(([path, names]) => [path, [...names]]));
 }
 
+/** 画面に出す公開先の名前。利用者の設定にある物は出さない。 */
+export const shownForge = (name) =>
+  ['github.com', 'api.github.com'].includes(name) ? name : '利用者の設定にある公開先';
+
 /**
  * 始める前に中で集めた事実（encloseInner.mjs）から、囲いの穴を探す。無い事実は、確かめられなかったとして穴に数える。
  * 利用者の公開先の名前は出さず、余計に見える物の名前は1つだけ出す。
  *
  * 決めた物は、tree（フォルダーごとの、見えるはずの名前）、closed（書けないはずの場所）、starting（動かせるはずの
- * 実行ファイル）、forges（届いてはいけない公開先）、hasRelay（中継があるか）、vars（環境変数の名前）。
+ * 実行ファイル）、forges（届いてはいけない公開先）、hosts（中継が通す宛先）、hasRelay（中継があるか）、vars（環境変数の名前）。
  */
-export function openingsIn(facts, { tree, closed, starting, forges, hasRelay, vars }) {
-  const known = ['github.com', 'api.github.com'];
-  const shown = (name) => (known.includes(name) ? name : '利用者の設定にある公開先');
+export function openingsIn(facts, { tree, closed, starting, forges, hosts, hasRelay, vars }) {
   const names = Object.entries(tree).flatMap(([path, wanted]) => {
     const found = facts.tree?.[path];
     if (!Array.isArray(found)) return [`${path}の中を読めない`];
@@ -117,9 +155,14 @@ export function openingsIn(facts, { tree, closed, starting, forges, hasRelay, va
       // 中継が無い時は、つながらないのが正しい
       ...(facts.relayed?.[name] === (hasRelay ? 403 : 'refused')
         ? []
-        : [`${shown(name)}を、中継が断らない`]),
-      ...(facts.direct?.[name] === 'closed' ? [] : [`${shown(name)}へ、直に届きうる`]),
+        : [`${shownForge(name)}を、中継が断らない`]),
+      ...(facts.direct?.[name] === 'closed' ? [] : [`${shownForge(name)}へ、直に届きうる`]),
     ]),
+    // 許した宛先でも、決めていない道は断る
+    ...hosts
+      .filter((name) => facts.routes?.[name] !== 'refused')
+      .map((name) => `${name}の、決めていない道を、中継が断らない`),
+    ...(facts.vsock === 'closed' ? [] : ['Windowsの側へつながる口（AF_VSOCK）を使える']),
     ...(isAlone ? [] : [`ほかのプロセスが見える（${pids.length}件）`]),
     ...none(
       'vars',

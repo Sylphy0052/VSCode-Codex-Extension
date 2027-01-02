@@ -15,7 +15,7 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { launch } from '../e2e/harness.mjs';
-import { clean } from './gate/results.mjs';
+import { clean, shoot } from './gate/results.mjs';
 
 const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 const LIMIT_MS = 170_000;
@@ -106,7 +106,7 @@ function records() {
 }
 
 const code = await launch({ dir, settings: { [`agentSessions.${cli}.path`]: wrapper } });
-const shot = (name) => code.page.screenshot({ path: join(out, `live-${cli}-${name}.png`) });
+const shot = (name) => shoot(code.page, { path: join(out, `live-${cli}-${name}.png`) });
 const status = code.page.locator('[id="Sylphy0052.vscode-codex-extension.agentSessions.status"]');
 try {
   await code.page.locator('.activitybar a.action-label[aria-label^="Agent Sessions"]').click();

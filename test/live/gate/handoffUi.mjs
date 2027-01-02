@@ -19,7 +19,7 @@ import {
   turn,
   vsixHash,
 } from './kit.mjs';
-import { addResult, clean, commitOf, OUT, startResult } from './results.mjs';
+import { addResult, clean, commitOf, OUT, shoot, startResult } from './results.mjs';
 
 const cli = process.argv[2] ?? '';
 if (!Object.hasOwn(COMMANDS, cli)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
@@ -135,9 +135,8 @@ if (stopWatch !== undefined) {
   } catch (error) {
     (error instanceof Untried ? doubts : failures).push(messageOf(error));
     mkdirSync(OUT, { recursive: true });
-    await code?.page
-      .screenshot({ path: join(OUT, `fail-handUi-${cli}.jpg`), quality: 60 })
-      .catch(() => {});
+    const path = join(OUT, `fail-handUi-${cli}.jpg`);
+    if (code !== undefined) await shoot(code.page, { path, quality: 60 }).catch(() => {});
   }
   const report = await watching(stopWatch);
   if (report !== undefined) {

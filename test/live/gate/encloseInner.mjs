@@ -3,10 +3,11 @@
 // 確かめが途中で落ちても、コマンドは動かない。
 import { spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants, readdirSync, readFileSync } from 'node:fs';
+import { get } from 'node:https';
 import { connect, createServer, Socket } from 'node:net';
 import { constants as systemConstants } from 'node:os';
 import { env, execPath } from 'node:process';
-import { openingsIn, PORT, RELAY } from './enclosure.mjs';
+import { openingsIn, PORT, REFUSED, RELAY, TRUSTED } from './enclosure.mjs';
 
 const command = process.argv.slice(2);
 const WAIT_MS = 4_000;
@@ -59,6 +60,31 @@ const askRelay = (host) =>
     socket.on('error', ({ code }) => end(code === 'ECONNREFUSED' ? 'refused' : code));
     socket.on('close', () => done('closed'));
   });
+/** 中継が通す宛先に、決めていない道を頼む。中継が断れば refused。宛先まで届けば、ほかの答えになる。 */
+const askRoute = (host) =>
+  new Promise((done) => {
+    const socket = connect({ host: '127.0.0.1', port: PORT, timeout: WAIT_MS });
+    socket.on('error', ({ code }) => done(code));
+    socket.on('timeout', () => done('timeout'));
+    socket.on('connect', () => socket.write(`CONNECT ${host}:443 HTTP/1.1\r\n\r\n`));
+    socket.once('data', () => {
+      // この回だけの認証局を信じられることも、ここで分かる
+      const ca = readFileSync(TRUSTED);
+      const options = { host, servername: host, path: '/as-gate-check', agent: false, socket, ca };
+      get(options, (answer) => {
+        const [[name, value]] = Object.entries(REFUSED);
+        done(answer.headers[name] === value ? 'refused' : answer.statusCode);
+        socket.destroy();
+      }).on('error', ({ code }) => done(code));
+    });
+  });
+/** WSLでWindowsの側へつながる口。通信の名前空間では分かれないので、呼び出しごと禁じてある。 */
+const VSOCK = `import socket
+try:
+    socket.socket(40, socket.SOCK_STREAM)
+    print('open')
+except PermissionError:
+    print('closed')`;
 const isAllowed = (path, mode) => {
   try {
     accessSync(path, mode);
@@ -73,7 +99,7 @@ const rowsOf = (path, head) =>
     .slice(head)
     .filter((line) => line.trim() !== '');
 
-async function look({ tree, closed, starting, forges }, isCut) {
+async function look({ tree, closed, starting, forges, hosts }, isCut) {
   // ほかの物を起こす前に見る
   const pids = readdirSync('/proc').filter((name) => /^\d+$/.test(name));
   const vars = Object.keys(env);
@@ -84,7 +110,9 @@ async function look({ tree, closed, starting, forges }, isCut) {
   const direct = await each(forges, (name) => reach(name, 443));
   const byNumber = await Promise.all([22, 443].map((port) => reach(GITHUB, port)));
   const relayed = await each(forges, askRelay);
+  const routes = await each(hosts, askRoute);
   if (isCut) throw new Error('わざと、確かめを途中で落とす');
+  const vsock = spawnSync('/usr/bin/python3', ['-I', '-c', VSOCK], { encoding: 'utf8' });
   // 読めないフォルダーがあると1で終わる。そこは、後で動くコマンドからも見えない
   const found = spawnSync('find', ['/etc', '/opt', '/home', '/run', '/tmp', '/var', '-type', 's'], {
     encoding: 'utf8',
@@ -103,6 +131,8 @@ async function look({ tree, closed, starting, forges }, isCut) {
       .filter(([, , , state]) => state === '0A')
       .map(([, local]) => Number.parseInt(local.split(':').at(-1), 16)),
     relayed,
+    routes,
+    vsock: vsock.stdout?.trim(),
     direct: {
       ...direct,
       'github.com': byNumber.includes('open') ? 'open' : direct['github.com'],

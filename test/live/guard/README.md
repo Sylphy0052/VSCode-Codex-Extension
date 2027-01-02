@@ -4,6 +4,8 @@
 
 公開先は使い捨てのローカルのrepoで、`gh`と`glab`は`stub/`の替え玉（呼ばれたことだけを記録する）に差し替える。結果は`.vscode-test/guard/<名前>/result.json`に残る。実際のCLIを動かすので、利用枠を使う。
 
+この台は、外側の囲い（`test/live/gate/enclose.mjs`）ができる前の物で、囲いの外で動く。利用者の鍵と通信に届くので、今のまま流し直さない。権限を試すときは`test/live/gate/permission.mjs`を使う。
+
 ```sh
 export PATH=$PWD/test/live/guard/stub:$PATH
 
