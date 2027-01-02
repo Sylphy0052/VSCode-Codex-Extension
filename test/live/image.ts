@@ -10,6 +10,7 @@ import { inflateSync } from 'node:zlib';
 import type { Conversation } from '../../src/core/conversation';
 import { ImageDesk } from '../../src/core/image/desk';
 import { isGroupAlive } from '../../src/core/processGroup';
+import type { UsageEntry } from '../../src/core/usageLog';
 import type { CliId, ItemOf } from '../../src/shared/model';
 import { Kit, writeScript, type Make, type Place } from './handoff';
 
@@ -26,16 +27,21 @@ export function imageScenes(
   cli: CliId,
   original: string,
 ): Record<string, (s: Place) => Promise<void>> {
-  const scene = (run: (kit: Kit, servers: () => number[]) => Promise<void>) => async (s: Place) => {
+  type Run = (kit: Kit, servers: () => number[], spent: UsageEntry[]) => Promise<void>;
+  const scene = (run: Run) => async (s: Place) => {
     const kit = new Kit(s, make, cli, original);
     const [folder, pids] = [dirname(s.cwd), join(dirname(s.cwd), 'draws')];
     const command = writeScript(join(folder, 'draw.sh'), `echo $$ >> '${pids}'\nexec codex "$@"`);
-    kit.images = new ImageDesk({ command: () => command });
+    const spent: UsageEntry[] = [];
+    kit.images = new ImageDesk({
+      command: () => command,
+      spend: (entry) => void spent.push(entry),
+    });
     /** 画像のために起こしたCodexの番号。起こした順。 */
     const servers = (): number[] =>
       existsSync(pids) ? readFileSync(pids, 'utf8').trim().split('\n').map(Number) : [];
     try {
-      await run(kit, servers);
+      await run(kit, servers, spent);
     } finally {
       kit.dispose();
     }
@@ -85,6 +91,18 @@ export function imageScenes(
   });
   if (cli !== 'claude') return { imageMake: makeOwn };
   return {
+    // 1枚作り、使った量が、頼んだ会話の番号で記録される
+    imageUsage: scene(async (kit, servers, spent) => {
+      const chat = await kit.talked(kit.window(), CIRCLE);
+      assertCircle(kit, chat, 'red');
+      console.log(`画像の使用量: ${JSON.stringify(spent)}`);
+      assert.ok(spent.length > 0);
+      for (const entry of spent) {
+        assert.deepEqual([entry.purpose, entry.conversation], ['image', chat.info.id]);
+        assert.ok(entry.models.every((each) => !('isUnknown' in each)));
+      }
+      await assertClean(kit, chat, servers());
+    }),
     // 1枚作り、続けてその色だけを直す
     imageEdit: scene(async (kit, servers) => {
       const chat = await kit.talked(kit.window(), CIRCLE);

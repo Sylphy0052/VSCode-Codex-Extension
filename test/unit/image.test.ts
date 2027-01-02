@@ -525,29 +525,65 @@ describe('画像の生成に使った量', () => {
   const head = (chat: Conversation) => ({
     ...{ at: expect.any(Date) as Date, cli: 'codex', conversation: chat.info.id, purpose: 'image' },
   });
-  it('画像が届くまでに知らされた分を、頼んだ会話の番号で記録する。応答の前の知らせは数えない', async () => {
-    codex.items = [];
+  /** 時計を止めたまま、届いた物を処理させる。 */
+  const pass = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  /** 画像を届け、応答は終えない所まで進める。 */
+  const drawn = async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    [codex.items, codex.isEnding] = [[], false];
     const chat = open();
+    const settled = vi.fn();
     const drawing = draw();
+    void drawing.then(settled);
     await sent();
-    await settle();
+    await pass();
     used('old', 900);
     codex.run.note('turn/started', { turn: { id: 't1' } });
-    used('t1', 901);
     codex.item(done());
+    await pass();
+    expect(settled).not.toHaveBeenCalled();
+    expect(codex.run.isStopped).toBe(false);
+    return {
+      chat,
+      drawing,
+      unknown: [{ ...head(chat), models: [{ model: '', isUnknown: true }] }],
+    };
+  };
+
+  it('画像が届いた後の量の知らせを待ってから止め、頼んだ会話の番号で記録する。応答の前の知らせは数えない', async () => {
+    const { chat, drawing } = await drawn();
+    used('t1', 901);
     expect((await drawing).isError).toBe(false);
-    expect(spent).toEqual([
-      {
-        ...head(chat),
-        models: [{ model: '', input: 1, cacheRead: 0, cacheWrite: 0, output: 0 }],
-      },
-    ]);
+    expect(codex.run.isStopped).toBe(true);
+    const counts = { input: 1, cacheRead: 0, cacheWrite: 0, output: 0 };
+    expect(spent).toEqual([{ ...head(chat), models: [{ model: '', ...counts }] }]);
   });
 
-  it('知らせが届かないうちに止めたら、量が分からない1件にする', async () => {
-    const chat = open();
-    expect((await draw()).isError).toBe(false);
-    expect(spent).toEqual([{ ...head(chat), models: [{ model: '', isUnknown: true }] }]);
+  it.each<[string, () => unknown]>([
+    ['応答が終わった', () => codex.end()],
+    ['10秒たった', () => vi.advanceTimersByTimeAsync(10_000)],
+    [
+      '2枚目を作り始めた',
+      () => codex.run.note('item/started', { item: { type: 'imageGeneration', id: 'ig2' } }),
+    ],
+    ['CLIが落ちた', () => codex.run.exit('落ちた')],
+  ])('量が届かないまま%sら、画像を渡し、量が分からない1件にする', async (how, finish) => {
+    const { drawing, unknown } = await drawn();
+    await finish();
+    await pass();
+    if (how !== 'CLIが落ちた') expect(codex.run.isStopped).toBe(true);
+    expect((await drawing).isError).toBe(false);
+    expect(spent).toEqual(unknown);
+  });
+
+  it('10秒たつまでは、量の知らせを待つ', async () => {
+    const { drawing } = await drawn();
+    await vi.advanceTimersByTimeAsync(9_900);
+    expect(codex.run.isStopped).toBe(false);
+    used('t1', 901);
+    expect((await drawing).isError).toBe(false);
   });
 
   it('応答を始める前に失敗したら、記録しない', async () => {
