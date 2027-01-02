@@ -76,7 +76,9 @@ export async function copyPlace(
   written: string,
   cwd: string | undefined,
 ): Promise<string | undefined> {
-  const { path, isLocal } = findToCopy(written, { cwd, isWsl: isWsl() });
+  const found = findToCopy(written, { cwd, isWsl: isWsl() });
+  if ('refusal' in found) return found.refusal;
+  const { path, isLocal } = found;
   try {
     // 貼る先は、Windowsのブラウザーやエクスプローラー
     await env.clipboard.writeText(isLocal && isWsl() ? await toWindows(path, '-w') : path);

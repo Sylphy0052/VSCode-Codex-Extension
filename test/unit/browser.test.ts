@@ -174,6 +174,11 @@ describe('資料の場所を写す', () => {
     expect(copied()).toBe('\\\\srv\\share\\a.html');
   });
 
+  it('改行を含む場所は写さず、理由を返す', async () => {
+    expect(await copyPlace('a%0Aecho%20x.html', work)).toContain('見えない文字');
+    expect(vscode.env.clipboard.writeText).not.toHaveBeenCalled();
+  });
+
   it('Windowsの形に直せなければ、写さずに理由を返す', async () => {
     install(join(tools, 'wslpath'), 'exit 1');
     expect(await copyPlace('a.html', work)).toBe(

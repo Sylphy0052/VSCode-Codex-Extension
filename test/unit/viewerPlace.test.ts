@@ -150,6 +150,34 @@ describe('ブラウザーで開く資料', () => {
     expect(findForBrowser(join(work, 'link.html'), base(other))).toHaveProperty('refusal');
   });
 
+  it('大文字だけが違う別のフォルダーの、リンクでない資料は開く', () => {
+    const parent = outsideDir();
+    mkdirSync(join(parent, 'repo'));
+    const other = write(join(parent, 'REPO/a.html'));
+    expect(findForBrowser(other, base(join(parent, 'repo')))).toEqual({ path: other });
+  });
+
+  it('濁点の書き方を変えて書いても、外を指すリンクを断る', () => {
+    const project = join(outsideDir(), 'が');
+    const real = write(join(outsideDir(), 'x.html'));
+    mkdirSync(project);
+    symlinkSync(real, join(project, 'link.html'));
+    const other = project.normalize('NFD');
+    expect(findForBrowser(join(project, 'link.html'), base(other))).toHaveProperty('refusal');
+  });
+
+  it('改行や見えない文字が、`%`を戻した後や、リンクの先に出てきたら断る', () => {
+    const refusal = { refusal: expect.stringContaining('見えない文字') };
+    const broken = write(join(work, 'a\nb.html'));
+    symlinkSync(broken, join(work, 'link.html'));
+    for (const written of ['a%0Ab.html', 'link.html']) {
+      expect(findForBrowser(written, base()), written).toEqual(refusal);
+      expect(findToCopy(written, base()), written).toEqual(refusal);
+    }
+    expect(findToCopy('none%0Aecho%20x.html', base())).toEqual(refusal);
+    expect(findToCopy('none%E2%80%AE.html', base())).toEqual(refusal);
+  });
+
   it('作業場がリンクのとき、実体の書き方をした外へ出るリンクも断る', () => {
     const project = outsideDir();
     const real = write(join(outsideDir(), 'x.html'));

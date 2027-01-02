@@ -9,8 +9,8 @@ export function fromWslPath(path: string): string {
 const QUOTED = /[`「"]([^`「」"*\n]{1,500}\.html?)[`」"]/gi;
 const BARE = /[^\s`"'<>()[\]（）「」『』、。|*]{1,500}\.html?(?![\w.-])/gi;
 
-/** 画面に出した場所と、開く場所や写す文を、違って見せられる字。改行や、字の並ぶ向きを変える物。 */
-const HIDDEN = /[\p{Cc}\p{Bidi_Control}]/u;
+/** 画面に出した場所と、開く物や写す文を違って見せられる字を含むか。改行、見えない字、字の並ぶ向きを変える字。 */
+export const hasHidden = (path: string): boolean => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path);
 
 export function htmlPaths(text: string): string[] {
   const quoted = [...text.matchAll(QUOTED)].map((m) => m[1] ?? '');
@@ -23,7 +23,7 @@ export function htmlPaths(text: string): string[] {
     (m) => m[1] ?? '',
   );
   const all = [...quoted, ...links, ...bare].filter(
-    (p) => !/^[a-z][a-z0-9+.-]+:\/\//i.test(p) && !HIDDEN.test(p),
+    (p) => !/^[a-z][a-z0-9+.-]+:\/\//i.test(p) && !hasHidden(p),
   );
   const paths = [...new Set(all.map(fromWslPath))];
   // 同じ物を短くも長くも書いてあれば、長い方だけを残す

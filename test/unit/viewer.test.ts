@@ -22,6 +22,7 @@ describe('応答に出てくる資料の場所', () => {
     ['`src/*.html` を全部', []],
     ['`a\rrm -r x.html`', []],
     ['`docs/\u202elmth.a.html`', []],
+    ['「a\u2028b.html」と`re\u200bport.html`', []],
   ])('%s', (text, expected) => {
     expect(htmlPaths(text)).toEqual(expected);
   });
