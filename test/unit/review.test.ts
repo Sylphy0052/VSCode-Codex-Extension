@@ -439,7 +439,7 @@ describe('読めないコマンド', () => {
       const short = textOf(times / 4);
       const shortest = Math.min(spent(short), spent(short));
       // 短い文は1ミリ秒を切る物があり、比べるだけでは揺れで落ちる
-      expect(spent(textOf(times))).toBeLessThan(shortest * 8 + 200);
+      expect(spent(textOf(times))).toBeLessThan(Math.min(shortest * 6 + 200, 15_000));
     },
     60_000,
   );
