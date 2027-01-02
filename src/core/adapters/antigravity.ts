@@ -8,6 +8,7 @@ import type {
   AgentSession,
   AgentStart,
   BackgroundTask,
+  ServerLink,
 } from '../agent';
 import { base64Of, type ImageFile } from '../images';
 import { PLAN_GUIDE } from '../plan/guide';
@@ -26,6 +27,7 @@ import {
 import { pathsOf } from '../edits';
 import { describeCall, hasBadExit, outputOf, taskNameOf, toQuestions } from './antigravityItems';
 import { AntigravityRequests } from './antigravityRequests';
+import { registeredServers, UnreadableServers } from './antigravityServers';
 import { AntigravitySettings } from './antigravitySettings';
 import { environmentOf, toAsked, TRUST_GUIDE, whyNoTrust } from './antigravityTrust';
 import { GuardWatch } from './antigravityWatch';
@@ -48,6 +50,8 @@ export interface AntigravityOptions {
   /** 1回だけ動かして、出力を返す。 */
   run?(command: string, args: string[], cwd: string): Promise<string>;
   guard: PlanGuard;
+  /** 利用者がCLIに登録したMCPサーバーの名前。確かめられなければ、UnreadableServersを投げる。 */
+  registered?(cwd: string): ReadonlySet<string>;
 }
 
 /** CLIが付ける題を待つ長さ。短い応答では、題のほうが後に届く。 */
@@ -391,8 +395,31 @@ class AntigravitySession implements AgentSession {
     };
     const made = tools === undefined ? [] : [toServer(tools.name, await tools.endpoint())];
     if (servers === undefined) return made;
-    for (const name of servers.names) made.push(toServer(name, await servers.endpoint(name)));
+    for (const name of this.onDemandNames(servers)) {
+      made.push(toServer(name, await servers.endpoint(name)));
+    }
     return made;
+  }
+
+  /** 都度起動にするサーバーの名前。同じ名前の登録は、agyが別に起動するので、登録のほうだけを使わせる。 */
+  private onDemandNames(servers: ServerLink): readonly string[] {
+    let registered: ReadonlySet<string>;
+    try {
+      registered = (this.options.registered ?? registeredServers)(this.start.cwd);
+    } catch (error) {
+      if (!(error instanceof UnreadableServers)) throw error;
+      servers.tellOnce(
+        `Antigravityの登録（${error.path}）を読めず、同じ名前のMCPサーバーがあるかを確かめられないので、都度起動のMCPサーバーを渡していない`,
+      );
+      return [];
+    }
+    const same = servers.names.filter((name) => registered.has(name));
+    if (same.length > 0) {
+      servers.tellOnce(
+        `Antigravityの登録に同じ名前のMCPサーバー（${same.join('、')}）があるので、都度起動にしない。都度起動にするには、Antigravityの登録を消す`,
+      );
+    }
+    return servers.names.filter((name) => !registered.has(name));
   }
 
   private applySettings(rpc: Rpc): Promise<void> {
