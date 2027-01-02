@@ -19,7 +19,7 @@ import { _electron } from 'playwright-core';
 const root = resolve(import.meta.dirname, '../..');
 
 /** VSCODE_BIN か、repo（worktreeなら元のrepo）の .vscode-test/ にあるVS Codeを使う。 */
-function findVscode() {
+export function findVscode() {
   if (hostEnv.VSCODE_BIN) return hostEnv.VSCODE_BIN;
   const git = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
   const main = dirname(execFileSync('git', git, { cwd: root, encoding: 'utf8' }).trim());

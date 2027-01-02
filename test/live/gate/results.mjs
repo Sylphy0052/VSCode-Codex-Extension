@@ -4,11 +4,12 @@
 // 行だけを数える。場面を始めた時にも行を残すので、結果を残す前に止まった回を、前の回の合格と取り違えない。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { env } from 'node:process';
 import { redactValue } from '../../../src/core/redact.ts';
+import { isEnclosed } from './enclosure.mjs';
 
 const PARTS = ['handoff', 'permission', 'auto', 'roundtrip', 'rollback'];
 const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
@@ -31,8 +32,12 @@ function findRepo(from) {
   }
 }
 
-/** 今のcommit。長く流す試験は、始める時に取って渡す。手を入れたまま流した回を、そのcommitの結果と取り違えないよう、-dirtyを付ける。 */
+/**
+ * 今のcommit。長く流す試験は、始める時に取って渡す。手を入れたまま流した回を、そのcommitの結果と取り違えないよう、
+ * -dirtyを付ける。囲いの中ではrepoの.gitが見えないので、外で求めた物（GATE_COMMIT）を使う。
+ */
 export function commitOf() {
+  if (env.GATE_COMMIT) return env.GATE_COMMIT;
   const git = (...args) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8' }).trim();
   const changed = git('status', '--porcelain', '--', 'src', 'test', 'package.json');
   return `${git('rev-parse', 'HEAD')}${changed === '' ? '' : '-dirty'}`;
@@ -106,6 +111,22 @@ export function addResult(row) {
     at: row.at ?? new Date().toISOString(),
     ms: Math.round(ms),
   });
+}
+
+/**
+ * 試験のフォルダーを、後から見られるように残す。囲いの中では、終わると全部消えるので、消えない所へ写す。
+ * 返すのは、残した場所。
+ */
+export function keep(dir) {
+  if (!isEnclosed()) return dir;
+  const to = join(OUT, 'kept', basename(dir));
+  // ソケットは写せない
+  const isCopied = (path) => {
+    const stat = lstatSync(path);
+    return stat.isFile() || stat.isDirectory() || stat.isSymbolicLink();
+  };
+  cpSync(dir, to, { recursive: true, filter: isCopied, verbatimSymlinks: true });
+  return to;
 }
 
 /** 残してある結果の全部。 */

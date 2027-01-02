@@ -34,4 +34,6 @@ export function startResult(
   row: Pick<ResultRow, 'part' | 'scene' | 'cli' | 'commit' | 'vsix'>,
 ): SavedRow;
 export function addResult(row: ResultRow): SavedRow;
+/** 試験のフォルダーを、囲いが消えた後も見られる所へ残す。返すのは、残した場所。 */
+export function keep(dir: string): string;
 export function readResults(): SavedRow[];
