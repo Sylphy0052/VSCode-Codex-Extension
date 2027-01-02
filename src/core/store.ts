@@ -54,6 +54,7 @@ import { ImageBox } from './images';
 import { assertId, isId, LetterBox } from './letters';
 import { Marks } from './marks';
 import { NoticeBox } from './notices';
+import { Ledger } from './onDemand/ledger';
 import { RequestBox } from './requests';
 import type { Base } from './snapshot';
 import { StartBox } from './starts';
@@ -102,6 +103,8 @@ export interface ConversationMeta {
   askedAt?: number | undefined;
   /** 利用者が、別の会話への送信を「この会話の間は許可」にしたか。閉じると消える。 */
   isSpeakAllowed?: boolean | undefined;
+  /** この会話で本体を起動したことのある、都度起動のMCPサーバーの名前。次の起動では、前の状態が無いと伝える。 */
+  launchedServers?: readonly string[] | undefined;
   /** 利用者が閉じたか、新しい会話へ引き継いだか。その後に、利用者かCLIが動くと戻る。 */
   closed: boolean;
   /** 今の引き継ぎ。heirは、移した先の会話。 */
@@ -194,6 +197,8 @@ export class ConversationStore {
   readonly windows: WindowList;
   readonly changes: ChangeSignal;
   readonly starts: StartBox;
+  /** 都度起動のMCPサーバーの、ツールの一覧の控え。 */
+  readonly ledger: Ledger;
   private readonly marks = new Marks();
 
   /** `firstChoice` は、まだ1度も選んでいないCLIの、初めのモデルと深さ。 */
@@ -206,6 +211,7 @@ export class ConversationStore {
     this.windows = new WindowList(join(root, 'windows'), this.marks);
     this.changes = new ChangeSignal(join(root, 'signal'));
     this.starts = new StartBox(join(root, 'starts'), firstChoice);
+    this.ledger = new Ledger(join(root, 'mcp'));
   }
 
   create(meta: ConversationMeta): void {
@@ -287,6 +293,7 @@ export class ConversationStore {
       (full.copiedAt === undefined || isTime(full.copiedAt)) &&
       (full.handoff === undefined || isHandoff(full.handoff)) &&
       (full.origin === undefined || isOrigin(full.origin)) &&
+      (full.launchedServers === undefined || Array.isArray(full.launchedServers)) &&
       Array.isArray(full.waiting) &&
       full.waiting.every(isWaitingRequest);
     if (!isUsable) throw new Error(`会話の記録が壊れている: ${id}`);

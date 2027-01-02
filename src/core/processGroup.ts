@@ -7,6 +7,8 @@ import { KILL_AFTER_MS } from './lineProcess';
 /** 止めるよう頼んでから、いなくなるのを待つ長さ。強く止めるまでの時間より長くする。 */
 export const GONE_WITHIN_MS = KILL_AFTER_MS + 3_000;
 const LOOK_MS = 100;
+/** 強く止めてから、見届けるのをやめるまでの長さ。 */
+const SWEEP_MS = 1_000;
 /** `ps`の答えを待つ長さ。待つ間は、拡張機能の全部が止まる。 */
 const PS_MS = 2_000;
 
@@ -36,6 +38,8 @@ export class Family {
     /** CLIの番号。自分の組を率いている。 */
     readonly pid: number,
     private readonly list: ListRunning = listRunning,
+    /** 起動した物を後から探せない環境（macOS）では、pidの組にだけ残りが無ければ、いなくなったとみなすか。 */
+    private readonly isGroupEnough = false,
   ) {
     this.mark = markOf(pid);
     // CLIを止めた後では、もう控えられない。1度の失敗であきらめず、読み直す
@@ -47,13 +51,37 @@ export class Family {
     this.grow(all);
   }
 
+  /**
+   * 自分で落ちた後の、MCPサーバーの本体。別の組へ移った子を探せない環境でも、いなくなったと言えるようにする。
+   * 言えないままだと、会話の引き継ぎが、ずっと断られる。
+   */
+  static ofCrashed(pid: number, list?: ListRunning): Family {
+    return new Family(pid, list, true);
+  }
+
   /** まだ動いている物の番号。確かめられないときは、残っているとみなす。 */
   left(): number[] {
     const all = this.read();
-    if (all === undefined || (this.isLate && !this.addMarked(all))) return [this.pid];
+    if (all === undefined) return [this.pid];
+    if (this.isLate && !this.addMarked(all) && !this.isGroupEnough) return [this.pid];
     this.grow(all);
     const left = this.alive(all);
     return isGroupAlive(this.pid) && !left.includes(this.pid) ? [this.pid, ...left] : left;
+  }
+
+  /** 残っている物を、強く止める。起動した時刻まで同じ物だけを止めるので、番号を使い回した別の物には当たらない。 */
+  kill(): void {
+    const all = this.read();
+    if (all === undefined) return;
+    if (this.isLate) this.addMarked(all);
+    this.grow(all);
+    for (const pid of this.alive(all)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // 読んだ後に終わった
+      }
+    }
   }
 
   private read(): ReturnType<ListRunning> | undefined {
@@ -98,14 +126,52 @@ export function isGroupAlive(pid: number): boolean {
   }
 }
 
+/** 手放した物がいなくなるのを、まだ待っている処理。CLIとMCPサーバーの本体の両方が入る。 */
+const pending = new Set<Promise<unknown>>();
+function track<T>(waiting: Promise<T>): Promise<T> {
+  pending.add(waiting);
+  const forget = (): void => void pending.delete(waiting);
+  waiting.then(forget, forget);
+  return waiting;
+}
+/** 手放した物の全部がいなくなるか、強く止め終わるまで待つ。長くてもwithinMsで戻る。 */
+export async function settle(withinMs: number): Promise<void> {
+  let isLate = false;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<void>((done) => {
+    timer = setTimeout(() => {
+      isLate = true;
+      done();
+    }, withinMs);
+  });
+  // 待つ間に手放した物も待つ
+  while (pending.size > 0 && !isLate) await Promise.race([Promise.allSettled(pending), late]);
+  clearTimeout(timer);
+}
+
 /** 全部がいなくなったか。時間内に確かめられなければfalse。 */
-export async function waitGone(families: readonly Family[]): Promise<boolean> {
+export const waitGone = (families: readonly Family[]): Promise<boolean> =>
+  track(watchGone(families));
+async function watchGone(families: readonly Family[]): Promise<boolean> {
   const until = Date.now() + GONE_WITHIN_MS;
   while (families.some((family) => family.left().length > 0)) {
     if (Date.now() >= until) return false;
     await new Promise((done) => setTimeout(done, LOOK_MS));
   }
   return true;
+}
+
+/**
+ * 止めるよう頼んだ後も残っている物を、別の組で動く物（ブラウザーなど）も含めて、強く止める。
+ * afterMs: 自分で終わるのを待つ長さ。
+ */
+export async function sweep(family: Family, afterMs = KILL_AFTER_MS): Promise<void> {
+  // 時計が飛んでも、止め損なわない
+  const from = performance.now() + afterMs;
+  while (family.left().length > 0 && performance.now() < from + SWEEP_MS) {
+    if (performance.now() >= from) family.kill();
+    await new Promise((done) => setTimeout(done, LOOK_MS));
+  }
 }
 
 /** Windowsでは、起動した物を調べない。会話の引き継ぎを、Windowsでは断っている。 */

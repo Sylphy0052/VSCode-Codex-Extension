@@ -126,6 +126,7 @@ export class Conversation {
       isAutoHandoff: () => options.isAutoHandoff?.() === true,
       takeBase: options.takeBase,
       makeTools: () => options.makeTools?.(this.speaker),
+      makeServers: (place) => options.makeServers?.(place),
       handle: (event) => this.handle(event),
       onUnread: () => this.turn.takeBackDirect(),
       onDropped: () => {

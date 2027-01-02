@@ -111,7 +111,7 @@ export class ClaudeRequests {
   private readonly passed = new Map<string, { keys: string[]; isChecked: boolean }>();
   /** コマンドが動く場所。許可の要求には書いていない。 */
   private readonly places = new Map<string, string>();
-  /** 答えている途中の、会話間のツールへの要求。 */
+  /** 答えている途中の、MCPの要求。 */
   private readonly calls = new Map<string, AbortController>();
 
   constructor(
@@ -357,7 +357,7 @@ export class ClaudeRequests {
       return;
     }
     if (request['subtype'] === 'mcp_message') {
-      void this.onPeerCall(requestId, request);
+      void this.onMcpMessage(requestId, request);
       return;
     }
     if (request['subtype'] !== 'can_use_tool') {
@@ -455,15 +455,18 @@ export class ClaudeRequests {
     );
   }
 
-  /** 会話間のツールへの、MCPの1通。通知にも返事を返さないと、CLIが待ち続ける。 */
-  private async onPeerCall(requestId: string, request: Raw): Promise<void> {
-    const { tools } = this.start;
+  /** この入出力で話すMCPサーバーへの1通を、名前で振り分ける。通知にも返事を返さないと、CLIが待ち続ける。 */
+  private async onMcpMessage(requestId: string, request: Raw): Promise<void> {
+    const { tools, servers } = this.start;
+    const [name, message] = [text(request['server_name']), request['message']];
     const gone = new AbortController();
     this.calls.set(requestId, gone);
-    const answer =
-      tools !== undefined
-        ? await tools.handle(request['message'], gone.signal)
-        : { jsonrpc: '2.0', id: null, error: { code: -32601, message: 'unknown server' } };
+    const unknown = { code: -32601, message: 'unknown server' };
+    const answer = await (tools?.name === name
+      ? tools.handle(message, gone.signal)
+      : servers?.names.includes(name) === true
+        ? servers.handle(name, message, gone.signal)
+        : { jsonrpc: '2.0', id: record(message)['id'] ?? null, error: unknown });
     this.calls.delete(requestId);
     this.respond(requestId, { mcp_response: answer ?? { jsonrpc: '2.0', id: 0, result: {} } });
   }

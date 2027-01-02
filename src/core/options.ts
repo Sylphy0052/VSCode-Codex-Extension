@@ -1,7 +1,8 @@
 /** 会話を作るときに渡す物。 */
 import type { Item } from '../shared/model';
-import type { AgentProvider, ToolLink } from './agent';
+import type { AgentProvider, ServerLink, ToolLink } from './agent';
 import type { Heir } from './handoff/box';
+import type { ServerPlace } from './onDemand/link';
 import type { Allowed } from './publish/allowed';
 import type { Speaker } from './peers/tools';
 import type { Undelivered } from './requests';
@@ -37,6 +38,8 @@ export interface ConversationOptions {
   log?(line: WorkLine): void;
   /** AIが使う、会話間のツールを作る。無ければ渡さない。 */
   makeTools?(speaker: Speaker): ToolLink;
+  /** 都度起動のMCPサーバーの受け口を作る。利用者が設定に書いていなければ無い。 */
+  makeServers?(place: ServerPlace): ServerLink | undefined;
   /** 引き継ぎ先の会話を作り、始めの文を渡す（handoff/handoff.ts）。written: 移した指示の、伏せる前の文。 */
   passOn?(heir: Heir, isLate: boolean, written: ReadonlyMap<string, string>): boolean;
   /** 引き継ぎ先へ渡し終えた。isAuto: 利用者が頼まずに、自動で始めた物か。 */

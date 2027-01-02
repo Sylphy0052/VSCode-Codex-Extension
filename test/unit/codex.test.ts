@@ -6,7 +6,7 @@ import type { AgentAnswer, AgentEvent, AgentSession } from '../../src/core/agent
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { createProviders } from '../../src/host/providers';
 import type { Mode } from '../../src/shared/model';
-import { FAKE_KEY, FakeTools, onPlatform, temporaryDir } from './helpers';
+import { FAKE_KEY, FakeServers, FakeTools, onPlatform, temporaryDir } from './helpers';
 import { picture } from './imageLab';
 
 // やり取りの形は、Codex 0.179.0の実際の応答から取った
@@ -27,6 +27,7 @@ let refs: string[];
 let results: Record<string, Raw | Error>;
 /** 会話に渡す、会話間のツール。 */
 let tools: FakeTools | undefined;
+let servers: FakeServers | undefined;
 
 /** 作り直すために止める、前のプロセス。 */
 let left: { pid: number; isStopped: boolean }[];
@@ -35,7 +36,7 @@ const PROFILE = 'agent-sessions-plan';
 beforeEach(() => {
   left = [];
   begins = [];
-  tools = undefined;
+  [tools, servers] = [undefined, undefined];
   [runs, events, profiles, refs] = [[], [], [], []];
   results = {
     'config/read': { config: { sandbox_mode: 'workspace-write', approval_policy: 'on-request' } },
@@ -94,6 +95,7 @@ function open(mode: Mode, resume?: string, willHandOff?: boolean): AgentSession 
     cwd: '/work',
     mode,
     ...(tools === undefined ? {} : { tools }),
+    ...(servers === undefined ? {} : { servers }),
     ...(resume === undefined ? {} : { resume }),
     ...(willHandOff === undefined ? {} : { willHandOff }),
     onSession: (ref) => void refs.push(ref),
@@ -1098,6 +1100,132 @@ describe('会話間のツール', () => {
     // 計画中に利用者のMCPへ掛ける制限は、そのまま残る
     expect('mine' in servers).toBe(mode === 'plan');
     expect('permissions' in config).toBe(mode === 'plan');
+  });
+
+  const serversIn = (method = 'thread/start'): Record<string, Raw> =>
+    (params(method)['config'] as { mcp_servers: Record<string, Raw> }).mcp_servers;
+  const HTTP = {
+    url: 'http://127.0.0.1:1/mcp/browser',
+    http_headers: { Authorization: 'Bearer fake' },
+    startup_timeout_sec: 130,
+  };
+
+  it.each([
+    ['thread/start', undefined],
+    ['thread/resume', 'th1'],
+  ])('都度起動のMCPサーバーは、聞かずに通す指定を付けずに渡す（%s）', async (method, ref) => {
+    [tools, servers] = [new FakeTools(), new FakeServers(['browser', 'graph'])];
+    open('default', ref);
+    await settle();
+    expect(Object.keys(serversIn(method))).toEqual(['task-messaging', 'browser', 'graph']);
+    expect(serversIn(method)['browser']).toEqual(HTTP);
+    expect(serversIn(method)['graph']).toMatchObject({ url: 'http://127.0.0.1:1/mcp/graph' });
+  });
+
+  it.each([
+    ['command', { command: 'npx', args: ['x'], env_vars: ['A'], url: null }, { command: 'npx' }],
+    [
+      'url',
+      { url: 'https://x.test/mcp', bearer_token_env_var: 'T', http_headers: { A: 'b' } },
+      { url: 'https://x.test/mcp' },
+    ],
+    ['切ってある', { command: 'npx', enabled: false }, { command: 'npx' }],
+  ])(
+    '利用者の登録（%s）に同じ名前があれば、登録を止め、許可と制限を写した別の名前で渡す',
+    async (_, connection, kept) => {
+      servers = new FakeServers(['browser', 'graph']);
+      const limits = {
+        default_tools_approval_mode: 'prompt',
+        tools: { browser_click: { approval_mode: 'approve' } },
+        enabled_tools: ['browser_click'],
+        disabled_tools: ['browser_close'],
+        tool_timeout_sec: 30,
+        some_new_limit: true,
+      };
+      const registered = { cwd: '/x', ...connection, ...limits, startup_timeout_sec: 5 };
+      results['config/read'] = { config: { mcp_servers: { browser: registered } } };
+      await begin('default');
+      // つなぎ方が片方だけなら、どの層の登録と混ざっても読める
+      expect(serversIn()).toEqual({
+        browser: { ...kept, enabled: false },
+        browser_on_demand: { ...HTTP, ...limits },
+        graph: { ...HTTP, url: 'http://127.0.0.1:1/mcp/graph' },
+      });
+      results['config/read'] = {
+        config: { mcp_servers: { browser: { ...registered, startup_timeout_sec: 500 } } },
+      };
+      await begin('default');
+      expect(serversIn()['browser_on_demand']).toMatchObject({ startup_timeout_sec: 500 });
+    },
+  );
+
+  it.each([
+    ['道具の名前', { matcher: '^mcp__browser__click$' }, true],
+    ['サーバーの名前だけ', { matcher: '.*browser.*' }, true],
+    ['MCPの道具の全部', { matcher: 'mcp__.*' }, true],
+    ['登録の道具を動かすフック', { matcher: null, server: 'browser' }, true],
+    ['切ってあるフック', { matcher: 'mcp__browser__.*', enabled: false }, false],
+    ['ほかの道具', { matcher: 'Bash' }, false],
+    ['条件なし', { matcher: null }, false],
+  ])(
+    '登録の名前に頼るフックがあれば、登録のほうを使わせて知らせる（%s）',
+    async (_, hook, isKept) => {
+      servers = new FakeServers(['browser', 'graph']);
+      results['config/read'] = { config: { mcp_servers: { browser: { command: 'x' } } } };
+      results['hooks/list'] = { data: [{ hooks: [{ key: 'k', enabled: true, ...hook }] }] };
+      await begin('default');
+      expect(Object.keys(serversIn())).toEqual(
+        isKept ? ['graph'] : ['browser', 'browser_on_demand', 'graph'],
+      );
+      expect(servers.told).toEqual(isKept ? [expect.stringContaining('（browser）')] : []);
+    },
+  );
+
+  it('登録が無ければ、フックの条件に名前があっても、同じ名前で渡す', async () => {
+    servers = new FakeServers(['browser']);
+    results['hooks/list'] = {
+      data: [{ hooks: [{ key: 'k', enabled: true, matcher: 'mcp__browser__.*' }] }],
+    };
+    await begin('default');
+    expect(Object.keys(serversIn())).toEqual(['browser']);
+    expect(servers.told).toEqual([]);
+  });
+
+  it('受け口の別の名前は、登録とも、ほかの都度起動のサーバーとも重ねない', async () => {
+    servers = new FakeServers(['browser', 'browser_on_demand_']);
+    const own = { command: 'x' };
+    const config = { mcp_servers: { browser: own, browser_on_demand: own } };
+    results['config/read'] = { config };
+    await begin('default');
+    expect(serversIn()).toEqual({
+      browser: { ...own, enabled: false },
+      browser_on_demand__: HTTP,
+      browser_on_demand_: { ...HTTP, url: 'http://127.0.0.1:1/mcp/browser_on_demand_' },
+    });
+  });
+
+  it('計画中は、都度起動のMCPサーバーの道具も、許してある物を含めて聞かせる', async () => {
+    [tools, servers] = [new FakeTools(), new FakeServers(['browser', 'graph'])];
+    const registered = {
+      ...{ command: 'x', default_tools_approval_mode: 'approve', enabled_tools: ['click'] },
+      tools: { click: { approval_mode: 'approve' } },
+    };
+    results['config/read'] = { config: { mcp_servers: { browser: registered } } };
+    await begin('plan');
+    expect(serversIn()['browser']).toEqual({ command: 'x', enabled: false });
+    expect(serversIn()['browser_on_demand']).toEqual({
+      ...{ ...HTTP, default_tools_approval_mode: 'writes', enabled_tools: ['click'] },
+      tools: { click: { approval_mode: 'writes' } },
+    });
+    expect(serversIn()['graph']).toMatchObject({ default_tools_approval_mode: 'writes' });
+  });
+
+  it('都度起動のMCPサーバーの道具は、会話間のツールと違い、利用者に聞く', async () => {
+    [tools, servers] = [new FakeTools(), new FakeServers()];
+    await begin('default');
+    receive(elicit('list_sessions', 'browser'));
+    expect(events.at(-1)).toMatchObject({ type: 'permission' });
+    expect(answerTo(9)).toBeUndefined();
   });
 
   it('送信は利用者に聞き、許可したときだけ1回分を通す', async () => {

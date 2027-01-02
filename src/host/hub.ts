@@ -8,6 +8,9 @@ import { copyPast, type PastList, type PastSession } from '../core/past';
 import type { ImageDesk } from '../core/image/desk';
 import { ToolServer } from '../core/peers/server';
 import type { OldRecords } from '../core/lineage/old';
+import { OnDemandLink } from '../core/onDemand/link';
+import { Listings } from '../core/onDemand/listings';
+import type { OnDemandServer } from '../core/onDemand/servers';
 import { createTools } from '../core/peers/tools';
 import { OverviewWatch, readOverview, type Overview } from '../core/overview';
 import type { Undelivered } from '../core/requests';
@@ -60,6 +63,8 @@ export interface HubHooks {
   isAutoHandoff?(): boolean;
   /** 利用者が事前に許した公開の範囲。 */
   allowedPublishing?: NonNullable<ConversationOptions['allowedPublishing']>;
+  /** 利用者が設定に書いた、都度起動のMCPサーバー。CLIを動かすたびに読む。 */
+  onDemandServers?(): readonly OnDemandServer[];
   /** 会話の始めの、作業場所の控えを取る。 */
   takeBase?: NonNullable<ConversationOptions['takeBase']>;
   /** 日報の記録に1行を足す。 */
@@ -90,8 +95,9 @@ export class ConversationHub {
   private readonly catalogs = new Map<string, Promise<Catalog>>();
   /** 読んだ利用枠。アカウントごとの物なので、作業場所では分けない。 */
   private readonly usages = new Map<CliId, { at: number; reading: Promise<Usage> }>();
-  /** HTTPで話すCLIのための、会話間のツールの受け口。初めて要るときに開く。 */
+  /** HTTPで話すCLIのための、ツールの受け口。初めて要るときに開く。 */
   private readonly toolServer = new ToolServer();
+  private readonly listings: Listings;
   private place: WindowPlace = { folders: [] };
   private isDisposed = false;
 
@@ -100,6 +106,7 @@ export class ConversationHub {
     private readonly providers: ReadonlyMap<CliId, AgentProvider>,
     private readonly hooks: HubHooks,
   ) {
+    this.listings = new Listings(store.ledger);
     this.overview = new OverviewWatch(
       store,
       (overview) => {
@@ -400,6 +407,10 @@ export class ConversationHub {
           webGpt: this.hooks.webGpt,
           images: this.hooks.images,
         }),
+      makeServers: (place) => {
+        const servers = this.hooks.onDemandServers?.() ?? [];
+        return servers.length === 0 ? undefined : new OnDemandLink(servers, this.listings, place);
+      },
       onChange: (changed) => each((listener) => listener.onChange(changed)),
       onPlan: (version) => each((listener) => listener.onPlan?.(version)),
       passOn: (heir, isLate, written) => this.passOn(heir, isLate, written),

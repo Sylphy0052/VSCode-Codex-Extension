@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Claude Code・Codex・Antigravityを同じ操作で使う会話の画面",
-  "version": "2.0.54",
+  "version": "2.0.55",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -171,6 +171,45 @@
           "default": true,
           "scope": "application",
           "markdownDescription": "長くなった会話の残りを、新しい会話へ自動で引き継ぐ。会話の自動の要約が始まる少し前か、AIが引き継ぎ文を出したときに、作業の区切りで始める。利用者の返事を待っている間と、裏の作業が動いている間は始めない。GitHubのCIを待つだけのコマンドは、新しい会話が見張り直すので待たない。頼んだ作業の残りがあるかは、その会話のAIに聞いて確かめる。待ち行列に次の指示があれば聞かずに始め、新しい会話で送る。中断などで止めた指示が残っていれば始めない。権限はそのまま渡る。Windowsでは、まだ働かない。利用者の設定に書いた値だけを使う。"
+        },
+        "agentSessions.onDemandMcp": {
+          "type": "object",
+          "default": {},
+          "scope": "application",
+          "markdownDescription": "都度起動のMCPサーバー。名前ごとに、起動するコマンドを、CLIの`mcpServers`と同じ形（`command`・`args`・`env`）で書く。3つのCLIの全部の会話に渡り、AIが初めてツールを呼んだときに、会話の作業場所で起動する。会話のCLIが止まるときに一緒に止まる。CLIに同じ名前の登録があれば、ここに書いた物が使われる（Antigravityでは、登録のほうが使われ、都度起動にならない）。URLでつなぐサーバーは書けない。変えると、次にCLIを起動するときから効く。リポジトリの設定からは足せない。例: `{ \"codegraph\": { \"command\": \"codegraph\", \"args\": [\"serve\", \"--mcp\"] } }`",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "command"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "stdio"
+                ]
+              },
+              "command": {
+                "type": "string",
+                "minLength": 1,
+                "markdownDescription": "起動するコマンド"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "markdownDescription": "引数"
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "markdownDescription": "足す環境変数"
+              }
+            }
+          }
         },
         "agentSessions.allowedPublishing": {
           "type": "array",

@@ -3,6 +3,7 @@ import type { AgentProvider } from '../core/agent';
 import { ImageDesk } from '../core/image/desk';
 import { OldRecords } from '../core/lineage/old';
 import { withoutLinks } from '../core/notices';
+import { settle } from '../core/processGroup';
 import { redact } from '../core/redact';
 import { ConversationStore } from '../core/store';
 import { WebGptDesk } from '../core/webgpt/desk';
@@ -24,6 +25,7 @@ import {
   isAutoHandoffOn,
   isAutoOn,
   isAutoTitleOn,
+  onDemandSetting,
   publishingSetting,
   workLogPlace,
 } from './settings';
@@ -36,7 +38,13 @@ import { webGptHost } from './webGptPrompts';
 
 /** 旧版と同じ保存先なので、専用のフォルダーだけへ書き、旧版のファイルには触れない。 */
 const STORE_FOLDER = 'v2';
+/** 終わるときに、止めた物がいなくなるのを待つ長さ。VS Codeは5秒で打ち切る。 */
+const SETTLE_MS = 4_000;
 
+/**
+ * 返すのは、拡張機能の終わりに呼ぶ後始末。CLIとMCPサーバーの本体を止め、起動した物も含めていなくなるのを待つ。
+ * 待たないと、合図を聞かない物を強く止める前に、拡張機能のプロセスが終わって残る。
+ */
 export function startApp(
   context: vscode.ExtensionContext,
   providers: ReadonlyMap<CliId, AgentProvider>,
@@ -44,7 +52,7 @@ export function startApp(
   takeBase?: HubHooks['takeBase'],
   /** CLIの実行ファイルの場所か、探す名前。 */
   command: (cli: CliId) => string = (cli) => commandOf(() => undefined, cli),
-): void {
+): () => Promise<void> {
   const { extensionUri, globalStorageUri, subscriptions } = context;
   const store = new ConversationStore(
     vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath,
@@ -61,6 +69,7 @@ export function startApp(
     isAuto: isAutoOn,
     isAutoHandoff: isAutoHandoffOn,
     allowedPublishing: () => publishingSetting().allowed,
+    onDemandServers: () => onDemandSetting().servers,
     log: (line) => workLog.add(line),
     old: new OldRecords(globalStorageUri.fsPath),
     webGpt: new WebGptDesk(webGptHost),
@@ -166,6 +175,7 @@ export function startApp(
     vscode.workspace.onDidChangeConfiguration((change) => {
       if (change.affectsConfiguration('agentSessions.autoMode')) chats.refreshAll();
       if (change.affectsConfiguration('agentSessions.allowedPublishing')) warnPublishing();
+      if (change.affectsConfiguration('agentSessions.onDemandMcp')) warnOnDemand();
     }),
     vscode.window.onDidChangeWindowState(({ focused }) => {
       if (!focused) return;
@@ -192,6 +202,15 @@ export function startApp(
   );
   finishHandoffs(hub);
   warnPublishing();
+  warnOnDemand();
+  return async () => {
+    try {
+      // VS Codeはこの後にsubscriptionsも片付ける。同じ順に片付け、2度呼ばれても困らない物だけをここに置く
+      for (const each of [notifier, watch, clis, hub]) each.dispose();
+    } finally {
+      await settle(SETTLE_MS);
+    }
+  };
 }
 
 /** 事前に許した公開の設定に、読めない項目があれば知らせる。その項目では何も許していない。 */
@@ -200,6 +219,15 @@ function warnPublishing(): void {
   if (problems.length === 0) return;
   void vscode.window.showWarningMessage(
     `設定「Agent Sessions: Allowed Publishing」に読めない所があり、その項目では何も許していない。${withoutLinks(problems.join('。'))}`,
+  );
+}
+
+/** 都度起動のMCPサーバーの設定に、読めない項目があれば知らせる。そのサーバーは、どの会話にも渡していない。 */
+function warnOnDemand(): void {
+  const { problems } = onDemandSetting();
+  if (problems.length === 0) return;
+  void vscode.window.showWarningMessage(
+    `設定「Agent Sessions: On Demand Mcp」に読めない所があり、そのサーバーは使っていない。${withoutLinks(problems.join('。'))}`,
   );
 }
 

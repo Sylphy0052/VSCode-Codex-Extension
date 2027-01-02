@@ -7,6 +7,7 @@ import type { AgentProvider } from '../../src/core/agent';
 import type { Conversation } from '../../src/core/conversation';
 import type { ImageDesk } from '../../src/core/image/desk';
 import { OldRecords } from '../../src/core/lineage/old';
+import type { OnDemandServer } from '../../src/core/onDemand/servers';
 import { isGroupAlive } from '../../src/core/processGroup';
 import { ConversationStore } from '../../src/core/store';
 import { ConversationHub } from '../../src/host/hub';
@@ -42,6 +43,8 @@ export class Kit {
   isAuto = false;
   /** 画像を作る受付。無ければ、画像を作るツールを出さない。 */
   images: ImageDesk | undefined;
+  /** 会話に渡す、都度起動のMCPサーバー。 */
+  servers: readonly OnDemandServer[] = [];
 
   constructor(
     readonly s: Place,
@@ -83,6 +86,7 @@ export class Kit {
         openDocument: () => undefined,
         canRename: () => false,
         isAutoHandoff: () => this.isAuto,
+        onDemandServers: () => this.servers,
         old: new OldRecords(join(this.root, 'old')),
         ...(this.images === undefined ? {} : { images: this.images }),
       },

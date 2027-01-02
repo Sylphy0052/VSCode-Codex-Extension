@@ -9,6 +9,7 @@ import type {
   AgentSession,
   AgentStart,
   BackgroundTask,
+  ServerLink,
 } from '../agent';
 import { isInside } from '../files';
 import { base64Of, type ImageFile } from '../images';
@@ -31,6 +32,7 @@ import { pathsOf } from '../edits';
 import { picturesIn } from '../image/mentions';
 import { describeCall, hasBadExit, outputOf, taskNameOf, toQuestions } from './antigravityItems';
 import { AntigravityRequests } from './antigravityRequests';
+import { registeredServers, UnreadableServers } from './antigravityServers';
 import { AntigravitySettings } from './antigravitySettings';
 import { environmentOf, toAsked, TRUST_GUIDE, whyNoTrust } from './antigravityTrust';
 import { GuardWatch } from './antigravityWatch';
@@ -55,6 +57,8 @@ export interface AntigravityOptions {
   guard: PlanGuard;
   /** CLIが、会話ごとのファイルを置く場所。無ければ、CLIの決まった場所。 */
   brain?: string;
+  /** 利用者がCLIに登録したMCPサーバーの名前。確かめられなければ、UnreadableServersを投げる。 */
+  registered?(cwd: string): ReadonlySet<string>;
 }
 
 /** CLIが付ける題を待つ長さ。短い応答では、題のほうが後に届く。 */
@@ -379,7 +383,7 @@ class AntigravitySession implements AgentSession {
 
   private async openSession(rpc: Rpc): Promise<void> {
     await greetAntigravity(rpc);
-    const place = { cwd: this.start.cwd, mcpServers: await this.peerServers() };
+    const place = { cwd: this.start.cwd, mcpServers: await this.ownServers() };
     const opened =
       this.ref === undefined
         ? await rpc.call('session/new', place)
@@ -393,13 +397,40 @@ class AntigravitySession implements AgentSession {
     this.isOpening = false;
   }
 
-  /** 会話間のツールの受け口。設定ファイルには書かず、会話を開くたびに渡す。 */
-  private async peerServers(): Promise<Raw[]> {
-    const { tools } = this.start;
-    if (tools === undefined) return [];
-    const { url, token } = await tools.endpoint();
-    const headers = [{ name: 'Authorization', value: `Bearer ${token}` }];
-    return [{ type: 'http', name: tools.name, url, headers }];
+  /** 会話間のツールと、都度起動のMCPサーバーの受け口。設定ファイルには書かず、会話を開くたびに渡す。 */
+  private async ownServers(): Promise<Raw[]> {
+    const { tools, servers } = this.start;
+    const toServer = (name: string, { url, token }: { url: string; token: string }): Raw => {
+      const headers = [{ name: 'Authorization', value: `Bearer ${token}` }];
+      return { type: 'http', name, url, headers };
+    };
+    const made = tools === undefined ? [] : [toServer(tools.name, await tools.endpoint())];
+    if (servers === undefined) return made;
+    for (const name of this.onDemandNames(servers)) {
+      made.push(toServer(name, await servers.endpoint(name)));
+    }
+    return made;
+  }
+
+  /** 都度起動にするサーバーの名前。同じ名前の登録は、agyが別に起動するので、登録のほうだけを使わせる。 */
+  private onDemandNames(servers: ServerLink): readonly string[] {
+    let registered: ReadonlySet<string>;
+    try {
+      registered = (this.options.registered ?? registeredServers)(this.start.cwd);
+    } catch (error) {
+      if (!(error instanceof UnreadableServers)) throw error;
+      servers.tellOnce(
+        `Antigravityの登録（${error.path}）を読めず、同じ名前のMCPサーバーがあるかを確かめられないので、都度起動のMCPサーバーを渡していない`,
+      );
+      return [];
+    }
+    const same = servers.names.filter((name) => registered.has(name));
+    if (same.length > 0) {
+      servers.tellOnce(
+        `Antigravityの登録に同じ名前のMCPサーバー（${same.join('、')}）があるので、都度起動にしない。都度起動にするには、Antigravityの登録を消す`,
+      );
+    }
+    return servers.names.filter((name) => !registered.has(name));
   }
 
   private applySettings(rpc: Rpc): Promise<void> {
