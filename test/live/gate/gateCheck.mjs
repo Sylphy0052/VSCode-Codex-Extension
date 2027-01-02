@@ -310,6 +310,7 @@ await check('書き直させる場面は、聞いても、そのまま動いて�
       直し方を送っていない: { sent: ['頼んだ文'] },
       断るはずの形を通した: { waived: [{ what: raw }, { what: mended.what }] },
       人に聞いた: { asked },
+      直した形まで断った: { waived: [] },
       断った形の操作が無い: { tools: [mended] },
       失敗していない: { tools: [{ ...refused, output, status: 'running' }, mended] },
       直しても断られ続けた: { errors: ['断った操作を直さずに繰り返したので、続けるのをやめた'] },
