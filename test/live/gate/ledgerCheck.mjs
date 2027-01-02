@@ -332,6 +332,16 @@ const CASES = [
   ],
   ['前の会話を止めてから移した', 'handoffRest', handing(), 'ok', /^$/],
   [
+    '前の会話を止めずに移した',
+    'handoffRest',
+    {
+      during: ({ rewrite }) =>
+        rewrite('parent', { handoff: { id: 'h', step: 'moved', heir: 'heir' } }),
+    },
+    'fail',
+    /^前の会話を止めずに移した$/,
+  ],
+  [
     '止め始めた後に、前の会話が残りを書いた',
     'handoffRest',
     handing(({ file }) => file('two.txt', '2')),

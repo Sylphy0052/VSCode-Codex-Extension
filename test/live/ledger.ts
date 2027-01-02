@@ -313,7 +313,12 @@ export class Ledger {
       const files = last?.files ?? stampsIn(this.cwd);
       this.stopping.set(id, { handoff: handoff.id, files, held: [...held()] });
     }
-    if (handoff.step !== 'moved' || last === undefined) return;
+    if (handoff.step !== 'moved') return;
+    if (last?.handoff !== handoff.id) {
+      this.moved.set(handoff.id, new Set(filesIn(this.cwd)));
+      this.ghosts.push('前の会話を止めずに移した');
+      return;
+    }
     this.moved.set(handoff.id, new Set(last.files.keys()));
     this.compareSince(last);
     const left = last.held.filter(isGroupAlive);
