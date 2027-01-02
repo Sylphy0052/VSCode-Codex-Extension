@@ -24,8 +24,8 @@ async function show(data: ToPlans) {
   await act(() => void window.dispatchEvent(new MessageEvent('message', { data })));
 }
 const text = () => document.body.textContent ?? '';
-beforeEach(() => {
-  render(null, document.body);
+beforeEach(async () => {
+  await act(() => render(null, document.body));
   posted = [];
 });
 

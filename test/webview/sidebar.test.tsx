@@ -65,8 +65,8 @@ async function click(label: string) {
   await act(() => button.click());
 }
 
-beforeEach(() => {
-  render(null, document.body);
+beforeEach(async () => {
+  await act(() => render(null, document.body));
   posted = [];
   saved = [];
 });
@@ -135,7 +135,7 @@ describe('サイドバーの画面', () => {
     await click('要対応だけ');
     expect(text()).not.toContain('前の会話');
     expect(text()).toContain('検索を速くする');
-    render(null, document.body);
+    await act(() => render(null, document.body));
     await show(change, saved.at(-1));
     expect(text()).not.toContain('前の会話');
   });

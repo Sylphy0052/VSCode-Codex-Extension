@@ -28,10 +28,10 @@ const base: Timeline = {
 };
 let posted: FromTimeline[];
 let saves: Saved[];
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers();
   vi.setSystemTime(at(18));
-  render(null, document.body);
+  await act(() => render(null, document.body));
   posted = [];
   saves = [];
 });

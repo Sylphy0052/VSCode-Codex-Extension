@@ -30,8 +30,8 @@ async function show(items: Item[] = []): Promise<void> {
   const clis = [{ id: 'claude', name: 'Claude Code', start }] as const;
   await receive({ type: 'reset', meta, items, clis: [...clis] });
 }
-beforeEach(() => {
-  render(null, document.body);
+beforeEach(async () => {
+  await act(() => render(null, document.body));
   posted = [];
   window.scrollTo = vi.fn();
 });
