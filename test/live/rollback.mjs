@@ -230,10 +230,24 @@ async function check(name, act) {
     const what = clean(error.message);
     scene.problems.push(what.split('\n').slice(0, 4).join(' '));
     console.log(`NG   ${name}: ${what}`);
+    await shoot(name);
   }
 }
 /** 始めた訪問の数。 */
 let visits = 0;
+/** 今開いているウィンドウの画面。 */
+let pages = [];
+/** 落ちた時の画面を、ウィンドウごとに残す。場面は止めずに先へ進むので、後からは見られない。 */
+async function shoot(name) {
+  mkdirSync(OUT, { recursive: true });
+  for (const [index, page] of pages.entries()) {
+    const path = join(OUT, `fail-${name}-${index + 1}.png`);
+    await page.screenshot({ path, timeout: 10_000 }).then(
+      () => console.log(clean(`画面: ${path}`)),
+      (error) => console.log(clean(`画面を残せない: ${error.message}`)),
+    );
+  }
+}
 /**
  * 途中で止まったら、済んでいない場面を全部落とす。済んだ場面のokだけが残って見落とさないよう、止まった訪問の行も足す。
  * 返すのは、落ちた物があるか。
@@ -271,6 +285,7 @@ async function visit(label, act, more = {}) {
   const written = readFileSync(at('user/User/settings.json'), 'utf8');
   try {
     code.page.setDefaultTimeout(20_000);
+    pages = [code.page];
     await act(code);
     console.log(`ok   ${label}`);
   } catch (error) {
@@ -279,6 +294,7 @@ async function visit(label, act, more = {}) {
     await code.page.screenshot({ path }).catch(() => {});
     throw new Error(`${label}: ${error.message}（画面: ${path}）`, { cause: error });
   } finally {
+    pages = [];
     const timer = setTimeout(() => code.app.process().kill('SIGKILL'), 15_000);
     await code.close().catch(() => {});
     clearTimeout(timer);
@@ -290,6 +306,8 @@ const openSide = (page, name) =>
 const row = (page, text) => page.locator('.pane-body .monaco-list-row', { hasText: text });
 /** 前の会話の一覧に、CLIの側の会話が並ぶのを待つ長さ。拡張機能は、CLIの返事を30秒まで待つ。 */
 const LISTING_MS = 40_000;
+/** 会話などの画面が出るのを待つ長さ。計算機が混むと遅れるので、長めに取る。 */
+const FRAME_MS = 60_000;
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 async function until(what, isDone, ms = 20_000) {
   for (const end = Date.now() + ms; !(await isDone()); await pause(200)) {
@@ -323,7 +341,7 @@ const OLD_SAY_MS = 60_000;
 /** 旧版のCodexの会話の画面から、文を送る。つながらなくても、発言は日報の記録に残る。 */
 async function sayInOld(window, text) {
   await window.command('Agent: 新しい会話（Codex）');
-  const chat = await window.frame('#composer #input', 30_000);
+  const chat = await window.frame('#composer #input', FRAME_MS);
   await chat.locator('#composer #input').fill(text);
   await chat.locator('#composer #send').click();
   await until(`旧版の日報の行: ${text}`, () => logged(text) > 0, OLD_SAY_MS);
@@ -439,7 +457,7 @@ const dialog = (page) =>
   page.locator('.monaco-dialog-box', { hasText: 'Autoモードをオンにする？' });
 const auto = (chat) => chat.getByText('Autoモードなので');
 async function trusting(window) {
-  const chat = await window.frame('.composer textarea');
+  const chat = await window.frame('.composer textarea', FRAME_MS);
   await chat.getByLabel('権限').selectOption('trust');
   return chat;
 }
@@ -468,7 +486,7 @@ try {
   install(newVsix);
   await visit('新版: 旧版の設定で始まり、会話を残す', async (code) => {
     await code.command('Agent Sessions: 新しい会話');
-    const chat = await code.frame('.composer textarea');
+    const chat = await code.frame('.composer textarea', FRAME_MS);
     await check('rollbackKeep', async ({ tried }) => {
       await chat.getByLabel('モデル').and(chat.locator('select')).waitFor();
       assert.equal(await chat.getByLabel('モデル').inputValue(), 'opus');
@@ -581,14 +599,14 @@ try {
       });
       await old.click();
       await check('rollbackImage', async ({ tried }) => {
-        const chat = await code.frame(`.picture img[alt="${PICTURE_TITLE}"]`);
+        const chat = await code.frame(`.picture img[alt="${PICTURE_TITLE}"]`, FRAME_MS);
         const image = chat.locator(`.picture img[alt="${PICTURE_TITLE}"]`);
         await until('画像の表示', () => image.evaluate((each) => each.naturalWidth === 1));
         tried.shownWidth = 1;
       });
       await code.command('Agent Sessions: CLIの管理を開く');
       await check('rollbackUsage', async ({ tried }) => {
-        const clis = await code.frame('section[aria-label="Antigravity"]');
+        const clis = await code.frame('section[aria-label="Antigravity"]', FRAME_MS);
         const section = clis.locator('section[aria-label="Antigravity"]');
         await section.getByText('ほかに、量が分からない物がある: 応答1件').waitFor();
         const line = section.locator('tbody tr', { hasText: 'gate-model' });
@@ -628,7 +646,7 @@ try {
         tried.onAfterReturn = 1;
       });
       await code.command('Agent Sessions: 新しい会話');
-      const chat = await code.frame('.composer textarea');
+      const chat = await code.frame('.composer textarea', FRAME_MS);
       await sayInNew(chat, LAST_TEXT);
       await until('新版の日報の行', () => logged(LAST_TEXT) > 0);
     },
@@ -705,6 +723,7 @@ function breakRecords({ path }) {
 async function swapWhileOpen(code) {
   const second = await code.openWindow(at('work2'));
   second.page.setDefaultTimeout(20_000);
+  pages.push(second.page);
   const windows = [code, second];
   for (const { page } of windows) {
     await openSide(page, 'Agents');
