@@ -231,10 +231,13 @@ export function lifeOf(pid) {
 /** 囲いのフォルダーを作ったプロセスの印。 */
 export const OWNER = 'owner';
 const ENCLOSED = /^as-enclose-\w+$/;
-/** 自分で作った囲いのフォルダーだけを消す。 */
+/** 自分で作った囲いのフォルダーだけを消す。途中で止まっても次に続きを消せるよう、持ち主の印は最後に消す。 */
 export function removeBase(base) {
   if (!ENCLOSED.test(basename(base))) throw new Error(`消してよい場所ではない: ${base}`);
-  rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  const how = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 };
+  const names = existsSync(base) ? readdirSync(base).filter((name) => name !== OWNER) : [];
+  for (const name of names) rmSync(join(base, name), how);
+  rmSync(base, how);
 }
 /**
  * 強制終了で残った、前の囲いを消す。認証の写しが入っている。

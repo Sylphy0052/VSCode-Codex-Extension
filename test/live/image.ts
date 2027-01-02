@@ -160,8 +160,10 @@ function statOf(pid: number): string[] {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
     return stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-  } catch {
-    return []; // 終わった
+  } catch (error) {
+    // 終わった。ほかの理由で読めないのは、終わったことにしない
+    if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return [];
+    throw error;
   }
 }
 const isAlive = (pid: number): boolean => !['Z', undefined].includes(statOf(pid)[0]);
