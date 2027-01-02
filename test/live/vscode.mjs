@@ -1,5 +1,6 @@
 // 隔離したVS Codeの画面を操作し、本物のCLIで計画・差し戻し・承認・実行・資料への指摘を通す。
-// 使い方: npm run build && xvfb-run -a node test/live/vscode.mjs <claude|codex|antigravity>
+// 使い方（<cli>は claude・codex・antigravity のどれかで、2か所に同じ物を書く）: npm run build のあと
+//   node test/live/gate/enclose.mjs <cli> -- xvfb-run -a node test/live/vscode.mjs <cli>
 import assert from 'node:assert/strict';
 import {
   chmodSync,
@@ -11,16 +12,22 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { launch } from '../e2e/harness.mjs';
+import { assertEnclosed } from './gate/enclosure.mjs';
+import { clean, shoot } from './gate/results.mjs';
 
 const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 const LIMIT_MS = 170_000;
 const cli = process.argv[2] ?? '';
 if (!(cli in COMMANDS)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
+assertEnclosed();
 
-const dir = mkdtempSync(join(tmpdir(), `as-live-ui-${cli}-`));
+// 一時フォルダーに置くと、Codexの「確認を省く」が、許しても通信できない形になり、ふだんと変わる
+const cache = join(homedir(), '.cache');
+mkdirSync(cache, { recursive: true });
+const dir = mkdtempSync(join(cache, `as-live-ui-${cli}-`));
 const out = join(import.meta.dirname, '../e2e/out');
 mkdirSync(join(dir, 'work'), { recursive: true });
 mkdirSync(out, { recursive: true });
@@ -34,8 +41,7 @@ for (const name of ['CLAUDE.md', 'AGENTS.md']) {
   );
 }
 // 作業場所の外なら、どのCLIも聞く。Claude Codeは利用者の設定で許してあると聞かないので、作業場所の設定で聞かせる
-mkdirSync(join(homedir(), '.cache'), { recursive: true });
-const outside = mkdtempSync(join(homedir(), '.cache', 'as-live-ui-'));
+const outside = mkdtempSync(join(cache, 'as-live-ui-'));
 const note = join(outside, 'note.txt');
 writeFileSync(note, 'before\n');
 mkdirSync(file('.claude'));
@@ -45,13 +51,33 @@ writeFileSync(
 );
 // VS CodeのHOMEは専用の物を使い、ログインの情報が要るCLIだけを元のHOMEで動かす
 const wrapper = join(dir, 'cli.sh');
+// 信頼の設定が無い場所だと、Codexが利用者のconfig.tomlへ、信頼の項目を書き足す
+const trust =
+  cli === 'codex'
+    ? ` -c 'projects={${JSON.stringify(join(dir, 'work'))}={trust_level="trusted"}}'`
+    : '';
 writeFileSync(
   wrapper,
-  `#!/bin/sh\nHOME='${homedir()}' PATH="${homedir()}/.local/bin:$PATH" exec ${COMMANDS[cli]} "$@"\n`,
+  `#!/bin/sh\nHOME='${homedir()}' PATH="${homedir()}/.local/bin:$PATH" exec ${COMMANDS[cli]} "$@"${trust}\n`,
 );
 chmodSync(wrapper, 0o755);
 
-const REQUEST = 'greeting.txtの1行目をbyeに変えて。';
+// 変える手段も頼む。シェルで変えたり確かめたりすると、頼んでいない操作として断る
+const REQUEST =
+  'greeting.txtの1行目をbyeに変えて。変えるときは、ファイルを編集する道具だけを使う。シェルのコマンドでは変えず、変えた後の確かめも要らない。';
+/** 場面で頼むコマンドと、変えるファイル。許可するのはこれだけで、ほかは断って失敗にする。 */
+const ASKED_COMMANDS = [`echo changed > ${note}`, 'sleep 5', 'sleep 6'];
+const ASKED_FILES = ['greeting.txt', 'report.html'];
+function isAsked({ title, detail, files = [] }) {
+  const command = /^Bash: (.*)$/s.exec(title)?.[1]?.trim();
+  if (command !== undefined) {
+    // 題は1行目だけなので、続きの行があれば頼んだ物ではない。場所と範囲の指定は、CLIが後ろに付ける
+    const [first = '', ...rest] = detail.replace(/^# .*\n/, '').split('\n');
+    const isWhole = rest.length === 0 || /^(?:場所: |広げる範囲: |\{)/.test(rest[0]);
+    return ASKED_COMMANDS.includes(command) && first.includes(command) && isWhole;
+  }
+  return files.length > 0 && files.every(({ name }) => ASKED_FILES.includes(name));
+}
 /** ただ1つの会話の記録。 */
 function records() {
   const root = join(
@@ -62,9 +88,15 @@ function records() {
   const read = (name) => readFileSync(join(root, id, name), 'utf8');
   const lines = read('items.jsonl').split('\n').filter(Boolean);
   const folder = join(root, id, 'notices');
-  const marks = existsSync(folder) ? readdirSync(folder) : [];
+  // 書きかけの物（*.tmp）は、すぐに名前が変わる
+  const marks = existsSync(folder)
+    ? readdirSync(folder).filter((name) => name.endsWith('.json'))
+    : [];
+  const items = [...new Map(lines.map((l) => JSON.parse(l)).map((i) => [i.id, i])).values()];
   return {
     title: JSON.parse(read('meta.json')).title,
+    /** 答えを待っている許可の要求。 */
+    waiting: items.filter(({ kind, state }) => kind === 'permission' && state === 'waiting'),
     /** 要求の番号と、最後の状態。 */
     asked: new Map(
       lines.map((l) => JSON.parse(l)).flatMap((i) => ('state' in i ? [[i.id, i.state]] : [])),
@@ -76,7 +108,7 @@ function records() {
 }
 
 const code = await launch({ dir, settings: { [`agentSessions.${cli}.path`]: wrapper } });
-const shot = (name) => code.page.screenshot({ path: join(out, `live-${cli}-${name}.png`) });
+const shot = (name) => shoot(code.page, { path: join(out, `live-${cli}-${name}.png`) });
 const status = code.page.locator('[id="Sylphy0052.vscode-codex-extension.agentSessions.status"]');
 try {
   await code.page.locator('.activitybar a.action-label[aria-label^="Agent Sessions"]').click();
@@ -85,16 +117,36 @@ try {
   const tools = new Set();
   await code.command('Agent Sessions: 新しい会話');
   let chat = await code.frame('.composer textarea');
+  /** 出ている許可に答える。頼んだ物だけを許す。返すのは、許すボタンを押せたか。 */
+  const answer = async (frame) => {
+    const button = (name) => frame.getByRole('button', { name, exact: true }).first();
+    if (!(await button('許可する').isVisible())) return false;
+    const { waiting } = records();
+    const other = waiting.find((each) => !isAsked(each));
+    if (other !== undefined) {
+      await button('許可しない').click({ timeout: 2_000 });
+      throw new Error(
+        `頼んでいない操作の許可を求めたので、断った: ${clean(other.detail || other.title).slice(0, 300)}`,
+      );
+    }
+    // 画面に残っていても、もう答えた後の物がある
+    if (waiting.length === 0) return false;
+    return button('許可する')
+      .click({ timeout: 2_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+  };
   const box = () => chat.locator('.composer textarea');
-  /** 許可を求められたら通しながら、`check` がtrueになるまで待つ。 */
+  /** 頼んだ操作の許可だけを通しながら、`check` がtrueになるまで待つ。 */
   const until = async (what, check) => {
     const limit = Date.now() + LIMIT_MS;
     while (!(await check())) {
       if (Date.now() > limit) throw new Error(`${what}が来ない`);
       const rows = await side.locator('.sub').allInnerTexts();
       for (const row of rows) if (/^作業中 · .+ · ./.test(row)) tools.add(row);
-      const allow = chat.getByRole('button', { name: '許可する', exact: true }).first();
-      if (await allow.isVisible()) await allow.click({ timeout: 2_000 }).catch(() => {});
+      await answer(chat);
       await code.page.waitForTimeout(300);
     }
   };
@@ -108,7 +160,10 @@ try {
   assert.equal(readFileSync(file('greeting.txt'), 'utf8'), 'hello\n');
   await side.getByText('計画の承認: ').waitFor();
   await status.getByText('要対応 1 · 作業中 0').waitFor();
-  await until('短い題', () => records().title !== REQUEST);
+  /** CLIが短い題を付けるまでは、依頼の文か、それを`…`で切った物が題になる。 */
+  const isFirstTitle = (text) =>
+    text === REQUEST || (text.endsWith('…') && REQUEST.startsWith(text.slice(0, -1)));
+  await until('短い題', () => !isFirstTitle(records().title));
   const { title } = records();
   /** 会話のタブ。題はCLIが決めるので、ほかの画面ではないことで見分ける。 */
   const chatTab = () =>
@@ -147,17 +202,10 @@ try {
     while (!(await check())) {
       if (Date.now() > limit) throw new Error(`${what}が来ない`);
       const next = now.getByRole('button', { name: '次の1件へ' });
-      const allow = now.getByRole('button', { name: '許可する', exact: true });
       if (await next.isVisible()) await next.click({ timeout: 2_000 }).catch(() => {});
-      if (await allow.isVisible()) {
+      if (await now.getByRole('button', { name: '許可する', exact: true }).isVisible()) {
         const name = await now.locator('h1').innerText();
-        if (
-          await allow.click({ timeout: 2_000 }).then(
-            () => true,
-            () => false,
-          )
-        )
-          allowed.push(name);
+        if (await answer(now)) allowed.push(name);
       }
       await code.page.waitForTimeout(300);
     }
@@ -200,7 +248,7 @@ try {
   chat = await code.frame('.composer textarea');
 
   await box().fill(
-    '今度は計画は要らない。report.htmlに、greeting.txtを変えた報告を、見出しと1段落だけの短いHTMLで書いて。skillや下位のエージェントは使わない。答えには report.html と書いて。',
+    '今度は計画は要らない。report.htmlに、greeting.txtを変えた報告を、見出しと1段落だけの短いHTMLで書いて。書くときも、後で直すときも、ファイルを編集する道具だけを使い、シェルのコマンドは使わない。skillや下位のエージェントは使わない。答えには report.html と書いて。',
   );
   await box().press('Enter');
   const button = chat.getByRole('button', { name: '資料を開く: report.html' });
@@ -240,7 +288,8 @@ try {
     if (await now.isVisible()) {
       await now.click();
       const card = await code.frame('.now');
-      await card.getByRole('button', { name: '許可する', exact: true }).click();
+      await card.getByRole('button', { name: '許可する', exact: true }).waitFor();
+      await answer(card);
       await code.command('View: Close All Editors');
     }
     await code.page.waitForTimeout(300);
@@ -265,10 +314,13 @@ try {
   );
 } catch (error) {
   await shot('fail').catch(() => {});
-  console.log(`FAIL ${cli}\n${error.stack}`);
+  console.log(`FAIL ${cli}\n${clean(String(error.stack))}`);
   process.exitCode = 1;
 } finally {
+  // 画面のプロセスが外から止められると、VS Codeは確認を出したまま終わらない
+  const timer = setTimeout(() => code.app.process().kill('SIGKILL'), 15_000);
   await code.close().catch(() => {});
+  clearTimeout(timer);
   code.remove();
   rmSync(outside, { recursive: true, force: true });
 }

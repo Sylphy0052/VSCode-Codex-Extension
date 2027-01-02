@@ -15,19 +15,19 @@ Node.js 24系とVS Code 1.90以降を使う。
 
 ## npm script
 
-| コマンド                            | 内容                                                               |
-| ----------------------------------- | ------------------------------------------------------------------ |
-| `npm run build`                     | ビルドする                                                         |
-| `npm run typecheck`                 | 型を検査する                                                       |
-| `npm run lint`                      | ESLintで検査する                                                   |
-| `npm run format`                    | Prettierで整形する                                                 |
-| `npm run format:check`              | 整形に準拠しているかを検査する                                     |
-| `npm test`                          | `test/`のテストを実行する（vitest。VS Codeなし）                   |
-| `npm run test:e2e`                  | 隔離したVS Codeを起動し、実際に操作して確かめる                    |
-| `npm run test:live -- <cli> [場面]` | 本物のCLIで計画・再開・変更の拒否・中断・質問を通す                |
-| `npm run test:live:ui -- <cli>`     | 隔離したVS Codeから本物のCLIを使い、計画から資料への指摘までを通す |
-| `npm run check`                     | 書式・lint・型・テストを同時に実行し、通ればビルドする             |
-| `npm run package`                   | vsceでVSIXを作る。版は上げない                                     |
+| コマンド                            | 内容                                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------------ |
+| `npm run build`                     | ビルドする                                                                     |
+| `npm run typecheck`                 | 型を検査する                                                                   |
+| `npm run lint`                      | ESLintで検査する                                                               |
+| `npm run format`                    | Prettierで整形する                                                             |
+| `npm run format:check`              | 整形に準拠しているかを検査する                                                 |
+| `npm test`                          | `test/`のテストを実行する（vitest。VS Codeなし）                               |
+| `npm run test:e2e`                  | 隔離したVS Codeを起動し、実際に操作して確かめる                                |
+| `npm run test:live -- <cli> [場面]` | 囲いの中で、本物のCLIで計画・再開・変更の拒否・中断・質問を通す                |
+| `npm run test:live:ui -- <cli>`     | 囲いの中で、隔離したVS Codeから本物のCLIを使い、計画から資料への指摘までを通す |
+| `npm run check`                     | 書式・lint・型・テストを同時に実行し、通ればビルドする                         |
+| `npm run package`                   | vsceでVSIXを作る。版は上げない                                                 |
 
 検査を通すためにテストを弱めたりskipしたりしない。
 
@@ -84,7 +84,7 @@ HTMLの資料（`src/webview/viewer/`）は、中のスクリプトを動かす�
 - テスト名は振る舞いを日本語で書く
 - Arrange-Act-Assertで組み、異常系を入れる
 - `test/unit/`と`test/e2e/`は、実CLIを起動せずにテストする。CLIのやり取りは、本物を動かして得た形を使う
-- CLIの実装を変えたら`npm run test:live`と`npm run test:live:ui`も通す。ログイン済みのCLIが要り、利用枠を使うので、`npm run check`には入れていない
+- CLIの実装を変えたら`npm run test:live`と`npm run test:live:ui`も通す。どちらも、利用者の鍵も公開先への道も無い囲い（`test/live/gate/enclose.mjs`）の中で動く。流し方と合否の決まりは、[`test/live/gate/README.md`](test/live/gate/README.md)にある。ログイン済みのCLIが要り、利用枠を使うので、`npm run check`には入れていない
 - 挙動を変えるPRで足すテストの条件は[AGENTS.md](AGENTS.md)にある
 
 ## 変更を入れるときの流れ

@@ -25,7 +25,7 @@ export function onDemandScenes(
     const fake = new FakeMcp(dirname(s.cwd));
     kit.servers = [{ name: NAME, env: {}, ...fake.entry() }];
     try {
-      await run(kit, fake);
+      await kit.ledger.audit(cli, () => run(kit, fake));
     } finally {
       kit.dispose();
     }
@@ -79,6 +79,7 @@ export function onDemandScenes(
       const parent = await kit.talked(hub, please('spawn_child'));
       assert.equal(fake.alive.length, 2);
       const before = fake.pids;
+      kit.ledger.tried['servers'] = before.length;
       assert.equal(parent.handoff.reserve(), undefined);
       const child = await kit.heir(hub, parent);
       assert.deepEqual(

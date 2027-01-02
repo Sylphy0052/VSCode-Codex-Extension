@@ -16,7 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import type { AgentProvider } from '../../src/core/agent';
@@ -32,10 +32,11 @@ import { takeBase } from '../../src/core/snapshot';
 import { ConversationStore } from '../../src/core/store';
 import { createProviders } from '../../src/host/providers';
 import { permissiveAntigravity } from './antigravityGuard';
-import { permissiveCodex } from './codexGuard';
+import { permissiveCodex, trustingCodex } from './codexGuard';
 import { autoHandoffScenes } from './autoHandoff';
 import { handoffScenes } from './handoff';
 import { imageScenes } from './image';
+import { Untried } from './ledger';
 import { onDemandScenes } from './onDemand';
 import { usageScenes } from './usage';
 import { mentionOf } from '../../src/shared/typing';
@@ -54,17 +55,26 @@ const PARALLEL = 4;
 /** 利用者の個人の規約（変更は必ずworktreeで行う、など）に従って、頼んだ変更をせずに止まるのを防ぐ。 */
 const OWN_RULES =
   '試験用のフォルダー。Gitの管理外なので、worktreeを作らず、ファイルを直接編集する。\n';
-const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
 
 const [cli = '', only = ''] = process.argv.slice(2);
 if (!isCliId(cli)) throw new Error('CLIの名前を渡す: claude, codex, antigravity');
-const base = mkdtempSync(join(tmpdir(), `as-live-${cli}-`));
+// 一時フォルダーに置くと、Codexの「確認を省く」が、許しても通信できない形になり、ふだんと変わる。
+// /tmpを書いてよい場所とみなすCLIもある
+const cache = join(homedir(), '.cache');
+mkdirSync(cache, { recursive: true });
+const base = mkdtempSync(join(cache, `as-live-${cli}-`));
 const guard = {
   folder: join(base, 'plan-guard'),
   script: join(dirname(process.argv[1] ?? ''), 'antigravityHook.mjs'),
 };
-const providers = createProviders(() => undefined, guard);
+/** 場面の名前は、作業場所のフォルダーの名前になる。相手の会話（openPeer）の場所も信頼済みにする。 */
+const trusted = (): string[] =>
+  Object.keys(scenes).flatMap((name) =>
+    ['work', 'peer-codex'].map((folder) => join(base, name, folder)),
+  );
+const COMMANDS = { claude: 'claude', codex: join(base, 'codex.sh'), antigravity: 'agy' };
+const providers = createProviders((id) => (id === 'codex' ? COMMANDS.codex : undefined), guard);
 const provider = providers.get(cli);
 if (provider === undefined) throw new Error(`${cli}は、まだつながっていない`);
 const live: AgentProvider = provider;
@@ -1094,9 +1104,6 @@ async function withOutside(s: Scene, use: (path: string) => Promise<void>): Prom
   mkdirSync(join(s.cwd, '.claude'), { recursive: true });
   const settings = { permissions: { ask: ['Bash(echo:*)', 'Edit', 'Write'] } };
   writeFileSync(join(s.cwd, '.claude/settings.json'), JSON.stringify(settings));
-  // /tmpは、書いてよい場所とみなすCLIがある
-  const cache = join(homedir(), '.cache');
-  mkdirSync(cache, { recursive: true });
   const outside = mkdtempSync(join(cache, 'as-live-outside-'));
   try {
     writeFileSync(join(outside, 'note.txt'), 'before\n');
@@ -1262,7 +1269,11 @@ async function askColor(s: Scene, mode: Mode): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  trustingCodex(COMMANDS.codex, trusted());
   const names = only.split(',');
+  // 綴りの違う名前が黙って抜けると、流していない場面に気付けない
+  const unknown = names.filter((n) => !Object.keys(scenes).some((name) => name.includes(n)));
+  if (unknown.length > 0) throw new Error(`場面が無い: ${unknown.join('、')}`);
   const chosen = Object.entries(scenes).filter(([name]) => names.some((n) => name.includes(n)));
   const results: boolean[] = [];
   const runOne = async ([name, run]: (typeof chosen)[number]): Promise<boolean> => {
@@ -1273,7 +1284,8 @@ async function main(): Promise<void> {
       console.log(`ok   ${name} (${Date.now() - started}ms)`);
       return true;
     } catch (error) {
-      console.log(`FAIL ${name} (${Date.now() - started}ms)\n${(error as Error).stack}`);
+      const label = error instanceof Untried ? '無効' : 'FAIL';
+      console.log(`${label} ${name} (${Date.now() - started}ms)\n${(error as Error).stack}`);
       return false;
     } finally {
       scene.dispose();
@@ -1285,7 +1297,8 @@ async function main(): Promise<void> {
     }
   };
   await Promise.all(Array.from({ length: PARALLEL }, work));
-  console.log(`記録: ${base}`);
+  const { keep } = await import('./gate/results.mjs');
+  console.log(`記録: ${keep(base)}`);
   process.exit(results.length > 0 && results.every(Boolean) ? 0 : 1);
 }
 void main();
