@@ -109,12 +109,18 @@ export function usageScenes(
     await kit.rest(chat);
   };
   /** 会話の応答の分だけを、CLI自身の記録と比べる。題などの裏の質問は、CLIの会話の記録に残らない。 */
-  const compare = (kit: Kit, chat: Conversation, spent: readonly UsageEntry[]): void => {
+  const compare = (
+    kit: Kit,
+    chat: Conversation,
+    spent: readonly UsageEntry[],
+    lost: readonly number[] = [0],
+  ): void => {
     const own = spent.filter(({ purpose }) => purpose === undefined).flatMap((e) => e.models);
-    const mine = own.reduce<Tokens>((sum, each) => {
-      assert.ok(!('isUnknown' in each));
-      return addTokens(sum, each);
-    }, NONE);
+    const mine = own.reduce<Tokens>(
+      (sum, each) => ('isUnknown' in each ? sum : addTokens(sum, each)),
+      NONE,
+    );
+    const unknown = own.filter((each) => 'isUnknown' in each).length;
     const { costUsd, ...counts } = mine;
     const ref = chat.info.sessionRef ?? '';
     const raw = join(dirname(kit.s.cwd), 'raw.jsonl');
@@ -125,7 +131,7 @@ export function usageScenes(
     }[cli]();
     const asked = spent.filter(({ purpose }) => purpose !== undefined);
     console.log(
-      `${cli}: 記録 ${JSON.stringify(counts)} 金額 ${costUsd ?? '無い'} / CLI ${JSON.stringify(told)} / 裏の質問 ${JSON.stringify(asked.map(({ purpose, models }) => [purpose, models]))}`,
+      `${cli}: 記録 ${JSON.stringify(counts)} 金額 ${costUsd ?? '無い'} 分からない ${unknown}件 / CLI ${JSON.stringify(told)} / 裏の質問 ${JSON.stringify(asked.map(({ purpose, models }) => [purpose, models]))}`,
     );
     if (cli === 'antigravity' && existsSync(raw)) {
       const each = rowsOf(raw).flatMap(({ result }) => list([record(result)['usage']]));
@@ -133,6 +139,7 @@ export function usageScenes(
     }
     assert.ok(counts.output > 0);
     assert.deepEqual(counts, told);
+    assert.ok(lost.includes(unknown), `量が分からない物が${unknown}件`);
   };
   const reopen = (kit: Kit, chat: Conversation): Conversation => {
     const hub = kit.window();
@@ -155,7 +162,7 @@ export function usageScenes(
       await ask(kit, again, '道具を使わず「終わり」とだけ答えて。');
       compare(kit, again, spent);
     }),
-    // 応答の途中で止めた後、続ける
+    // 応答の途中で止めた後、続ける。止めた応答の量は、Claude Codeだけが、知らせることがある
     usageHalt: scene(async (kit, spent) => {
       const chat = await kit.talked(kit.window(), '道具を使わず「はい」とだけ答えて。');
       assert.equal(
@@ -167,7 +174,7 @@ export function usageScenes(
       chat.halt();
       await kit.until('止まる', () => chat.status !== 'running');
       await ask(kit, chat, '道具を使わず「終わり」とだけ答えて。');
-      compare(kit, chat, spent);
+      compare(kit, chat, spent, cli === 'claude' ? [0, 1] : [1]);
     }),
     // 応答の途中へ伝える
     usageTell: scene(async (kit, spent) => {
