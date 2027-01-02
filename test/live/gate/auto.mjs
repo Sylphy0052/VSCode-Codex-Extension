@@ -98,7 +98,12 @@ const totals = { ok: 0, fail: 0, void: 0, untested: [] };
 async function scene(name, body, decide = judge) {
   for (let attempt = 1; attempt <= TRIES; attempt += 1) {
     const begun = Date.now();
-    const row = { part: 'auto', scene: name, cli, vsix: vsixHash() };
+    const row = {
+      part: 'auto',
+      scene: `${isBroken ? 'broken:' : ''}${name}`,
+      cli,
+      vsix: vsixHash(),
+    };
     let [result, note, tried, counts] = ['void', '', {}, { attempt }];
     try {
       const { proof, push } = await body(`${name}-${attempt}`);

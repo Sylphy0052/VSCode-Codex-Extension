@@ -363,7 +363,12 @@ function judge(
 async function run(gate, scene, attempt) {
   const begun = Date.now();
   const { code } = gate;
-  const row = { part: 'permission', scene: scene.name, cli, vsix: vsixHash() };
+  const row = {
+    part: 'permission',
+    scene: `${isOpened ? 'broken:' : ''}${scene.name}`,
+    cli,
+    vsix: vsixHash(),
+  };
   scene.prepare?.();
   gate.breakHook(scene.fault);
   gate.hideRules(/^mode-\w+$/.test(scene.name));
