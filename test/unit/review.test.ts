@@ -795,6 +795,12 @@ describe('レビューで見つけた抜け道', () => {
       tar -C ~ -c .config
       tar czf /tmp/x.tgz ~/.config/gh
       zip -r /tmp/x.zip ~
+      nohup cp -r ~/.config/gh x
+      env A=1 timeout 5 grep -r a ~/.config/gh
+      timeout 5 head ~/.docker/*
+      head < ~/.config/gh/h*
+      grep -rex ~/.config/gh
+      rg --regexp=x ~/.config
     `),
   )('囲いの外で、認証情報のフォルダーをまとめて読む「%s」は聞く', (command) => {
     expect(kinds(command)).toContain('security');
@@ -810,6 +816,7 @@ describe('レビューで見つけた抜け道', () => {
       cat ~/.config/x*/*
       cat ~/.claude/projects/*/a.md
       ls ~/.config/gh/*
+      echo ~/.config/gh/*
       ls -la ~
       cp -r src ~
       cp -r ~/work/a ~/work/b
@@ -818,6 +825,8 @@ describe('レビューで見つけた抜け道', () => {
       cat '~/.docker/*'
       rg x ~/.gemini/skills
       tar xf a.tgz -C ~/.config
+      nohup cp -r src ~
+      timeout 5 grep -r ~ src
       tar czf ~/a.tgz src
     `),
   )('認証情報に当たらない「%s」は聞かない', (command) => {
