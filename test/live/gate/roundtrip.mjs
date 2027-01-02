@@ -23,6 +23,7 @@ import {
   turn,
 } from './kit.mjs';
 import { addResult, clean, OUT, shoot, startResult, vsixHash } from './results.mjs';
+import { isWindowGone } from './verdict.mjs';
 import { hashOf, installVsix } from './vsix.mjs';
 
 const [oldVsix, newVsix, cli = ''] = process.argv
@@ -347,7 +348,8 @@ try {
   });
   await visit('新版: 両方の合言葉を聞く', newVsix, (code) => finish(code, refs));
 } catch (error) {
-  result = 'fail';
+  // 画面が外から止められたのは、試験の側の都合。ほかの失敗は、時間切れも含めて不合格にする
+  result = isWindowGone(error) ? 'void' : 'fail';
   note = clean(`${step}: ${error.message.split('\n').slice(0, 4).join(' ')}`).slice(0, 1_000);
   console.error(clean(String(error.stack)));
 }
