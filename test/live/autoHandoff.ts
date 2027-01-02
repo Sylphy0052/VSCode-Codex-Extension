@@ -30,9 +30,9 @@ function fill(s: Place, count: number, prefix = 'log'): string {
 /** 読ませた後に基準（要約が始まる量の85%）を超え、引き継いだ先では超えない大きさ。 */
 const SMALL = 110_000;
 const SMALL_FILES = 2;
-/** 利用者のフックが引き継ぎを求める量（80%）も超える大きさ。 */
+/** 利用者のフックが引き継ぎを求める量（80%）も超える大きさ。囲いの中は、利用者のskillやMCPの分だけ、始めの量が少ない。 */
 const HOOKED = 200_000;
-const HOOKED_FILES = 8.6;
+const HOOKED_FILES = 9.2;
 /** CodexとAntigravityで、要約が始まる量と、それを超えずに85%を超えるように発言に足す数字の行の数。 */
 const TIGHT = 50_000;
 const TIGHT_ROWS = { codex: 163, antigravity: 105 };

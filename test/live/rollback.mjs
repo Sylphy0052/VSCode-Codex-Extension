@@ -1,7 +1,7 @@
 // 旧版→新版→旧版→新版と入れ替えて、設定・履歴・新版で増えた会話が残るかを、隔離したVS Codeで確かめる。
-// 使い方（外へ通信させないため、ネットワークを切って動かす）:
-//   unshare -rn sh -c 'ip link set lo up && exec xvfb-run -a node test/live/rollback.mjs <旧版のvsix> <新版のvsix>'
-// 場面ごとの結果は test/e2e/out/gate/results.jsonl へ足す。落ちた回は、使ったフォルダーを消さずに、場所を出す。
+// 使い方（認証も通信も無い囲いの中で動かす）:
+//   node test/live/gate/enclose.mjs - -- xvfb-run -a node test/live/rollback.mjs <旧版のvsix> <新版のvsix>
+// 場面ごとの結果は test/e2e/out/gate/results.jsonl へ足す。落ちた回は、使ったフォルダーを test/e2e/out/gate/kept へ残し、場所を出す。
 // 試験が空振りしないことを確かめるときは、AS_GATE_BREAK=<壊し方> を付ける。記録をわざと壊し、気付くはずの場面だけが
 // 落ちることを見る。結果もフォルダーも残さない。壊し方は次のどれか。
 //   <場面の名前>: その場面の記録を壊す
@@ -29,7 +29,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { inspect, isDeepStrictEqual } from 'node:util';
 import { build } from 'esbuild';
 import { launch } from '../e2e/harness.mjs';
-import { addResult, clean, commitOf, OUT, startResult } from './gate/results.mjs';
+import { addResult, clean, commitOf, keep, OUT, startResult } from './gate/results.mjs';
 import { hashOf, installVsix } from './gate/vsix.mjs';
 
 const [oldVsix, newVsix] = process.argv.slice(2).map((path) => resolve(path));
@@ -671,7 +671,7 @@ try {
   const hasFailed = report(stopped, startedAt);
   await stopLeft();
   // 落ちた原因を、後から追えるように残す。わざと壊した回は、原因が分かっている
-  if (hasFailed && breaking === undefined) console.log(clean(`記録を残した: ${dir}`));
+  if (hasFailed && breaking === undefined) console.log(clean(`記録を残した: ${keep(dir)}`));
   else rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 

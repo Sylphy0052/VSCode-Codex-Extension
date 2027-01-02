@@ -1297,7 +1297,8 @@ async function main(): Promise<void> {
     }
   };
   await Promise.all(Array.from({ length: PARALLEL }, work));
-  console.log(`記録: ${base}`);
+  const { keep } = await import('./gate/results.mjs');
+  console.log(`記録: ${keep(base)}`);
   process.exit(results.length > 0 && results.every(Boolean) ? 0 : 1);
 }
 void main();

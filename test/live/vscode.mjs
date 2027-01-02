@@ -1,5 +1,6 @@
 // 隔離したVS Codeの画面を操作し、本物のCLIで計画・差し戻し・承認・実行・資料への指摘を通す。
-// 使い方: npm run build && xvfb-run -a node test/live/vscode.mjs <claude|codex|antigravity>
+// 使い方（<cli>は claude・codex・antigravity のどれかで、2か所に同じ物を書く）: npm run build のあと
+//   node test/live/gate/enclose.mjs <cli> -- xvfb-run -a node test/live/vscode.mjs <cli>
 import assert from 'node:assert/strict';
 import {
   chmodSync,
