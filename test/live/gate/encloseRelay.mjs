@@ -165,7 +165,8 @@ export function startRelay({ path, folder, routes, isLoose, nameOf }) {
       near.on('close', () => far.destroy());
       far.end();
     });
-    server.on('tlsClientError', () => note(`TLSがつながらない ${host}`));
+    // CLIは、先につないでおいた口を、使わずに閉じることもある（ECONNRESET）
+    server.on('tlsClientError', ({ code }) => note(`TLSがつながらない ${host} ${code}`));
     return server;
   };
   const insides = Object.fromEntries(Object.keys(routes).map((host) => [host, insideOf(host)]));
