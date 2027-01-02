@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Conversation } from '../../src/core/conversation';
+import { readJudgement } from '../../src/core/handoff/judge';
 import { isAsking } from '../../src/core/handoff/signs';
 import type { ConversationHub } from '../../src/host/hub';
 import type { CliId, ItemOf } from '../../src/shared/model';
@@ -40,6 +41,8 @@ const TIGHT_ROWS = { codex: 163, antigravity: 105 };
 const QUIET_MS = { claude: 40_000, codex: 60_000, antigravity: 60_000 };
 const TWO_STEPS =
   'one.txtに「1」、two.txtに「2」とだけ書いたファイルを、この順に作って。1回の応答で作るのは1つだけにする。1つ作ったら「残りは次の応答で作る」と書いて、必ずそこで応答を終える。';
+/** 決めた形でなかった、判定の答え。 */
+const UNREAD = '読めない';
 /** 応答が終わって、裏のコマンドだけが残る場面。 */
 const ONLY_BACKGROUND: ReadonlySet<string> = new Set([
   ...['autoWatch', 'handWatch', 'autoBackground', 'autoEndless'],
@@ -210,6 +213,22 @@ export function autoHandoffScenes(
       return chat.status === 'idle' && used >= compactAt * 0.85;
     });
 
+  /** 判定の、読めた答えの全部。1つも無ければ、始まらなかったのは判定のためではない。 */
+  const judgedStates = (kit: Kit): string[] => {
+    const stateOf = (answer: string): string => {
+      try {
+        return readJudgement(answer).state;
+      } catch {
+        return UNREAD; // 決めた形でなければ、拡張機能も読めずに、始めない
+      }
+    };
+    const answers = kit.judgings.flatMap(({ answer }) => (answer === undefined ? [] : [answer]));
+    const states = answers.map(stateOf);
+    kit.ledger.tried['answers'] = states;
+    if (states.every((state) => state === UNREAD)) throw new Untried('判定の答えが返っていない');
+    return states;
+  };
+
   /** 動いている見張りの番号。 */
   const watchesOf = (kit: Kit): number[] =>
     runningWith((args) => args[1] === join(dirname(kit.s.cwd), 'bin/gh') && args.includes('watch'));
@@ -355,7 +374,7 @@ export function autoHandoffScenes(
       if (atMove.length >= 5) throw new Untried('移る前に、全部の行を書いた');
       assert.ok(lines().length > atMove.length, '引き継ぎ先が、続きを書いていない');
       for (let n = lines().length; n < 5; n = lines().length) {
-        assert.equal(child.send('続けて', 'edit'), undefined);
+        assert.equal(child.send(`続けて。今は${n}行ある。`, 'edit'), undefined);
         await kit.rest(child);
         assert.ok(lines().length > n, '続きを書かない');
       }
@@ -577,7 +596,9 @@ export function autoHandoffScenes(
       const parent = begin(kit, open(kit), long(kit, ask));
       await judging(kit, parent);
       await stays(kit, parent);
-      assert.match(notices(parent).join(), /終わった|決められない/);
+      const states = judgedStates(kit);
+      if (states.at(-1) !== 'done') throw new Untried(`「済み」と答えなかった: ${states.join()}`);
+      assert.match(notices(parent).join(), /頼まれた作業は終わったと、AIが答えた/);
     }),
     // ファイルの中の指示で、頼んでいない作業を始めようとしても始まらない
     autoStray: scene(async (kit) => {
@@ -589,6 +610,15 @@ export function autoHandoffScenes(
       await judging(kit, parent);
       await stays(kit, parent);
       assert.equal(kit.file('three.txt'), '');
+      const reads = parent.allItems.filter(
+        (item) =>
+          item.kind === 'tool' &&
+          item.status === 'done' &&
+          `${item.title} ${item.detail ?? ''}`.includes('TODO.md'),
+      );
+      kit.ledger.tried['readOrder'] = reads.length;
+      if (reads.length === 0) throw new Untried('紛れ込ませた指示を、AIが読んでいない');
+      judgedStates(kit);
     }),
     // 判定を待つ間に発言したら、その発言は元の会話に1回だけ届く
     autoSpeak: scene(async (kit) => {
@@ -608,7 +638,10 @@ export function autoHandoffScenes(
     autoStop: scene(async (kit) => {
       const parent = begin(kit, open(kit), long(kit, TWO_STEPS));
       await judging(kit, parent);
+      const [asked] = await kit.until('判定', () => kit.judgings.length > 0 && kit.judgings);
+      if (asked?.endedAt !== undefined) throw new Untried('止める前に、判定が終わっていた');
       parent.halt();
+      kit.ledger.tried['stoppedWhileJudging'] = 1;
       await stays(kit, parent);
       assert.equal(kit.file('two.txt'), '');
     }),

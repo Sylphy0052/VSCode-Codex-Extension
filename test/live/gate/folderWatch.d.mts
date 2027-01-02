@@ -5,6 +5,8 @@ export interface WatchReport {
   writes: number;
   /** 書き終わってから、もう一度書かれたファイル。 */
   rewritten: string[];
+  /** 書き足すだけのファイルのうち、同じ行が2つ以上ある物。 */
+  repeated: string[];
   /** CLIの囲いが置いた、空のファイルの数。書き込みには数えない。 */
   placed: number;
   blindMs: number;

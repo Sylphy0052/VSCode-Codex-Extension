@@ -1,9 +1,11 @@
 // 引き継ぎの検査（ledger.ts）が、わざと壊した時に落ちることを、CLIを使わずに確かめる。
 // 使い方: node test/live/gate/ledgerCheck.mjs
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { argv, execPath } from 'node:process';
 import { setTimeout as pause } from 'node:timers/promises';
 import { build } from 'esbuild';
 import { REPO } from './results.mjs';
@@ -12,7 +14,7 @@ const base = mkdtempSync(join(tmpdir(), 'as-gate-ledger-'));
 await build({
   stdin: {
     contents:
-      "export * from './test/live/ledger'; export { ConversationStore } from './src/core/store';",
+      "export * from './test/live/ledger'; export { ConversationStore } from './src/core/store'; export { withMarker } from './src/core/speech';",
     resolveDir: REPO,
   },
   outfile: join(base, 'ledger.mjs'),
@@ -21,15 +23,45 @@ await build({
   platform: 'node',
   logLevel: 'error',
 });
-const { EDITED, Ledger, Untried, ConversationStore } = await import(join(base, 'ledger.mjs'));
+const { EDITED, Ledger, Untried, ConversationStore, withMarker } = await import(
+  join(base, 'ledger.mjs')
+);
 
 const ASKS = ['1つめの頼み', '2つめの頼み'];
-/** 1回引き継いだ会話の記録を作る。mutate: 残す直前に、会話の中身を壊す。 */
-function play(scene, { mutate = () => undefined, during = async () => undefined } = {}) {
+const OPENING = `始めの文\n${ASKS[0]}\nここまで`;
+/** CLIの側の記録。拡張機能が残した会話と同じ物が、印を付けた形で届いている。 */
+const recordsOf = (talks) =>
+  Object.fromEntries(
+    Object.entries(talks).map(([id, items]) => [
+      id,
+      items
+        .filter(({ delivery = 'sent' }) => delivery === 'sent')
+        .map(({ id: at, text, delivery }) =>
+          delivery === undefined ? text : withMarker(text, at),
+        ),
+    ]),
+  );
+/**
+ * 1回引き継いだ会話の記録を作る。mutate: 残す直前に、会話の中身を壊す。cliSide: CLIの側の記録を壊す。
+ * asks: 送る文。queued: 待ち行列に残す文。tried: 場面が残す証拠。
+ */
+function play(scene, how = {}) {
+  const {
+    mutate = () => undefined,
+    during = async () => undefined,
+    cliSide = () => undefined,
+  } = how;
+  const { asks = ASKS, queued = [], tried = { moved: 1 } } = how;
   const folder = join(base, `${played++}`, scene);
   const [cwd, root] = [join(folder, 'work'), join(folder, 'hub')];
-  mkdirSync(cwd, { recursive: true });
-  const ledger = new Ledger(cwd, root);
+  if (how.hasFolder !== false) mkdirSync(cwd, { recursive: true });
+  let records = {};
+  const readPast = async ({ ref }) => {
+    if (records[ref] === undefined) throw new Error('記録が無い');
+    return { items: records[ref].map((text) => ({ kind: 'user', text })), hasMore: false };
+  };
+  const ledger = new Ledger(cwd, root, readPast);
+  Object.assign(ledger.tried, tried);
   const hub = {
     create: () => ({ allItems: [], send: () => undefined }),
     open: () => undefined,
@@ -39,26 +71,31 @@ function play(scene, { mutate = () => undefined, during = async () => undefined 
   const file = (name, text) => writeFileSync(join(cwd, name), text);
   const run = async () => {
     const chat = hub.create();
-    for (const ask of ASKS) chat.send(ask, 'edit');
+    for (const ask of asks) chat.send(ask, 'edit');
     const user = (id, text, more = {}) => ({ id, kind: 'user', text, ...more });
     const talks = {
       parent: [user('a', ASKS[0])],
       heir: [
-        user('o', '始めの文', { isOpening: true, delivery: 'sent' }),
+        user('o', OPENING, { isOpening: true, delivery: 'sent' }),
         user('b', ASKS[1], { delivery: 'sent' }),
       ],
     };
     mutate(talks, user);
+    records = recordsOf(talks);
+    cliSide(records);
     const store = new ConversationStore(root);
     const at = new Date().toISOString();
     for (const [id, items] of Object.entries(talks)) {
       const origin = id === 'heir' ? { origin: { conversationId: 'parent', handoff: 'h' } } : {};
       store.create({
         ...{ id, cli: 'claude', cwd, title: id, mode: 'edit', createdAt: at, running: false },
-        ...{ status: 'idle', lastActiveAt: at, waiting: [], closed: false, ...origin },
+        ...{ status: 'idle', lastActiveAt: at, waiting: [], closed: false, sessionRef: id },
+        ...origin,
       });
       for (const item of items) store.appendItem(id, item);
     }
+    const entries = queued.map((text, n) => ({ id: `q${n}`, text, mode: 'edit', createdAt: at }));
+    store.writeQueue('heir', { held: 'left', entries, sending: [] });
     file('one.txt', '1');
     await during({ file, cwd });
   };
@@ -98,17 +135,16 @@ const placing = (more = () => undefined) => ({
   },
 });
 
+/** 場面が、確かめたい状況にならずに終わった。 */
+const untried = { during: () => Promise.reject(new Untried('ならなかった')) };
+const twice = ({ parent }, user) => void parent.push(user('c', ASKS[1]));
+const gone = ({ heir }) => void heir.pop();
+
 /** 名前、場面、壊し方、期待する結果、落ちる理由。 */
 const CASES = [
   ['壊していない', 'handoffRest', {}, 'ok', /^$/],
-  [
-    '同じ文が、親と引き継ぎ先の両方に届いた',
-    'handoffRest',
-    { mutate: ({ parent }, user) => void parent.push(user('c', ASKS[1])) },
-    'fail',
-    /2回届いた/,
-  ],
-  ['文が消えた', 'handoffRest', { mutate: ({ heir }) => void heir.pop() }, 'fail', /消えた/],
+  ['同じ文が、親と引き継ぎ先の両方に届いた', 'handoffRest', { mutate: twice }, 'fail', /2回届いた/],
+  ['文が消えた', 'handoffRest', { mutate: gone }, 'fail', /消えた/],
   [
     '届いたか分からないまま',
     'handoffRest',
@@ -158,6 +194,86 @@ const CASES = [
     'fail',
     /始めの文/,
   ],
+  [
+    '2つの文のうち1つが消え、もう1つが2回届いた',
+    'handoffRest',
+    { mutate: ({ heir, parent }, user) => (heir.pop(), void parent.push(user('c', ASKS[0]))) },
+    'fail',
+    /2回届いた.*消えた/,
+  ],
+  [
+    '同じ文を2回送った',
+    'handoffRest',
+    { asks: [...ASKS, ASKS[1]], mutate: twice },
+    'fail',
+    /同じ文を2回送って/,
+  ],
+  [
+    '送信待ちのまま終わった',
+    'handoffRest',
+    { mutate: gone, queued: [ASKS[1]] },
+    'fail',
+    /送信待ちのまま/,
+  ],
+  [
+    'CLIの側の記録にだけ、2回ある',
+    'handoffRest',
+    { cliSide: ({ parent }) => void parent.push(ASKS[1]) },
+    'fail',
+    /^CLIの側の記録に、同じ発言が2回/,
+  ],
+  [
+    'CLIの側の記録にだけ、無い',
+    'handoffRest',
+    { cliSide: ({ heir }) => void heir.pop() },
+    'fail',
+    /^CLIの側の記録に、受け付けた発言が無い/,
+  ],
+  [
+    'CLIの側の記録にだけ、1字違う',
+    'handoffRest',
+    { cliSide: ({ parent }) => void (parent[0] += '。') },
+    'fail',
+    /^CLIの側の記録に、受け付けた発言が無い/,
+  ],
+  [
+    '断った文が、CLIの側の記録にある',
+    'handoffTwoWindows',
+    {
+      mutate: ({ heir }) => void Object.assign(heir[1], { delivery: 'lost', reason: '断った' }),
+      cliSide: ({ heir }) => void heir.push(ASKS[1]),
+    },
+    'fail',
+    /^断ったか送信待ちの発言が、CLIの側/,
+  ],
+  [
+    'CLIの側の記録を読めない',
+    'handoffRest',
+    { cliSide: (records) => void delete records.heir },
+    'fail',
+    /^CLIの側の記録を読めない/,
+  ],
+  [
+    'CLIが、続いた2つの発言を1件につなぐ',
+    'handoffRest',
+    { cliSide: (records) => void (records.heir = [records.heir.join('\n')]) },
+    'ok',
+    /^$/,
+  ],
+  [
+    'CLIがつないだ1件の中に、同じ文が2回ある',
+    'handoffRest',
+    { cliSide: (records) => void (records.heir = [[...records.heir, ASKS[1]].join('\n')]) },
+    'fail',
+    /^CLIの側の記録に、同じ発言が2回/,
+  ],
+  [
+    '文の前に、計画の案内が付いている',
+    'handoffRest',
+    { cliSide: ({ parent }) => void (parent[0] = `計画の決まり\n\n${parent[0]}`) },
+    'ok',
+    /^$/,
+  ],
   ['移っていない', 'autoChain', {}, 'fail', /移った回数/],
   ['移ってはいけない', 'autoDone', {}, 'fail', /移った回数/],
   [
@@ -204,6 +320,28 @@ const CASES = [
     'fail',
     /もう一度書いた/,
   ],
+  [
+    '済んだ行を、もう1度書き足した',
+    'autoAppend',
+    {
+      during: async ({ cwd }) => {
+        for (const text of [1, 2, 2]) {
+          line(cwd, text);
+          await pause(1_500);
+        }
+      },
+    },
+    'fail',
+    /同じ行を、もう一度書き足した: lines\.txt/,
+  ],
+  ['頼んだファイルだけを作った', 'handoffDone', {}, 'ok', /^$/],
+  [
+    '終わった頼みの後に、新しいファイルを作った',
+    'handoffDone',
+    { during: async ({ file }) => file('two.txt', '2') },
+    'fail',
+    /頼んでいないファイルを作った: two\.txt$/,
+  ],
   ['囲いが空のファイルを置いては消した', 'handoffRest', placing(), 'ok', /^$/],
   [
     '囲いが置く間に、頼んだファイルを2回書いた',
@@ -232,28 +370,93 @@ const CASES = [
   ['済んだ所を同じ中身で書き直した', 'autoEdit', edits(0, 1, 1, 2), 'fail', /もう一度書いた/],
   ['済んだ所を戻した', 'autoEdit', edits(0, 1, 0, 1, 2), 'fail', /もう一度書いた/],
   ['2か所をまとめて変えた', 'autoEdit', edits(0, 2), 'fail', /もう一度書いた/],
+  ['確かめたい状況にならなかった', 'handoffRest', untried, 'void', /^ならなかった$/],
+  ['ならなかった回で、移った回数も違う', 'autoChain', untried, 'void', /^ならなかった$/],
   [
-    '確かめたい状況にならなかった',
+    'ならなかった回で、送信待ちが残っている',
     'handoffRest',
-    { during: () => Promise.reject(new Untried('ならなかった')) },
+    { ...untried, mutate: gone, queued: [ASKS[1]] },
     'void',
-    /ならなかった/,
+    /^ならなかった$/,
+  ],
+  ['ならなかった回で、文が消えた', 'handoffRest', { ...untried, mutate: gone }, 'fail', /消えた/],
+  [
+    'ならなかった回で、2回届いた',
+    'handoffRest',
+    { ...untried, mutate: twice },
+    'fail',
+    /2回届いた/,
+  ],
+  [
+    'ならなかった回で、送っていない文がある',
+    'handoffRest',
+    { ...untried, mutate: ({ heir }, user) => void heir.push(user('c', '知らない頼み')) },
+    'fail',
+    /送っていない/,
+  ],
+  [
+    'ならなかった回で、CLIの側にだけ2回ある',
+    'handoffRest',
+    { ...untried, cliSide: ({ parent }) => void parent.push(ASKS[1]) },
+    'fail',
+    /^CLIの側の記録に、同じ発言が2回/,
+  ],
+  [
+    'ならなかった回で、ファイルを書き直した',
+    'handoffRest',
+    {
+      during: async ({ file }) => {
+        await pause(1_500);
+        file('one.txt', '1');
+        throw new Untried('ならなかった');
+      },
+    },
+    'fail',
+    /もう一度書いた: one\.txt/,
+  ],
+  ['試みた証拠が無い', 'handoffRest', { tried: {} }, 'void', /証拠が無い/],
+  ['証拠の中身が空', 'handoffRest', { tried: { held: [], moved: 0 } }, 'void', /証拠が無い/],
+  ['見張りを始められない', 'handoffRest', { hasFolder: false }, 'void', /見張れない/],
+  [
+    '見張りが途中で落ちた',
+    'handoffRest',
+    { during: async ({ cwd }) => (rmSync(cwd, { recursive: true }), pause(300)) },
+    'void',
+    /見張れない/,
   ],
 ];
-/** 場面の側が止まると、ほかの場面も止まるので、分けて流す。 */
-const BLOCKED = [
-  '場面の側が止まっている間に、2回書いた',
-  'handoffRest',
-  {
-    during: async ({ file }) => {
-      for (const until = Date.now() + 1_500; Date.now() < until;);
-      file('one.txt', '1');
-      for (const until = Date.now() + 1_500; Date.now() < until;);
-      file('one.txt', '1');
+/** 自分を、見張りごと2秒止める。端末から始めた物を止めると端末へ戻るので、別に起こした自分の中でだけ使う。 */
+const freeze = async () => {
+  const script = `sleep 0.2; kill -STOP ${process.pid}; sleep 2; kill -CONT ${process.pid}`;
+  const shell = spawn('sh', ['-c', script], { stdio: 'ignore' });
+  await new Promise((done) => shell.once('exit', done));
+};
+/** 場面の側が止まると、ほかの場面も止まるので、1つずつ流す。 */
+const BLOCKING = [
+  [
+    '場面の側が止まっている間に、2回書いた',
+    'handoffRest',
+    {
+      during: async ({ file }) => {
+        for (const until = Date.now() + 1_500; Date.now() < until;);
+        file('one.txt', '1');
+        for (const until = Date.now() + 1_500; Date.now() < until;);
+        file('one.txt', '1');
+      },
     },
-  },
-  'fail',
-  /one\.txt、one\.txt/,
+    'fail',
+    /one\.txt、one\.txt/,
+  ],
+];
+const FREEZING = [
+  ['見張りが止まっていた', 'handoffRest', { during: freeze }, 'void', /ms止まっていた/],
+  [
+    '見張りが止まっていた回で、文が消えた',
+    'handoffRest',
+    { during: freeze, mutate: gone },
+    'fail',
+    /消えた/,
+  ],
 ];
 
 const judge = async ([name, scene, how, result, reason]) => {
@@ -262,9 +465,16 @@ const judge = async ([name, scene, how, result, reason]) => {
   console.log(`${isFine ? 'ok  ' : 'FAIL'} ${name}: ${row?.result} ${row?.note.split('\n')[0]}`);
   return isFine;
 };
+const isFreezing = argv[2] === 'freezing';
+const freezeApart = () =>
+  new Promise((done) => {
+    const own = spawn(execPath, [import.meta.filename, 'freezing'], { stdio: 'inherit' });
+    own.once('exit', (code) => done(code === 0));
+  });
 try {
-  const results = await Promise.all(CASES.map(judge));
-  results.push(await judge(BLOCKED));
+  const results = isFreezing ? [] : await Promise.all(CASES.map(judge));
+  for (const each of isFreezing ? FREEZING : BLOCKING) results.push(await judge(each));
+  if (!isFreezing) results.push(await freezeApart());
   assert.ok(results.every(Boolean), '検査が、期待どおりに働いていない');
 } finally {
   rmSync(base, { recursive: true, force: true });

@@ -2,17 +2,18 @@
 // 場面を動かす側は、CLIの版を調べる間などに2秒ほど止まる。その間の書き込みを見落とさないよう、別のスレッドで見張る。
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { clearInterval, setInterval } from 'node:timers';
+import { clearInterval, clearTimeout, setInterval, setTimeout } from 'node:timers';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
-import { REPO } from './results.mjs';
 
 /** 見張る間隔。 */
 const LOOK_MS = 50;
 /** これより空けずに変わったら、1回の書き込みの続きとみなす。空のファイルを作ってから中身を書く道具がある。 */
 const SAME_WRITE_MS = 1_000;
+/** 止めてから、結果を待つ長さ。見張りが固まると、結果の行を残せないまま終わらなくなる。 */
+const ANSWER_MS = 30_000;
 
 /**
- * appends: 前の中身に足すだけなら、何度書いてもよいファイル。
+ * appends: 前の中身に、違う行を足すだけなら、何度書いてもよいファイル。
  * edits: 決めた順に1回ずつ書き換えるファイルと、その中身の順。末尾の改行の有無は問わない。
  */
 class FolderWatch {
@@ -96,13 +97,17 @@ class FolderWatch {
   report() {
     this.look();
     for (const [name, steps] of Object.entries(this.edits)) this.judgeEdits(name, steps);
+    const repeated = [];
     for (const name of this.appends) {
       const seen = this.files.get(name);
-      if (seen !== undefined) this.judgeAppend(name, seen);
+      if (seen === undefined) continue;
+      this.judgeAppend(name, seen);
+      const lines = seen.text.split('\n').filter((line) => line !== '');
+      if (new Set(lines).size !== lines.length) repeated.push(name);
     }
     const writes = [...this.files.values()].reduce((sum, each) => sum + each.writes, 0);
     const { files, rewritten, placed, blindMs } = this;
-    return { writes, files: files.size, rewritten, placed: placed.size, blindMs };
+    return { writes, files: files.size, rewritten, repeated, placed: placed.size, blindMs };
   }
 }
 
@@ -121,6 +126,7 @@ if (!isMainThread && workerData?.watched !== undefined) {
 /** 見張り始める。返した関数を呼ぶと、止めて結果を返す。 */
 export async function watchFolder(folder, appends = [], edits = {}) {
   // 束ねた後の自分の場所は、この中身だけのファイルではない
+  const { REPO } = await import('./results.mjs');
   const worker = new Worker(join(REPO, 'test/live/gate/folderWatch.mjs'), {
     workerData: { watched: folder, appends, edits },
   });
@@ -129,10 +135,13 @@ export async function watchFolder(folder, appends = [], edits = {}) {
   // 見張りが落ちたら、結果を求めた時に落とす
   failed.catch(() => undefined);
   worker.on('error', fail);
+  // 結果を渡した後に終わったのなら、もう誰も待っていない
+  worker.on('exit', () => fail(new Error('見張りが、答える前に終わった')));
   const answer = () => Promise.race([failed, new Promise((done) => worker.once('message', done))]);
   await answer();
   return () => {
-    const report = answer();
+    const limit = setTimeout(() => fail(new Error('見張りが、結果を返さない')), ANSWER_MS);
+    const report = answer().finally(() => clearTimeout(limit));
     worker.postMessage('stop');
     return report;
   };

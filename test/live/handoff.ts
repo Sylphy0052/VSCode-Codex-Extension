@@ -6,6 +6,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import type { AgentProvider } from '../../src/core/agent';
 import type { Conversation } from '../../src/core/conversation';
+import { JUDGE_QUESTION } from '../../src/core/handoff/judge';
 import type { ImageDesk } from '../../src/core/image/desk';
 import { OldRecords } from '../../src/core/lineage/old';
 import type { OnDemandServer } from '../../src/core/onDemand/servers';
@@ -47,6 +48,14 @@ async function startDeadEnd(): Promise<{ port: number; cuts: () => number; close
   return { port, cuts: () => cuts, close: () => void server.close() };
 }
 
+/** 残りの作業があるかを、会話のAIに1回聞いた記録。 */
+export interface Judging {
+  readonly askedAt: number;
+  /** 答えか失敗が返った時刻。 */
+  endedAt?: number;
+  answer?: string;
+}
+
 /** 同じ記録を使う、いくつかのウィンドウ。 */
 export class Kit {
   private readonly hubs: ConversationHub[] = [];
@@ -65,8 +74,11 @@ export class Kit {
   spend: ((entry: UsageEntry) => void) | undefined;
   /** 発言と書き込みの控え。 */
   readonly ledger: Ledger;
+  /** 自動の引き継ぎの判定。聞いた順。 */
+  readonly judgings: Judging[] = [];
   /** 引き継ぎ先が動く前に、残りの作業（two.txt）がもう済んでいたか。 */
   private isAllDone: boolean | undefined;
+  private readonly heirs = new Set<string>();
 
   constructor(
     readonly s: Place,
@@ -75,7 +87,36 @@ export class Kit {
     private readonly original: string,
   ) {
     this.root = join(dirname(s.cwd), 'hub');
-    this.ledger = new Ledger(s.cwd, this.root);
+    this.ledger = new Ledger(s.cwd, this.root, async (past) => {
+      const provider = this.make(() => this.original).get(this.cli);
+      assert.ok(provider);
+      return provider.readPast(past);
+    });
+  }
+
+  /** 判定を聞いたことと、その答えを控える。中身は変えない。 */
+  private listening(provider: AgentProvider): AgentProvider {
+    const { ask } = provider;
+    return {
+      ...provider,
+      start: (options) => {
+        const session = provider.start(options);
+        const own = session.ask?.bind(session);
+        if (own !== undefined) session.ask = (question) => this.hear(question, own(question));
+        return session;
+      },
+      ...(ask === undefined ? {} : { ask: (query) => this.hear(query.question, ask(query)) }),
+    };
+  }
+  private hear(question: string, answering: Promise<string>): Promise<string> {
+    if (question !== JUDGE_QUESTION) return answering;
+    const judging: Judging = { askedAt: Date.now() };
+    this.judgings.push(judging);
+    const end = (answer?: string): void => {
+      Object.assign(judging, { endedAt: Date.now(), ...(answer === undefined ? {} : { answer }) });
+    };
+    answering.then(end, () => end());
+    return answering;
   }
 
   /** いつものCLI。起動した物の番号を、起動した順に残す。 */
@@ -100,9 +141,10 @@ export class Kit {
 
   window(): ConversationHub {
     const store = new ConversationStore(this.root);
+    const providers = [...this.make(() => this.command ?? this.usual)];
     const hub = new ConversationHub(
       store,
-      this.make(() => this.command ?? this.usual),
+      new Map(providers.map(([id, provider]) => [id, this.listening(provider)])),
       {
         onReveal: () => undefined,
         onUndelivered: () => undefined,
@@ -173,6 +215,8 @@ export class Kit {
       () => hub.store.readMeta(parent.info.id)?.closed && parent.info.handoff?.heir,
     );
     this.isAllDone ??= this.file('two.txt') !== '';
+    // 元の会話が閉じ、先の会話ができた
+    this.ledger.tried['handedOver'] = this.heirs.add(id).size;
     const child = hub.open(id);
     assert.ok(child);
     return child;
@@ -333,23 +377,27 @@ export function handoffScenes(
       assert.equal(parent.send(ask, 'edit'), undefined);
       const sleeping = (): number[] =>
         runningWith(([name, time]) => name?.endsWith('sleep') === true && time === long);
-      await kit.until('コマンドの始まり', () => {
-        kit.allow(parent);
-        return sleeping().length > 0;
-      });
-      process.kill(-kit.parentPid, 'SIGKILL');
-      await kit.until('CLIが落ちた知らせ', () => parent.status === 'failed');
-      await new Promise((done) => setTimeout(done, 1_000));
-      const left = sleeping();
-      console.log(`handoffCrash: CLIが落ちた後に残ったコマンド ${left.length}件`);
-      Object.assign(kit.ledger.tried, { killed: kit.parentPid, leftCommands: left });
-      if (left.length > 0) {
-        parent.handoff.reserve();
-        await kit.until('取りやめ', () => parent.info.handoff === undefined);
-        const told = parent.allItems.flatMap((item) => (item.kind === 'notice' ? [item.text] : []));
-        assert.match(told.join('\n'), new RegExp(`プロセスの番号 [\\d、]*${left[0]}`));
-        assert.equal(kit.count(), 1);
-        for (const pid of left) process.kill(pid, 'SIGKILL');
+      let left: number[] = [];
+      try {
+        await kit.until('コマンドの始まり', () => {
+          kit.allow(parent);
+          return sleeping().length > 0;
+        });
+        process.kill(-kit.parentPid, 'SIGKILL');
+        await kit.until('CLIが落ちた知らせ', () => parent.status === 'failed');
+        await new Promise((done) => setTimeout(done, 1_000));
+        left = sleeping();
+        console.log(`handoffCrash: CLIが落ちた後に残ったコマンド ${left.length}件`);
+        Object.assign(kit.ledger.tried, { killed: kit.parentPid, leftCommands: left });
+        if (left.length > 0) {
+          parent.handoff.reserve();
+          await kit.until('取りやめ', () => parent.info.handoff === undefined);
+          assert.match(kit.notices(parent), new RegExp(`プロセスの番号 [\\d、]*${left[0]}`));
+          assert.equal(kit.count(), 1);
+        }
+      } finally {
+        // 途中の検査で落ちても、10分のコマンドを残さない
+        for (const pid of sleeping()) process.kill(pid, 'SIGKILL');
       }
       parent.handoff.reserve();
       const child = await kit.heir(hub, parent);
@@ -360,6 +408,7 @@ export function handoffScenes(
       });
       // 落ちたコマンドをやり直すかはAIが決める。10分のコマンドなので、終わりまでは見ない
       child.halt();
+      if (left.length === 0) throw new Untried('CLIと一緒に、コマンドも消えた');
     }),
     // 障害2: 親のCLIが止まらない。新しい会話を作らず、親で続けられる
     handoffNoStop: scene(async (kit) => {

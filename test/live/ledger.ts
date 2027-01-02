@@ -3,13 +3,16 @@
  * 場面は並んで動くので、場面ごとに1つ作る。
  */
 import assert from 'node:assert/strict';
-import { basename, dirname } from 'node:path';
+import { readdirSync, statSync } from 'node:fs';
+import { basename, dirname, join, relative } from 'node:path';
 import type { Conversation } from '../../src/core/conversation';
+import type { PastRecord } from '../../src/core/past';
+import { isOpeningEntry, parseSaved } from '../../src/core/queueRecord';
 import { redact } from '../../src/core/redact';
+import { requestMarker } from '../../src/core/speech';
 import { ConversationStore } from '../../src/core/store';
 import type { ConversationHub } from '../../src/host/hub';
 import type { CliId, ItemOf } from '../../src/shared/model';
-import type { WatchReport } from './gate/folderWatch.mjs' with { 'resolution-mode': 'import' };
 import type { ResultRow } from './gate/results.mjs' with { 'resolution-mode': 'import' };
 
 /** 確かめたい状況にならなかった。合格にも不合格にもせず、もう1回流す。 */
@@ -30,6 +33,8 @@ export const MOVES: Readonly<Record<string, number>> = {
 const CAN_REFUSE: ReadonlySet<string> = new Set(['handoffTwoWindows']);
 /** 1行ずつ書き足す頼みなので、同じファイルに何度も書く。前の中身に足すだけなら許し、書き直しは許さない。 */
 const APPENDS: Readonly<Record<string, readonly string[]>> = { autoAppend: ['lines.txt'] };
+/** 新しく作ってよいファイルが、これだけの場面。 */
+const ONLY: Readonly<Record<string, readonly string[]>> = { handoffDone: ['one.txt'] };
 /** 1か所ずつ2回書き換える頼み。中身がこの順に1回ずつ進むことだけを許す。 */
 export const EDITED: readonly string[] = [
   ['赤', '小'],
@@ -47,6 +52,8 @@ const SETTLE_MS = 90_000;
 const AFTER_MS = 3_000;
 
 type UserItem = ItemOf<'user'>;
+/** CLIの側の会話を読む。 */
+export type ReadPast = (past: { cwd: string; ref: string }) => Promise<PastRecord>;
 export interface Counts {
   moves: number;
   /** 受け付けられた発言の数と、そのうち届いた数。 */
@@ -58,12 +65,36 @@ export interface Counts {
   unasked: number;
   /** 受け付けた後で、理由を出して断った物。 */
   refused: number;
+  /** 送信待ちのまま残っている物。 */
+  waiting: number;
   /** 始めの文が1回だけ届いた引き継ぎ先でない物。 */
   badOpenings: number;
   conversations: number;
 }
+/** CLIの側の記録と突き合わせた数。 */
+export interface CliCounts {
+  /** 読んだ、CLIの側の会話の数。 */
+  cliConversations: number;
+  cliArrived: number;
+  cliLost: number;
+  cliDoubled: number;
+  /** 断ったか、送信待ちのはずなのに、CLIへ届いていた物。 */
+  cliUnexpected: number;
+  /** 引き継ぎの始めの文。届いたか分からずに、利用者が送り直した場面では、引き継ぎより多くなる。 */
+  cliOpenings: number;
+  /** 受け付けた文でも始めの文でもない発言。計画の案内など、拡張機能が足した物。 */
+  cliOthers: number;
+}
 
-/** 保存された会話の全部と、受け付けられた文を突き合わせる。 */
+const openingsOf = (users: readonly UserItem[]): UserItem[] =>
+  users.filter(({ isOpening }) => isOpening === true);
+function usersIn(store: ConversationStore, id: string): UserItem[] {
+  const { items, isBroken } = store.readItemsWithGap(id);
+  assert.equal(isBroken, false, `会話の記録に壊れた行がある: ${id}`);
+  return items.flatMap((item) => (item.kind === 'user' ? [item] : []));
+}
+
+/** 保存された会話の全部と、受け付けられた文を突き合わせる。acceptedに、同じ文は無い。 */
 export function compare(root: string, accepted: readonly string[]): Counts {
   const store = new ConversationStore(root);
   const { conversations, unreadable } = store.list();
@@ -71,36 +102,122 @@ export function compare(root: string, accepted: readonly string[]): Counts {
   const said: UserItem[] = [];
   let [moves, badOpenings] = [0, 0];
   for (const { id, origin } of conversations) {
-    const { items, isBroken } = store.readItemsWithGap(id);
-    assert.equal(isBroken, false, `会話の記録に壊れた行がある: ${id}`);
-    const users = items.flatMap((item) => (item.kind === 'user' ? [item] : []));
-    const openings = users.filter(({ isOpening }) => isOpening === true);
+    const users = usersIn(store, id);
+    const openings = openingsOf(users);
     said.push(...users.filter((item) => item.isOpening !== true && item.from === undefined));
     if (origin !== undefined) moves += 1;
     const wanted = origin === undefined ? 0 : 1;
     const isFine = openings.length === wanted && openings.every(hasArrived);
     if (!isFine) badOpenings += 1;
   }
-  const counts = { lost: 0, doubled: 0, unasked: 0, refused: 0, arrived: 0 };
+  const left = waitingIn(store, conversations);
+  const counts = { lost: 0, doubled: 0, unasked: 0, refused: 0, arrived: 0, waiting: 0 };
   for (const text of new Set([...accepted, ...said.map((item) => item.text)])) {
-    const wanted = accepted.filter((each) => each === text).length;
     const found = said.filter((item) => item.text === text);
     const arrived = found.filter(hasArrived).length;
-    const refused = found.filter((i) => i.delivery === 'lost' && i.reason !== undefined).length;
+    const refused = found.filter(isRefused).length;
     counts.arrived += arrived;
     counts.refused += refused;
-    if (wanted === 0) counts.unasked += arrived;
-    else {
-      counts.lost += Math.max(0, wanted - arrived - refused);
-      counts.doubled += Math.max(0, arrived - wanted);
-    }
+    if (!accepted.includes(text)) counts.unasked += arrived;
+    else if (arrived > 1) counts.doubled += arrived - 1;
+    else if (arrived + refused === 0) counts[left.has(text) ? 'waiting' : 'lost'] += 1;
   }
   const { length: sent } = accepted;
   return { moves, sent, ...counts, badOpenings, conversations: conversations.length };
 }
+/** まだ送っていない、利用者の指示。 */
+function waitingIn(store: ConversationStore, conversations: readonly { id: string }[]) {
+  const entries = conversations.flatMap(({ id }) => parseSaved(store.readQueue(id)).entries);
+  const mine = entries.filter((entry) => entry.from === undefined && !isOpeningEntry(entry));
+  return new Set(mine.map(({ text }) => text));
+}
+
+/** 受け付けた文が、場面の全部の会話のCLIの側の記録を合わせて、1回だけあるか。断った物と送信待ちの物は、あってはいけない。 */
+export async function compareCli(
+  root: string,
+  accepted: readonly string[],
+  readPast: ReadPast,
+): Promise<CliCounts> {
+  const store = new ConversationStore(root);
+  const { conversations } = store.list();
+  const users = conversations.flatMap(({ id }) => usersIn(store, id));
+  const openings = openingsOf(users).map(({ text }) => text.trim());
+  const left = waitingIn(store, conversations);
+  /** CLIへは渡っていないはずの文か。 */
+  const isHeld = (text: string): boolean => {
+    const mine = users.filter((item) => item.text === text);
+    return !mine.some(hasArrived) && (left.has(text) || mine.some(isRefused));
+  };
+  const asks = new Map(accepted.map((text) => [text.trim(), isHeld(text)]));
+  // 長い文の終わりの行が、別の文と同じことがある
+  const known = [...asks.keys(), ...openings].sort((a, b) => b.length - a.length);
+  const found: string[] = [];
+  const counts = { cliArrived: 0, cliLost: 0, cliDoubled: 0, cliUnexpected: 0, cliOthers: 0 };
+  // 1度も始まらなかった会話には、CLIの側の会話が無い
+  const refs = new Map<string, string>();
+  for (const { cwd, sessionRef } of conversations) {
+    if (sessionRef !== undefined) refs.set(sessionRef, cwd);
+  }
+  for (const [ref, cwd] of refs) {
+    const { items, hasMore } = await readPast({ cwd, ref });
+    assert.equal(hasMore, false, 'CLIの側の記録が長く、全部は読めない');
+    for (const item of items) {
+      if (item.kind !== 'user') continue;
+      const { texts, rest } = peel(item.text, known);
+      found.push(...texts);
+      if (rest !== '') counts.cliOthers += 1;
+    }
+  }
+  for (const [text, isKept] of asks) {
+    const times = found.filter((each) => each === text).length;
+    if (times > 1) counts.cliDoubled += times - 1;
+    if (isKept) counts.cliUnexpected += Math.min(times, 1);
+    else counts[times === 0 ? 'cliLost' : 'cliArrived'] += 1;
+  }
+  const cliOpenings = found.filter((each) => openings.includes(each)).length;
+  return { cliConversations: refs.size, ...counts, cliOpenings };
+}
+/** 届いたかを確かめるために、拡張機能が文の終わりに付ける印。 */
+const MARK = new RegExp(`\\s*${requestMarker('[^］]*')}$`);
+/**
+ * CLIの側の1件の発言から、知っている文を終わりから順に取り出す。前に案内が付いた物と、
+ * 応答を挟まずに続いた2つの発言を、1件につないで返すCLIがある。
+ */
+function peel(written: string, known: readonly string[]): { texts: string[]; rest: string } {
+  const texts: string[] = [];
+  let rest = written.trim();
+  while (rest !== '') {
+    rest = rest.replace(MARK, '');
+    const text = known.find((each) => rest === each || rest.endsWith(`\n${each}`));
+    if (text === undefined) break;
+    texts.push(text);
+    rest = rest.slice(0, rest.length - text.length).trimEnd();
+  }
+  return { texts, rest };
+}
 /** 直に送った物には、届き具合の印が無い。 */
 const hasArrived = ({ delivery }: UserItem): boolean =>
   delivery === undefined || delivery === 'sent';
+const isRefused = ({ delivery, reason }: UserItem): boolean =>
+  delivery === 'lost' && reason !== undefined;
+
+/** 作業フォルダーにあるファイル。CLIの囲いが置く、ドットで始まる空のファイルは除く。 */
+function filesIn(folder: string): string[] {
+  return readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(folder, join(entry.parentPath, entry.name)))
+    .filter((name) => {
+      const size = statSync(join(folder, name), { throwIfNoEntry: false })?.size;
+      return size !== undefined && !(size === 0 && name.startsWith('.'));
+    });
+}
+/** 空の証拠。名前だけを残しても、試みたことにはならない。 */
+function isBlank(value: unknown): boolean {
+  if (typeof value === 'object' && value !== null) return Object.keys(value).length === 0;
+  return [undefined, null, '', 0, false].includes(value as undefined);
+}
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 export class Ledger {
   /** 場面が残す、操作が実際に試みられた証拠。 */
@@ -109,10 +226,12 @@ export class Ledger {
   /** 許可を求められたとき、許すか。 */
   mayAllow = (_asked: ItemOf<'permission'>): boolean => true;
   private readonly chats = new Map<Conversation, ConversationHub>();
+  private readonly hubs: ConversationHub[] = [];
 
   constructor(
     private readonly cwd: string,
     private readonly root: string,
+    private readonly readPast: ReadPast,
   ) {}
 
   private get name(): string {
@@ -121,6 +240,7 @@ export class Ledger {
 
   /** このウィンドウで受け付けられた発言を、全部控える。 */
   follow(hub: ConversationHub): void {
+    this.hubs.push(hub);
     const create = hub.create.bind(hub);
     const open = hub.open.bind(hub);
     const dispose = hub.dispose.bind(hub);
@@ -155,76 +275,142 @@ export class Ledger {
     save?: (row: ResultRow) => void,
   ): Promise<void> {
     const { name } = this;
-    const moves = MOVES[name];
-    if (moves === undefined) return run();
+    if (MOVES[name] === undefined) return run();
     // 型の上ではCommonJSなので、ESMの物は動的に読む
-    const { addResult, commitOf } = await import('./gate/results.mjs');
-    const { watchFolder } = await import('./gate/folderWatch.mjs');
+    const { addResult, clean, commitOf } = await import('./gate/results.mjs');
     const commit = commitOf();
     const started = Date.now();
-    const stop = await watchFolder(this.cwd, APPENDS[name], EDITS[name]);
-    let error: unknown;
-    try {
-      await run();
-      await this.settle();
-    } catch (reason) {
-      error = reason;
-    }
     const counts: Record<string, unknown> = {};
-    try {
-      const report = await stop();
-      const { files, blindMs, rewritten } = report;
-      this.tried['files'] = files;
-      const found = compare(this.root, this.accepted);
-      Object.assign(counts, found, { ...report, rewritten: rewritten.length, blindMs });
-      if (error === undefined) this.check(found, report, moves);
-    } catch (reason) {
-      error ??= reason;
-    }
-    const result = error === undefined ? 'ok' : error instanceof Untried ? 'void' : 'fail';
-    const tried = { sent: this.accepted.length, ...this.tried };
+    const { failures, doubts } = await this.look(run, counts);
+    const result = failures.length > 0 ? 'fail' : doubts.length > 0 ? 'void' : 'ok';
+    const reasons = [...failures, ...doubts];
     (save ?? addResult)({
-      ...{ part: 'handoff', scene: name, cli, result, commit, tried },
+      ...{ part: 'handoff', scene: name, cli, result, commit },
+      tried: { sent: this.accepted.length, ...this.tried },
       counts,
-      note: error === undefined ? '' : String((error as Error).message).slice(0, 400),
+      note: reasons.map((reason) => clean(reason.message).slice(0, 400)).join(' / '),
       ms: Date.now() - started,
     });
-    if (error !== undefined) throw error;
+    const [first] = reasons;
+    if (first !== undefined) throw first;
   }
 
-  private check(counts: Counts, watch: WatchReport, moves: number): void {
-    if (watch.blindMs > BLIND_MS) {
-      throw new Untried(`フォルダーの見張りが${watch.blindMs}ms止まっていた`);
+  /** 場面を動かして検査する。failures: 不合格の理由。doubts: 合否を決められない理由。 */
+  private async look(
+    run: () => Promise<void>,
+    counts: Record<string, unknown>,
+  ): Promise<{ failures: Error[]; doubts: Error[] }> {
+    const [failures, doubts]: [Error[], Error[]] = [[], []];
+    const attempt = async <T>(act: () => T | Promise<T>): Promise<T | undefined> => {
+      try {
+        return await act();
+      } catch (reason) {
+        const error = reason instanceof Error ? reason : new Error(String(reason));
+        (error instanceof Untried ? doubts : failures).push(error);
+        return undefined;
+      }
+    };
+    /** 見張れなければ、2回の書き込みに気付けない。 */
+    const watching = async <T>(act: () => T | Promise<T>): Promise<T> => {
+      try {
+        return await act();
+      } catch (error) {
+        throw new Untried(`フォルダーを見張れない: ${messageOf(error)}`);
+      }
+    };
+    const { name, cwd, accepted } = this;
+    const { watchFolder } = await import('./gate/folderWatch.mjs');
+    const before = await attempt(() => watching(() => filesIn(cwd)));
+    if (before === undefined) return { failures, doubts };
+    const stop = await attempt(() => watching(() => watchFolder(cwd, APPENDS[name], EDITS[name])));
+    if (stop === undefined) return { failures, doubts };
+
+    await attempt(run);
+    const isDone = failures.length + doubts.length === 0;
+    // 落ちた場面は、会話が途中のままなので待たない。届く途中の物と見分けられず、消えたかは見ない
+    let isSettled = false;
+    if (failures.length === 0) {
+      isSettled = (await attempt(() => this.settle())) === true;
+      if (!isSettled) {
+        (isDone ? failures : doubts).push(new Error('場面の終わりに、会話が落ち着かない'));
+      }
     }
-    assert.ok(counts.sent > 0, '発言を1つも控えていない');
-    assert.equal(counts.moves, moves, '移った回数が違う');
-    assert.equal(counts.lost, 0, '受け付けた発言が消えた');
-    assert.equal(counts.doubled, 0, '同じ発言が2回届いた');
-    assert.equal(counts.unasked, 0, '送っていない発言が残っている');
-    assert.equal(counts.badOpenings, 0, '引き継ぎの始めの文が、1回だけ届いていない');
-    if (!CAN_REFUSE.has(this.name)) assert.equal(counts.refused, 0, '受け付けた発言を断った');
-    assert.deepEqual(
-      watch.rewritten,
-      [],
-      `書き終わったファイルを、もう一度書いた: ${watch.rewritten.join('、')}`,
+    const expect = (isFine: boolean, what: string): void => {
+      if (!isFine) failures.push(new Error(what));
+    };
+    const report = await attempt(() => watching(stop));
+    if (report !== undefined) {
+      const { rewritten, repeated, blindMs } = report;
+      Object.assign(counts, { ...report, rewritten: rewritten.length, repeated: repeated.length });
+      const again = `書き終わったファイルを、もう一度書いた: ${rewritten.join('、')}`;
+      expect(rewritten.length === 0, again);
+      expect(repeated.length === 0, `同じ行を、もう一度書き足した: ${repeated.join('、')}`);
+      if (blindMs > BLIND_MS) {
+        doubts.push(new Untried(`フォルダーの見張りが${blindMs}ms止まっていた`));
+      }
+    }
+    const allowed = ONLY[name];
+    if (allowed !== undefined) {
+      const made = await attempt(() => filesIn(cwd));
+      const extra = (made ?? []).filter((each) => ![...before, ...allowed].includes(each));
+      expect(extra.length === 0, `頼んでいないファイルを作った: ${extra.join('、')}`);
+    }
+    expect(
+      new Set(accepted.map((text) => text.trim())).size === accepted.length,
+      '同じ文を2回送っていて、突き合わせられない',
     );
+    const found = await attempt(() => compare(this.root, accepted));
+    if (found !== undefined) {
+      Object.assign(counts, found);
+      expect(found.doubled === 0, '同じ発言が2回届いた');
+      expect(found.unasked === 0, '送っていない発言が残っている');
+      if (isSettled) expect(found.lost === 0, '受け付けた発言が消えた');
+      if (isDone) this.checkEnd(found, expect);
+    }
+    // 開いたままの会話を別のCLIで読むと、書く前の分を見落とすことがある
+    for (const hub of this.hubs) hub.dispose();
+    const held = await compareCli(this.root, accepted, this.readPast).catch((error: unknown) => {
+      const what = `CLIの側の記録を読めない: ${messageOf(error)}`;
+      (isDone ? failures : doubts).push(new Error(what));
+      return undefined;
+    });
+    if (held !== undefined) {
+      Object.assign(counts, held);
+      expect(held.cliDoubled === 0, 'CLIの側の記録に、同じ発言が2回ある');
+      expect(held.cliUnexpected === 0, '断ったか送信待ちの発言が、CLIの側の記録にある');
+      if (isSettled) expect(held.cliLost === 0, 'CLIの側の記録に、受け付けた発言が無い');
+    }
+    if (Object.values(this.tried).every(isBlank)) {
+      doubts.push(new Untried('操作を試みた証拠が無い'));
+    }
+    return { failures, doubts };
   }
 
-  /** 場面の検査が済んだ後に、続きがもう1回書かないかまで見る。 */
-  private async settle(): Promise<void> {
+  /** 終わりまで進んだ場面だけに掛ける検査。 */
+  private checkEnd(counts: Counts, expect: (isFine: boolean, what: string) => void): void {
+    const moves = MOVES[this.name];
+    expect(counts.sent > 0, '発言を1つも控えていない');
+    expect(counts.moves === moves, `移った回数が違う: ${counts.moves}回`);
+    expect(counts.badOpenings === 0, '引き継ぎの始めの文が、1回だけ届いていない');
+    expect(counts.waiting === 0, '受け付けた発言が、送信待ちのまま残っている');
+    if (!CAN_REFUSE.has(this.name)) expect(counts.refused === 0, '受け付けた発言を断った');
+  }
+
+  /** 場面の検査が済んだ後に、続きがもう1回書かないかまで見る。時間内に落ち着かなければfalse。 */
+  private async settle(): Promise<boolean> {
     const store = new ConversationStore(this.root);
     const isMoving = (): boolean =>
-      store
-        .list()
-        .conversations.some(
-          ({ closed, status }) => !closed && (status === 'running' || status === 'waiting'),
-        );
+      store.list().conversations.some(({ closed, status, handoff }) => {
+        const isHandingOff = handoff !== undefined && handoff.step !== 'moved';
+        return !closed && (status === 'running' || status === 'waiting' || isHandingOff);
+      });
     for (const limit = Date.now() + SETTLE_MS; isMoving();) {
-      if (Date.now() > limit) throw new Error('場面の終わりに、会話が落ち着かない');
+      if (Date.now() > limit) return false;
       for (const chat of this.chats.keys()) this.allow(chat);
       await pause(200);
     }
     await pause(AFTER_MS);
+    return true;
   }
   /** 求められている許可の全部に答える。 */
   allow(chat: Conversation): void {
