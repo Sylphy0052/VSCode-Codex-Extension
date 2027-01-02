@@ -328,12 +328,15 @@ async function sayInOld(window, text) {
   // Codexが書き終える前に閉じると、CLIの側に発言が残らず、どの版の一覧にも出ない
   await until(`Codexの記録: ${text}`, () => hasCodexSaid(text));
 }
-/** Codexの側の記録に、利用者の発言として残ったか。書いている途中の行は読まない。 */
+/**
+ * Codexの側の記録に、利用者の発言が出来事として残ったか。書いている途中の行は読まない。
+ * 出来事の名前はCodexの版で違う（user_messageかitem_completed）ので、名前では見分けない。
+ */
 const hasCodexSaid = (text) =>
   [...readAll(PLACES.codex).values()]
     .flatMap((lines) => lines.split('\n').slice(0, -1))
     .filter((line) => line.includes(text))
-    .some((line) => JSON.parse(line).payload?.type === 'user_message');
+    .some((line) => JSON.parse(line).type === 'event_msg');
 
 /** 新版が書くのと同じ関数。入れるvsixと同じcommitのソースから作る。 */
 async function newWriters() {
@@ -646,9 +649,36 @@ try {
   console.error(clean(inspect(error)));
 } finally {
   const hasFailed = report(stopped, startedAt);
+  await stopLeft();
   // 落ちた原因を、後から追えるように残す。わざと壊した回は、原因が分かっている
   if (hasFailed && breaking === undefined) console.log(clean(`記録を残した: ${dir}`));
   else rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
+/** 隔離したフォルダーを使うプロセスの番号。 */
+function leftPids() {
+  return readdirSync('/proc')
+    .filter((name) => /^\d+$/.test(name) && Number(name) !== process.pid)
+    .filter((pid) => {
+      try {
+        return readFileSync(`/proc/${pid}/environ`, 'utf8').includes(dir);
+      } catch {
+        return false; // 読む前に終わったか、ほかの利用者の物
+      }
+    })
+    .map(Number);
+}
+/** 止めた直後のCLIは、フォルダーを消した後に設定を書き戻す。消えるのを待ち、残れば強く止める。 */
+async function stopLeft() {
+  for (const end = Date.now() + 5_000; leftPids().length > 0 && Date.now() < end;) await pause(200);
+  for (const pid of leftPids()) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
+  await pause(200);
 }
 
 /** 試験が気づけるかを確かめるため、指定した場面の記録だけを壊す。 */
