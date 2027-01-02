@@ -1,5 +1,5 @@
 /** 場所だけで、利用者に聞くと決まる物。認証情報と、守りの設定。 */
-import { lstatSync, readlinkSync } from 'node:fs';
+import { lstatSync, readdirSync, readlinkSync } from 'node:fs';
 import { posix } from 'node:path';
 
 const ABSOLUTE = /^(?:\/|[A-Za-z]:\/)/;
@@ -90,11 +90,31 @@ function seenIn(place: object): Map<string, Found> {
   return known;
 }
 
+/** 環境変数で置き場所を変えられる設定フォルダーと、既定の名前。 */
+const MOVABLE = [
+  ['CODEX_HOME', '.codex'],
+  ['CLAUDE_CONFIG_DIR', '.claude'],
+] as const;
+
+/** 変えた置き場所の中なら、既定の場所に読み替えた物。 */
+const usualOf = (at: string, place: Pick<Place, 'cwd' | 'home'>): string[] =>
+  MOVABLE.flatMap(([name, folder]) => {
+    const own = process.env[name];
+    if (own === undefined || own === '') return [];
+    return [posix.normalize(own.replace(/\\/g, '/')), realOf(own, seenIn(place))]
+      .filter((each) => contains(each, at))
+      .map((each) => posix.join(place.home.replace(/\\/g, '/'), folder, at.slice(each.length)));
+  });
+
 /** 見分ける場所。書いてある場所のほかに、リンクをたどった先も見る。 */
 function placesOf(path: string, place: Pick<Place, 'cwd' | 'home'>): string[] {
   const at = unfold(path, place);
   // 今いる場所が分からなくても、名前だけで分かる物がある
-  return at === undefined ? [`/${path}`] : [posix.normalize(at), realOf(at, seenIn(place))];
+  if (at === undefined) return [`/${path}`];
+  return [posix.normalize(at), realOf(at, seenIn(place))].flatMap((each) => [
+    each,
+    ...usualOf(each, place),
+  ]);
 }
 
 /** ホームの下の決まった場所と、リンクをたどった先。 */
@@ -177,11 +197,53 @@ const HOME_SECRETS = (
   '.config/gcloud .codex/auth.json .claude/.credentials.json .gemini .git-credentials .netrc .npmrc'
 ).split(' ');
 
-/** この下をまとめて探すと、認証情報が読めるか。 */
+/** `*`などを含む1段が、その名前に当たりうるか。シェルと同じく、`.`で始まる名前には、`.`からしか当たらない。 */
+function canBe(pattern: string, name: string): boolean {
+  if (name.startsWith('.') && !pattern.startsWith('.')) return false;
+  let ends = [0];
+  for (const letter of pattern.replace(/\[[^\]]*\]/g, '?')) {
+    const [least] = ends;
+    if (least === undefined) return false;
+    ends =
+      letter === '*'
+        ? Array.from({ length: name.length - least + 1 }, (_, i) => least + i)
+        : ends.filter((at) => at < name.length && (letter === '?' || letter === name[at]));
+    if (letter !== '*') ends = ends.map((at) => at + 1);
+  }
+  return ends.includes(name.length);
+}
+
+/** `*`などを含む段の後ろに続きがある場所を、そこに当たる名前で書き直した物。 */
+export function spread(path: string, place: Place): string[] {
+  const parts = path.split(/[\\/]/);
+  const wild = parts.findIndex((part) => /[*?[]/.test(part));
+  const rest = parts.slice(wild + 1);
+  if (wild < 0 || !rest.some(Boolean)) return [];
+  const folder = parts.slice(0, wild).join('/');
+  const at = unfold(wild === 0 ? '.' : `${folder}/`, place);
+  if (at === undefined) return [];
+  try {
+    return readdirSync(at)
+      .filter((name) => canBe(parts[wild] ?? '', name))
+      .map((name) => [...parts.slice(0, wild), name, ...rest].join('/'));
+  } catch {
+    return [];
+  }
+}
+
+/** この場所をまとめて読むと、認証情報が読めるか。`*`などがあれば、当たりうる物で見る。 */
 export function holdsCredentials(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {
   if (locate(path, place) === undefined) return false;
-  const own = inHome(place, HOME_SECRETS);
-  return placesOf(path, place).some((at) => own.some((each) => contains(at, each)));
+  const partsOf = (at: string): string[] => at.split(/[\\/]/).filter(Boolean);
+  const secrets = inHome(place, HOME_SECRETS).map(partsOf);
+  return placesOf(path, place).some((at) => {
+    const parts = partsOf(at);
+    return secrets.some(
+      (names) =>
+        (parts.length <= names.length || /[*?[]/.test(at)) &&
+        names.slice(0, parts.length).every((name, i) => canBe(parts[i] ?? '', name)),
+    );
+  });
 }
 
 const matches = (paths: readonly string[], patterns: readonly RegExp[]): boolean =>

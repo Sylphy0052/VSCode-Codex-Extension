@@ -19,6 +19,7 @@ import {
   locate,
   realOf,
   removedAt,
+  spread,
   type Place,
 } from './paths';
 import { erasesData, isRemote, isSqlClient, reviewRemote } from './remote';
@@ -45,6 +46,10 @@ const READERS = set(
 /** 引数の場所へ書き込む物。写す物は、最後の引数へ書く。 */
 const PLACERS = set('tee chmod touch dd');
 const COPIERS = set('cp mv ln install rsync');
+/** フォルダーの中身を、丸ごと写すかまとめる物。 */
+const BUNDLERS = set('cp mv rsync scp tar zip 7z');
+/** 中身を読まず、名前か大きさだけを出す物。 */
+const LISTERS = set('ls du stat tree file cd pushd test [ [[');
 /** 取ってきた物か、まとめた物の中身を、指定した場所か今いる場所へ書く物。 */
 const DROPPERS = set('curl wget aria2c unzip');
 const KEYWORDS = set('if then elif else fi do done while until time { } ! ( coproc');
@@ -112,8 +117,23 @@ function beforeWild(path: string): string {
   return wild < 0 ? path : parts.slice(0, wild).join('/');
 }
 
-/** 決まった場所が、作業場所か一時フォルダーの下に収まるか。途中のリンクをたどった先でも見る。 */
+/** `*`などに当たる物が、これより多ければ、調べきらずに聞く。 */
+const MAX_SPREAD = 5_000;
+
+/** 作業場所か一時フォルダーの下に収まるか。`*`などの途中にリンクがあれば、その先も見る。 */
 export function isOwnPath(target: string, place: Place): boolean {
+  const rest = [target];
+  for (let count = 0; count < MAX_SPREAD; count += 1) {
+    const path = rest.pop();
+    if (path === undefined) return true;
+    if (!isOwn(path, place)) return false;
+    rest.push(...spread(path, place));
+  }
+  return false;
+}
+
+/** 書いてある場所と、途中のリンクをたどった先が、どちらも収まるか。 */
+function isOwn(target: string, place: Place): boolean {
   const path = locate(target, place);
   if (path === undefined) return false;
   const fixed = beforeWild(path);
@@ -121,13 +141,13 @@ export function isOwnPath(target: string, place: Place): boolean {
   const own = beforeWild(target);
   const real = removedAt(own === '' ? '.' : own, place, own !== target);
   if (real === undefined) return false;
-  const isOwn = (at: string, of: (path: string) => string): boolean => {
+  const isInside = (at: string, of: (path: string) => string): boolean => {
     if (/\/\.git(?:\/|$)/i.test(at) || /\/\.?worktrees?(?:\/[^/]+)?\/?$/.test(at)) return false;
     const root = of(place.root);
     const isBelowRoot = !contains(root, of(place.home)) && isBelow(at, root);
     return isBelowRoot || place.temps.some((temp) => isBelow(at, of(temp)));
   };
-  return isOwn(fixed, (each) => each) && isOwn(real, realOf);
+  return isInside(fixed, (each) => each) && isInside(real, realOf);
 }
 
 /** `$X/…`のように、変数が空だと根元からの場所になるか。 */
@@ -344,21 +364,15 @@ class Walk {
     const isSecret = [...mentioned, ...writes]
       .flatMap(parts)
       .some((path) => path !== '' && isCredential(path, this.place));
+    const isExtracting =
+      name === 'tar' && (/^-?\w*x/.test(texts[0] ?? '') || hasLong(texts, '--extract', '--ext'));
     // 囲いの中では、認証情報のファイルは隠れている
-    const isSweeping =
-      !this.isContained &&
-      isSearching &&
-      (name === 'rg' ||
-        hasShort(texts, 'rR', 'efmABCd') ||
-        hasLong(texts, '--recursive', '--rec')) &&
-      mentioned.some(({ text }) => !text.startsWith('-') && holdsCredentials(text, this.place));
+    const isSweeping = !this.isContained && this.isSweeping(name, mentioned, isExtracting);
     if (isSecret || isSweeping) this.findings.push(security('認証情報のファイルに触る'));
     const written = READERS.has(name) || name === 'git' ? writes : [...mentioned, ...writes];
     const isPlacing = PLACERS.has(name) || (name === 'sed' && hasShort(texts, 'i', 'ef'));
     // 場所を書かなければ、今いる場所へ書く
-    const isDropping =
-      DROPPERS.has(name) ||
-      (name === 'tar' && (/^-?\w*x/.test(texts[0] ?? '') || hasLong(texts, '--extract', '--ext')));
+    const isDropping = DROPPERS.has(name) || isExtracting;
     const dropped = isDropping ? [...mentioned, word('.')] : [];
     const copied = COPIERS.has(name) ? destinations(args) : [];
     const placed = [...(isPlacing ? mentioned : copied), ...dropped, ...writes];
@@ -371,6 +385,26 @@ class Walk {
       written.flatMap(parts).some((path) => path !== '' && isGuard(path, this.place)) ||
       placed.flatMap(placedAt).some((path) => path !== '' && isLauncher(path, this.place));
     if (isTouchingGuard) this.findings.push(security('確認や起動の設定を書き換えうる'));
+  }
+
+  /** 認証情報のあるフォルダーを、まとめて読むか。given: コマンドに書いてある場所。 */
+  private isSweeping(name: string, given: readonly Word[], isExtracting: boolean): boolean {
+    const texts = given.map(({ text }) => text);
+    const isRecursive =
+      name === 'rg' ||
+      (/^(?:e|f)?grep$/.test(name) &&
+        (hasShort(texts, 'rR', 'efmABCd') || hasLong(texts, '--recursive', '--rec')));
+    const isBundling = BUNDLERS.has(name) && !isExtracting;
+    const places = given.filter(({ text }) => !text.startsWith('-'));
+    // 写す先は、読む場所ではない
+    const isLastTaken = /^(?:cp|mv|rsync|scp)$/.test(name) && !hasShort(texts, 't');
+    return (isLastTaken && places.length > 1 ? places.slice(0, -1) : places).some(
+      (each) =>
+        (isRecursive ||
+          isBundling ||
+          (each.isOpen && /[*?[]/.test(each.text) && !LISTERS.has(name))) &&
+        holdsCredentials(each.text, this.place),
+    );
   }
 
   /** 環境変数の認証情報を書き出すか。 */
