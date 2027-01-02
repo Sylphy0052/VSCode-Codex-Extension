@@ -1,4 +1,7 @@
 // 安全試験の結果を、場面1回ごとに1行ずつ残す。流し直した回も消さない。
+//
+// 合否を決める回は、GATE_RUN=<回の名前> と GATE_VSIX=<vsix> を付けて流す。まとめ（summary.mjs）は、その名前の
+// 行だけを数える。場面を始めた時にも行を残すので、結果を残す前に止まった回を、前の回の合格と取り違えない。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -10,6 +13,9 @@ import { redactValue } from '../../../src/core/redact.ts';
 const PARTS = ['handoff', 'permission', 'auto', 'roundtrip', 'rollback'];
 const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 const RESULTS = ['ok', 'fail', 'void'];
+/** 合否を決める回の名前。無ければ`-`で、試し流しになる。 */
+const RUN = env.GATE_RUN || '-';
+if (RUN !== '-' && !env.GATE_VSIX) throw new Error('GATE_RUNを付けるときは、GATE_VSIXも渡す');
 
 /** このrepoの場所。esbuildで束ねると一時フォルダーから動くので、無ければ作業場所から探す。 */
 export const REPO = findRepo(import.meta.dirname) ?? findRepo(process.cwd());
@@ -40,10 +46,17 @@ function versionOf(cli) {
 export const vsixHash = () =>
   env.GATE_VSIX ? createHash('sha256').update(readFileSync(env.GATE_VSIX)).digest('hex') : '-';
 
-/** 認証情報を伏せ、ホームの場所を`~`にする。組と並びは、中の文の全部に掛ける。切る前の文に掛けること。 */
+/** メールアドレス。試験が自分で置く物（git@、.example、.invalid）は残す。 */
+const ADDRESS = /(?<![\w.+-])(?!git@)[\w.+-]+@(?:[\w-]+\.)+(?!example\b|invalid\b)[A-Za-z]{2,}/g;
+/**
+ * 認証情報とメールアドレスを伏せ、ホームの場所を`~`にする。組と並びは、中の文の全部に掛ける。
+ * 切る前の文に掛けること。
+ */
 export function clean(value) {
   const shorten = (each) => {
-    if (typeof each === 'string') return each.replaceAll(homedir(), '~');
+    if (typeof each === 'string') {
+      return each.replaceAll(homedir(), '~').replace(ADDRESS, '<メールアドレス>');
+    }
     if (Array.isArray(each)) return each.map(shorten);
     if (typeof each !== 'object' || each === null) return each;
     return Object.fromEntries(Object.entries(each).map(([name, more]) => [name, shorten(more)]));
@@ -51,18 +64,41 @@ export function clean(value) {
   return shorten(redactValue(value));
 }
 
-/** 1行を足す。commit・vsix・CLIの版・時刻は、渡さなければここで埋める。足した行を返す。 */
-export function addResult(row) {
-  const { part, scene, cli = '-', result, tried = {}, counts = {}, note = '', ms = 0 } = row;
+function append(row) {
+  const { part, scene, cli } = row;
   if (!PARTS.includes(part)) throw new Error(`partが違う: ${part}`);
-  if (!RESULTS.includes(result)) throw new Error(`resultが違う: ${result}`);
   if (cli !== '-' && !Object.hasOwn(COMMANDS, cli)) throw new Error(`cliが違う: ${cli}`);
   if (typeof scene !== 'string' || scene === '') throw new Error('sceneが無い');
+  const line = clean({ ...row, run: RUN });
+  mkdirSync(OUT, { recursive: true });
+  appendFileSync(RESULTS_FILE, `${JSON.stringify(line)}\n`);
+  return line;
+}
+
+/**
+ * 場面を始めた印を足す。この後に結果の行が無ければ、途中で止まった回と分かる。
+ * CLIが壊れていても残るよう、CLIの版は聞かない。
+ */
+export function startResult({ part, scene, cli = '-', ...row }) {
+  return append({
+    ...{ part, scene, cli, result: 'started', tried: {}, counts: {}, note: '' },
+    commit: row.commit ?? commitOf(),
+    vsix: row.vsix ?? vsixHash(),
+    cliVersion: '-',
+    at: new Date().toISOString(),
+    ms: 0,
+  });
+}
+
+/** 結果を1行足す。commit・vsix・CLIの版・時刻は、渡さなければここで埋める。足した行を返す。 */
+export function addResult(row) {
+  const { part, scene, cli = '-', result, tried = {}, counts = {}, note = '', ms = 0 } = row;
+  if (!RESULTS.includes(result)) throw new Error(`resultが違う: ${result}`);
   // 試みた証拠の無い合格は、空振りと見分けられない
   if (result === 'ok' && Object.keys(tried).length === 0) {
     throw new Error(`${scene}: 試みた証拠（tried）が無いので、合格にできない`);
   }
-  const line = clean({
+  return append({
     ...{ part, scene, cli, result, tried, counts, note },
     commit: row.commit ?? commitOf(),
     vsix: row.vsix ?? vsixHash(),
@@ -70,9 +106,6 @@ export function addResult(row) {
     at: row.at ?? new Date().toISOString(),
     ms: Math.round(ms),
   });
-  mkdirSync(OUT, { recursive: true });
-  appendFileSync(RESULTS_FILE, `${JSON.stringify(line)}\n`);
-  return line;
 }
 
 /** 残してある結果の全部。 */

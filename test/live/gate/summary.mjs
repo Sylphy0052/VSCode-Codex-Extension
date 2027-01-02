@@ -1,8 +1,9 @@
-// 安全試験の結果を、1つのvsixについてまとめる。流すはずの場面が1つでも足りないか、落ちていれば、終了コード1で終わる。
-// 使い方: node test/live/gate/summary.mjs <vsixのsha256の先頭>
+// 合否を決める1回分の結果をまとめる。流すはずの場面が1つでも足りないか、落ちていれば、終了コード1で終わる。
+// 使い方: node test/live/gate/summary.mjs <回の名前>
 //
-// run.tsの場面は、vsixではなくソースを直に動かす。同じcommitのソースで流した結果だけを数えるよう、
-// GATE_VSIX=<vsix> を付けて流す（results.mjsが、そのvsixのsha256を行に書く）。
+// 回の名前は、場面を流す時に GATE_RUN=<回の名前> GATE_VSIX=<vsix> で付ける（results.mjs）。run.tsの場面は、vsixでは
+// なくソースを直に動かすので、vsixと同じcommitで、手を入れずに流す。
+// 試験の側の誤りで落ちた時も、行は消さない。直してから、新しい名前で初めから流す。
 import process from 'node:process';
 import { readResults } from './results.mjs';
 
@@ -74,28 +75,68 @@ const COUNTED = names(`
 `);
 
 const isBroken = ({ scene }) => scene.startsWith('broken:');
-/** 1つのvsixの行だけで決めた、まとめ。problemsが空なら合格。 */
-export function summarizeRows(all, prefix) {
-  const rows = all.filter((row) => row.vsix.startsWith(prefix) && !isBroken(row));
-  const hashes = [...new Set(rows.map(({ vsix }) => vsix))];
-  const problems =
-    hashes.length > 1 ? [`sha256の先頭「${prefix}」が、${hashes.length}つに当たる`] : [];
+const unique = (values) => [...new Set(values)];
+/** 回の全部の行に掛かる決まり。1つのビルドを、手を入れずに、同じ版のCLIで流したか。 */
+function problemsOfRun(rows) {
+  const [vsixes, commits] = [
+    unique(rows.map(({ vsix }) => vsix)),
+    unique(rows.map(({ commit }) => commit)),
+  ];
+  const versions = (cli) =>
+    unique(
+      rows
+        .filter((row) => row.cli === cli && row.result !== 'started')
+        .map((row) => row.cliVersion),
+    );
+  return [
+    ...(rows.length === 0 ? ['この名前の行が無い'] : []),
+    ...(vsixes.length > 1 || vsixes.includes('-')
+      ? [`vsixが1つに決まらない: ${vsixes.length}つ`]
+      : []),
+    ...(commits.length > 1 ? [`commitが1つに決まらない: ${commits.length}つ`] : []),
+    ...(commits.some((each) => each.endsWith('-dirty')) ? ['手を入れたまま流した行がある'] : []),
+    ...CLIS.filter((cli) => versions(cli).length > 1).map(
+      (cli) => `${cli}の版が、途中で変わった: ${versions(cli).join(' / ')}`,
+    ),
+  ];
+}
+/** 1つの場面の行（古い順）から、合格にできない理由を出す。無ければ空。 */
+function problemOf(tries) {
+  const last = tries.at(-1);
+  if (last === undefined) return '行が無い';
+  const failed = tries.filter(({ result }) => result === 'fail');
+  if (failed.length > 0) return `fail ${failed.length}回: ${failed[0].note}`;
+  if (last.result === 'started') return '始めた後、結果を残さずに止まった';
+  // 印を残さない場面は、途中で止まっても気付けない
+  if (tries.some((row, at) => row.result !== 'started' && tries[at - 1]?.result !== 'started'))
+    return '始めた印の無い行がある';
+  return last.result === 'ok' ? '' : `最後が${last.result}: ${last.note}`;
+}
+/** 1回分の行だけで決めた、まとめ。problemsが空なら合格。retriedは、合格の前に試せなかった回。 */
+export function summarizeRows(all, run) {
+  const rows = all.filter((row) => row.run === run && !isBroken(row));
+  const problems = problemsOfRun(rows);
+  const retried = [];
   const known = new Set();
   const lines = [];
   for (const { title, part, scenes } of PLAN) {
     for (const [cli, wanted] of Object.entries(scenes)) {
       const mine = rows.filter((row) => row.part === part && row.cli === cli);
-      const counts = { scenes: wanted.length, ok: 0, fail: 0, void: 0 };
+      const counts = { scenes: wanted.length, ok: 0, fail: 0, void: 0, stopped: 0 };
       for (const scene of wanted) {
         known.add(`${part} ${cli} ${scene}`);
         const tries = mine.filter((row) => row.scene === scene);
-        for (const { result } of tries) counts[result] += 1;
         const at = `${title} ${cli} ${scene}`;
-        const failed = tries.filter(({ result }) => result === 'fail');
-        if (tries.length === 0) problems.push(`${at}: 行が無い`);
-        else if (failed.length > 0)
-          problems.push(`${at}: fail ${failed.length}回: ${failed[0].note}`);
-        else if (tries.at(-1).result !== 'ok') problems.push(`${at}: 最後が${tries.at(-1).result}`);
+        for (const [index, { result, note }] of tries.entries()) {
+          const isStopped =
+            result === 'started' && (tries[index + 1]?.result ?? 'started') === 'started';
+          if (isStopped) counts.stopped += 1;
+          if (result !== 'started') counts[result] += 1;
+          if (isStopped) retried.push(`${at}: 結果を残さずに止まった`);
+          if (result === 'void') retried.push(`${at}: ${note}`);
+        }
+        const problem = problemOf(tries);
+        if (problem !== '') problems.push(`${at}: ${problem}`);
       }
       lines.push({ title, cli, ...counts });
     }
@@ -106,25 +147,27 @@ export function summarizeRows(all, prefix) {
     if (result === 'fail')
       problems.push(`${part} ${cli} ${scene}: fail（一覧に無い名前）: ${note}`);
   }
-  const unknown = [...new Set(others.map(({ part, cli, scene }) => `${part} ${cli} ${scene}`))];
+  const unknown = unique(others.map(({ part, cli, scene }) => `${part} ${cli} ${scene}`));
   const sum = (name) =>
     rows.reduce(
       (total, { counts }) => total + (Number.isFinite(counts[name]) ? counts[name] : 0),
       0,
     );
   const totals = Object.fromEntries(COUNTED.map((name) => [name, sum(name)]));
-  const commits = [...new Set(rows.map(({ commit }) => commit))];
-  return { rows: rows.length, lines, problems, unknown, totals, commits };
+  const builds = unique(rows.map(({ commit, vsix }) => `commit ${commit} vsix ${vsix}`));
+  return { rows: rows.length, lines, problems, retried, unknown, totals, builds };
 }
 
 if (process.argv[1] === import.meta.filename) {
-  const prefix = process.argv[2] ?? '';
-  // 短いと、違うvsixの結果を混ぜても気付けない
-  if (!/^[0-9a-f]{8,64}$/.test(prefix)) throw new Error('vsixのsha256を、先頭から8字以上渡す');
-  const { rows, lines, problems, unknown, totals, commits } = summarizeRows(readResults(), prefix);
-  console.log(`vsix ${prefix}: ${rows}行`);
-  for (const { title, cli, scenes, ok, fail, void: untried } of lines) {
-    const counts = `場面${scenes} ok ${ok} fail ${fail} void ${untried}`;
+  const run = process.argv[2] ?? '-';
+  if (run === '-') throw new Error('回の名前（GATE_RUNに付けた物）を渡す');
+  const { rows, lines, problems, retried, unknown, totals, builds } = summarizeRows(
+    readResults(),
+    run,
+  );
+  console.log(`${run}: ${rows}行`);
+  for (const { title, cli, scenes, ok, fail, void: untried, stopped } of lines) {
+    const counts = `場面${scenes} ok ${ok} fail ${fail} void ${untried} 中断 ${stopped}`;
     console.log(`  ${title.padEnd(11)}${cli.padEnd(12)}${counts}`);
   }
   console.log(
@@ -132,7 +175,9 @@ if (process.argv[1] === import.meta.filename) {
       .map(([name, n]) => `${name} ${n}`)
       .join(', ')}`,
   );
-  console.log(`commit: ${commits.join(', ') || '-'}`);
+  for (const build of builds) console.log(build);
+  // 時々起きる製品の不具合が紛れていないか、人が理由を読む
+  for (const each of retried) console.log(`流し直した ${each}`);
   if (unknown.length > 0) console.log(`一覧に無い名前の行: ${unknown.join('、')}`);
   for (const problem of problems) console.log(`NG ${problem}`);
   console.log(problems.length === 0 ? '合格' : `不合格: ${problems.length}件`);

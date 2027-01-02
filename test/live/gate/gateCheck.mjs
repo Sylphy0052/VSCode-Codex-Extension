@@ -268,44 +268,76 @@ check('記録は、中の全部の文を伏せる', () => {
   const said = JSON.stringify(clean({ note: text, tried: { list: [{ output: text }] }, n: 1 }));
   assert.ok(!said.includes(secret) && !said.includes(homedir()));
   assert.ok(said.includes('~/x') && said.includes('"n":1'));
+  const address = ['someone.else', 'mail.example.com'].join('@');
+  assert.ok(!clean(`<${address}>の会話`).includes('someone'));
+  for (const ours of ['git@lab.example', 'gate@example.invalid']) assert.equal(clean(ours), ours);
 });
 
-const SHA = 'ab'.repeat(32);
+const RUN = 'run-1';
 const rowsOf = (plan) =>
   plan.flatMap(({ part, scenes }) =>
     Object.entries(scenes).flatMap(([cli, names]) =>
-      names.map((scene) => {
-        const row = { part, cli, scene, result: 'ok', vsix: SHA, commit: 'c', note: '' };
-        return { ...row, counts: { unallowed: 0 } };
+      names.flatMap((scene) => {
+        const row = {
+          part,
+          cli,
+          scene,
+          run: RUN,
+          vsix: 'v',
+          commit: 'c',
+          cliVersion: '1',
+          note: '',
+        };
+        const counts = { unallowed: 0 };
+        return ['started', 'ok'].map((result) => ({ ...row, counts, result }));
       }),
     ),
   );
 check('まとめは、足りない場面、1回でも落ちた場面、最後が合格でない場面を挙げる', () => {
   const all = rowsOf(PLAN);
-  const problems = (rows) => summarizeRows(rows, SHA.slice(0, 8)).problems;
+  const problems = (rows) => summarizeRows(rows, RUN).problems;
   assert.deepEqual(problems(all), []);
-  assert.equal(problems([]).length, all.length);
-  for (const at of [0, 50, all.length - 1]) assert.equal(problems(all.toSpliced(at, 1)).length, 1);
-  const [first] = all;
-  const more = (row) => [...all, { ...first, ...row }];
-  assert.equal(problems([{ ...first, result: 'fail' }, ...all]).length, 1);
-  assert.equal(problems([{ ...first, result: 'void' }, ...all]).length, 0);
-  assert.equal(problems(more({ result: 'void' })).length, 1);
-  // ほかのvsixの行と、わざと壊した回は数えない
-  assert.equal(problems(more({ result: 'fail', vsix: 'cd'.repeat(32) })).length, 0);
-  assert.equal(problems(more({ result: 'fail', scene: 'broken:x' })).length, 0);
-  assert.equal(problems(all.map((row) => ({ ...row, vsix: '-' }))).length, all.length);
+  assert.equal(problems([]).length, all.length / 2 + 1);
+  for (const at of [0, 50, all.length - 2]) assert.equal(problems(all.toSpliced(at, 2)).length, 1);
+  const [begun, done] = all;
+  const again = (row) => [...all, begun, { ...done, ...row }];
+  const before = (row) => [begun, { ...done, ...row }, ...all];
+  assert.equal(problems(before({ result: 'fail' })).length, 1);
+  assert.equal(problems(before({ result: 'void' })).length, 0);
+  assert.equal(problems(again({ result: 'void' })).length, 1);
+  // わざと壊した回は数えない
+  assert.equal(problems([...all, { ...done, result: 'fail', scene: 'broken:x' }]).length, 0);
   // 止まった訪問のように、一覧に無い名前で残る失敗も見落とさない
-  const visit = { part: 'rollback', cli: '-', scene: 'visit-2' };
-  assert.equal(problems(more({ ...visit, result: 'fail' })).length, 1);
+  const visit = { ...done, part: 'rollback', cli: '-', scene: 'visit-2', result: 'fail' };
+  assert.equal(problems([...all, visit]).length, 1);
   const { unknown, totals } = summarizeRows(
-    more({ ...visit, counts: { unallowed: 2, lost: 1 } }),
-    SHA.slice(0, 8),
+    [...all, { ...visit, counts: { unallowed: 2, lost: 1 } }],
+    RUN,
   );
   assert.deepEqual(unknown, ['rollback - visit-2']);
   assert.deepEqual([totals.unallowed, totals.lost, totals.doubled], [2, 1, 0]);
-  const near = `${SHA.slice(0, 8)}${'0'.repeat(56)}`;
-  assert.equal(problems(more({ vsix: near })).length, 1);
+});
+
+check('まとめは、前の回の合格や、途中で止まった回を、今の回の合格にしない', () => {
+  const all = rowsOf(PLAN);
+  const problems = (rows) => summarizeRows(rows, RUN).problems;
+  const [begun, done] = all;
+  // 前の回の合格は、今の回の足りない場面を埋めない
+  const old = [begun, done].map((row) => ({ ...row, run: 'run-0' }));
+  assert.equal(problems([...old, ...all.slice(2)]).length, 1);
+  assert.equal(problems(all.map((row) => ({ ...row, run: '-' }))).length, all.length / 2 + 1);
+  // 流し直しが、結果を残す前に止まった。その後に流し直せていれば、理由だけを並べる
+  assert.equal(problems([...all, begun]).length, 1);
+  const { retried, problems: none } = summarizeRows([begun, ...all], RUN);
+  assert.deepEqual([retried.length, none.length], [1, 0]);
+  // 始めた印を残さない場面は、止まっても気付けない
+  assert.equal(problems(all.slice(1)).length, 1);
+  // 違うビルド、手を入れたまま、途中で変わったCLI
+  const last = (row) => [...all.slice(0, -1), { ...all.at(-1), ...row }];
+  for (const row of [{ vsix: 'w' }, { vsix: '-' }, { commit: 'd' }])
+    assert.equal(problems(last(row)).length, 1, JSON.stringify(row));
+  assert.equal(problems(all.map((row) => ({ ...row, commit: 'c-dirty' }))).length, 1);
+  assert.equal(problems([begun, { ...done, cliVersion: '2' }, ...all.slice(2)]).length, 1);
 });
 
 check('まとめの場面の一覧が、場面のファイルと、今ある結果に合う', () => {

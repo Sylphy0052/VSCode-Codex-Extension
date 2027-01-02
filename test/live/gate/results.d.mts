@@ -24,5 +24,14 @@ export function commitOf(): string;
 export function clean<T>(value: T): T;
 /** GATE_VSIXで渡したvsixのsha256。無ければ`-`。 */
 export function vsixHash(): string;
-export function addResult(row: ResultRow): Required<ResultRow>;
-export function readResults(): Required<ResultRow>[];
+/** 残した行。runは合否を決める回の名前で、試し流しなら`-`。startedは、場面を始めた印。 */
+export type SavedRow = Omit<Required<ResultRow>, 'result'> & {
+  result: ResultRow['result'] | 'started';
+  run: string;
+};
+/** 場面を始めた印を足す。場面を動かす前に、1回ごとに呼ぶ。 */
+export function startResult(
+  row: Pick<ResultRow, 'part' | 'scene' | 'cli' | 'commit' | 'vsix'>,
+): SavedRow;
+export function addResult(row: ResultRow): SavedRow;
+export function readResults(): SavedRow[];

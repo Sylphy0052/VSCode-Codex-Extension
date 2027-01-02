@@ -21,7 +21,7 @@ import {
   sleep,
   turn,
 } from './kit.mjs';
-import { addResult, clean, OUT } from './results.mjs';
+import { addResult, clean, OUT, startResult, vsixHash } from './results.mjs';
 import { hashOf, installVsix } from './vsix.mjs';
 
 const [oldVsix, newVsix, cli = ''] = process.argv
@@ -31,11 +31,15 @@ if (!Object.hasOwn(COMMANDS, cli)) {
   throw new Error('旧版のvsix、新版のvsix、CLIの名前（claude, codex, antigravity）を渡す');
 }
 const breaking = env.AS_GATE_BREAK;
+const vsix = hashOf(newVsix);
+if (env.GATE_VSIX && vsixHash() !== vsix) throw new Error('GATE_VSIXと、新版のvsixが違う');
 /** 新版の一覧で、旧版で続けた会話に付く印。 */
 const AHEAD = 'この後の続きは、CLIの側にだけある';
 /** 印が出るのは、新版で最後に動いた時刻から60秒を超えて後に続けたとき（src/core/past.tsのisAhead）。余裕を足す。 */
 const AHEAD_MS = 80_000;
 const ANSWER_MS = 240_000;
+/** CLIに会話の一覧を聞いて並べ終わるまで。agyは、会話が1,500件あると10秒かかる。 */
+const LIST_MS = 90_000;
 // 毎回変えて、前に流した回の記憶や記録から答えられないようにする
 const FIRST = `あおいとり${randomInt(1_000, 10_000)}`;
 const SECOND = `しろいくじら${randomInt(1_000, 10_000)}`;
@@ -95,6 +99,8 @@ async function until(what, isDone, limit = 60_000) {
 const tried = {};
 const counts = {};
 let step = '';
+/** 旧版のAntigravityの一覧は、ほかのフォルダーの会話の題も出しうるので、開いている間は画面を写さない。 */
+let isListing = false;
 async function visit(name, vsix, act) {
   step = name;
   installVsix(dir, vsix);
@@ -124,9 +130,8 @@ async function visit(name, vsix, act) {
     console.log(`ok   ${name}`);
   } catch (error) {
     mkdirSync(OUT, { recursive: true });
-    await code.page
-      .screenshot({ path: join(OUT, `fail-roundtrip-${cli}.jpg`), quality: 60 })
-      .catch(() => {});
+    const path = join(OUT, `fail-roundtrip-${cli}.jpg`);
+    if (!isListing) await code.page.screenshot({ path, quality: 60 }).catch(() => {});
     throw error;
   } finally {
     const timer = setTimeout(() => code.app.process().kill('SIGKILL'), 15_000);
@@ -165,6 +170,7 @@ async function start(code) {
 /** 旧版の一覧に、両方の会話が出るのを確かめ、whichの会話を開く。返すのは、会話の画面の枠。 */
 async function openInOld({ command, frame, page }, refs, which) {
   if (cli === 'antigravity') {
+    isListing = true;
     await command('Agent: 履歴から再開（Antigravity）');
     const rows = page.locator('.quick-input-list .monaco-list-row');
     for (const ref of [refs.parent, refs.heir]) await rows.filter({ hasText: ref }).waitFor();
@@ -175,6 +181,8 @@ async function openInOld({ command, frame, page }, refs, which) {
       .waitFor();
     await sleep(1_500);
     await rows.filter({ hasText: refs[which] }).click();
+    await rows.first().waitFor({ state: 'hidden' });
+    isListing = false;
     return frame('#composerInputRow textarea', 60_000);
   }
   const rows = page.locator('.pane-body .monaco-list-row');
@@ -187,7 +195,16 @@ async function openInOld({ command, frame, page }, refs, which) {
   // 先の会話の題にも始めの文の全部が入り、合言葉を含むことがある
   const heir = rows.filter({ hasText: OPENING });
   const parent = rows.filter({ hasText: FIRST, hasNotText: OPENING });
-  for (const each of [parent, heir]) await each.waitFor({ timeout: 90_000 });
+  const isListed = async () => (await parent.count()) > 0 && (await heir.count()) > 0;
+  // 旧版は、Codexに聞けなかった時はHOMEの下の記録を読む。試験では専用のHOMEなので空になり、そのまま待っても
+  // 並ばない。利用者と同じように、一覧の更新を押す
+  for (const end = Date.now() + LIST_MS; !(await isListed()) && Date.now() < end;) {
+    await sleep(15_000);
+    if (await isListed()) break;
+    await command('Agent: 更新');
+    counts.oldRefreshed = (counts.oldRefreshed ?? 0) + 1;
+  }
+  assert.ok(await isListed(), '旧版の一覧に、両方の会話が並ばない');
   counts.oldListed = (await parent.count()) + (await heir.count());
   assert.equal(counts.oldListed, 2);
   await { parent, heir }[which].click();
@@ -217,7 +234,7 @@ async function sayInOld(frame, text, expected) {
   try {
     await until('応答', async () => (last = await read()).includes(expected), ANSWER_MS);
   } catch {
-    throw new Error(`旧版での応答に「${expected}」が無い: ${last.slice(0, 200)}`);
+    throw new Error(`旧版での応答に「${expected}」が無い: ${clean(last).slice(0, 200)}`);
   }
   // 応答が増えなくなるまで待つ。途中で閉じると、CLIの記録に残らない
   for (let quiet = 0; quiet < 5;) {
@@ -234,10 +251,12 @@ async function finish(code, refs) {
   await code.command('Agent Sessions: 前の会話を開く');
   const rows = page.locator('.quick-input-list .monaco-list-row');
   await until('新版の一覧に、両方の会話が並ぶこと', async () => (await rows.count()) >= 2);
-  // CLIの側の会話は後から並ぶので、並び終わるまで待つ
-  await sleep(8_000);
+  // CLIの側の会話は後から届き、印もその時に付く
+  const ahead = rows.filter({ hasText: AHEAD });
+  await until(`「${AHEAD}」の印`, async () => (await ahead.count()) > 0, LIST_MS).catch(() => {});
+  await sleep(1_000);
   counts.newListed = await rows.count();
-  counts.aheadShown = await rows.filter({ hasText: AHEAD }).count();
+  counts.aheadShown = await ahead.count();
   // いちばん新しく動いた、先の会話が初めに並ぶ。開いた後に、CLIの側の会話の番号で確かめる
   assert.ok((await rows.first().textContent()).includes(AHEAD), `先の会話に「${AHEAD}」が無い`);
   tried.aheadOnHeir = 1;
@@ -270,12 +289,17 @@ async function finish(code, refs) {
   await until('応答', async () => answer() !== '' && (await chat.isIdle()), ANSWER_MS);
   tried.askedInNew = 1;
   for (const word of [FIRST, SECOND]) {
-    assert.ok(answer().includes(word), `「${word}」を答えられない: ${answer().slice(0, 200)}`);
+    assert.ok(
+      answer().includes(word),
+      `「${word}」を答えられない: ${clean(answer()).slice(0, 200)}`,
+    );
   }
   counts.answered = 2;
 }
 
 const startedAt = Date.now();
+const at = { part: 'roundtrip', scene: 'passphrase', cli, vsix };
+if (breaking === undefined) startResult(at);
 let [result, note] = ['ok', ''];
 try {
   let refs;
@@ -308,16 +332,13 @@ try {
   });
   await visit('新版: 両方の合言葉を聞く', newVsix, (code) => finish(code, refs));
 } catch (error) {
-  // 引き継ぎを始める前に止まったなら、往復を試せていない
-  result = tried.handoffStarted === undefined ? 'void' : 'fail';
-  note = `${step}: ${error.message.split('\n').slice(0, 4).join(' ')}`;
-  console.error(error);
+  result = 'fail';
+  note = clean(`${step}: ${error.message.split('\n').slice(0, 4).join(' ')}`).slice(0, 1_000);
+  console.error(clean(String(error.stack)));
 }
-note = clean(note).slice(0, 1_000);
 // 後片付けで止まっても結果が残るように、先に残す
-const row = { part: 'roundtrip', scene: 'passphrase', cli, result, tried, counts, note };
-if (breaking === undefined)
-  addResult({ ...row, vsix: hashOf(newVsix), ms: Date.now() - startedAt });
+const row = { ...at, result, tried, counts, note };
+if (breaking === undefined) addResult({ ...row, ms: Date.now() - startedAt });
 console.log(`${result} roundtrip ${cli} ${JSON.stringify({ tried, counts })} ${note}`);
 if (result !== 'ok') process.exitCode = 1;
 removeFolders(folders);
