@@ -1076,3 +1076,46 @@ describe('会話間のツール', () => {
     );
   });
 });
+
+describe('Claude Codeの使った量', () => {
+  const result = (output: number, own: number): Raw => ({
+    ...{ type: 'result', subtype: 'success', result: '' },
+    modelUsage: { haiku: { inputTokens: 1, outputTokens: output, costUSD: output } },
+    usage: { input_tokens: 0, output_tokens: own },
+  });
+  const outputs = (): unknown[] =>
+    events.flatMap((each) => (each.type === 'spent' ? each.models.map((m) => m.output) : []));
+
+  it('応答の終わりごとに、増えた分を、終わりより先に知らせる', () => {
+    receive(result(10, 10), result(15, 5));
+    expect(events.map(({ type }) => type)).toEqual(['spent', 'end', 'spent', 'end']);
+    expect(events[0]).toEqual({
+      type: 'spent',
+      models: [
+        { ...{ model: 'haiku', input: 1, cacheRead: 0, cacheWrite: 0 }, output: 10, costUsd: 10 },
+      ],
+    });
+    expect(outputs()).toEqual([10, 5]);
+  });
+
+  it('再開したら、渡された前の累計から数え、新しい累計を返す', () => {
+    const onTotals = vi.fn();
+    const before = { haiku: { input: 1, cacheRead: 0, cacheWrite: 0, output: 10, costUsd: 10 } };
+    const begin = (more: object): void =>
+      void provider.start({
+        ...{ cwd: '/work', mode: 'default', resume: 's1', onSession: () => undefined },
+        ...{ onTotals, emit: (event) => void events.push(event) },
+        ...more,
+      });
+    begin({ totals: before });
+    // 本体の分は4で、残りは脇の質問など
+    receive(result(15, 4));
+    expect(outputs()).toEqual([5]);
+    expect(onTotals).toHaveBeenCalledWith({
+      haiku: { input: 1, cacheRead: 0, cacheWrite: 0, output: 15, costUsd: 15 },
+    });
+    begin({});
+    receive(result(20, 3));
+    expect(outputs()).toEqual([5, 3]);
+  });
+});

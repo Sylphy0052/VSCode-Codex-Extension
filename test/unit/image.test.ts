@@ -16,6 +16,7 @@ import type { Conversation } from '../../src/core/conversation';
 import { ImageDesk } from '../../src/core/image/desk';
 import { OldRecords } from '../../src/core/lineage/old';
 import { ConversationStore } from '../../src/core/store';
+import type { UsageEntry } from '../../src/core/usageLog';
 import { ConversationHub } from '../../src/host/hub';
 import { CLI_NAMES, type CliId } from '../../src/shared/model';
 import { FAKE_KEY, FakeProvider, itemsOf, temporaryDir } from './helpers';
@@ -31,8 +32,10 @@ let codex: FakeCodex;
 let clis: Record<CliId, FakeProvider>;
 let hub: ConversationHub;
 let blocked: string | undefined;
+let spent: UsageEntry[];
 
 beforeEach(() => {
+  spent = [];
   [root, cwd, codex, blocked] = [temporaryDir(), temporaryDir(), new FakeCodex(), undefined];
   clis = {
     claude: new FakeProvider('claude'),
@@ -44,7 +47,10 @@ beforeEach(() => {
     ...{ onReveal: () => undefined, onUndelivered: () => undefined },
     openDocument: () => undefined,
     old: new OldRecords(root),
-    images: new ImageDesk({ command: () => 'codex', connect: codex.connect }),
+    images: new ImageDesk({
+      ...{ command: () => 'codex', connect: codex.connect },
+      spend: (entry) => void spent.push(entry),
+    }),
   });
   onTestFinished(() => hub.dispose());
 });
@@ -506,5 +512,48 @@ describe('同時に頼まれた画像', () => {
     expect((await draw()).isError).toBe(false);
     codex.runs[0]?.note('item/completed', { item: done() });
     expect((await first).isError).toBe(false);
+  });
+});
+
+describe('画像の生成に使った量', () => {
+  const used = (turnId: string, input: number): void => {
+    const counts = { inputTokens: input, cachedInputTokens: 1, outputTokens: 2 };
+    codex.run.note('thread/tokenUsage/updated', {
+      ...{ turnId, tokenUsage: { total: counts, last: counts } },
+    });
+  };
+  const head = (chat: Conversation) => ({
+    ...{ at: expect.any(Date) as Date, cli: 'codex', conversation: chat.info.id, purpose: 'image' },
+  });
+  it('画像が届くまでに知らされた分を、頼んだ会話の番号で記録する。応答の前の知らせは数えない', async () => {
+    codex.items = [];
+    const chat = open();
+    const drawing = draw();
+    await sent();
+    await settle();
+    used('old', 900);
+    codex.run.note('turn/started', { turn: { id: 't1' } });
+    used('t1', 901);
+    codex.item(done());
+    expect((await drawing).isError).toBe(false);
+    expect(spent).toEqual([
+      {
+        ...head(chat),
+        models: [{ model: '', input: 1, cacheRead: 0, cacheWrite: 0, output: 0 }],
+      },
+    ]);
+  });
+
+  it('知らせが届かないうちに止めたら、量が分からない1件にする', async () => {
+    const chat = open();
+    expect((await draw()).isError).toBe(false);
+    expect(spent).toEqual([{ ...head(chat), models: [{ model: '', isUnknown: true }] }]);
+  });
+
+  it('応答を始める前に失敗したら、記録しない', async () => {
+    codex.replies = { 'account/read': { account: null, requiresOpenaiAuth: true } };
+    open();
+    expect((await draw()).isError).toBe(true);
+    expect(spent).toEqual([]);
   });
 });
