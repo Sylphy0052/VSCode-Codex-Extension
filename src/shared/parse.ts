@@ -163,7 +163,9 @@ export function parseFromChat(raw: unknown): FromChat | undefined {
       return isText(path) ? { type: 'openChange', path } : undefined;
     }
     case 'openLink':
-      return isText(raw['href']) ? { type: 'openLink', href: raw['href'] } : undefined;
+    case 'browse':
+    case 'copyPlace':
+      return isText(raw['href']) ? { type: raw['type'], href: raw['href'] } : undefined;
     case 'drafting': {
       const { isDrafting } = raw;
       return typeof isDrafting === 'boolean' ? { type: 'drafting', isDrafting } : undefined;

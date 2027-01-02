@@ -1,13 +1,20 @@
 /** 記録のファイルの読み書き。途中で落ちても、書きかけの中身を読ませない。 */
 import { randomUUID } from 'node:crypto';
 import { linkSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, relative } from 'node:path';
+import { posix, win32 } from 'node:path';
 
 export function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'ENOENT';
 }
 function isExisting(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'EEXIST';
+}
+
+/** 書いてある場所だけを見て、フォルダーの中か。リンクはたどらない。 */
+export function isUnder(folder: string, path: string): boolean {
+  const { isAbsolute, relative } = process.platform === 'win32' ? win32 : posix;
+  const inside = relative(folder, path);
+  return inside !== '' && !isAbsolute(inside) && inside.split(/[\\/]/)[0] !== '..';
 }
 
 /**
@@ -21,8 +28,7 @@ export function isInside(folder: string, real: string): boolean {
   } catch {
     return false;
   }
-  const inside = relative(root, real);
-  return inside !== '' && !isAbsolute(inside) && inside.split(/[\\/]/)[0] !== '..';
+  return isUnder(root, real);
 }
 
 /** 無ければundefined。壊れていて読めないときは投げる。 */

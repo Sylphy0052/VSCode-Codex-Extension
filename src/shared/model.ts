@@ -574,7 +574,8 @@ export interface ConversationChanges {
 }
 
 export type ToChat =
-  | { type: 'reset'; meta: ChatMeta; items: Item[]; clis: CliOption[] }
+  /** canBrowse: 資料を、利用者の手元のブラウザーで開ける環境か。 */
+  | { type: 'reset'; meta: ChatMeta; items: Item[]; clis: CliOption[]; canBrowse?: boolean }
   | { type: 'patch'; meta: ChatMeta; items: Item[] }
   | { type: 'refused'; text: string; draft?: string }
   /** problem: 候補を読めなかった理由。 */
@@ -595,6 +596,8 @@ export type ToChat =
       mime?: string;
       problem?: string;
     }
+  /** ブラウザーの起動を待っている資料の全部。hrefは、頼まれたままの文。 */
+  | { type: 'browsing'; hrefs: string[] }
   /** 会話の全変更。problem: 読めなかった理由。 */
   | { type: 'changes'; changes?: ConversationChanges; problem?: string };
 
@@ -636,6 +639,10 @@ export type FromChat =
   /** 会話の変更を差分で見る。pathが無ければ全部。 */
   | { type: 'openChange'; path?: string }
   | { type: 'openLink'; href: string }
+  /** 資料を、普段のブラウザーで開く。 */
+  | { type: 'browse'; href: string }
+  /** 資料の場所をクリップボードへ写す。 */
+  | { type: 'copyPlace'; href: string }
   /** 入力欄に、書きかけの文があるか。変わるたびに知らせる。 */
   | { type: 'drafting'; isDrafting: boolean }
   /** 引き継ぎの予約をやめるか、引き継ぎ先か引き継ぎ元の会話を開く。 */

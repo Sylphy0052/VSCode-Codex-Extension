@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { basename } from 'node:path';
+import { env as hostEnv } from 'node:process';
 import * as vscode from 'vscode';
 import type { WindowPlace } from '../core/windows';
 
@@ -10,6 +11,13 @@ export function currentFolder(): string | undefined {
     (active === undefined ? undefined : vscode.workspace.getWorkspaceFolder(active)) ??
     vscode.workspace.workspaceFolders?.[0];
   return folder?.uri.fsPath;
+}
+
+/** WSLの中で動いているか。WSLの中で直に動かすVS Codeには、つなぎ先の名前が無い。 */
+export function isWsl(): boolean {
+  const { remoteName } = vscode.env;
+  if (remoteName !== undefined) return remoteName === 'wsl';
+  return process.platform === 'linux' && (hostEnv['WSL_DISTRO_NAME'] ?? '') !== '';
 }
 
 /** 今のタブを隠さずに会話を開く列。左の列を使い、左端なら右へ開く。 */

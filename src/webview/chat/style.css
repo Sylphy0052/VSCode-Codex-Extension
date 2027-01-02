@@ -332,6 +332,24 @@ summary,
   object-fit: contain;
 }
 
+.documents {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.documents li + li {
+  margin-top: 8px;
+}
+
+.documents p {
+  margin: 0 0 4px;
+}
+
+.documents .place {
+  overflow-wrap: anywhere;
+}
+
 .picture {
   display: block;
   max-width: 100%;
