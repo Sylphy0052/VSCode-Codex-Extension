@@ -29,7 +29,7 @@ import {
   wasDelivered,
 } from './antigravityHistory';
 import { pathsOf } from '../edits';
-import { picturesIn } from '../image/mentions';
+import { newPicturesIn, picturesIn } from '../image/mentions';
 import { describeCall, hasBadExit, outputOf, taskNameOf, toQuestions } from './antigravityItems';
 import { AntigravityRequests } from './antigravityRequests';
 import { registeredServers, UnreadableServers } from './antigravityServers';
@@ -134,6 +134,12 @@ class AntigravitySession implements AgentSession {
   /** 前の応答の終わりより後に届いた文。作った画像の場所は、この中にだけ書いてある。 */
   private said = '';
   private saidId = '';
+  /** 作った画像を、最後に探した時刻。 */
+  private lookedAt = Date.now();
+  /** 出した画像の場所。 */
+  private readonly shown = new Set<string>();
+  /** 下位のエージェントを始めたことがあるか。次の応答の間に画像を作り終えることもあるので、戻さない。 */
+  private hasSpawned = false;
   /** 途中へ伝えて、まだ読まれていない指示と、伝えたときに届いていた文の番号。 */
   private readonly told = new Map<string, string>();
   /** 会話を開く間は、過去のやり取りが流れてくる。 */
@@ -569,29 +575,33 @@ class AntigravitySession implements AgentSession {
     this.showPictures();
   }
   /**
-   * 応答の文が指す、この会話と下位のエージェントが作った画像を出す。同じ画像を2回出さないのは、会話の側が見る。
-   * 文は信用せず、ほかの会話の画像は出さない。
+   * この会話と下位のエージェントが作った画像を出す。応答の文が指す物と、前に探した後に増えた物を見る。
+   * 同じ画像を2回出さないのは、会話の側が見る。文は信用せず、ほかの会話の画像は出さない。
    */
   private showPictures(): void {
-    const { said, turn, run, ref } = this;
+    const { said, turn, run, ref, lookedAt, hasSpawned } = this;
     const { brain = BRAIN } = this.options;
-    this.said = '';
+    [this.said, this.lookedAt] = ['', Date.now()];
     if (ref === undefined) return;
-    const { paths, problem } = picturesIn(said, brain);
+    const told = picturesIn(said, brain);
     const lose = (reason: string): void => this.start.emit({ type: 'imageLost', reason });
     let folders = [join(brain, ref)];
     const isOwn = (path: string): boolean => folders.some((folder) => isInside(folder, path));
-    if (!paths.every(isOwn)) {
+    if (hasSpawned || !told.paths.every(isOwn)) {
       try {
         folders = foldersOf(brain, ref);
       } catch (error) {
         lose(error instanceof Error ? error.message : String(error));
       }
     }
-    paths.filter(isOwn).forEach((path, at) => {
+    const added = newPicturesIn(folders, lookedAt);
+    const fresh = added.paths.filter((path) => !this.shown.has(path));
+    [...new Set([...told.paths.filter(isOwn), ...fresh])].forEach((path, at) => {
+      this.shown.add(path);
       const [id, title] = [`image:${run}:${turn}:${at}`, basename(path)];
       this.start.emit({ type: 'image', id, source: { path }, title });
     });
+    const problem = told.problem ?? added.problem;
     if (problem !== undefined) lose(problem);
   }
 
@@ -702,6 +712,7 @@ class AntigravitySession implements AgentSession {
     if (this.watch.isFrozen && isApproval && isDone) this.halt();
     const output = isDone ? outputOf(update) : '';
     if (name === 'invoke_subagent') {
+      this.hasSpawned = true;
       const [role, task] = [text(args['Role']) || text(args['TypeName']), text(args['Prompt'])];
       this.start.emit({
         ...{ type: 'agent', id, name: role || '名前は無い' },
