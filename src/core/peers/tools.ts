@@ -47,8 +47,8 @@ export interface Speaker {
   isCurrent(): boolean;
   /** 計画を作っているか、計画への返事を待っているか。 */
   isPlanning(): boolean;
-  /** 利用者の最後の発言の番号。ほかの会話が書いた文は数えない。 */
-  lastWord(): string | undefined;
+  /** 利用者の最後の発言を表す文。引き継いだ後に発言が無ければ、引き継ぎ元の最後の発言。 */
+  lastWord(): string;
   letters(): LetterItem[];
   putLetter(item: LetterItem): void;
   /** AIが頼んで作った画像を、会話に出す。pathは、保存領域の中の場所。 */

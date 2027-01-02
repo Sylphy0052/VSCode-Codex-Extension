@@ -1,4 +1,5 @@
 /** Codexの公式の画像生成で、1枚作る。残らない会話を1つ開き、画像が届いたら止める（0.180.0で確かめた形）。 */
+import { randomBytes } from 'node:crypto';
 import type { CodexOptions } from '../adapters/codex';
 import { closedThread } from '../adapters/codexAsk';
 import { greetCodex } from '../adapters/codexHistory';
@@ -10,6 +11,7 @@ import type { PictureSource } from './box';
 
 const LIMIT_MINUTES = 5;
 const MAX_REASON = 500;
+const NOT_CLOSED = 'Codexが読める場所を、渡した画像だけに絞れなかった';
 const NO_LOGIN = 'Codexにログインしていない。利用者に、Codexへログインしてもらう';
 
 export type DrawOptions = Pick<CodexOptions, 'command' | 'connect'>;
@@ -19,19 +21,21 @@ export interface Drawn {
   said: string;
 }
 
-const PROFILE = 'agent-sessions-draw';
 /**
  * 画像の作業場所だけを読める、残らない会話の設定。Codexの画像生成は、頼む文に書いてある場所の画像を、
  * 道具を全部止めても自分で読んで送る。読むだけの囲いでは、どこの画像でも読めた（0.180.0で確かめた）。
  */
-function closedIn(cwd: string, config: Raw): Raw {
+function closedIn(cwd: string, config: Raw): Raw & { permissions: string } {
+  // 利用者の設定に同じ名前の組があると、混ざって読める場所が広がる
+  const name = `agent-sessions-draw-${randomBytes(8).toString('hex')}`;
+  if (Object.hasOwn(record(config['permissions']), name)) throw new Error(NOT_CLOSED);
   const closed = closedThread(config);
   return {
     approvalPolicy: closed['approvalPolicy'],
-    permissions: PROFILE,
+    permissions: name,
     config: {
       ...record(closed['config']),
-      permissions: { [PROFILE]: { filesystem: { [cwd]: 'read' } } },
+      permissions: { [name]: { filesystem: { [cwd]: 'read' } } },
     },
   };
 }
@@ -78,12 +82,10 @@ export function drawCodex(
     const { account, requiresOpenaiAuth } = await rpc.call('account/read', { refreshToken: false });
     if (requiresOpenaiAuth === true && (account ?? null) === null) throw new Error(NO_LOGIN);
     const { config } = await rpc.call('config/read', { cwd, includeLayers: false });
-    const opened = await rpc.call('thread/start', {
-      ...{ cwd, ephemeral: true },
-      ...closedIn(cwd, record(config)),
-    });
-    if (text(record(opened['activePermissionProfile'])['id']) !== PROFILE) {
-      throw new Error('Codexが読める場所を、渡した画像だけに絞れなかった');
+    const closed = closedIn(cwd, record(config));
+    const opened = await rpc.call('thread/start', { ...{ cwd, ephemeral: true }, ...closed });
+    if (text(record(opened['activePermissionProfile'])['id']) !== closed.permissions) {
+      throw new Error(NOT_CLOSED);
     }
     thread = text(record(opened['thread'])['id']);
     if (thread === '') throw new Error('Codexが会話を開けなかった');

@@ -23,6 +23,7 @@ import { Outbox, type Settled } from './outbox';
 import { OTHER_OWNER, Owner } from './owner';
 import { AutoHandoff } from './handoff/auto';
 import { Handoff } from './handoff/handoff';
+import { lastWordOf } from './lineage/word';
 import { Dispatch, type LetterItem } from './peers/dispatch';
 import type { Speaker } from './peers/tools';
 import { wrapQuestion } from './peers/words';
@@ -48,11 +49,6 @@ export { REST_MS } from './runner';
 export { INTERRUPT_MS } from './turn';
 
 const MAX_OUTPUT = 20_000;
-/** 利用者が書いて、CLIに届いた発言か。 */
-const isWord = (item: Item): boolean =>
-  item.kind === 'user' &&
-  item.from === undefined &&
-  (item.delivery === undefined || item.delivery === 'sent');
 
 export class Conversation {
   private readonly talk: Talk;
@@ -619,7 +615,7 @@ export class Conversation {
         this.turn.mode === 'plan' ||
         this.info.profile?.permission === 'plan' ||
         this.plans.waiting() !== undefined,
-      lastWord: () => this.talk.all.findLast(isWord)?.id,
+      lastWord: () => lastWordOf(this.options.store, this.info, this.talk.all),
       letters: () => this.letters,
       putLetter: (item) => this.talk.put(item),
       putPicture: (path, title) => this.talk.addPicture(randomUUID(), path, title),

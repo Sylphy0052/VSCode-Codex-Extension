@@ -71,15 +71,15 @@ export class FakeCodex {
     const replies: Record<string, Raw> = {
       'account/read': { account: { type: 'chatgpt' }, requiresOpenaiAuth: true },
       'config/read': { config: { mcp_servers: { mine: { command: 'x' } } } },
-      'thread/start': {
-        thread: { id: 'th1' },
-        activePermissionProfile: { id: 'agent-sessions-draw' },
-      },
       ...this.replies,
     };
     const answer = (id: number, { method, params }: Call): void => {
       if (run.isStopped) return;
-      onMessage({ id, result: replies[method] ?? {} });
+      const opened = {
+        thread: { id: 'th1' },
+        activePermissionProfile: { id: params?.['permissions'] },
+      };
+      onMessage({ id, result: replies[method] ?? (method === 'thread/start' ? opened : {}) });
       if (method !== 'turn/start') return;
       for (const { type, path } of params['input'] as { type: string; path: string }[]) {
         if (type !== 'localImage') continue;

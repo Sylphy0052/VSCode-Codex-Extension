@@ -118,15 +118,17 @@ describe('画像を作る', () => {
   it('残らない会話を、書き込みと許可の無い囲いで開き、ほかの道具を全部止める', async () => {
     const chat = open();
     await draw();
+    const { permissions } = codex.params('thread/start');
+    expect(permissions).toMatch(/^agent-sessions-draw-[0-9a-f]{16}$/);
     expect(codex.params('thread/start')).toEqual({
       cwd: codex.run.cwd,
       ephemeral: true,
-      permissions: 'agent-sessions-draw',
+      permissions,
       approvalPolicy: 'never',
       config: {
         // 頼む文に書いた場所の画像を、Codexが自分で読んで送らないようにする
         permissions: {
-          'agent-sessions-draw': { filesystem: { [codex.run.cwd]: 'read' } },
+          [String(permissions)]: { filesystem: { [codex.run.cwd]: 'read' } },
         },
         mcp_servers: { mine: { enabled: false } },
         web_search: 'disabled',

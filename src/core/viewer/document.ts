@@ -14,7 +14,7 @@ export function findDocument(path: string, cwd: string): { path: string } | { re
   const full = resolve(cwd, local);
   let real: string;
   try {
-    real = realpathSync(full);
+    real = realpathSync.native(full);
   } catch (error) {
     const isGone = (error as NodeJS.ErrnoException).code === 'ENOENT';
     return { refusal: isGone ? 'その場所にファイルが無い' : `ファイルを確かめられない: ${full}` };

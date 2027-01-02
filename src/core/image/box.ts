@@ -56,7 +56,7 @@ export class PictureBox {
   /** 確かめてから写し、写した先を返す。使えない画像なら、理由を投げる。 */
   add(conversationId: string, source: PictureSource): string {
     const { data, extension } =
-      'path' in source ? readPicture(realpathSync(source.path)) : toPicture(source.data);
+      'path' in source ? readPicture(realpathSync.native(source.path)) : toPicture(source.data);
     const folder = this.made(conversationId);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const name = `${createHash('sha256').update(data).digest('hex').slice(0, 32)}.${extension}`;
@@ -88,7 +88,7 @@ export class PictureBox {
     if (/^[\\/]{2}/.test(local)) throw new Error('ほかの機械の画像は使えない');
     let real: string;
     try {
-      real = realpathSync(resolve(cwd, local));
+      real = realpathSync.native(resolve(cwd, local));
     } catch (error) {
       throw new Error(
         isMissing(error) ? 'その場所にファイルが無い' : 'その場所のファイルを確かめられない',
@@ -112,9 +112,14 @@ export class PictureBox {
   sweep(conversationIds: readonly string[], now = Date.now()): void {
     for (const id of conversationIds) {
       const folder = this.folderOf(id);
-      for (const name of readdirSync(folder).filter((each) => each.startsWith(WORK))) {
-        const path = join(folder, name);
-        if (now - lstatSync(path).mtimeMs > WORK_MS) rmSync(path, { recursive: true, force: true });
+      const names = attempt(() => readdirSync(folder)) ?? [];
+      for (const path of names
+        .filter((each) => each.startsWith(WORK))
+        .map((n) => join(folder, n))) {
+        attempt(() => {
+          if (now - lstatSync(path).mtimeMs <= WORK_MS) return;
+          rmSync(path, { recursive: true, force: true });
+        });
       }
     }
   }
@@ -147,7 +152,7 @@ export class PictureBox {
   /** realが、その会話の画像の控えそのものか。控えのフォルダーが、外へのリンクに替わっていたら違う。 */
   private isMadeIn(conversationId: string, real: string): boolean {
     try {
-      const folder = join(realpathSync(this.folderOf(conversationId)), 'generated');
+      const folder = join(realpathSync.native(this.folderOf(conversationId)), 'generated');
       return dirname(real) === folder && NAME.test(basename(real));
     } catch {
       return false; // 会話の記録が無い
@@ -155,6 +160,15 @@ export class PictureBox {
   }
   private made(conversationId: string): string {
     return join(this.folderOf(conversationId), 'generated');
+  }
+}
+
+/** 1件を片付けられなくても、残りを続ける。次に開いたときにやり直す。 */
+function attempt<T>(run: () => T): T | undefined {
+  try {
+    return run();
+  } catch {
+    return undefined;
   }
 }
 
@@ -174,7 +188,7 @@ function readPicture(real: string): Picture {
     if (!opened.isFile()) throw new Error('ふつうのファイルではない');
     // 確かめてから開くまでに、途中のフォルダーをリンクに替えられていないか
     const now = statSync(real);
-    if (realpathSync(real) !== real || now.ino !== opened.ino || now.dev !== opened.dev) {
+    if (realpathSync.native(real) !== real || now.ino !== opened.ino || now.dev !== opened.dev) {
       throw new Error('確かめている間に、ファイルが替わった');
     }
     if (opened.size > MAX_PICTURE) throw new Error(TOO_BIG);

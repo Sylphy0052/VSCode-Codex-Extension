@@ -1085,15 +1085,21 @@ describe('Antigravityが作った画像', () => {
     expect(shown()).toEqual([{ path }]);
   });
 
-  /** 下位のエージェントを始めた記録。1.6.7のCLIが残す形。 */
-  const spawn = (parent: string, child: string, more: Raw = {}): void => {
+  /** 下位のエージェントを始めた記録。1.6.7のCLIが残す形。toolsは、1回に呼んだ道具。 */
+  const spawn = (parent: string, children: string[], tools = ['invoke_subagent']): void => {
     const folder = join(brain, parent, '.system_generated', 'logs');
     mkdirSync(folder, { recursive: true });
-    const made = `{\n  "conversationId":  "${child}"\n}\nThe subagent will send you a message`;
     const times = 'Created At: 2027-01-02T09:55:33+09:00\nCompleted At: 2027-01-02T09:55:34+09:00';
-    const content = `${times}\nCreated the following subagent:\n${made}`;
-    const step = { source: 'MODEL', type: 'GENERIC', content, ...more };
-    writeFileSync(join(folder, 'transcript_full.jsonl'), `${JSON.stringify(step)}\n{"壊れ`);
+    const calls = tools.map((name) => ({ name }));
+    const steps = [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: calls },
+      ...children.map((child, at) => ({
+        ...{ step_index: 2 + at, source: 'MODEL', type: 'GENERIC' },
+        content: `${times}\nCreated the following subagent:\n{\n  "conversationId":  "${child}"\n}`,
+      })),
+    ];
+    const lines = steps.map((step) => JSON.stringify(step));
+    writeFileSync(join(folder, 'transcript_full.jsonl'), `${lines.join('\n')}\n{"壊れ`);
   };
   const idOf = (letter: string): string =>
     [8, 4, 4, 4, 12].map((count) => letter.repeat(count)).join('-');
@@ -1109,12 +1115,10 @@ describe('Antigravityが作った画像', () => {
     const [child, grandchild, other, forged] = ['a', 'b', 'c', 'd'].map(idOf) as [
       ...[string, string, string, string],
     ];
-    spawn('s1', child);
-    spawn(child, grandchild);
-    // 道具の出力の中に、同じ文があっても信じない
-    spawn(grandchild, forged, {
-      content: `出力\nCreated the following subagent:\n"conversationId": "${forged}"`,
-    });
+    // 同時に呼んだほかの道具が、同じ形の文を返しても信じない
+    spawn('s1', [forged, child], ['call_mcp_tool', 'invoke_subagent']);
+    spawn(child, [grandchild]);
+    spawn(grandchild, [forged], ['call_mcp_tool']);
     const paths = [child, grandchild, other, forged].map(putIn);
     receive(say(paths.join('\n')));
     await finish();

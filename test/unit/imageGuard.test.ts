@@ -1,9 +1,19 @@
 /** 画像を作ってよいか、いつ止めるか、後に何を残すか。 */
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentProvider } from '../../src/core/agent';
 import type { Conversation } from '../../src/core/conversation';
+import { PictureBox } from '../../src/core/image/box';
 import { ImageDesk } from '../../src/core/image/desk';
 import { OldRecords } from '../../src/core/lineage/old';
 import { ConversationStore } from '../../src/core/store';
@@ -124,6 +134,28 @@ describe('利用者の発言1つにつき10枚まで', () => {
     expect((await draw()).isError).toBe(false);
   });
 
+  it('引き継いだ先は枚数を受け継ぎ、利用者の発言が届いたら数え直す', async () => {
+    const pass = async (parent: Conversation): Promise<Conversation> => {
+      const { length } = claude.starts;
+      end();
+      parent.handoff.reserve();
+      await vi.waitFor(() => expect(claude.starts).toHaveLength(length + 1));
+      const child = hub.open(parent.info.handoff?.heir ?? '');
+      if (child === undefined) throw new Error('引き継ぎ先が無い');
+      claude.emit({ type: 'text', id: 't', text: '続ける', part: 'full' });
+      return child;
+    };
+    const first = open();
+    for (let at = 0; at < 6; at++) expect((await draw()).isError).toBe(false);
+    // 1枚も作らない会話をはさんでも、受け継ぐ
+    const last = await pass(await pass(first));
+    for (let at = 0; at < 4; at++) expect((await draw()).isError).toBe(false);
+    await full();
+    end();
+    last.send('もう1枚', 'default');
+    expect((await draw()).isError).toBe(false);
+  });
+
   it('別の会話から届いた文では、数え直さない', async () => {
     const chat = open();
     for (let at = 0; at < 10; at++) await draw();
@@ -205,7 +237,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 writeFileSync(${JSON.stringify(join(folder, 'pid'))}, String(process.pid));
 const say = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
-const opened = { thread: { id: 't' }, activePermissionProfile: { id: 'agent-sessions-draw' } };
 process.on('SIGTERM', () => setTimeout(() => {
   mkdirSync(process.cwd(), { recursive: true });
   writeFileSync(process.cwd() + '/late', 'x');
@@ -214,8 +245,10 @@ process.on('SIGTERM', () => setTimeout(() => {
 }, 300));
 setInterval(() => {}, 1000);
 createInterface({ input: process.stdin }).on('line', (line) => {
-  const { id, method } = JSON.parse(line);
+  const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
+  const activePermissionProfile = { id: params?.permissions };
+  const opened = { thread: { id: 't' }, activePermissionProfile };
   say({ id, result: method === 'thread/start' ? opened : {} });
   if (method === 'turn/start') {
     say({ method: 'item/completed', params: { threadId: 't', item: ${item} } });
@@ -290,6 +323,66 @@ it.each([
   claude.onBeforeStop = () => claude.emit({ type: 'image', id: 'i1', source: { path } });
   stop(chat);
   expect(pictures(chat)).toHaveLength(1);
+});
+
+it('読める場所の組は、毎回違う名前にする。利用者の設定に同じ名前があれば使わない', async () => {
+  open();
+  await draw();
+  const before = codex.params('thread/start')['permissions'];
+  await draw();
+  expect(codex.params('thread/start')['permissions']).not.toBe(before);
+  // どの名前も、もうある設定
+  const taken = { value: {}, configurable: true, enumerable: true };
+  const permissions = new Proxy({}, { getOwnPropertyDescriptor: () => taken });
+  codex.replies = { 'config/read': { config: { permissions } } };
+  expect((await draw()).text).toContain('絞れなかった');
+  expect(codex.run.calls.map(({ method }) => method)).not.toContain('thread/start');
+});
+
+describe('綴りを区別しない置き場所', () => {
+  it('記録の場所の綴りを変えても、記録の外とはみなさない', () => {
+    const base = temporaryDir();
+    const real = join(base, 'Records');
+    const path = join(real, 'conversations', 'other', 'generated', `${'a'.repeat(32)}.png`);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, picture());
+    const { native } = realpathSync;
+    const settle = (each: string): string => each.replace(`${base}/records`, real);
+    const spy = vi
+      .spyOn(realpathSync, 'native')
+      .mockImplementation(((each: string) => native(settle(each))) as typeof native);
+    onTestFinished(() => spy.mockRestore());
+    const boxAt = (root: string) => new PictureBox(root, (id) => join(root, 'conversations', id));
+    const typed = path.replace(real, `${base}/records`);
+    for (const root of [real, join(base, 'records')]) {
+      for (const each of [path, typed]) {
+        expect(() => boxAt(root).pick('mine', base, each)).toThrow('外にある');
+        expect(boxAt(root).pick('mine', base, each, ['other']).extension).toBe('png');
+      }
+    }
+  });
+});
+
+it('消せない作業場所があっても、ほかの会話と残りを片付ける', () => {
+  const base = temporaryDir();
+  const box = new PictureBox(base, (id) => join(base, id));
+  const long = new Date(Date.now() - 2 * 60 * 60_000);
+  const put = (...names: string[]): string => {
+    const folder = join(base, ...names);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, '1.png'), 'x');
+    utimesSync(folder, long, long);
+    return folder;
+  };
+  const [locked, next, other] = [
+    put('a', 'drawing-1'),
+    put('a', 'drawing-2'),
+    put('b', 'drawing-3'),
+  ];
+  chmodSync(locked, 0o500);
+  onTestFinished(() => chmodSync(locked, 0o700));
+  box.sweep(['none', 'a', 'b']);
+  expect([locked, next, other].map((path) => existsSync(path))).toEqual([true, false, false]);
 });
 
 it('読める場所を絞れないCodexには、頼まない', async () => {

@@ -67,7 +67,7 @@ function realOf(
       // 文にある別の場所は、ファイルがあるかも確かめない
       if (!normalize(path).startsWith(`${normalize(folder)}${sep}`)) continue;
       try {
-        const real = realpathSync(path);
+        const real = realpathSync.native(path);
         if (isInside(folder, real)) return real;
       } catch (error) {
         // 無ければ、次の読み方を試す

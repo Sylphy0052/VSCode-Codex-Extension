@@ -10,11 +10,14 @@ function isExisting(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'EEXIST';
 }
 
-/** リンクをたどった先が、この場所の中か。場所が無ければ違う。 */
+/**
+ * リンクをたどった先が、この場所の中か。場所が無ければ違う。
+ * realは`realpathSync.native`で作る。大文字と小文字を区別しない置き場所では、これだけが元の綴りにそろえる。
+ */
 export function isInside(folder: string, real: string): boolean {
   let root: string;
   try {
-    root = realpathSync(folder);
+    root = realpathSync.native(folder);
   } catch {
     return false;
   }

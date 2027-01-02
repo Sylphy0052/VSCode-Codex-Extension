@@ -25,8 +25,8 @@ interface Place {
   box: PictureBox;
   /** 今は作れない理由。待つ間に変わるので、起こす直前にも見る。 */
   refusal(): string | undefined;
-  /** 利用者の最後の発言の番号。 */
-  lastWord(): string | undefined;
+  /** 利用者の最後の発言を表す文。引き継いだ後に発言が無ければ、引き継ぎ元の最後の発言。 */
+  lastWord(): string;
   /** この会話から外へ送ってよいかを確かめ、引き継いだ前の会話の番号を返す。だめなら、理由を投げる。 */
   check(): Promise<readonly string[]>;
 }
@@ -42,8 +42,8 @@ export class ImageDesk {
   /** 会話ごとの、最後に受けた頼みの終わり。 */
   private readonly last = new Map<string, Promise<unknown>>();
 
-  /** 会話ごとの、数え始めた発言と、Codexを起こした回数。 */
-  private readonly counts = new Map<string, { word: string | undefined; count: number }>();
+  /** 利用者の発言ごとの、Codexを起こした回数。 */
+  private readonly counts = new Map<string, number>();
 
   constructor(private readonly options: DrawOptions) {}
 
@@ -78,7 +78,7 @@ export class ImageDesk {
     const { box, signal } = place;
     if (signal.aborted) throw new Refusal(STOPPED);
     assertOpen(place);
-    this.count(id, place.lastWord());
+    this.count(place.lastWord());
     const cwd = box.workFolder(id);
     try {
       const images = pictures.map(({ data, extension }, at) => {
@@ -102,15 +102,14 @@ export class ImageDesk {
   }
 
   /** 1回ぶん数える。上限に届いていれば断る。 */
-  private count(id: string, word: string | undefined): void {
-    const before = this.counts.get(id);
-    const count = before?.word === word ? (before?.count ?? 0) : 0;
+  private count(word: string): void {
+    const count = this.counts.get(word) ?? 0;
     if (count >= MAX_DRAWINGS) {
       throw new Refusal(
         `利用者の発言1つにつき${MAX_DRAWINGS}枚まで。次の発言まで作れない。利用者にそう伝える`,
       );
     }
-    this.counts.set(id, { word, count: count + 1 });
+    this.counts.set(word, count + 1);
   }
 }
 
