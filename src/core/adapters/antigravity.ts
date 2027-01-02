@@ -135,7 +135,7 @@ class AntigravitySession implements AgentSession {
   private saidId = '';
   /** 作った画像を、最後に探した時刻。 */
   private lookedAt = Date.now();
-  /** 最後に探した後に、下位のエージェントを始めたか。 */
+  /** 下位のエージェントを始めたことがあるか。次の応答の間に画像を作り終えることもあるので、戻さない。 */
   private hasSpawned = false;
   /** 途中へ伝えて、まだ読まれていない指示と、伝えたときに届いていた文の番号。 */
   private readonly told = new Map<string, string>();
@@ -575,7 +575,7 @@ class AntigravitySession implements AgentSession {
   private showPictures(): void {
     const { said, turn, run, ref, lookedAt, hasSpawned } = this;
     const { brain = BRAIN } = this.options;
-    [this.said, this.lookedAt, this.hasSpawned] = ['', Date.now(), false];
+    [this.said, this.lookedAt] = ['', Date.now()];
     if (ref === undefined) return;
     const told = picturesIn(said, brain);
     const lose = (reason: string): void => this.start.emit({ type: 'imageLost', reason });

@@ -3,7 +3,7 @@
  */
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, normalize, sep } from 'node:path';
+import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isInside } from '../files';
 
@@ -61,19 +61,30 @@ export function picturesIn(text: string, folder: string): Found {
 export function newPicturesIn(folders: readonly string[], since: number): Found {
   const made: { path: string; at: number }[] = [];
   let problem: string | undefined;
-  for (const folder of folders) {
+  // 1つを読めなくても、残りは出す
+  const attempt = <T>(read: () => T): T | undefined => {
     try {
-      for (const entry of readdirSync(folder, { withFileTypes: true })) {
-        if (!entry.isFile() || !/\.(?:png|jpe?g|webp)$/i.test(entry.name)) continue;
+      return read();
+    } catch (error) {
+      if (!ABSENT.has((error as NodeJS.ErrnoException).code ?? '')) problem ??= reasonOf(error);
+      return undefined;
+    }
+  };
+  for (const folder of folders) {
+    for (const entry of attempt(() => readdirSync(folder, { withFileTypes: true })) ?? []) {
+      if (!entry.isFile() || !/\.(?:png|jpe?g|webp)$/i.test(entry.name)) continue;
+      attempt(() => {
         const path = realpathSync.native(join(folder, entry.name));
         const at = statSync(path).mtimeMs;
         if (at >= since) made.push({ path, at });
-      }
-    } catch (error) {
-      if (!ABSENT.has((error as NodeJS.ErrnoException).code ?? '')) problem ??= reasonOf(error);
+      });
     }
   }
   const paths = made.sort((a, b) => a.at - b.at).map(({ path }) => path);
+  const rest = paths.slice(MAX_FOUND);
+  if (rest.length > 0) {
+    problem ??= `1度に出すのは${MAX_FOUND}枚まで。残りの${rest.length}枚は${dirname(rest[0] ?? '')}にある`;
+  }
   return { paths: paths.slice(0, MAX_FOUND), ...(problem === undefined ? {} : { problem }) };
 }
 

@@ -1133,29 +1133,46 @@ describe('Antigravityが作った画像', () => {
     expect(shown()).toEqual(paths.slice(0, 2).map((path) => ({ path })));
   });
 
-  it('文に場所が無くても、前の応答の後に増えた画像を、作った順に出す', async () => {
-    put('old.jpg');
-    utimesSync(join(brain, 's1', 'old.jpg'), 1, 1);
+  /** ファイルの時刻を、今からのミリ秒でそろえる。 */
+  const age = (path: string, ms: number): void => utimesSync(path, 1, (Date.now() + ms) / 1_000);
+
+  it('文に場所が無くても、前に探した後に増えた画像を、作った順に出す', async () => {
+    age(put('old.jpg'), -1_000);
     const session = await begin('default');
     const [child, other] = [idOf('a'), idOf('b')];
     spawn('s1', [child]);
     receive(tool('t1', 'invoke_subagent', { Role: '絵' }, 'completed'));
-    const first = putIn(child);
-    utimesSync(first, new Date(), new Date(Date.now() + 1_000));
-    const second = put('cat_1.jpg');
-    utimesSync(second, new Date(), new Date(Date.now() + 2_000));
+    // 始めた時より後で、探す時より前
+    await new Promise((done) => setTimeout(done, 30));
+    const [second, first] = [put('cat_1.jpg'), putIn(child)];
+    age(first, -10);
     putIn(other);
     writeFileSync(join(brain, 's1', 'plan.md'), '計画');
     symlinkSync(join(brain, other, 'a.jpg'), join(brain, 's1', 'link.jpg'));
+    await new Promise((done) => setTimeout(done, 10));
     receive(say('できた'));
     await finish();
     expect(shown()).toEqual([{ path: first }, { path: second }]);
-    for (const path of [first, second]) utimesSync(path, 1, 1);
+
+    // 前に出した物は出さず、下位のエージェントが次の応答の間に作り終えた物は出す
     session.send('ありがとう', 'default');
     await settle();
+    const late = join(brain, child, 'late.jpg');
+    writeFileSync(late, picture('jpg'));
     receive(say('どういたしまして'));
     await finish();
-    expect(shown()).toHaveLength(2);
+    expect(shown().slice(2)).toEqual([{ path: late }]);
+  });
+
+  it('1度に増えた画像が多ければ、残りの場所を知らせる', async () => {
+    await begin('default');
+    for (let at = 0; at < 12; at += 1) put(`cat_${at}.jpg`);
+    receive(say('できた'));
+    await finish();
+    expect(shown()).toHaveLength(10);
+    const lost = events.find(({ type }) => type === 'imageLost');
+    const reason = expect.stringContaining(`残りの2枚は${join(brain, 's1')}にある`);
+    expect(lost).toEqual({ type: 'imageLost', reason });
   });
 
   it('増えた画像を探せなければ知らせる', async () => {
