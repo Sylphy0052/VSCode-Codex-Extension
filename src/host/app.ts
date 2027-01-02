@@ -62,9 +62,15 @@ export function startApp(
     vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER).fsPath,
     firstChoice,
   );
-  const workLog = new WorkLog(workLogPlace, (reason) => warnUnlogged('日報の記録', reason));
+  let isClosed = false;
+  subscriptions.push({ dispose: () => void (isClosed = true) });
+  // 閉じるときに書く物もある。書けなくても、閉じた後には知らせない
+  const warnLog = (name: string) => (reason: string) => {
+    if (!isClosed) warnUnlogged(name, reason);
+  };
+  const workLog = new WorkLog(workLogPlace, warnLog('日報の記録'));
   const usageFolder = vscode.Uri.joinPath(globalStorageUri, STORE_FOLDER, USAGE_FOLDER).fsPath;
-  const usageLog = new UsageLog(usageFolder, (reason) => warnUnlogged('使用量の記録', reason));
+  const usageLog = new UsageLog(usageFolder, warnLog('使用量の記録'));
   void sweepUsage(usageFolder, new Date());
   const hub = new ConversationHub(store, providers, {
     onReveal: (id) => chats.reveal(id),
@@ -225,7 +231,8 @@ export function startApp(
       // VS Codeはこの後にsubscriptionsも片付ける。同じ順に片付け、2度呼ばれても困らない物だけをここに置く
       for (const each of [notifier, watch, clis, hub]) each.dispose();
     } finally {
-      await settle(SETTLE_MS);
+      // 途中で閉じた応答の記録も、書き終えるのを待つ
+      await Promise.all([settle(SETTLE_MS), usageLog.settled(), workLog.settled()]);
     }
   };
 }

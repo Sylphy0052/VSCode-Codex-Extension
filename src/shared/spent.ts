@@ -14,6 +14,11 @@ export interface Tokens {
 export interface Spent extends Tokens {
   model: string;
 }
+/** CLIを動かしたが、使った量の知らせが届かなかった1件。0とは分ける。 */
+export interface Unmeasured {
+  model: string;
+  isUnknown: true;
+}
 /** 会話の累計。鍵はモデル。 */
 export type Totals = Readonly<Record<string, Tokens>>;
 
@@ -24,20 +29,25 @@ export const PERIODS: Record<Period, { name: string; days: number }> = {
   week: { name: '7日', days: 7 },
   month: { name: '30日', days: 30 },
 };
+export interface UsageRow extends Spent {
+  /** 金額の分からない応答が混ざっていて、costUsdが一部だけの合計か。 */
+  isCostPartial?: true;
+}
 export interface UsageTable {
   /** モデルごとの合計。多い順。 */
-  rows: Spent[];
+  rows: UsageRow[];
   /** そのうち、題と、流れに残さない質問の分。 */
   asked?: Tokens;
   /** そのうち、画像の生成の分。 */
   drawn?: Tokens;
-  /** 量が分からなかった画像の生成の数。rowsには入っていない。 */
-  unknown?: number;
+  /** 量が分からなかった物の数。rowsには入っていない。 */
+  unknown?: { answers: number; asked: number; drawn: number };
 }
 /** 記録が無いCLIの表は無い。 */
 export type UsageTables = Record<Period, Partial<Record<CliId, UsageTable>>>;
-/** problem: 読めなかった理由。 */
-export type UsageView = { tables: UsageTables } | { problem: string };
+/** broken: 読めずに飛ばした行の数。problem: 記録を読めなかった理由。 */
+export type UsageView =
+  { tables: UsageTables; broken: Record<Period, number> } | { problem: string };
 
 /** 2つの量を足す。金額は、どちらにも無ければ無い。 */
 export function addTokens(a: Tokens, b: Tokens): Tokens {

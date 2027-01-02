@@ -1084,7 +1084,9 @@ describe('Claude Codeの使った量', () => {
     usage: { input_tokens: 0, output_tokens: own },
   });
   const outputs = (): unknown[] =>
-    events.flatMap((each) => (each.type === 'spent' ? each.models.map((m) => m.output) : []));
+    events.flatMap((each) =>
+      each.type === 'spent' ? each.models.map((m) => ('output' in m ? m.output : '不明')) : [],
+    );
 
   it('応答の終わりごとに、増えた分を、終わりより先に知らせる', () => {
     receive(result(10, 10), result(15, 5));
@@ -1114,8 +1116,32 @@ describe('Claude Codeの使った量', () => {
     expect(onTotals).toHaveBeenCalledWith({
       haiku: { input: 1, cacheRead: 0, cacheWrite: 0, output: 15, costUsd: 15 },
     });
-    begin({});
-    receive(result(20, 3));
-    expect(outputs()).toEqual([5, 3]);
+  });
+
+  it('数えたことの無い会話を再開したら、拡張機能が数え始める前の分を入れない', () => {
+    provider.start({
+      ...{ cwd: '/work', mode: 'default', resume: 's1', onSession: () => undefined },
+      emit: (event) => void events.push(event),
+    });
+    receive(result(20, 3), result(24, 4));
+    expect(outputs()).toEqual([3, 4]);
+  });
+
+  it('使った分が無ければ、無いと知らせる。中断して累計が増えなければ、分からないので知らせない', () => {
+    receive(result(10, 10), result(10, 0), { ...result(10, 0), modelUsage: {} });
+    const spent = () => events.filter(({ type }) => type === 'spent');
+    expect(spent().slice(1)).toEqual([
+      { type: 'spent', models: [] },
+      { type: 'spent', models: [] },
+    ]);
+    const halt = (output: number): void => {
+      session.send('頼む', 'plan');
+      session.interrupt();
+      receive({ ...result(output, 0), subtype: 'error_during_execution', is_error: true });
+    };
+    halt(10);
+    expect(spent()).toHaveLength(3);
+    halt(12);
+    expect(outputs()).toEqual([10, 2]);
   });
 });

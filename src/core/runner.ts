@@ -49,6 +49,8 @@ export interface RunnerHost {
   handle(event: AgentEvent): void;
   /** 渡した発言を、CLIが読まないまま止まる。 */
   onUnread(): void;
+  /** CLIを止めて手放す直前。isUnread: 発言が、CLIに渡っていないか。 */
+  onStopping(isUnread: boolean): void;
   /** CLIを手放した。待っていた要求も、書きかけの本文も、もう続かない。 */
   onDropped(): void;
 }
@@ -175,6 +177,7 @@ export class Runner {
     this.preparing = false;
     if (this.running !== undefined && this.host.holdOwner()) this.host.talk.stopAgents();
     if (this.host.holdOwner()) this.running?.beforeStop?.();
+    this.host.onStopping(isUnread || this.running === undefined);
     this.run = '';
     this.left = this.finished;
     this.watchLeaving(this.running?.pid);

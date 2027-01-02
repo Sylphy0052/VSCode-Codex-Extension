@@ -1,5 +1,5 @@
 /** 使ったトークンの量の記録と集計。CLIごとの数え方は、それぞれのCLIのテストにもある。 */
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as vscode from 'vscode';
@@ -61,16 +61,37 @@ describe('Claude Codeの累計から、増えた分を出す', () => {
     expect(three?.spent).toEqual([{ model: 'haiku', ...tokens(2, 37012, 313, 3), costUsd: 0.25 }]);
   });
 
-  it('差が応答の本体の分より小さければ、0から数え直されたとみなす', () => {
+  it('累計のどれかが前より減ったときだけ、0から数え直されたとみなす', () => {
     const before = { haiku: { ...tokens(100, 100, 100, 100), costUsd: 9 } };
-    // 出力だけが足りない。ほかの欄は、前より大きい
-    const given = result({ haiku: [500, 500, 500, 105, 0.5] }, [5, 5, 5, 6]);
+    // 出力だけが減った。ほかの欄は、前より大きい
+    const given = result({ haiku: [500, 500, 500, 99, 0.5] }, [5, 5, 5, 6]);
     expect(count(given, before)?.spent).toEqual([
-      { model: 'haiku', ...tokens(500, 500, 500, 105), costUsd: 0.5 },
+      { model: 'haiku', ...tokens(500, 500, 500, 99), costUsd: 0.5 },
     ]);
-    const exact = result({ haiku: [500, 500, 500, 106, 9.5] }, [5, 5, 5, 6]);
-    expect(count(exact, before)?.spent).toEqual([
-      { model: 'haiku', ...tokens(400, 400, 400, 6), costUsd: 0.5 },
+    // 応答の本体の分より差が小さくても、減っていなければ続き。累計の全体を、もう1度足さない
+    const short = result({ haiku: [500, 500, 500, 100, 9.5] }, [5, 5, 5, 6]);
+    expect(count(short, before)?.spent).toEqual([
+      { model: 'haiku', ...tokens(400, 400, 400, 0), costUsd: 0.5 },
+    ]);
+  });
+
+  // 数は、2.1.358で中断し、通信を切り、ログインを外した実際の応答から取った。どれも`usage`は0で届く
+  it('中断した応答も、累計の差を数える。差が無ければ、使った分は無い', () => {
+    const before = { haiku: { ...tokens(2, 0, 36750, 46), costUsd: 1 } };
+    const none: Row = [0, 0, 0, 0];
+    const halted = result({ haiku: [4, 36750, 36992, 242, 1.5] }, none);
+    expect(count(halted, before)?.spent).toEqual([
+      { model: 'haiku', ...tokens(2, 36750, 242, 196), costUsd: 0.5 },
+    ]);
+    const offline = result({ haiku: [2, 0, 36750, 46, 1] }, none);
+    expect(count(offline, before)).toEqual({ totals: before, spent: [] });
+    expect(count(result({}, none), before)).toEqual({ spent: [] });
+  });
+
+  it('前の累計に金額が無ければ、増えた金額を付けない', () => {
+    const given = result({ haiku: [3, 0, 0, 3, 7] }, [1, 0, 0, 1]);
+    expect(count(given, { haiku: tokens(2, 0, 0, 2) })?.spent).toEqual([
+      { model: 'haiku', ...tokens(1, 0, 0, 1) },
     ]);
   });
 
@@ -93,8 +114,7 @@ describe('Claude Codeの累計から、増えた分を出す', () => {
     expect(count(mixed, undefined, true)?.spent).toEqual([{ model: '', ...tokens(1, 0, 0, 1) }]);
   });
 
-  it('累計が付いていない失敗では、前の累計を変えない', () => {
-    expect(count({ modelUsage: {} }, { haiku: tokens(1) })).toBeUndefined();
+  it('累計が付いていなければ、分からないとし、前の累計を変えない', () => {
     expect(count({}, { haiku: tokens(1) })).toBeUndefined();
   });
 });
@@ -156,10 +176,45 @@ describe('使用量の記録のファイル', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('90日より古い記録だけを消し、ほかの名前のファイルには触れない', async () => {
+  it('書きかけで終わったファイルには、改行を足してから書く。空行は作らない', async () => {
     const folder = temporaryDir();
-    const limit = dayBefore(NOON, 90);
-    const old = dayBefore(NOON, 91);
+    const file = join(folder, `${dayBefore(NOON, 0)}.jsonl`);
+    const log = new UsageLog(folder, vi.fn());
+    const write = async (before: string): Promise<string[]> => {
+      writeFileSync(file, before);
+      log.add(entry());
+      await log.settled();
+      return readFileSync(file, 'utf8').split('\n');
+    };
+    expect(await write('{"v":1,"書きかけ')).toEqual([
+      ...['{"v":1,"書きかけ', expect.stringContaining('"c1"') as string, ''],
+    ]);
+    expect(await write('{}\n')).toEqual(['{}', expect.stringContaining('"c1"') as string, '']);
+    expect(await write('')).toEqual([expect.stringContaining('"c1"') as string, '']);
+  });
+
+  it('日付が変わった最初の書き込みで、古い記録を消す。同じ日には繰り返さない', async () => {
+    const folder = temporaryDir();
+    const log = new UsageLog(folder, vi.fn());
+    const old = join(folder, '2020-01-01.jsonl');
+    const addOn = (date: number): Promise<void> => {
+      writeFileSync(old, '');
+      log.add(entry({ at: new Date(2027, 0, date) }));
+      return log.settled();
+    };
+    await addOn(2);
+    await vi.waitFor(() => expect(existsSync(old)).toBe(false));
+    await addOn(2);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(existsSync(old)).toBe(true);
+    await addOn(3);
+    await vi.waitFor(() => expect(existsSync(old)).toBe(false));
+  });
+
+  it('今日を含む90日より古い記録だけを消し、ほかの名前のファイルには触れない', async () => {
+    const folder = temporaryDir();
+    const limit = dayBefore(NOON, 89);
+    const old = dayBefore(NOON, 90);
     const others = ['memo.txt', `${old}.jsonl.bak`, `x${old}.jsonl`, '2020-1-1.jsonl'];
     for (const name of [`${limit}.jsonl`, `${old}.jsonl`, '2020-01-01.jsonl', ...others])
       writeFileSync(join(folder, name), '');
@@ -185,7 +240,7 @@ describe('使用量の集計', () => {
       day: dayBefore(NOON, back),
       text: textOf(entry({ models: [spent(`${back}日前`, 1)] })),
     }));
-    const tables = summarize(days, NOON);
+    const { tables } = summarize(days, NOON);
     const models = (period: keyof typeof tables) =>
       tables[period].claude?.rows.map(({ model }) => model);
     expect(models('today')).toEqual(['0日前']);
@@ -200,24 +255,29 @@ describe('使用量の集計', () => {
       entry({ models: [spent('a', 20, 0.25)], purpose: 'title' }),
       entry({ models: [spent('a', 5)], purpose: 'ask' }),
       entry({ cli: 'codex', models: [spent('g', 7)], purpose: 'image' }),
-      entry({ cli: 'codex', models: [{ model: 'g', isUnknown: true }], purpose: 'image' }),
+      ...([undefined, undefined, 'title', 'ask', 'ask', 'image'] as const).map((purpose) =>
+        entry({
+          ...{ cli: 'codex', models: [{ model: 'g', isUnknown: true }] },
+          ...(purpose === undefined ? {} : { purpose }),
+        }),
+      ),
     );
-    const { today } = summarize([{ day: dayBefore(NOON, 0), text }], NOON);
+    const { today } = summarize([{ day: dayBefore(NOON, 0), text }], NOON).tables;
     expect(today.claude).toEqual({
       rows: [
         { model: 'b', ...tokens(100, 1, 2, 3) },
-        { model: 'a', ...tokens(35, 3, 6, 9), costUsd: 0.75 },
+        { model: 'a', ...tokens(35, 3, 6, 9), costUsd: 0.75, isCostPartial: true },
       ],
       asked: { ...tokens(25, 2, 4, 6), costUsd: 0.25 },
     });
     expect(today.codex).toEqual({
       rows: [{ model: 'g', ...tokens(7, 1, 2, 3) }],
       drawn: tokens(7, 1, 2, 3),
-      unknown: 1,
+      unknown: { answers: 2, asked: 3, drawn: 1 },
     });
   });
 
-  it('壊れた行は飛ばし、残りを数える', () => {
+  it('壊れた行は飛ばして数を出し、残りを数える。空行は数えない', () => {
     const [line] = usageLines(entry({ models: [spent('a', 10)] }));
     const broken = [
       '{"v":1,"cli":',
@@ -227,14 +287,17 @@ describe('使用量の集計', () => {
       ),
     ];
     const text = [...broken, JSON.stringify(line), ''].join('\n');
-    const { today } = summarize([{ day: dayBefore(NOON, 0), text }], NOON);
-    expect(today.claude?.rows).toEqual([{ model: 'a', ...tokens(10, 1, 2, 3) }]);
+    const days = [0, 6, 29].map((back) => ({ day: dayBefore(NOON, back), text }));
+    const { tables, broken: counts } = summarize(days, NOON);
+    expect(tables.today.claude?.rows).toEqual([{ model: 'a', ...tokens(10, 1, 2, 3) }]);
+    expect(counts).toEqual({ today: 7, week: 14, month: 21 });
   });
 
   it('記録が無ければ空にし、読めなければ理由を返す', async () => {
     const folder = temporaryDir();
     expect(await readUsage(join(folder, 'none'), NOON)).toEqual({
       tables: { today: {}, week: {}, month: {} },
+      broken: { today: 0, week: 0, month: 0 },
     });
     writeFileSync(join(folder, `${dayBefore(NOON, 29)}.jsonl`), textOf(entry()));
     expect(await readUsage(folder, NOON)).toMatchObject({ tables: { week: {}, month: {} } });
@@ -307,6 +370,116 @@ describe('会話から使用量の記録へ渡す物', () => {
   });
 });
 
+describe('量の知らせを1度も受けずに終わった作業', () => {
+  let cli: FakeProvider;
+  let entries: UsageEntry[];
+  let chat: Conversation;
+  let options: Parameters<typeof Conversation.create>[1];
+  const UNKNOWN = { models: [{ isUnknown: true }] };
+  beforeEach(() => {
+    cli = new FakeProvider();
+    entries = [];
+    options = {
+      ...{ store: new ConversationStore(temporaryDir()), provider: cli, owner: 'a' },
+      onChange: () => undefined,
+      onPlan: () => undefined,
+      spend: (each) => void entries.push(each),
+    };
+    chat = Conversation.create({ cli: 'claude', cwd: '/work' }, options);
+    onTestFinished(() => chat.dispose());
+    chat.send('頼む', 'default');
+  });
+  const reply = () => cli.emit({ type: 'text', id: 't', text: '書いた。', part: 'full' });
+  const end = (interrupted = false) => cli.emit({ type: 'end', interrupted });
+  const spend = () => cli.emit({ type: 'spent', models: [{ model: 'm', ...tokens(1) }] });
+
+  it.each<[string, () => void]>([
+    ['終わり', () => end()],
+    ['中断', () => end(true)],
+    ['応答の途中の失敗', () => cli.emit({ type: 'failure', message: '切れた', fatal: false })],
+    ['CLIの停止', () => cli.emit({ type: 'failure', message: '落ちた', fatal: true })],
+    ['会話を閉じる', () => chat.dispose()],
+  ])('%sのとき、分からない1件を残す', (_, finish) => {
+    reply();
+    finish();
+    expect(entries).toMatchObject([UNKNOWN]);
+    expect(entries[0]?.purpose).toBeUndefined();
+    chat.dispose();
+    expect(entries).toHaveLength(1);
+  });
+
+  it('1度でも届けば残さない。使った分が無いという知らせも同じ', () => {
+    reply();
+    spend();
+    end();
+    chat.send('次', 'default');
+    cli.emit({ type: 'spent', models: [] });
+    end();
+    chat.dispose();
+    expect(entries.flatMap(({ models }) => models)).toEqual([{ model: 'm', ...tokens(1) }]);
+  });
+
+  it('裏で頼んだ分が届いても、応答の分が届いたことにはしない', () => {
+    reply();
+    cli.emit({ type: 'spent', purpose: 'title', models: [{ model: 'm', ...tokens(1) }] });
+    end(true);
+    expect(entries).toMatchObject([{ purpose: 'title' }, UNKNOWN]);
+  });
+
+  it('前の作業で届いていても、次の作業は別に数える', () => {
+    spend();
+    end();
+    chat.send('次', 'default');
+    reply();
+    end(true);
+    expect(entries).toMatchObject([{ models: [{ model: 'm' }] }, UNKNOWN]);
+  });
+
+  it('ほかのウィンドウが引き取ったら、手放したウィンドウが1件を残す', () => {
+    reply();
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+    });
+    onTestFinished(() => kill.mockRestore());
+    const taken: UsageEntry[] = [];
+    const other = Conversation.load(chat.info.id, {
+      ...{ ...options, owner: 'b', spend: (each: UsageEntry) => void taken.push(each) },
+    });
+    onTestFinished(() => other?.dispose());
+    other?.poll();
+    chat.poll();
+    expect(chat.isRemote).toBe(true);
+    expect(entries).toMatchObject([UNKNOWN]);
+    expect(taken).toEqual([]);
+  });
+
+  it('発言を読む前に届いた量は、その作業の分にしない', () => {
+    cli.hasUnread = true;
+    spend();
+    cli.hasUnread = false;
+    end(true);
+    expect(entries).toMatchObject([{ models: [{ model: 'm' }] }, UNKNOWN]);
+  });
+
+  it('渡す前に閉じた発言と、起動の失敗は数えない', () => {
+    cli.hasUnread = true;
+    chat.dispose();
+    cli.failToStart = new Error('起動できない');
+    const failed = Conversation.create({ cli: 'claude', cwd: '/work' }, options);
+    failed.send('頼む', 'default');
+    failed.dispose();
+    expect(entries).toEqual([]);
+  });
+
+  it('AIに頼む前の失敗と、読まれなかった発言は数えない', () => {
+    cli.emit({ type: 'failure', message: 'ログインしていない', fatal: false });
+    chat.send('次', 'default');
+    cli.emit({ type: 'unread' });
+    end();
+    expect(entries).toEqual([]);
+  });
+});
+
 it('引き継ぎの判定のために聞いた分を、目的を付けて記録する', async () => {
   const cli = new FakeProvider();
   const entries: UsageEntry[] = [];
@@ -328,14 +501,15 @@ it('引き継ぎの判定のために聞いた分を、目的を付けて記録�
   cli.emit({ type: 'text', id: 't', text: '次は測る。', part: 'full' });
   cli.emit({ type: 'end', interrupted: false });
   cli.emit({ type: 'context', used: 90, compactAt: 100 });
-  await vi.waitFor(() => expect(entries).toHaveLength(1));
-  expect(entries[0]).toMatchObject({
+  const asked = () => entries.find(({ purpose }) => purpose === 'ask');
+  await vi.waitFor(() => expect(asked()).toBeDefined());
+  expect(asked()).toMatchObject({
     ...{ purpose: 'ask', conversation: chat.info.id, models: [{ model: 'm', input: 3 }] },
   });
 });
 
 describe('画面からの使用量の記録', () => {
-  function start(): { folder: string; cli: FakeProvider; command(name: string): void } {
+  function start() {
     vi.clearAllMocks();
     mock.panels.length = 0;
     const storage = temporaryDir();
@@ -351,11 +525,12 @@ describe('画面からの使用量の記録', () => {
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, '2020-01-01.jsonl'), '');
     const cli = new FakeProvider();
-    startApp(context, new Map<CliId, FakeProvider>([['claude', cli]]), undefined, () => '/none/x');
+    const clis = new Map<CliId, FakeProvider>([['claude', cli]]);
+    const close = startApp(context, clis, undefined, () => '/none/x');
     const calls = vi.mocked(vscode.commands.registerCommand).mock.calls;
     const command = (name: string): void =>
       void calls.findLast(([each]) => each === `agentSessions.${name}`)?.[1]();
-    return { folder, cli, command };
+    return { folder, cli, command, close };
   }
   const ask = (command: (name: string) => void): void => {
     command('newChat');
@@ -388,6 +563,15 @@ describe('画面からの使用量の記録', () => {
     mock.panels.at(-1)?.receive({ type: 'refresh' });
     await vi.waitFor(() => expect(usages()).toHaveLength(2));
     expect(usages()[1]).toMatchObject(rowsOf(2));
+  });
+
+  it('応答の途中でウィンドウを閉じたら、分からない1件を、書き終えてから閉じる', async () => {
+    const { folder, cli, command, close } = start();
+    await vi.waitFor(() => expect(readdirSync(folder)).toEqual([]));
+    ask(command);
+    cli.emit({ type: 'text', id: 't', text: '書いた。', part: 'full' });
+    await close();
+    expect(linesIn(folder, dayBefore(new Date(), 0))).toMatchObject([{ unknown: true }]);
   });
 
   it('書けなければ、理由を1回だけ知らせる', async () => {

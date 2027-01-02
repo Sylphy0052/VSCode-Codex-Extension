@@ -990,6 +990,7 @@ describe('Antigravityへの、流れに残さない質問', () => {
     hasGuard = true,
     refusals: string[] = [],
     onSpent: (models: unknown) => void = () => undefined,
+    usage: Raw | null = USAGE,
   ): Promise<string> | undefined =>
     antigravityProvider({
       command: () => 'agy',
@@ -1011,7 +1012,7 @@ describe('Antigravityへの、流れに残さない質問', () => {
               if (hasGuard) writeFileSync(seenFile(askFolder(folder), 'fork1'), '');
               updates.forEach((each) => line.onMessage(each));
             }
-            const result = { sessionId: 'fork1', stopReason: 'end_turn', usage: USAGE };
+            const result = { sessionId: 'fork1', stopReason: 'end_turn', usage };
             line.onMessage({ id, result });
           });
           return true;
@@ -1024,6 +1025,14 @@ describe('Antigravityへの、流れに残さない質問', () => {
     const onSpent = vi.fn();
     await expect(askWith([], true, [], onSpent)).rejects.toThrow('答えを返さなかった');
     expect(onSpent.mock.calls).toEqual([[[SPENT]]]);
+  });
+
+  it('質問を渡した後に量が届かなければ、分からないと知らせる。渡す前の失敗は数えない', async () => {
+    const onSpent = vi.fn();
+    expect(await askWith([say('型')], true, [], onSpent, null)).toBe('型');
+    expect(onSpent.mock.calls).toEqual([[[{ model: '', isUnknown: true }]]]);
+    await expect(askWith([], true, ['断る'], onSpent)).rejects.toThrow('断る');
+    expect(onSpent).toHaveBeenCalledTimes(1);
   });
 
   it('全部の道具を断る見張りを付けた複製に聞き、複製の番号を残す', async () => {

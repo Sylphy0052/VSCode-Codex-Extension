@@ -27,6 +27,8 @@ export function askAntigravity(
   mkdirSync(folder, { recursive: true });
   writeHooks({ folder, script: guard.script }, 'agent-sessions-ask', ['deny']);
   let fork = '';
+  /** 質問を渡して、量をまだ受けていないか。 */
+  let isPending = false;
   let answer = '';
   let ran = '';
   const onNotification = (method: string, params: Raw): void => {
@@ -47,8 +49,13 @@ export function askAntigravity(
     writeFileSync(forkFile(folder, id), '');
     fork = id;
     const prompt = [{ type: 'text', text: question }];
+    isPending = true;
     const result = await rpc.call('session/prompt', { sessionId: id, prompt });
-    onSpent?.(spentIn(result));
+    const models = spentIn(result);
+    if (models.length > 0) {
+      isPending = false;
+      onSpent?.(models);
+    }
     // フックが読み込まれないと、CLIは黙って道具を通す
     if (!existsSync(seenFile(folder, id))) {
       throw new Error('質問の間に道具を止める見張りが動かなかったので、答えを使わない');
@@ -58,6 +65,8 @@ export function askAntigravity(
       throw new Error('Antigravityが答えを返さなかった');
     }
     return answer.trim();
+  }).finally(() => {
+    if (isPending) onSpent?.([{ model: '', isUnknown: true }]);
   });
 }
 

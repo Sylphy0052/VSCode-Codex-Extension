@@ -484,7 +484,7 @@ class AntigravitySession implements AgentSession {
         prompt,
       });
       asked.isEnded = true;
-      // 途中へ伝えて分かれた応答にも、それぞれの分が付く。受け持ちが替わっていても数える
+      // 途中へ伝えて分かれると、前の応えには量が付かず、後の応えに全部が入る（1.6.7）。中断しても付かない
       const models = spentIn(result);
       if (run === this.run && models.length > 0) this.start.emit({ type: 'spent', models });
       if (isCurrent()) this.onTurnEnd(text(result['stopReason']));

@@ -2,11 +2,11 @@
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CliId } from '../shared/model';
-import type { Spent, Tokens } from '../shared/spent';
+import type { Spent, Tokens, Unmeasured } from '../shared/spent';
 import { DayLog } from './dayLog';
 import { localTime } from './workLog';
 
-/** 記録を残す日数。 */
+/** 記録を残す日数。今日を含む。 */
 const KEEP_DAYS = 90;
 const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
@@ -15,11 +15,6 @@ const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
  * title: 題、ask: 引き継ぎの判定などの、流れに残さない質問、image: 画像の生成。
  */
 export type Purpose = 'title' | 'ask' | 'image';
-/** CLIを動かしたが、使った量の知らせが届かなかった1件。0とは分ける。 */
-export interface Unmeasured {
-  model: string;
-  isUnknown: true;
-}
 export interface UsageEntry {
   at: Date;
   cli: CliId;
@@ -68,13 +63,24 @@ export function dayBefore(now: Date, back: number): string {
 
 export class UsageLog {
   private readonly log: DayLog;
-  constructor(folder: string, warn: (reason: string) => void) {
+  /** 最後に書いた日。 */
+  private day = '';
+
+  constructor(
+    private readonly folder: string,
+    warn: (reason: string) => void,
+  ) {
     this.log = new DayLog(() => folder, warn);
   }
 
   add(entry: UsageEntry): void {
     const lines = usageLines(entry);
-    if (lines.length > 0) this.log.add(dayBefore(entry.at, 0), lines);
+    if (lines.length === 0) return;
+    const day = dayBefore(entry.at, 0);
+    // 何日も開いたままのウィンドウでも、古い物を残さない
+    if (day !== this.day) void sweepUsage(this.folder, entry.at);
+    this.day = day;
+    this.log.add(day, lines);
   }
   settled(): Promise<void> {
     return this.log.settled();
@@ -83,7 +89,7 @@ export class UsageLog {
 
 /** 古い記録を消す。名前が日付の形でないファイルには触れない。消せなければ、次に開いたときにやり直す。 */
 export async function sweepUsage(folder: string, now: Date): Promise<void> {
-  const oldest = dayBefore(now, KEEP_DAYS);
+  const oldest = dayBefore(now, KEEP_DAYS - 1);
   const names = await readdir(folder).catch(() => []);
   const old = names.filter((name) => (DAY_FILE.exec(name)?.[1] ?? oldest) < oldest);
   await Promise.all(old.map((name) => rm(join(folder, name)).catch(() => undefined)));

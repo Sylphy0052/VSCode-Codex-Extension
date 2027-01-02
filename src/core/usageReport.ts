@@ -5,8 +5,8 @@ import { isCliId } from '../shared/model';
 import {
   addTokens,
   PERIODS,
-  type Spent,
   type Tokens,
+  type UsageRow,
   type UsageTable,
   type UsageTables,
   type UsageView,
@@ -37,47 +37,82 @@ function lineIn(text: string): UsageLine | undefined {
   return line.unknown === true || counts.every(isCount) ? (line as UsageLine) : undefined;
 }
 
+const isAsked = ({ purpose }: UsageLine): boolean => purpose === 'title' || purpose === 'ask';
+const isDrawn = ({ purpose }: UsageLine): boolean => purpose === 'image';
 const sizeOf = ({ input, cacheRead, cacheWrite, output }: Tokens): number =>
   input + cacheRead + cacheWrite + output;
 const NONE: Tokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 const sumOf = (lines: readonly Measured[]): Tokens => lines.reduce<Tokens>(addTokens, NONE);
 
+function rowOf(model: string, lines: readonly Measured[]): UsageRow {
+  const isPartial =
+    lines.some(({ costUsd }) => costUsd === undefined) &&
+    lines.some(({ costUsd }) => costUsd !== undefined);
+  return { model, ...sumOf(lines), ...(isPartial ? { isCostPartial: true } : {}) };
+}
+
 function tableOf(lines: readonly UsageLine[]): UsageTable {
   const measured = lines.filter((line): line is Measured => !('unknown' in line));
   const rows = [...new Set(measured.map(({ model }) => model))]
-    .map((model): Spent => ({ model, ...sumOf(measured.filter((line) => line.model === model)) }))
+    .map((model) =>
+      rowOf(
+        model,
+        measured.filter((line) => line.model === model),
+      ),
+    )
     .sort((a, b) => sizeOf(b) - sizeOf(a));
-  const asked = measured.filter(({ purpose }) => purpose === 'title' || purpose === 'ask');
-  const drawn = measured.filter(({ purpose }) => purpose === 'image');
-  const unknown = lines.length - measured.length;
+  const asked = measured.filter(isAsked);
+  const drawn = measured.filter(isDrawn);
+  const lost = lines.filter((line) => 'unknown' in line);
+  const unknown = {
+    answers: lost.filter(({ purpose }) => purpose === undefined).length,
+    asked: lost.filter(isAsked).length,
+    drawn: lost.filter(isDrawn).length,
+  };
   return {
     rows,
     ...(asked.length === 0 ? {} : { asked: sumOf(asked) }),
     ...(drawn.length === 0 ? {} : { drawn: sumOf(drawn) }),
-    ...(unknown === 0 ? {} : { unknown }),
+    ...(lost.length === 0 ? {} : { unknown }),
   };
 }
 
 /** 期間は、ファイルの日付で分ける。 */
-export function summarize(days: readonly UsageDay[], now: Date): UsageTables {
+export function summarize(
+  days: readonly UsageDay[],
+  now: Date,
+): Extract<UsageView, { tables: unknown }> {
   const all = days.flatMap(({ day, text }) =>
-    text.split('\n').flatMap((each) => {
-      const line = lineIn(each);
-      return line === undefined ? [] : [{ day, line }];
-    }),
+    text
+      .split('\n')
+      .filter((each) => each !== '')
+      .map((each) => ({ day, line: lineIn(each) })),
   );
-  const tablesOf = (count: number): UsageTables['today'] => {
+  const linesOf = (count: number): (UsageLine | undefined)[] => {
     const [first, last] = [dayBefore(now, count - 1), dayBefore(now, 0)];
-    const lines = all.filter(({ day }) => day >= first && day <= last).map(({ line }) => line);
+    return all.filter(({ day }) => day >= first && day <= last).map(({ line }) => line);
+  };
+  const brokenIn = (count: number): number =>
+    linesOf(count).filter((line) => line === undefined).length;
+  const tablesOf = (count: number): UsageTables['today'] => {
+    const lines = linesOf(count).filter((line) => line !== undefined);
     const clis = [...new Set(lines.map(({ cli }) => cli))];
     return Object.fromEntries(
       clis.map((cli) => [cli, tableOf(lines.filter((line) => line.cli === cli))]),
     );
   };
+  const { today, week, month } = PERIODS;
   return {
-    today: tablesOf(PERIODS.today.days),
-    week: tablesOf(PERIODS.week.days),
-    month: tablesOf(PERIODS.month.days),
+    tables: {
+      today: tablesOf(today.days),
+      week: tablesOf(week.days),
+      month: tablesOf(month.days),
+    },
+    broken: {
+      today: brokenIn(today.days),
+      week: brokenIn(week.days),
+      month: brokenIn(month.days),
+    },
   };
 }
 
@@ -88,7 +123,7 @@ export async function readUsage(folder: string, now: Date): Promise<UsageView> {
     const days = await Promise.all(
       names.map(async (day) => ({ day, text: await textIn(join(folder, `${day}.jsonl`)) })),
     );
-    return { tables: summarize(days, now) };
+    return summarize(days, now);
   } catch (error) {
     return { problem: redact(error instanceof Error ? error.message : String(error)) };
   }

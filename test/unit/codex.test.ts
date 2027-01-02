@@ -1460,7 +1460,32 @@ describe('Codexの使った量', () => {
     ]);
   });
 
-  it('複製への質問は、複製の応答の分だけを、答えられなくても数える', async () => {
+  it.each<[string, (session: AgentSession) => void]>([
+    ['応答が終わった', () => receive(turn('turn/completed', 'side', 't9'))],
+    ['止める', (session) => session.beforeStop?.()],
+    ['権限を変えてCLIを作り直す', (session) => session.send('計画して', 'plan')],
+  ])(
+    '題の量が届かないまま%sとき、分からない1件を、目的を付けて1回だけ知らせる',
+    async (_, finish) => {
+      results['model/list'] = { data: [{ id: 'gpt-6-luna' }] };
+      const session = await begin('default');
+      receive(end('completed'));
+      results['thread/start'] = { thread: { id: 'side' } };
+      void session.title?.('索引を作って')?.catch(() => undefined);
+      await settle();
+      receive(turn('turn/started', 'side', 't9'));
+      const unknown = { model: 'gpt-6-luna', isUnknown: true };
+      finish(session);
+      expect(spent()).toEqual([{ type: 'spent', purpose: 'title', models: [unknown] }]);
+      session.beforeStop?.();
+      expect(spent()).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ['複製への質問は、複製の応答の分だけを、答えられなくても数える', true],
+    ['複製への質問の量が届かなければ、分からないと知らせる', false],
+  ])('%s', async (_, isTold) => {
     results['thread/fork'] = { thread: { id: 'th9' }, model: 'm9' };
     const connect = (line: LineProcessOptions) => ({
       send: (message: unknown): boolean => {
@@ -1473,7 +1498,7 @@ describe('Codexの使った量', () => {
           }
           if (method !== 'turn/start') return;
           line.onMessage(turn('turn/started', 'th9', 't1'));
-          line.onMessage(used([520, 15, 0, 53], [1, 1, 1, 1], 't1', 'th9'));
+          if (isTold) line.onMessage(used([520, 15, 0, 53], [1, 1, 1, 1], 't1', 'th9'));
           line.onMessage(turn('turn/completed', 'th9', 't1'));
         });
         return true;
@@ -1486,6 +1511,7 @@ describe('Codexの使った量', () => {
     const onSpent = vi.fn();
     const query = { cwd: '/work', ref: 'th1', question: '型は？', onSpent };
     await expect(provider.ask?.(query)).rejects.toThrow('答えを返さなかった');
-    expect(onSpent.mock.calls).toEqual([[[{ model: 'm9', ...tokens(5, 15, 0, 3) }]]]);
+    const told = isTold ? tokens(5, 15, 0, 3) : { isUnknown: true };
+    expect(onSpent.mock.calls).toEqual([[[{ model: 'm9', ...told }]]]);
   });
 });

@@ -3,6 +3,7 @@ import {
   PERIODS,
   type Period,
   type Tokens,
+  type UsageRow,
   type UsageTable,
   type UsageView,
 } from '../../shared/spent';
@@ -16,6 +17,9 @@ export function shortCount(count: number): string {
 /** 使っているのに$0.00とは見せない。 */
 const moneyOf = (cost: number): string =>
   cost > 0 && cost < 0.005 ? '$0.01未満' : `$${cost.toFixed(2)}`;
+
+const costOf = ({ costUsd, isCostPartial }: UsageRow): string =>
+  costUsd === undefined ? '不明' : `${moneyOf(costUsd)}${isCostPartial ? ' + 不明' : ''}`;
 
 interface PeriodsProps {
   usage: UsageView | undefined;
@@ -34,6 +38,11 @@ export function Periods({ usage, period, onChange }: PeriodsProps) {
         ))}
       </div>
       <p class="small muted">拡張から使った分だけ。金額はCLIの計算で、定額のプランの請求とは違う</p>
+      {usage !== undefined && 'broken' in usage && usage.broken[period] > 0 && (
+        <p class="refused" role="alert">
+          読めない記録が{usage.broken[period]}行あり、表に入っていない
+        </p>
+      )}
       {usage !== undefined && 'problem' in usage && (
         <p class="refused" role="alert">
           使用量の記録を読めない: {usage.problem}
@@ -52,16 +61,34 @@ const COLUMNS = [
 const inWords = (tokens: Tokens): string =>
   COLUMNS.map(({ key, name }) => `${name}${shortCount(tokens[key])}`).join('、');
 
+const UNKNOWNS = [
+  { key: 'answers', name: '応答' },
+  { key: 'asked', name: '題と引き継ぎの判定' },
+  { key: 'drawn', name: '画像の生成' },
+] as const;
+
 export function Usage({ table }: { table: UsageTable | undefined }) {
   if (table === undefined) return <p class="small muted">この期間の記録は無い</p>;
   const { rows, asked, drawn, unknown } = table;
   return (
     <div>
-      {rows.length > 0 && <Rows rows={rows} />}
+      {rows.length > 0 && (
+        <div class="scroll">
+          <Rows rows={rows} />
+        </div>
+      )}
+      {rows.some(({ isCostPartial }) => isCostPartial) && (
+        <p class="small">「+ 不明」は、一部の応答の金額が分からない物</p>
+      )}
       {asked !== undefined && <p class="small muted">うち、題と引き継ぎの判定: {inWords(asked)}</p>}
       {drawn !== undefined && <p class="small muted">うち、画像の生成: {inWords(drawn)}</p>}
       {unknown !== undefined && (
-        <p class="small">ほかに、量が分からない画像の生成が{unknown}件ある</p>
+        <p class="small">
+          ほかに、量が分からない物がある:{' '}
+          {UNKNOWNS.filter(({ key }) => unknown[key] > 0)
+            .map(({ key, name }) => `${name}${unknown[key]}件`)
+            .join('、')}
+        </p>
       )}
     </div>
   );
@@ -89,7 +116,7 @@ function Rows({ rows }: Pick<UsageTable, 'rows'>) {
             {COLUMNS.map(({ key }) => (
               <td key={key}>{shortCount(row[key])}</td>
             ))}
-            {hasCost && <td>{row.costUsd === undefined ? '不明' : moneyOf(row.costUsd)}</td>}
+            {hasCost && <td>{costOf(row)}</td>}
           </tr>
         ))}
       </tbody>

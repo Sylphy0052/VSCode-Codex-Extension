@@ -3,7 +3,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AffectedChat, CliView, FromClis, ToClis } from '../../src/shared/model';
-import type { UsageTable, UsageTables, UsageView } from '../../src/shared/spent';
+import type { UsageTable, UsageTables } from '../../src/shared/spent';
 import { App } from '../../src/webview/clis/App';
 
 let posted: FromClis[];
@@ -148,7 +148,9 @@ describe('使用量の表', () => {
   });
   const empty: UsageTables = { today: {}, week: {}, month: {} };
   const codex = { cli: 'codex', isReading: true } as const;
-  const use = (usage: UsageView) => send({ type: 'usage', usage });
+  const none = { today: 0, week: 0, month: 0 };
+  const use = (usage: { tables: UsageTables; broken?: typeof none } | { problem: string }) =>
+    send({ type: 'usage', usage: 'tables' in usage ? { broken: none, ...usage } : usage });
   const cells = (name: string): string[][] =>
     [...document.querySelectorAll(`[aria-label="${name}"] tr`)].map((row) =>
       [...row.children].map((cell) => cell.textContent ?? ''),
@@ -202,15 +204,38 @@ describe('使用量の表', () => {
     expect(cells('Codex')).toEqual([head, ['g', '1', '4.5M', '999', '1']]);
   });
 
-  it('裏で頼んだ分を目的で分け、量が分からない画像の生成は、0と見せずに数を出す', async () => {
+  it('一部の応答の金額が分からなければ、全額のように見せない', async () => {
+    await show(view());
+    const row = { model: 'opus', ...tokens(1), costUsd: 1.234 };
+    await use({ tables: { ...empty, week: { claude: { rows: [row] } } } });
+    expect(text()).not.toContain('不明');
+    const rows = [{ ...row, isCostPartial: true as const }];
+    await use({ tables: { ...empty, week: { claude: { rows } } } });
+    expect(cells('Claude Code')[1]?.at(-1)).toBe('$1.23 + 不明');
+    expect(text()).toContain('一部の応答の金額が分からない');
+  });
+
+  it('読めない行の数を、選んだ期間の分だけ出す', async () => {
+    await show(view());
+    await use({ tables: empty, broken: { today: 0, week: 2, month: 5 } });
+    expect(text()).toContain('読めない記録が2行');
+    await click('30日');
+    expect(text()).toContain('読めない記録が5行');
+    await click('今日');
+    expect(text()).not.toContain('読めない記録');
+  });
+
+  it('裏で頼んだ分を目的で分け、量が分からない物は、0と見せずに種類ごとの数を出す', async () => {
     await show(codex);
     const week = (table: UsageTable) => use({ tables: { ...empty, week: { codex: table } } });
     await week({ rows: [{ model: 'g', ...tokens(1) }], asked: tokens(1_500), drawn: tokens(7) });
     expect(text()).toContain('うち、題と引き継ぎの判定: 入力1.5K、');
     expect(text()).toContain('うち、画像の生成: 入力7、');
     expect(text()).not.toContain('量が分からない');
-    await week({ rows: [], unknown: 2 });
-    expect(text()).toContain('量が分からない画像の生成が2件ある');
+    await week({ rows: [], unknown: { answers: 2, asked: 0, drawn: 1 } });
+    expect(text()).toContain('量が分からない物がある: 応答2件、画像の生成1件');
+    await week({ rows: [], unknown: { answers: 0, asked: 3, drawn: 0 } });
+    expect(text()).toContain('量が分からない物がある: 題と引き継ぎの判定3件');
     expect(document.querySelector('table')).toBeNull();
     expect(text()).not.toContain('この期間の記録は無い');
   });

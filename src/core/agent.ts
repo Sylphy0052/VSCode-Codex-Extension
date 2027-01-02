@@ -11,7 +11,7 @@ import type {
   Question,
   Usage,
 } from '../shared/model';
-import type { Spent, Totals } from '../shared/spent';
+import type { Spent, Totals, Unmeasured } from '../shared/spent';
 import type { Edit } from './edits';
 import type { PictureSource } from './image/box';
 import type { ImageFile } from './images';
@@ -76,8 +76,8 @@ export type AgentEvent =
   | { type: 'plan'; requestId: string; markdown: string }
   | ({ type: 'profile' } & Profile)
   | ({ type: 'context' } & ContextUse)
-  /** 前に知らせた後に使った量。purposeは、会話の応答ではなく、拡張機能が裏で頼んだ物。 */
-  | { type: 'spent'; purpose?: 'title' | 'ask'; models: Spent[] }
+  /** 前に知らせた後に使った量。purposeは、会話の応答ではなく、拡張機能が裏で頼んだ物。modelsが空なら、何も使わなかった。 */
+  | { type: 'spent'; purpose?: 'title' | 'ask'; models: (Spent | Unmeasured)[] }
   | { type: 'withdrawn'; /** CLIが答えを待つのをやめた要求 */ requestId: string }
   | {
       type: 'told';
@@ -270,8 +270,8 @@ export interface AgentProvider {
     cwd: string;
     ref: string;
     question: string;
-    /** 質問に使った量。知らせてこないCLIでは呼ばない。 */
-    onSpent?(models: Spent[]): void;
+    /** 質問に使った量か、分からなかったこと。会話の次の累計に混ざるCLIでは呼ばない。 */
+    onSpent?(models: (Spent | Unmeasured)[]): void;
   }): Promise<string>;
   /** 前のやり取り。読めなければ投げる。 */
   readPast(past: Pick<PastSession, 'cwd' | 'ref'>): Promise<PastRecord>;

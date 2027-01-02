@@ -32,6 +32,8 @@ export function askCodex(
 ): Promise<string> {
   const spending = new CodexUsage();
   let model = '';
+  /** 質問を頼んで、量の知らせをまだ受けていないか。 */
+  let isPending = false;
   let fork = '';
   let answer = '';
   let finish: (turn: Raw) => void = () => undefined;
@@ -40,7 +42,11 @@ export function askCodex(
   });
   const onNotification = (method: string, params: Raw): void => {
     const tokens = spending.watch(method, params);
-    if (tokens !== undefined) onSpent?.([{ model, ...tokens }]);
+    if (method === 'turn/started') isPending = true;
+    if (tokens !== undefined) {
+      isPending = false;
+      onSpent?.([{ model, ...tokens }]);
+    }
     if (fork === '' || params['threadId'] !== fork) return;
     const item = record(params['item']);
     if (method === 'item/completed' && item['type'] === 'agentMessage') answer = text(item['text']);
@@ -64,5 +70,7 @@ export function askCodex(
       throw new Error(text(record(turn['error'])['message']) || 'Codexが答えを返さなかった');
     }
     return answer;
+  }).finally(() => {
+    if (isPending) onSpent?.([{ model, isUnknown: true }]);
   });
 }

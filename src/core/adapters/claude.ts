@@ -65,7 +65,7 @@ export function claudeProvider(options: ClaudeOptions): AgentProvider {
     wasDelivered: ({ ref, marker, requestId }) => wasDelivered(ref, marker, requestId),
     listPast: listClaude,
     readPast: ({ ref }) => readClaude(ref),
-    // 使った量は知らせてこないので、onSpentは呼ばない
+    // 使った量は、その会話の次の応答の累計に混ざって届く（2.1.358）ので、onSpentは呼ばない
     ask: async ({ cwd, ref, question }) => {
       const requests = [{ subtype: 'initialize' }, { subtype: ASIDE, question }];
       const resume = { args: ['--resume', ref], limitMs: ASIDE_MS };
@@ -589,9 +589,14 @@ class ClaudeSession implements AgentSession {
     const isResumed = this.start.resume !== undefined;
     const counted = countClaude(message, { before: this.totals, isResumed });
     if (counted === undefined) return;
-    this.totals = counted.totals;
-    this.start.onTotals?.(counted.totals);
-    this.start.emit({ type: 'spent', models: counted.spent });
+    const { totals, spent } = counted;
+    if (totals !== undefined) {
+      this.totals = totals;
+      this.start.onTotals?.(totals);
+    }
+    // 書き始める前に中断すると、累計は増えず、後の累計にも入らない。使っていないのではなく、分からない
+    if (this.isInterrupting && spent.length === 0) return;
+    this.start.emit({ type: 'spent', models: spent });
   }
 
   private onResult(message: Raw): void {

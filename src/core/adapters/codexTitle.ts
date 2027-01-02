@@ -34,6 +34,8 @@ export class CodexTitle {
   private naming: Naming | undefined;
   /** 題を頼んだモデル。 */
   model = '';
+  /** 頼んだが、使った量の知らせをまだ受けていないか。 */
+  isPending = false;
 
   /** 知らせや要求が、題を付ける会話の物か。 */
   owns(threadId: unknown): boolean {
@@ -76,6 +78,7 @@ export class CodexTitle {
   watch(method: string, item: Raw): void {
     const { naming } = this;
     if (naming === undefined) return;
+    if (method === 'turn/started') this.isPending = true;
     if (method === 'item/completed' && item['type'] === 'agentMessage') {
       naming.answer = text(item['text']);
     }
