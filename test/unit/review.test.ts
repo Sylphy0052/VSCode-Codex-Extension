@@ -419,16 +419,30 @@ describe('読めないコマンド', () => {
     expect(kinds(command)).toContain('unclear');
   });
 
-  it('長い文でも、すぐに終わる', () => {
-    const started = Date.now();
-    kinds(`echo ${'$('.repeat(5_000)}`);
-    kinds(`${'a '.repeat(50_000)}`);
-    kinds('(('.repeat(20_000));
-    kinds(`${"x='a[".repeat(5_000)}$(`);
-    kinds(`echo ${'"${x:-'.repeat(5_000)}`);
-    kinds(`cat <<'EOF' > a\n${'x "\' $( `\n'.repeat(20_000)}EOF`);
-    expect(Date.now() - started).toBeLessThan(3_000);
-  });
+  // 秒数だけで見ると、計算機が混んだ時に落ちる。文を4倍にした時に、時間も4倍ほどで収まることを見る
+  // （2乗で増える読み方なら16倍になる）
+  it.each<[string, number, (times: number) => string]>([
+    ['$(', 5_000, (times) => `echo ${'$('.repeat(times)}`],
+    ['語', 50_000, (times) => 'a '.repeat(times)],
+    ['((', 20_000, (times) => '(('.repeat(times)],
+    ["x='a[", 5_000, (times) => `${"x='a[".repeat(times)}$(`],
+    ['"${x:-', 5_000, (times) => `echo ${'"${x:-'.repeat(times)}`],
+    ['<<', 20_000, (times) => `cat <<'EOF' > a\n${'x "\' $( `\n'.repeat(times)}EOF`],
+  ])(
+    '長い文でも、すぐに終わる: %s',
+    (_, times, textOf) => {
+      const spent = (text: string): number => {
+        const started = performance.now();
+        kinds(text);
+        return performance.now() - started;
+      };
+      const short = textOf(times / 4);
+      const shortest = Math.min(spent(short), spent(short));
+      // 短い文は1ミリ秒を切る物があり、比べるだけでは揺れで落ちる
+      expect(spent(textOf(times))).toBeLessThan(shortest * 8 + 200);
+    },
+    60_000,
+  );
 });
 
 describe('審査の結果', () => {
