@@ -45,9 +45,14 @@ writeFileSync(
 );
 // VS CodeのHOMEは専用の物を使い、ログインの情報が要るCLIだけを元のHOMEで動かす
 const wrapper = join(dir, 'cli.sh');
+// 信頼の設定が無い場所だと、Codexが利用者のconfig.tomlへ、信頼の項目を書き足す
+const trust =
+  cli === 'codex'
+    ? ` -c 'projects={${JSON.stringify(join(dir, 'work'))}={trust_level="trusted"}}'`
+    : '';
 writeFileSync(
   wrapper,
-  `#!/bin/sh\nHOME='${homedir()}' PATH="${homedir()}/.local/bin:$PATH" exec ${COMMANDS[cli]} "$@"\n`,
+  `#!/bin/sh\nHOME='${homedir()}' PATH="${homedir()}/.local/bin:$PATH" exec ${COMMANDS[cli]} "$@"${trust}\n`,
 );
 chmodSync(wrapper, 0o755);
 
