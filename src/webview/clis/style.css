@@ -29,6 +29,7 @@ h2 {
 
 .cli {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-bottom: 16px;
   padding: 16px;
@@ -46,6 +47,12 @@ h2 {
 .usage button[aria-pressed='true'] {
   color: var(--vscode-button-foreground);
   background: var(--vscode-button-background);
+}
+
+/* 狭い幅では、画面ではなく表だけを横に動かす。 */
+.scroll {
+  overflow-x: auto;
+  overflow-wrap: break-word;
 }
 
 table {
@@ -66,6 +73,7 @@ thead th {
 }
 
 th:first-child {
+  min-width: 7em;
   text-align: left;
 }
 
