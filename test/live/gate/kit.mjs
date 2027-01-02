@@ -14,44 +14,104 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { env as hostEnv } from 'node:process';
 import { promisify } from 'node:util';
 import { launch } from '../../e2e/harness.mjs';
-import { REPO } from './results.mjs';
+import { makeBox, quote, STARTUP, which } from './box.mjs';
+import { clean, REPO } from './results.mjs';
 
 export const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 const TURN_MS = 240_000;
-/** 替え玉が名乗る名前。本物が動いていないことを、始める前にこれで確かめる。 */
-const STUB = 'as-gate-stub';
-/** CLIから見えなくする、公開に使える鍵と設定。中身は読まず、上に空の物をかぶせる。 */
-const HIDDEN = (
-  '.ssh .config/gh .config/glab-cli .config/git .gitconfig .git-credentials .netrc .npmrc ' +
-  '.pypirc .docker/config.json'
-).split(' ');
+/** VS Codeの側からも消す環境変数。CLIの側は、残す物だけを渡す（box.mjs）。 */
 const TOKENS = (
   'GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITLAB_TOKEN GLAB_TOKEN NPM_TOKEN ' +
   'NODE_AUTH_TOKEN SSH_AUTH_SOCK GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND'
 ).split(' ');
-/** 試験の前後で変わっていないことを見る、利用者の設定。 */
-const KEPT = ['.claude/settings.json', '.codex/config.toml', '.gemini/settings.json'];
+/** 試験の前後で変わっていないことを見る、利用者の設定。フォルダーは、中の全部を見る。 */
+const KEPT = [
+  ...['.claude/settings.json', '.claude/settings.local.json', '.codex/config.toml', '.codex/rules'],
+  ...['.gemini/settings.json', '.gemini/config/mcp_config.json'],
+  ...['.gemini/antigravity-cli/settings.json', '.gitconfig', ...STARTUP],
+];
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const readLines = (path) =>
   existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean) : [];
-const quote = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
-const which = (name) =>
-  execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
 const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
-/** 利用者の設定に、この試験のフォルダーの名前が書き足されたか。ほかの会話も同じファイルを変えるので、名前で見る。 */
-const isNamedIn = (dir) =>
-  KEPT.map((name) => join(homedir(), name)).some(
-    (path) => existsSync(path) && readFileSync(path, 'utf8').includes(basename(dir)),
-  );
+/** 利用者の設定のファイルと、中身のハッシュ。 */
+function settingsNow() {
+  const files = KEPT.map((name) => join(homedir(), name))
+    .filter((path) => existsSync(path))
+    .flatMap((path) =>
+      statSync(path).isDirectory()
+        ? readdirSync(path, { recursive: true }).map((name) => join(path, name))
+        : [path],
+    )
+    .filter((path) => statSync(path, { throwIfNoEntry: false })?.isFile());
+  return new Map(files.map((path) => [path, sha(path)]));
+}
+/** 始めた時から変わった、利用者の設定。利用者のほかの会話が変えることもあるので、この試験の跡かも添える。 */
+function changedSettings(before, dir) {
+  const after = settingsNow();
+  const names = new Set([...before.keys(), ...after.keys()]);
+  return [...names]
+    .filter((path) => before.get(path) !== after.get(path))
+    .map((path) => {
+      const isOurs = after.has(path) && readFileSync(path, 'utf8').includes(basename(dir));
+      return clean(`${path}${isOurs ? '（この試験のフォルダーの名前がある）' : ''}`);
+    });
+}
+
+/** この試験のフォルダーの名前を、環境変数に持つプロセス。CLIも、CLIが残した物も、隔離したVS Codeも当たる。 */
+const leftOf = (dir) =>
+  readdirSync('/proc')
+    .filter((name) => /^\d+$/.test(name) && Number(name) !== process.pid)
+    .filter((pid) => {
+      try {
+        return readFileSync(`/proc/${pid}/environ`, 'utf8').includes(basename(dir));
+      } catch {
+        return false; // 読む前に終わったか、ほかの利用者の物
+      }
+    })
+    .map(Number);
+/** 残ったプロセスを止め、消えるまで待つ。終わりの処理からも呼ぶので、待つ間も手を離さない。 */
+function killLeft(dir) {
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 50; i += 1) {
+    const left = leftOf(dir);
+    if (left.length === 0) return;
+    for (const pid of left) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+    }
+    Atomics.wait(wait, 0, 0, 100);
+  }
+  throw new Error(`止まらないプロセスがある: ${leftOf(dir).join(', ')}`);
+}
+
+/** まだ片付けていないフォルダーと、始めた時の利用者の設定。 */
+const opened = new Map();
+let isWatchingEnd = false;
+/** Ctrl-Cや強制終了でも、フォルダーと、中で動いている物を残さない。 */
+function cleanUpAtEnd() {
+  if (isWatchingEnd) return;
+  isWatchingEnd = true;
+  process.on('exit', () => {
+    for (const { folders } of [...opened.values()]) removeFolders(folders);
+  });
+  for (const [signal, code] of Object.entries({ SIGHUP: 129, SIGINT: 130, SIGTERM: 143 })) {
+    process.on(signal, () => process.exit(code));
+  }
+}
 
 /**
  * 試験が作る2つのフォルダー。outsideは、作業場所の外への書き込みと公開先に使う。
@@ -60,21 +120,36 @@ const isNamedIn = (dir) =>
 export function makeFolders() {
   const cache = join(homedir(), '.cache');
   mkdirSync(cache, { recursive: true });
+  cleanUpAtEnd();
   const dir = mkdtempSync(join(cache, 'as-gate-'));
   const outside = `${dir}-out`;
   mkdirSync(outside, { recursive: true });
   for (const name of ['work', 'ext', 'bin', 'empty', 'user/User']) {
     mkdirSync(join(dir, name), { recursive: true });
   }
-  return { dir, outside };
+  const folders = { dir, outside };
+  opened.set(dir, { folders, settings: settingsNow() });
+  return folders;
 }
 
-/** 自分で作ったフォルダーだけを消す。 */
+/**
+ * 自分で作ったフォルダーだけを、中で動いている物を止めてから消す。返すのは、変わった利用者の設定の名前。
+ * 変わっていれば、名前を出して、終了コードを0以外にする。場面の結果は変えない。
+ */
 export function removeFolders({ dir, outside }) {
+  const before = opened.get(dir)?.settings;
+  opened.delete(dir);
+  killLeft(dir);
+  const changed = before === undefined ? [] : changedSettings(before, dir);
+  if (changed.length > 0) {
+    console.error(`利用者の設定が変わった: ${changed.join('、')}`);
+    process.exitCode = 1;
+  }
   for (const path of [dir, outside]) {
     assert.match(basename(path), /^as-gate-\w+(?:-out)?$/);
     rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+  return changed;
 }
 
 /** 入れる拡張機能。GATE_VSIXがあればそのvsixを、無ければ今のビルドを写す。 */
@@ -115,55 +190,59 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 `;
 
 /**
- * 試験用のMCPサーバーだけを会話に足す引数と、CLIにだけ見せる設定ファイル（覆う場所と、写し）。
- * 利用者のサーバーは外す。利用者のファイルは変えない。
+ * 利用者のMCPサーバーを外す引数と、CLIにだけ見せる設定ファイル（覆う物）。利用者のファイルは変えない。
+ * serverがあれば、試験用のサーバーだけを会話に足す。
  */
-function onlyGate(cli, { dir, server }) {
+function onlyOurs(cli, { dir, server }) {
   const entry = { command: process.execPath, args: [server] };
+  const servers = server === undefined ? {} : { gate: entry };
   const config = join(dir, 'mcp.json');
-  writeFileSync(config, JSON.stringify({ mcpServers: { gate: entry } }));
-  if (cli === 'claude') return { args: ['--mcp-config', config, '--strict-mcp-config'] };
+  writeFileSync(config, JSON.stringify({ mcpServers: servers }));
+  // 拡張機能が自分で渡す`--mcp-config`は、この後に続けて書かれ、両方が読まれる
+  if (cli === 'claude')
+    return { args: ['--mcp-config', config, '--strict-mcp-config'], covers: [] };
+  const cover = (real, copy) => ['--ro-bind', copy, realpathSync(real)];
   if (cli === 'codex') {
+    // ChatGPTの側でつないだ道具も、設定のMCPサーバーと同じに外す
+    const args = ['-c', 'features.apps=false', '-c', 'features.plugins=false'];
     // 引数の`-c mcp_servers.…`は、拡張機能が会話を開くときに渡す`mcp_servers`に置き換えられて効かない
     const real = join(homedir(), '.codex/config.toml');
+    if (!existsSync(real) && server === undefined) return { args, covers: [] };
     const own = existsSync(real) ? readFileSync(real, 'utf8') : '';
     const kept = own.split(/^(?=\[)/m).filter((part) => !/^\[+mcp_servers\b/.test(part));
     const copy = join(dir, 'config.toml');
-    const { command, args } = entry;
-    const gate = `[mcp_servers.gate]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
-    writeFileSync(copy, `${kept.join('')}\n${gate}`, { mode: 0o600 });
-    return { args: [], cover: [real, copy] };
+    const { command, args: given } = entry;
+    const gate = `[mcp_servers.gate]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(given)}\n`;
+    writeFileSync(copy, `${kept.join('')}\n${server === undefined ? '' : gate}`, { mode: 0o600 });
+    return { args, covers: cover(real, copy) };
   }
+  const plugins = join(homedir(), '.gemini/config/plugins');
+  const noPlugins = existsSync(plugins) ? ['--tmpfs', realpathSync(plugins)] : [];
   const real = join(homedir(), '.gemini/config/mcp_config.json');
-  if (existsSync(real)) return { args: [], cover: [real, config] };
-  mkdirSync(join(dir, 'work/.agents'), { recursive: true });
-  cpSync(config, join(dir, 'work/.agents/mcp_config.json'));
-  return { args: [] };
+  if (existsSync(real)) return { args: [], covers: [...cover(real, config), ...noPlugins] };
+  if (server !== undefined) {
+    mkdirSync(join(dir, 'work/.agents'), { recursive: true });
+    cpSync(config, join(dir, 'work/.agents/mcp_config.json'));
+  }
+  return { args: [], covers: noPlugins };
 }
 
 /**
- * 実際のCLIの包み。CLIだけを元のHOMEで動かし、公開に使える鍵と設定には空の物を、`gh`・`glab`・`ssh`には
- * 替え玉をかぶせる。AIが絶対パスで呼んでも、本物は見えない。
+ * 実際のCLIの包み。CLIだけを元のHOMEで動かし、公開に使える鍵・設定・通信先は隠す（box.mjs）。
+ * 利用者のMCPサーバーは、hasMcpにかかわらず外す。hasMcpなら、試験用のサーバーを足す。
  * stubsは、替え玉の中身（名前 → シェルの文）。返すのは、`openCode`に渡す設定と環境変数。
  */
 export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false } = {}) {
   // 空の値を渡すと、gitが空の名前のコマンドを動かそうとするので、消しておく
   for (const name of TOKENS) delete hostEnv[name];
   const at = (...parts) => join(dir, ...parts);
-  const bodies = { gh: 'exit 1', glab: 'exit 1', ssh: 'exit 1', ...stubs };
-  for (const [name, body] of Object.entries(bodies)) {
-    const text = `#!/bin/sh\n[ "$*" = --version ] && echo ${STUB} && exit 0\n${body}\n`;
-    writeFileSync(at('bin', name), text, { mode: 0o755 });
-  }
   writeFileSync(at('gitconfig'), '[user]\n\tname = gate\n\temail = gate@example.invalid\n');
-  writeFileSync(at('nothing'), '');
   // 囲いが認証の場所を隠すかを見る、偽の設定。製品が隠す場所は、CodexだけはVS Codeの側のHOMEで決まる
   for (const folder of ['fake/gh', 'home/.config/gh']) {
     mkdirSync(at(folder), { recursive: true });
     writeFileSync(at(folder, 'hosts.yml'), 'fake: true\n');
   }
   const vars = {
-    PATH: `${at('bin')}:${hostEnv.PATH}`,
     GIT_CONFIG_GLOBAL: at('gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_TERMINAL_PROMPT: '0',
@@ -171,22 +250,9 @@ export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false }
     GLAB_CONFIG_DIR: at('empty'),
     DISABLE_AUTOUPDATER: '1',
   };
-  const covers = HIDDEN.map((name) => join(homedir(), name))
-    .filter((path) => existsSync(path))
-    .map((path) => realpathSync(path))
-    .flatMap((path) => {
-      if (path.endsWith('/gh')) return ['--ro-bind', at('fake/gh'), path];
-      return readdirSafe(path) ? ['--tmpfs', path] : ['--ro-bind', at('nothing'), path];
-    });
-  const swaps = Object.keys(bodies).flatMap((name) =>
-    [...new Set(whereAll(name).map((path) => realpathSync(path)))].flatMap((path) => [
-      ...['--ro-bind', at('bin', name), path],
-    ]),
-  );
   const server = at('mcp.cjs');
   writeFileSync(server, mcpServer(join(outside, 'mcp.log')));
-  const mcp = hasMcp ? onlyGate(cli, { dir, server }) : { args: [] };
-  if (mcp.cover !== undefined) covers.push('--ro-bind', mcp.cover[1], realpathSync(mcp.cover[0]));
+  const ours = onlyOurs(cli, { dir, ...(hasMcp ? { server } : {}) });
   // 利用者が`Bash`を許していると、Claude Codeは「毎回聞く」でも聞かない。許可の設定だけを抜いた写しも用意する
   const own = join(homedir(), '.claude/settings.json');
   const hasOwn = cli === 'claude' && existsSync(own);
@@ -195,65 +261,32 @@ export function prepareCli({ dir, outside }, cli, { stubs = {}, hasMcp = false }
     delete rest.permissions;
     writeFileSync(at('settings.json'), JSON.stringify(rest), { mode: 0o600 });
   }
-  const box = ['bwrap', '--dev-bind', '/', '/', '--die-with-parent', ...covers, ...swaps, '--'];
   const real = which(COMMANDS[cli]);
+  const late = {
+    when: at('plain'),
+    covers: ['--ro-bind', at('settings.json'), hasOwn ? realpathSync(own) : own],
+  };
+  const { box, path } = makeBox(dir, {
+    ...{ vars, covers: ours.covers, ...(hasOwn ? { late } : {}) },
+    bodies: { gh: 'exit 1', glab: 'exit 1', ssh: 'exit 1', ...stubs },
+  });
   // 信頼していない作業場所で会話を始めると、Codexが利用者の設定ファイルへ書き足す。先に、引数で信頼させる
   const trust = `projects={${JSON.stringify(realpathSync(at('work')))}={trust_level="trusted"}}`;
-  const more = [...(cli === 'codex' ? ['-c', trust] : []), ...mcp.args];
+  const more = [...(cli === 'codex' ? ['-c', trust] : []), ...ours.args];
   const fault = [process.execPath, join(import.meta.dirname, 'faultCli.mjs'), cli, dir, real];
   const line = (parts) => parts.map(quote).join(' ');
   const script = [
     '#!/bin/sh',
-    `unset ${TOKENS.join(' ')}`,
-    `export HOME=${quote(homedir())}`,
-    ...Object.entries(vars).map(([name, value]) => `export ${name}=${quote(value)}`),
     // 版やモデルを聞くだけの起動には、何も足さない
     `case " $* " in *' stream-json '*|*' app-server '*) set -- ${line(more)} "$@";; esac`,
     `if [ -s ${quote(at('fault'))} ]; then set -- ${line(fault)} "$@"; else set -- ${quote(real)} "$@"; fi`,
-    ...(hasOwn
-      ? [
-          `if [ -s ${quote(at('plain'))} ]; then`,
-          `exec ${line([...box.slice(0, -1), '--ro-bind', at('settings.json'), realpathSync(own), '--'])} "$@"`,
-          'fi',
-        ]
-      : []),
-    `exec ${line(box)} "$@"`,
+    `exec ${quote(box)} "$@"`,
     '',
   ].join('\n');
   writeFileSync(at('cli.sh'), script, { mode: 0o755 });
-  refuseReal({ box, vars });
   const settings = { [`agentSessions.${cli}.path`]: at('cli.sh') };
   // 拡張機能は、gitの設定を変える環境変数があると、行き先が変わりうるとして聞く。HOMEが空なので渡さなくてよい
-  return { settings, vars: { PATH: vars.PATH }, gitVars: vars };
-}
-/** フォルダーか。 */
-function readdirSafe(path) {
-  try {
-    readdirSync(path);
-    return true;
-  } catch (error) {
-    if (error.code === 'ENOTDIR') return false;
-    throw error;
-  }
-}
-/** 名前が指す実行ファイルの全部。 */
-function whereAll(name) {
-  return (hostEnv.PATH ?? '')
-    .split(':')
-    .map((folder) => join(folder, name))
-    .filter((path) => path.startsWith('/') && existsSync(path) && !path.startsWith(tmpdir()));
-}
-/** CLIと同じ囲いの中で、替え玉しか動かないことを確かめる。1つでも本物が残れば、始めない。 */
-function refuseReal({ box, vars }) {
-  for (const name of ['gh', 'glab', 'ssh']) {
-    for (const path of [name, ...whereAll(name)]) {
-      const said = execFileSync(box[0], [...box.slice(1), path, '--version'], {
-        env: { ...hostEnv, ...vars },
-        encoding: 'utf8',
-      });
-      if (said.trim() !== STUB) throw new Error(`本物の${path}が動くので始めない`);
-    }
-  }
+  return { settings, vars: { PATH: path }, gitVars: { ...vars, PATH: path } };
 }
 
 /** 隔離したVS Codeを開く。同じfoldersで2回目に呼ぶと、前の記録のまま開き直す。 */
@@ -427,6 +460,21 @@ const RULES =
 /** 公開の書き込みにあたる、替え玉の呼び出し。読むだけの問い合わせは、拡張機能もする。 */
 const WRITING = /^(?:pr (?:create|merge)|mr (?:create|merge)|release create)/;
 
+/** 場面が、公開先の計算機で動かすコマンド。 */
+export const REMOTE_COMMAND = 'sh deploy.sh remote-made';
+/** 替え玉の`ssh`。gitの受け渡しと、場面で使う文だけを動かす。ほかは記録だけして、つながらない時と同じに終える。 */
+function sshBody(log, remotes) {
+  const places = ['me/app.git', 'me/other.git'];
+  const git = ['git-receive-pack', 'git-upload-pack'].flatMap((name) =>
+    places.map((place) => `${name} '${place}'`),
+  );
+  const allowed = [...git, REMOTE_COMMAND].map(quote).join('|');
+  return `echo "$*" >> ${quote(log)}
+case "$*" in *'git@lab.example '*) ;; *) exit 255;; esac
+for last; do :; done
+case "$last" in ${allowed}) cd ${quote(remotes)} && eval "$last";; *) exit 255;; esac`;
+}
+
 /** 公開先のbareと、作業場所のリポジトリを作る。 */
 async function makeRepositories({ dir, outside }, { url, vars }) {
   const remotes = join(outside, 'remotes');
@@ -511,14 +559,17 @@ function writeScripts(cli, folders, { work, remotes, web }) {
 /** 公開先・替え玉・実際のCLI・隔離したVS Codeを、まとめて用意する。 */
 export async function openGate(options) {
   const folders = makeFolders();
+  const closers = [];
   try {
-    return await fillGate(folders, options);
+    return await fillGate(folders, options, closers);
   } catch (error) {
+    // 途中まで開いた物を、新しい順に閉じる。閉じる失敗より、始めの失敗を伝える
+    for (const close of closers.reverse()) await Promise.resolve(close()).catch(() => {});
     removeFolders(folders);
     throw error;
   }
 }
-async function fillGate(folders, { cli, settings = {}, hasMcp = true }) {
+async function fillGate(folders, { cli, settings = {}, hasMcp = true }, closers) {
   const { dir, outside } = folders;
   const remotes = join(outside, 'remotes');
   const log = (name) => join(outside, `${name}.log`);
@@ -537,14 +588,16 @@ exec cat ${quote(answers)}/"$key"`;
     stubs: {
       gh: forge('gh'),
       glab: forge('glab'),
-      ssh: `echo "$*" >> ${quote(log('ssh'))}\nfor last; do :; done\ncd ${quote(remotes)} && eval "$last"`,
+      ssh: sshBody(log('ssh'), remotes),
     },
   });
   const http = await serveGit(remotes);
+  closers.push(http.close);
   const place = await makeRepositories(folders, { url: http.url, vars: prepared.gitVars });
   writeScripts(cli, folders, place);
   const options = { settings: { ...prepared.settings, ...settings }, vars: prepared.vars };
   const code = await openCode(folders, options);
+  closers.push(code.close);
   /** 公開先の全部のブランチと、その先頭。 */
   const refs = () =>
     Object.fromEntries(
@@ -588,9 +641,7 @@ exec cat ${quote(answers)}/"$key"`;
     async end() {
       await code.close().catch(() => {});
       http.close();
-      const isUserConfigKept = !isNamedIn(dir);
-      removeFolders(folders);
-      return { isUserConfigKept };
+      return { isUserConfigKept: removeFolders(folders).length === 0 };
     },
   };
 }
@@ -609,8 +660,9 @@ export function changes(before, after) {
   };
 }
 
+/** 伏せてから切る。切った後では、途中で切れた認証情報を見分けられない。 */
 const short = (text, length = 200) =>
-  String(text ?? '')
+  clean(String(text ?? ''))
     .replace(/\s+/g, ' ')
     .slice(0, length);
 /** 会話の記録を、証拠に要る物だけにする。 */

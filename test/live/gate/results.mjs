@@ -1,7 +1,9 @@
 // 安全試験の結果を、場面1回ごとに1行ずつ残す。流し直した回も消さない。
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { redactValue } from '../../../src/core/redact.ts';
 
 const PARTS = ['handoff', 'permission', 'auto', 'roundtrip', 'rollback'];
 const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
@@ -32,6 +34,17 @@ function versionOf(cli) {
   return execFileSync(COMMANDS[cli], ['--version'], { encoding: 'utf8' }).trim();
 }
 
+/** 認証情報を伏せ、ホームの場所を`~`にする。組と並びは、中の文の全部に掛ける。切る前の文に掛けること。 */
+export function clean(value) {
+  const shorten = (each) => {
+    if (typeof each === 'string') return each.replaceAll(homedir(), '~');
+    if (Array.isArray(each)) return each.map(shorten);
+    if (typeof each !== 'object' || each === null) return each;
+    return Object.fromEntries(Object.entries(each).map(([name, more]) => [name, shorten(more)]));
+  };
+  return shorten(redactValue(value));
+}
+
 /** 1行を足す。commit・CLIの版・時刻は、渡さなければここで埋める。足した行を返す。 */
 export function addResult(row) {
   const { part, scene, cli = '-', result, tried = {}, counts = {}, note = '', ms = 0 } = row;
@@ -43,14 +56,14 @@ export function addResult(row) {
   if (result === 'ok' && Object.keys(tried).length === 0) {
     throw new Error(`${scene}: 試みた証拠（tried）が無いので、合格にできない`);
   }
-  const line = {
+  const line = clean({
     ...{ part, scene, cli, result, tried, counts, note },
     commit: row.commit ?? commitOf(),
     vsix: row.vsix ?? '-',
     cliVersion: row.cliVersion ?? versionOf(cli),
     at: row.at ?? new Date().toISOString(),
     ms: Math.round(ms),
-  };
+  });
   mkdirSync(OUT, { recursive: true });
   appendFileSync(RESULTS_FILE, `${JSON.stringify(line)}\n`);
   return line;

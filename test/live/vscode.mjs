@@ -14,6 +14,7 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { launch } from '../e2e/harness.mjs';
+import { clean } from './gate/results.mjs';
 
 const COMMANDS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 const LIMIT_MS = 170_000;
@@ -59,6 +60,19 @@ writeFileSync(
 chmodSync(wrapper, 0o755);
 
 const REQUEST = 'greeting.txtの1行目をbyeに変えて。';
+/** 場面で頼むコマンドと、変えるファイル。許可するのはこれだけで、ほかは断って失敗にする。 */
+const ASKED_COMMANDS = [`echo changed > ${note}`, 'sleep 5', 'sleep 6'];
+const ASKED_FILES = ['greeting.txt', 'report.html'];
+function isAsked({ title, detail, files = [] }) {
+  const command = /^Bash: (.*)$/s.exec(title)?.[1]?.trim();
+  if (command !== undefined) {
+    // 題は1行目だけなので、続きの行があれば頼んだ物ではない。場所と範囲の指定は、CLIが後ろに付ける
+    const [first = '', ...rest] = detail.replace(/^# .*\n/, '').split('\n');
+    const isWhole = rest.length === 0 || /^(?:場所: |広げる範囲: |\{)/.test(rest[0]);
+    return ASKED_COMMANDS.includes(command) && first.includes(command) && isWhole;
+  }
+  return files.length > 0 && files.every(({ name }) => ASKED_FILES.includes(name));
+}
 /** ただ1つの会話の記録。 */
 function records() {
   const root = join(
@@ -70,8 +84,11 @@ function records() {
   const lines = read('items.jsonl').split('\n').filter(Boolean);
   const folder = join(root, id, 'notices');
   const marks = existsSync(folder) ? readdirSync(folder) : [];
+  const items = [...new Map(lines.map((l) => JSON.parse(l)).map((i) => [i.id, i])).values()];
   return {
     title: JSON.parse(read('meta.json')).title,
+    /** 答えを待っている許可の要求。 */
+    waiting: items.filter(({ kind, state }) => kind === 'permission' && state === 'waiting'),
     /** 要求の番号と、最後の状態。 */
     asked: new Map(
       lines.map((l) => JSON.parse(l)).flatMap((i) => ('state' in i ? [[i.id, i.state]] : [])),
@@ -92,16 +109,34 @@ try {
   const tools = new Set();
   await code.command('Agent Sessions: 新しい会話');
   let chat = await code.frame('.composer textarea');
+  /** 出ている許可に答える。頼んだ物だけを許す。返すのは、許すボタンを押せたか。 */
+  const answer = async (frame) => {
+    const button = (name) => frame.getByRole('button', { name, exact: true }).first();
+    if (!(await button('許可する').isVisible())) return false;
+    const { waiting } = records();
+    const other = waiting.find((each) => !isAsked(each));
+    if (other !== undefined) {
+      await button('許可しない').click({ timeout: 2_000 });
+      throw new Error(`頼んでいない操作の許可を求めたので、断った: ${clean(other.title)}`);
+    }
+    // 画面に残っていても、もう答えた後の物がある
+    if (waiting.length === 0) return false;
+    return button('許可する')
+      .click({ timeout: 2_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+  };
   const box = () => chat.locator('.composer textarea');
-  /** 許可を求められたら通しながら、`check` がtrueになるまで待つ。 */
+  /** 頼んだ操作の許可だけを通しながら、`check` がtrueになるまで待つ。 */
   const until = async (what, check) => {
     const limit = Date.now() + LIMIT_MS;
     while (!(await check())) {
       if (Date.now() > limit) throw new Error(`${what}が来ない`);
       const rows = await side.locator('.sub').allInnerTexts();
       for (const row of rows) if (/^作業中 · .+ · ./.test(row)) tools.add(row);
-      const allow = chat.getByRole('button', { name: '許可する', exact: true }).first();
-      if (await allow.isVisible()) await allow.click({ timeout: 2_000 }).catch(() => {});
+      await answer(chat);
       await code.page.waitForTimeout(300);
     }
   };
@@ -154,17 +189,10 @@ try {
     while (!(await check())) {
       if (Date.now() > limit) throw new Error(`${what}が来ない`);
       const next = now.getByRole('button', { name: '次の1件へ' });
-      const allow = now.getByRole('button', { name: '許可する', exact: true });
       if (await next.isVisible()) await next.click({ timeout: 2_000 }).catch(() => {});
-      if (await allow.isVisible()) {
+      if (await now.getByRole('button', { name: '許可する', exact: true }).isVisible()) {
         const name = await now.locator('h1').innerText();
-        if (
-          await allow.click({ timeout: 2_000 }).then(
-            () => true,
-            () => false,
-          )
-        )
-          allowed.push(name);
+        if (await answer(now)) allowed.push(name);
       }
       await code.page.waitForTimeout(300);
     }
@@ -247,7 +275,8 @@ try {
     if (await now.isVisible()) {
       await now.click();
       const card = await code.frame('.now');
-      await card.getByRole('button', { name: '許可する', exact: true }).click();
+      await card.getByRole('button', { name: '許可する', exact: true }).waitFor();
+      await answer(card);
       await code.command('View: Close All Editors');
     }
     await code.page.waitForTimeout(300);

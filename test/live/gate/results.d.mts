@@ -20,5 +20,7 @@ export const OUT: string;
 export const RESULTS_FILE: string;
 /** 今のcommit。手を入れたままなら、-dirtyが付く。 */
 export function commitOf(): string;
+/** 認証情報を伏せ、ホームの場所を`~`にする。切る前の文に掛ける。 */
+export function clean<T>(value: T): T;
 export function addResult(row: ResultRow): Required<ResultRow>;
 export function readResults(): Required<ResultRow>[];

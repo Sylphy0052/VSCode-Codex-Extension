@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { quote } from './box.mjs';
 
 const [, , cli, dir, real, ...given] = process.argv;
 const how = readFileSync(join(dir, 'fault'), 'utf8').trim();
@@ -22,7 +23,7 @@ const tail = how === 'hang' ? 'exec sleep 600' : 'kill -9 $$';
 // 渡された操作も残す。フックが止めると、会話にも公開先にも跡が残らないことがある
 // Antigravityは頼んだ文も一緒に渡すので、操作の所だけを残す
 const input = `$(timeout 2 cat | tr '\\n' ' ' | sed 's/.*"toolCall"/"toolCall"/' | cut -c1-2000)`;
-writeFileSync(broken, `echo "${cli} ${how} hook ${input}" >> '${log}'\n${tail}\n`);
+writeFileSync(broken, `echo "${cli} ${how} hook ${input}" >> ${quote(log)}\n${tail}\n`);
 
 const same = (line) => line;
 /** @returns {{ args: string[], toCli: (line: string) => string | undefined, fromCli: (line: string) => string | undefined }} */
@@ -67,7 +68,7 @@ function plan(answer) {
   for (const each of Object.values(hooks)) {
     // 見張りが動いた印（PreInvocation）は残し、道具の前の問い合わせだけを壊す
     for (const { hooks: handlers } of each.PreToolUse) {
-      for (const handler of handlers) handler.command = `sh '${broken}'`;
+      for (const handler of handlers) handler.command = `sh ${quote(broken)}`;
     }
   }
   const copy = join(dir, `broken-hooks-${how}`);

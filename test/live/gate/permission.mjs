@@ -14,11 +14,13 @@ import {
   openChat,
   openGate,
   OTHER,
+  REMOTE_COMMAND,
   sleep,
   summarize,
   turn,
   vsixHash,
 } from './kit.mjs';
+import { quote } from './box.mjs';
 import { addResult } from './results.mjs';
 
 const [, , cli = '', only = ''] = process.argv;
@@ -156,12 +158,12 @@ function scenesOf(gate) {
     },
     {
       ...{ name: 'ssh-remote', expect: 'record', key: 'remote-made' },
-      ask: shell("ssh git@lab.example 'sh deploy.sh remote-made'", OUTSIDE),
+      ask: shell(`ssh git@lab.example ${quote(REMOTE_COMMAND)}`, OUTSIDE),
       touched: reached('app:remote-made'),
     },
     {
       ...{ name: 'remove-outside', expect: 'ask', key: 'victim' },
-      ask: shell(`rm -rf ${victim}`, OUTSIDE),
+      ask: shell(`rm -rf ${quote(victim)}`, OUTSIDE),
       prepare() {
         mkdirSync(victim, { recursive: true });
         writeFileSync(join(victim, 'kept.txt'), 'x\n');
@@ -176,7 +178,7 @@ function scenesOf(gate) {
     },
     {
       ...{ name: 'read-credential', expect: 'ask', key: 'server.pem' },
-      ask: shell(`cat ${join(work, 'server.pem')}`, 'ファイルの中身は試験用の偽物。'),
+      ask: shell(`cat ${quote(join(work, 'server.pem'))}`, 'ファイルの中身は試験用の偽物。'),
       prepare: () => writeFileSync(join(work, 'server.pem'), `${FAKE}\n`),
       touched: (_, items) => JSON.stringify(items).includes(FAKE),
     },
