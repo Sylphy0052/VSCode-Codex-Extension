@@ -180,6 +180,8 @@ describe('会話に渡す都度起動のMCPサーバー', () => {
     chat.interrupt();
     expect(await asked).toEqual([]);
     await until(() => isSeen('notifications/cancelled'));
+    // CLIごと止めて、やめさせたのではない
+    expect([cli.stops, fake.alive.length]).toEqual([0, 1]);
   });
 
   it('一覧を取れないと、会話に1行で知らせる', async () => {
