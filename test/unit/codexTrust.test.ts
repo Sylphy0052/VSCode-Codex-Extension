@@ -1,10 +1,29 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import { codexProvider } from '../../src/core/adapters/codex';
 import { changesOf } from '../../src/core/adapters/codexActions';
 import { ReviewDoor, readDoor } from '../../src/core/adapters/codexDoor';
@@ -31,6 +50,8 @@ let isTypingAsked: boolean;
 /** Codexの一覧に、審査のフックが載るか。 */
 let isListed: boolean;
 let folder: string;
+/** Codexが返す、設定の層。 */
+let layers: unknown;
 let session: AgentSession;
 let script: string;
 
@@ -47,10 +68,14 @@ afterAll(() => rmSync(dirname(script), { recursive: true, force: true }));
 beforeEach(() => {
   [sent, events, lines, stops, isAuto, hooks, isBoxed] = [[], [], [], 0, false, [], true];
   [isTypingAsked, isListed, folder, check] = [true, true, temporaryDir(), undefined];
+  layers = [];
+  // 手元の許可ルールに、結果を左右されない
+  vi.stubEnv('CODEX_HOME', temporaryDir());
 });
 afterEach(() => {
   session.stop();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 const settle = (ms = 0) => new Promise((done) => setTimeout(done, ms));
@@ -82,7 +107,11 @@ async function begin(mode: Mode, tools?: FakeTools, servers?: FakeServers): Prom
             ...{ key: `own:${i}`, currentHash: `hash${i}`, command, eventName: 'preToolUse' },
           }));
         const results: Record<string, Raw> = {
-          'config/read': { config: { shell_environment_policy: { exclude: ['MINE'] } } },
+          'config/read': {
+            config: { shell_environment_policy: { exclude: ['MINE'] } },
+            // 頼まなければ、層は返らない
+            layers: (params as Raw)['includeLayers'] === true ? layers : null,
+          },
           'hooks/list': { data: [{ hooks: [...own, ...hooks], errors: [] }] },
           'model/list': { data: [], nextCursor: null },
           'experimentalFeature/list': {
@@ -160,6 +189,10 @@ const outside = (id: number, itemId: string, command: string): void =>
 const answerTo = (id: number): unknown =>
   sent.findLast((m) => m['id'] === id && m['method'] === undefined)?.['result'];
 
+/** 一時フォルダーの下か。そこに隠す物があると、隠し方が変わる。 */
+const isTemporary = (path: string): boolean =>
+  [tmpdir(), '/tmp'].some((each) => `${path}/`.startsWith(`${each}/`));
+
 describe('Codexの「確認を省く」の設定', () => {
   it('作業場所だけに書ける囲いで開き、認証を隠し、許可を代わりに返すフックを止める', async () => {
     hooks = [{ key: 'user:0', eventName: 'permissionRequest', command: 'x' }];
@@ -189,6 +222,39 @@ describe('Codexの「確認を省く」の設定', () => {
     });
     expect(line().args).toContain('features.write_stdin_approval=true');
     expect(opened['developerInstructions']).toContain('require_escalated');
+  });
+
+  it.runIf(process.platform === 'linux' && ![process.cwd(), homedir()].some(isTemporary))(
+    '隠す物が書ける場所に無ければ、読む禁止を使わずに隠し、許した操作が通信できるようにする',
+    async () => {
+      // 一時フォルダーの外に、受け口を置く
+      mkdirSync('out', { recursive: true });
+      folder = mkdtempSync(join(process.cwd(), 'out', 'door-'));
+      onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+      vi.stubEnv('CODEX_HOME', join(homedir(), '.codex'));
+      await begin('trust');
+      const { config, developerInstructions } = paramsOf('thread/start') as { config: Raw } & Raw;
+      const { filesystem } = (config['permissions'] as Raw)['agent-sessions-trust'] as {
+        filesystem: Raw;
+      };
+      expect(Object.values(filesystem)).not.toContain('deny');
+      const hidden = [folder, join(homedir(), '.ssh'), join(homedir(), '.codex/auth.json')];
+      const isOver = (path: string): boolean =>
+        hidden.some((each) => each === path || each.startsWith(path === '/' ? path : `${path}/`));
+      expect(Object.keys(filesystem).filter(isOver)).toEqual([]);
+      expect(filesystem).toHaveProperty([join(process.cwd(), 'src')], 'read');
+      // 並べた場所を全部AIへ送る説明は止め、作業場所は別に伝える
+      expect(config['include_environment_context']).toBe(false);
+      expect(developerInstructions).toContain('作業場所は/work。');
+      expect(developerInstructions).not.toContain('利用者が許したコマンドも、通信ができず');
+    },
+  );
+
+  it('隠す物が書ける場所にあれば、読む禁止で隠し、許しても通信できないと伝える', async () => {
+    await begin('trust');
+    const { config, developerInstructions } = paramsOf('thread/start') as { config: Raw } & Raw;
+    expect(config).not.toHaveProperty('include_environment_context');
+    expect(developerInstructions).toContain('利用者が許したコマンドも、通信ができず');
   });
 
   it('囲いが効かないか、止められないフックがあれば、発言を送らずに止める', async () => {
@@ -461,6 +527,112 @@ describe('Codexの、事前に許した公開の確かめ', () => {
     expect(checking.stopped).toBe(1);
     await checking.settle(CHECKED);
     expect(events.map(({ type }) => type)).toEqual(['withdrawn']);
+  });
+});
+
+describe('聞かれずに囲いの外へ出るコマンド', () => {
+  const inline = `python3 -c "import os; os.system('git push origin main')"`;
+
+  it('利用者の許可ルールがあれば、囲いの外で動く物として審査する。途中で足しても効く', async () => {
+    await begin('trust');
+    // 囲いの中では、中の文が公開しようとしても届かない
+    expect((await bash('a', inline)).decision).toBeUndefined();
+    expect(events).toEqual([]);
+    const rules = join(process.env['CODEX_HOME'] ?? '', 'rules');
+    mkdirSync(rules);
+    writeFileSync(join(rules, 'default.rules'), 'prefix_rule(pattern=["python3"])');
+    const held = bash('b', inline);
+    await waitFor('permission');
+    answer(false);
+    expect((await held).decision).toBe('deny');
+  });
+
+  it('利用者が囲いの範囲を広げたら、後のコマンドは外で動く物として審査する', async () => {
+    await begin('trust');
+    request(1, 'item/permissions/requestApproval', { itemId: 'a', permissions: {} });
+    answer(false);
+    expect((await bash('b', inline)).decision).toBeUndefined();
+    request(2, 'item/permissions/requestApproval', { itemId: 'c', permissions: {} });
+    answer(true);
+    events = [];
+    const held = bash('d', inline);
+    await waitFor('permission');
+    answer(false);
+    expect((await held).decision).toBe('deny');
+  });
+
+  it('届く相手を広げた後も、外で動く物として審査する。CLIを起こし直すと、広げた分は消える', async () => {
+    await begin('trust');
+    const networkApprovalContext = { host: 'example.com', protocol: 'https' };
+    request(1, 'item/commandExecution/requestApproval', {
+      ...{ itemId: 'a', networkApprovalContext, command: 'npm test' },
+    });
+    answer(true);
+    events = [];
+    const held = bash('b', inline);
+    await waitFor('permission');
+    answer(false);
+    expect((await held).decision).toBe('deny');
+    session.send('次', 'edit');
+    await settle(30);
+    session.send('次', 'trust');
+    await settle(30);
+    events = [];
+    expect((await bash('c', inline)).decision).toBeUndefined();
+    expect(events.filter((e) => e.type === 'permission')).toEqual([]);
+  });
+
+  it('Autoモードで囲いの範囲を広げた後も、外で動く物として審査する', async () => {
+    isAuto = true;
+    await begin('trust');
+    await bash('a', inline);
+    expect(events.filter((e) => e.type === 'waived')).toEqual([]);
+    request(1, 'item/permissions/requestApproval', { itemId: 'b', permissions: {} });
+    expect(answerTo(1)).toBeDefined();
+    events = [];
+    await bash('c', inline);
+    expect(events.filter((e) => e.type === 'waived')).toHaveLength(1);
+  });
+
+  it('変更の先がリンクなら、先の実体で審査する。囲いに拒まれた後のやり直しでも見る', async () => {
+    const [work, other] = [temporaryDir(), temporaryDir()];
+    await begin('trust');
+    const patch = (id: string): ReturnType<typeof useTool> =>
+      useTool(id, 'apply_patch', {
+        command: `*** Begin Patch\n*** Update File: ${join(work, id)}\n+x\n*** End Patch`,
+      });
+    const retry = (id: number, name: string): void => {
+      const changes = [{ path: join(work, name), kind: { type: 'update' }, diff: 'x' }];
+      receive(note('item/started', { item: { type: 'fileChange', id: name, changes } }));
+      request(id, 'item/fileChange/requestApproval', { itemId: name });
+    };
+    symlinkSync(join(other, 'plain'), join(work, 'note'));
+    expect((await patch('note')).decision).toBeUndefined();
+    retry(1, 'note');
+    expect(answerTo(1)).toEqual({ decision: 'accept' });
+    // フックの後で、リンクに差し替わることもある
+    expect((await patch('rc')).decision).toBeUndefined();
+    symlinkSync(join(other, '.bashrc'), join(work, 'rc'));
+    retry(2, 'rc');
+    expect(answerTo(2)).toBeUndefined();
+    expect(last()).toMatchObject({ reason: '確認や起動の設定を書き換える' });
+    const held = patch('rc');
+    await vi.waitFor(() => expect(events.filter((e) => e.type === 'permission')).toHaveLength(2));
+    answer(false);
+    expect((await held).decision).toBe('deny');
+    // 消す・移す変更は、`rm`と同じ厳しさで、リンクの先の場所を見る
+    symlinkSync(join(homedir(), 'どこにも無い'), join(work, 'away'));
+    for (const change of [
+      `*** Delete File: ${join(work, 'away/a')}`,
+      `*** Update File: ${join(work, 'away/a')}\n*** Move to: ${join(work, 'a')}\n+x`,
+    ]) {
+      events = [];
+      const command = `*** Begin Patch\n${change}\n*** End Patch`;
+      const removal = useTool(change, 'apply_patch', { command });
+      await waitFor('permission');
+      answer(false);
+      expect((await removal).decision).toBe('deny');
+    }
   });
 });
 

@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { codexProvider } from '../../src/core/adapters/codex';
+import { record } from '../../src/core/adapters/raw';
 import type { AgentAnswer, AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { createProviders } from '../../src/host/providers';
@@ -328,6 +329,26 @@ describe('Codexの計画中の制限', () => {
     expect(filesystem[':root']).toBe('read');
     expect(Object.values(filesystem)).toContain('deny');
     expect(params('turn/start')).toMatchObject({ collaborationMode: { mode: 'plan' } });
+  });
+
+  it('利用者の許可ルールが無ければ、読めない場所を作らず、許した操作が通信できるようにする', async () => {
+    const home = temporaryDir();
+    vi.stubEnv('CODEX_HOME', home);
+    const opened = async (): Promise<[unknown, string]> => {
+      await begin('plan');
+      const { config, developerInstructions } = params('thread/start');
+      const made = record(record(record(config)['permissions'])[PROFILE]);
+      return [made['filesystem'], String(developerInstructions)];
+    };
+    results['config/read'] = { config: {}, layers: [] };
+    const [plain, told] = await opened();
+    expect(plain).toEqual({ ':root': 'read' });
+    expect(told).not.toContain('利用者が許したコマンドも、通信ができず');
+    mkdirSync(join(home, 'rules'));
+    writeFileSync(join(home, 'rules/default.rules'), 'prefix_rule(pattern=["touch"])');
+    const [ruled, warned] = await opened();
+    expect(ruled).toEqual({ ':root': 'read', [join(home, 'auth.json')]: 'deny' });
+    expect(warned).toContain('利用者が許したコマンドも、通信ができず');
   });
 
   it('制限が効かなければ、発言を送らずに止める', async () => {

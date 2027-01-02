@@ -61,6 +61,7 @@ describe('Codexのフック', () => {
       rpc: () => rpc,
       run: () => 1,
       mode: () => mode,
+      hasRules: () => false,
       isFrozen: () => false,
       isInterrupting: () => isStopped,
       nameOf: () => undefined,

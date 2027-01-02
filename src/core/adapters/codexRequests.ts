@@ -26,6 +26,8 @@ export interface RequestsHost {
   /** プロセスを作り直すたびに進む番号。 */
   run(): number;
   mode(): Mode;
+  /** 利用者の許可ルールがあり、聞かれずに囲いを抜けるコマンドがあるか。 */
+  hasRules(): boolean;
   /** 計画への返事を待つ間、道具を全部断っているか。 */
   isFrozen(): boolean;
   /** 利用者が止めて、CLIが止まるのを待っているか。 */
@@ -53,7 +55,7 @@ export class CodexRequests {
     private readonly start: AgentStart,
     private readonly host: RequestsHost,
   ) {
-    this.review = new CodexReview(start);
+    this.review = new CodexReview(start, () => host.hasRules());
   }
 
   /** プロセスを作り直すときに忘れる。待っているフックは、受け口を閉じると自分で断る。 */
@@ -207,6 +209,7 @@ export class CodexRequests {
         ? this.review.request(method, params, { change, shown, agent })
         : undefined;
     if (verdict !== undefined && verdict.how !== 'ask') {
+      if (verdict.how === 'allow') this.review.onAllowed(method, params);
       rpc.respond(id, decision(method, params, verdict.how === 'allow'));
       return;
     }
@@ -280,6 +283,7 @@ export class CodexRequests {
           return rpc.respond(id, { answers: Object.fromEntries(answers) as Raw });
         }
         if (speech !== undefined && answer.allow) this.start.tools?.permit(speech);
+        if (answer.allow) this.review.onAllowed(method, params);
         return rpc.respond(id, decision(method, params, answer.allow));
       },
     });

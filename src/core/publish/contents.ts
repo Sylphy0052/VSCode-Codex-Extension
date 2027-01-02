@@ -1,12 +1,10 @@
 /** これから送るcommitの中身を見て、利用者に聞く理由を探す。 */
 import { redact } from '../redact';
-import { isCredential } from '../review/paths';
+import { isCredentialName } from '../review/paths';
 
 /** 送るだけで、リモートで動く物。リリースや本番への反映もできる。 */
 const CI = /^\.github\/(?:workflows|actions)\/|^\.gitlab-ci[^/]*\.ya?ml$|^\.gitlab\/ci\//i;
 const LFS = /^version https:\/\/git-lfs\.github\.com\/spec\//m;
-/** リポジトリの中の場所として見る。手元でどこに置いてあるかには左右されない。 */
-const INSIDE = { cwd: '/', home: '/nonexistent' };
 
 /** `--raw -z`の出力から、消した物を除く変更の場所と、消した物の場所を読む。 */
 function readRaw(raw: string): { path: string; isGone: boolean }[] {
@@ -28,7 +26,7 @@ export function whyNotNames(raw: string): string | undefined {
   if (ci !== undefined) return `送るとリモートで動く、CIの定義を変える（${ci.path}）`;
   const named = files.find(({ path, isGone }) => !isGone && redact(path) !== path);
   if (named !== undefined) return 'ファイルの名前に、認証情報らしい物がある';
-  const secret = files.find(({ path, isGone }) => !isGone && isCredential(path, INSIDE));
+  const secret = files.find(({ path, isGone }) => !isGone && isCredentialName(path));
   return secret === undefined ? undefined : `認証情報のファイルを送る（${secret.path}）`;
 }
 

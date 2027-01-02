@@ -92,7 +92,7 @@ const TALL = window.innerHeight * 3;
 afterEach(() => void vi.restoreAllMocks());
 /** jsdomに無い。 */
 const scrollIntoView = vi.fn();
-beforeEach(() => {
+beforeEach(async () => {
   scrollIntoView.mockClear();
   Element.prototype.scrollIntoView = scrollIntoView;
   materialHeight = 0;
@@ -102,7 +102,7 @@ beforeEach(() => {
     const isMaterial = this.matches('.material');
     return new DOMRect(0, isMaterial ? -window.scrollY : 0, 0, isMaterial ? materialHeight : 0);
   });
-  render(null, document.body);
+  await act(() => render(null, document.body));
   posted = [];
   saved = {};
 });

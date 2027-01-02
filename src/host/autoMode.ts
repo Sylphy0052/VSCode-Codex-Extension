@@ -5,7 +5,7 @@ import { isAutoSet, turnAutoOff } from './settings';
 const CONFIRMED = 'autoMode.confirmed';
 const TURN_ON = 'オンにする';
 const TURN_OFF = 'オフに戻す';
-/** ほかのウィンドウで確かめたかを見直す間隔。確かめても、知らせは届かない。 */
+/** 確かめた印を見直す間隔。ほかのウィンドウで変わっても、知らせは届かない。 */
 export const RECHECK_MS = 2_000;
 
 /**
@@ -55,7 +55,7 @@ export class AutoMode {
       this.onChange();
     }
     clearTimeout(this.timer);
-    if (isConfirmed || !isAutoSet()) return;
+    if (!isAutoSet()) return;
     this.timer = setTimeout(() => this.follow(), RECHECK_MS);
   }
 
@@ -71,10 +71,11 @@ export class AutoMode {
       TURN_OFF,
       TURN_ON,
     );
-    // 聞いている間に、設定を戻したか、ほかのウィンドウで確かめた
-    if (!isAutoSet() || this.isConfirmed()) return;
+    // 聞いている間に、設定を戻した
+    if (!isAutoSet()) return;
     if (answer === TURN_ON) await this.memory.update(CONFIRMED, true);
-    else await turnOff();
+    // 答えずに閉じたときは、ほかのウィンドウで確かめてあれば、そちらに従う
+    else if (answer === TURN_OFF || !this.isConfirmed()) await turnOff();
   }
 }
 

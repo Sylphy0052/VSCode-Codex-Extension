@@ -27,6 +27,7 @@ import {
   TRUST_ARGS,
 } from './codexPermissions';
 import { CodexRequests } from './codexRequests';
+import { hasRules, ruleFolders } from './codexSight';
 import { CodexTitle } from './codexTitle';
 import { CodexWork } from './codexWork';
 import { COMPACT, inputOf, toInput, whyNotSay } from './codexInput';
@@ -49,9 +50,6 @@ export interface CodexOptions {
   hook: string;
 }
 
-/** 「確認を省く」の会話に渡す決まり。囲いの中で必ず失敗する物を、初めから外で動かさせる。 */
-const TRUST_GUIDE =
-  'コマンドは、作業場所と一時フォルダーだけに書けて、通信のできない囲いの中で動く。囲いの外が要る物（git add・git commit・git push、依存の取得、作業場所の外への書き込みなど）は、初めからsandbox_permissionsをrequire_escalatedにして実行する。聞くべき操作かは拡張機能が見分けるので、許可を気にして別の方法を探さない。';
 const MISSED =
   '道具を使う前の審査を通らずに動いた操作があるので、止めた。次に送る発言は、ほかの権限を選んで続ける';
 
@@ -117,6 +115,8 @@ class CodexSession implements AgentSession {
   private hasSession = false;
   /** 利用者の設定で、自動の要約が始まる量。 */
   private compactAt: number | undefined;
+  /** 利用者の許可ルールを置ける場所。分からなければundefined。 */
+  private rules: string[] | undefined;
   /** 計画への返事を待つ間、道具を断り、作業を止める物。 */
   private readonly freezer: Freezer;
   private readonly work: CodexWork;
@@ -138,6 +138,7 @@ class CodexSession implements AgentSession {
       rpc: () => this.rpc,
       run: () => this.run,
       mode: () => this.mode,
+      hasRules: () => hasRules(this.rules),
       isFrozen: () => this.freezer.isOn,
       isInterrupting: () => this.isInterrupting,
       nameOf: (threadId) => this.work.nameOf(threadId),
@@ -360,17 +361,22 @@ class CodexSession implements AgentSession {
     await greetCodex(rpc);
     if (door !== undefined) await requireTyping(rpc);
     const { cwd } = this.start;
-    const config = record((await rpc.call('config/read', { cwd, includeLayers: false }))['config']);
+    const read = await rpc.call('config/read', { cwd, includeLayers: true });
+    const config = record(read['config']);
+    this.rules = ruleFolders(read['layers'], cwd);
     const compactAt = config['model_auto_compact_token_limit'];
     this.compactAt = typeof compactAt === 'number' ? compactAt : undefined;
     const own = text(config['developer_instructions']);
     const [found] = list((await rpc.call('hooks/list', { cwds: [cwd] }))['data']);
+    const { settings: allowed, guide } = permissionSettings(config, found, {
+      ...{ mode: this.mode, freezer: this.freezer, cwd, door, hasRules: hasRules(this.rules) },
+    });
     const settings: Raw = {
       cwd,
       // 既定ではAIが代わりに許可することがある。許可はいつも利用者がする
       approvalsReviewer: 'user',
-      developerInstructions: `${own === '' ? '' : `${own}\n\n`}計画モードでの決まり:\n${PLAN_GUIDE}${this.mode === 'trust' ? `\n\n${TRUST_GUIDE}` : ''}`,
-      ...permissionSettings(config, found, { mode: this.mode, freezer: this.freezer, cwd, door }),
+      developerInstructions: `${own === '' ? '' : `${own}\n\n`}計画モードでの決まり:\n${PLAN_GUIDE}${guide === undefined ? '' : `\n\n${guide}`}`,
+      ...allowed,
     };
     const { tools, servers: onDemand } = this.start;
     const mine = {

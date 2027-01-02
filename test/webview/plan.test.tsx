@@ -36,8 +36,8 @@ const button = (label: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent === label);
 const frame = () => document.querySelector('iframe');
 
-beforeEach(() => {
-  render(null, document.body);
+beforeEach(async () => {
+  await act(() => render(null, document.body));
   document.body.className = '';
   posted = [];
   saved = undefined;
@@ -109,7 +109,7 @@ describe('計画の画面', () => {
       area.value = '第1版への指摘';
       area.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    render(null, document.body);
+    await act(() => render(null, document.body));
     await show({ version: 1, versions: [1], itemId: 'i1' });
     expect(box()?.value).toBe('第1版への指摘');
     await show({ version: 2 });
