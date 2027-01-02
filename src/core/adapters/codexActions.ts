@@ -53,11 +53,14 @@ export interface HookCall {
   cwd: string;
 }
 
-/** フックに届いた呼び出し。囲いの外を求めたかは書いていないので、中で動く物として読む。外へ出る物は、要求が別に届く。 */
-export function toActions({ name, input, cwd }: HookCall): Action[] {
+/**
+ * フックに届いた呼び出し。囲いの外を求めたかは書いていないので、中で動く物として読む。外へ出る物は、要求が別に届く。
+ * mayLeave: 利用者の許可ルールで、要求が届かないまま外へ出ることがあるか。あれば、外で動く物として読む。
+ */
+export function toActions({ name, input, cwd }: HookCall, mayLeave: boolean): Action[] {
   const command = input['command'];
   if (name === 'Bash' && typeof command === 'string') {
-    return [{ kind: 'command', command, at: cwd, isContained: true }];
+    return [{ kind: 'command', command, at: cwd, isContained: !mayLeave }];
   }
   if (name === 'apply_patch') return toWrites(changesOf(text(command)), cwd);
   if (name === 'view_image') {

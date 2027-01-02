@@ -1,11 +1,12 @@
 /** 確認を省く権限の審査。何を聞き、何を聞かずに通すか。 */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { reviewCommand } from '../../src/core/review/command';
 import { BLIND_REASON, placeOf, review } from '../../src/core/review/review';
 import { parse } from '../../src/core/review/shell';
+import { temporaryDir } from './helpers';
 
 const CWD = '/work/repo';
 const kinds = (command: string, isContained = false): string[] => [
@@ -802,6 +803,54 @@ describe('向け替えの読み方', () => {
   it('`\\`が長く続く本文でも、すぐに終わる', () => {
     const started = Date.now();
     parse(`cat <<EOF\n${'\\'.repeat(100_000)}a\nEOF`);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe('リンクの先', () => {
+  /** 作業場所に、よその場所へのリンクを置く。先は、まだ無くてもよい。 */
+  function linked(to: string): { work: string; how: (command: string) => string } {
+    const work = temporaryDir();
+    symlinkSync(to, join(work, 'link'));
+    return {
+      work,
+      how: (command) => review({ kind: 'command', command, isContained: false }, work, false).how,
+    };
+  }
+  const write = (work: string, path: string): string =>
+    review({ kind: 'file', path: join(work, path), isWriting: true }, work, false).how;
+
+  it('守りの設定か認証情報へのリンクなら、ファイルの変更もコマンドも聞く', () => {
+    const other = temporaryDir();
+    const keys = join(other, '.ssh');
+    mkdirSync(keys);
+    writeFileSync(join(keys, 'mine'), 'x');
+    const secret = linked(keys);
+    const read = { kind: 'file' as const, path: join(secret.work, 'link/mine'), isWriting: false };
+    expect(review(read, secret.work, false).how).toBe('ask');
+    expect(secret.how('cat link/mine')).toBe('ask');
+    // まだ無いファイルへのリンクに書くと、先にできる
+    const missing = linked(join(other, '.bashrc'));
+    expect(write(missing.work, 'link')).toBe('ask');
+    expect(missing.how('echo x >> link')).toBe('ask');
+    const folder = linked(join(homedir(), '.local/bin'));
+    expect(write(folder.work, 'link/git')).toBe('ask');
+    expect(folder.how('cp a link/git')).toBe('ask');
+  });
+
+  it('ほかの場所へのリンクと、輪になったリンクは、ふだんどおりに見る', () => {
+    const plain = linked(join(temporaryDir(), 'a'));
+    expect([write(plain.work, 'link'), plain.how('echo x >> link')]).toEqual(['allow', 'allow']);
+    const loop = linked('link');
+    expect([write(loop.work, 'link'), write(loop.work, 'link/a')]).toEqual(['allow', 'allow']);
+  });
+
+  it('長い場所でも、すぐに終わる', () => {
+    const started = Date.now();
+    for (const count of [1_900, 50_000]) {
+      const command = `cat ${'a/'.repeat(count)}`;
+      review({ kind: 'command', command, isContained: false }, CWD, false);
+    }
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 });

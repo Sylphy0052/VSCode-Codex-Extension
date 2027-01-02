@@ -2,7 +2,7 @@
  * Codexの「確認を省く」権限の審査。2か所で見る。
  *
  * - 道具を使う前のフック: 全部の道具が届く。囲いの外を求めたかは分からない
- * - 許可の要求: 囲いの外へ出る物だけが、フックの後に同じ番号で届く
+ * - 許可の要求: 囲いの外へ出る物だけが、フックの後に同じ番号で届く。利用者の許可ルールで許した物は届かない
  */
 import type { AgentStart } from '../agent';
 import type { Pass, Verdict } from '../review/review';
@@ -27,13 +27,28 @@ export class CodexReview {
   private readonly commands = new Map<string, string>();
   /** 通したMCPの呼び出し。要求には番号が無いので、中身で見分ける。 */
   private tools: string[] = [];
+  /** 利用者が、囲いの範囲か、届く相手を広げたか。広げた分は、後のコマンドが聞かれずに使う。 */
+  private isWidened = false;
 
-  constructor(private readonly start: AgentStart) {}
+  /** mayLeave: 利用者の許可ルールがあり、聞かれずに囲いを抜けるコマンドがあるか。 */
+  constructor(
+    private readonly start: AgentStart,
+    private readonly mayLeave: () => boolean,
+  ) {}
 
   reset(): void {
     this.passed.clear();
     this.commands.clear();
     this.tools = [];
+    this.isWidened = false;
+  }
+
+  /** 利用者が許した要求。囲いを広げる物なら覚える。 */
+  onAllowed(method: string, params: Raw): void {
+    const isWider =
+      method === 'item/permissions/requestApproval' ||
+      Object.keys(record(params['networkApprovalContext'])).length > 0;
+    if (isWider) this.isWidened = true;
   }
 
   /** 会話間のツールか。本物かは、許可の要求が届いてから確かめる。 */
@@ -51,7 +66,9 @@ export class CodexReview {
 
   /** フックに届いた呼び出しを審査する。 */
   judge(id: string, call: HookCall, agent?: string): Verdict {
-    const verdict = reviewAll(this.start, { actions: toActions(call) });
+    const verdict = reviewAll(this.start, {
+      actions: toActions(call, this.isWidened || this.mayLeave()),
+    });
     if (verdict.how === 'allow') this.accept(id, call, verdict, agent);
     return verdict;
   }

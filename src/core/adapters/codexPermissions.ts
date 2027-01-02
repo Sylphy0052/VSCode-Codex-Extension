@@ -7,6 +7,7 @@ import { PLAN_ALTERNATIVE, PLAN_ONLY_ELSEWHERE } from '../plan/guide';
 import type { Freezer, Hook } from './codexFreeze';
 import { codexHome } from './codexHistory';
 import { list, record, text, type Raw } from './raw';
+import { sightOf } from './codexSight';
 import type { Rpc } from './rpc';
 import { SEND } from './speaking';
 import { HIDDEN_FILES, HIDDEN_NAMES } from './trust';
@@ -40,12 +41,17 @@ const strict = (settings: unknown): Raw => ({
 /**
  * 計画中の設定。読むだけの範囲で動かし、範囲の外へ出る操作は必ず利用者に聞かせる。
  * - 利用者の許可ルール（`.rules`のallow）は、読むだけの指定を黙って抜ける。読めない場所を1つ含む権限の組にすると、
- *   ルールで許したコマンドも範囲の中で動く
+ *   ルールで許したコマンドも範囲の中で動く。代わりに、利用者が許したコマンドも通信できなくなるので、ルールが
+ *   無ければ含めない
  * - MCPの道具は範囲の外で動く。`writes`にすると、読むだけと名乗らない道具を使う前に聞く
  * - 利用者のPermissionRequestフックは、こちらへ聞く前に許可できる。計画中はそのフックだけを止める
  * - プラグインと外部のアプリは、道具ごとの許可をまとめて上書きできないので、計画中は使わない
  */
-function planSettings(config: Raw, approvers: string[], hooks: Raw): Raw {
+function planSettings(
+  config: Raw,
+  approvers: string[],
+  { hooks, hasRules }: { hooks: Raw; hasRules: boolean },
+): Raw {
   const servers = Object.entries(record(config['mcp_servers']));
   return {
     approvalPolicy: 'on-request',
@@ -53,7 +59,10 @@ function planSettings(config: Raw, approvers: string[], hooks: Raw): Raw {
     config: {
       permissions: {
         [PLAN_PROFILE]: {
-          filesystem: { ':root': 'read', [join(codexHome(), 'auth.json')]: 'deny' },
+          filesystem: {
+            ':root': 'read',
+            ...(hasRules ? { [join(codexHome(), 'auth.json')]: 'deny' } : {}),
+          },
         },
       },
       mcp_servers: Object.fromEntries(servers.map(([name, own]) => [name, strict(own)])),
@@ -63,10 +72,7 @@ function planSettings(config: Raw, approvers: string[], hooks: Raw): Raw {
   };
 }
 
-/**
- * 囲いの中から見せない認証。Claude Codeと違い、Codexは既定では何も隠さない。
- * 無い場所を書いても、囲いは作れる（0.180.0で確かめた）。
- */
+/** 囲いの中から見せない認証。Claude Codeと違い、Codexは既定では何も隠さない。 */
 const HIDDEN = [
   ...HIDDEN_FILES,
   ...(
@@ -77,31 +83,27 @@ const HIDDEN = [
 
 /**
  * 「確認を省く」の設定。作業場所と一時フォルダーだけに書ける、通信の無い囲いの中で動かす。
- * 囲いの外へ出る操作は、必ずこちらへ聞かせて審査する。
- * - 利用者の許可ルールで許したコマンドも囲いの中で動くのは、計画中と同じ
+ * 囲いの外へ出る操作は、必ずこちらへ聞かせて審査する。通した物は、囲いを完全に外れて動く。
+ * - 利用者の許可ルールで許したコマンドだけは、聞かれずに囲いを抜ける。ルールがあれば、使う前のフックのほうを、
+ *   囲いの外で動く物として審査する（`CodexReview`）
  * - MCPとプラグインの道具は、どれも使う前のフックに届くので、許可の設定は変えない
  */
 function trustSettings(
   config: Raw,
   approvers: string[],
-  { hooks, cwd, secrets }: { hooks: Raw; cwd: string; secrets: readonly string[] },
+  { hooks, filesystem, isSealed }: { hooks: Raw; filesystem: Raw; isSealed: boolean },
 ): Raw {
   const own = record(config['shell_environment_policy'])['exclude'];
   const exclude = [...new Set([...(Array.isArray(own) ? own : []), ...HIDDEN_NAMES])];
-  const hidden = [...HIDDEN, join(codexHome(), 'auth.json'), ...secrets];
   return {
     approvalPolicy: ASK,
     permissions: TRUST_PROFILE,
     config: {
       permissions: {
-        [TRUST_PROFILE]: {
-          filesystem: {
-            ...{ ':root': 'read', ':tmpdir': 'write', ':slash_tmp': 'write', [cwd]: 'write' },
-            ...Object.fromEntries(hidden.map((path) => [path, 'deny'])),
-          },
-        },
+        [TRUST_PROFILE]: { filesystem },
       },
       shell_environment_policy: { exclude },
+      ...(isSealed ? {} : { include_environment_context: false }),
       hooks: withoutApprovers(hooks, approvers),
     },
   };
@@ -280,23 +282,49 @@ interface Permitted {
   cwd: string;
   /** 「確認を省く」の審査の入口。pathを置いた場所は、囲いの中から見せない。 */
   door?: { hook: Hook; path: string } | undefined;
+  /** 利用者の許可ルールがあるか。 */
+  hasRules: boolean;
 }
 
-/** 会話を開くときに渡す、権限の設定。found: `hooks/list`が返した、作業場所のフック。 */
+/** 「確認を省く」の会話に渡す決まり。囲いの中で必ず失敗する物を、初めから外で動かさせる。 */
+const TRUST_GUIDE =
+  'コマンドは、作業場所と一時フォルダーだけに書けて、通信のできない囲いの中で動く。~/.sshや~/.config/ghなどの認証は、囲いの中では無いように見える。囲いの外が要る物（git add・git commit・git push、gh、依存の取得、作業場所の外への書き込みなど）は、初めからsandbox_permissionsをrequire_escalatedにして実行する。聞くべき操作かは拡張機能が見分けるので、許可を気にして別の方法を探さない。';
+const SEALED_GUIDE =
+  'この会話では、利用者が許したコマンドも、通信ができず、一部の認証を読めない。git pushや依存の取得など、それが要る物は、自分で動かさず、端末で動かすよう利用者に頼む。';
+/**
+ * 見せる場所を並べた組では、Codexが送る環境の説明を止める。並べた場所が1件ずつ入り、この環境では8,000トークンを超えた。
+ * 一緒に届かなくなる物のうち、作業場所と日付をここで伝える。
+ */
+const environmentGuide = (cwd: string, now: Date): string => {
+  const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map((part) => String(part).padStart(2, '0'))
+    .join('-');
+  return `作業場所は${cwd}。この会話を開いた日は${day}で、今の日付が要るときはdateで確かめる。`;
+};
+
+/** 会話を開くときに渡す、権限の設定と、AIへ伝える決まり。found: `hooks/list`が返した、作業場所のフック。 */
 export function permissionSettings(
   config: Raw,
   found: Raw | undefined,
-  { mode, freezer, cwd, door }: Permitted,
-): Raw {
+  { mode, freezer, cwd, door, hasRules }: Permitted,
+): { settings: Raw; guide?: string } {
   const known = list(found?.['hooks']);
   const hooks = freezer.hooks(known, door === undefined ? [] : [door.hook]);
-  if (mode === 'plan') return planSettings(config, approversOf(found, mode), hooks);
+  if (mode === 'plan') {
+    const settings = planSettings(config, approversOf(found, mode), { hooks, hasRules });
+    return hasRules ? { settings, guide: SEALED_GUIDE } : { settings };
+  }
   if (mode === 'trust') {
     const approvers = approversOf(found, mode);
     if (door === undefined || !known.some((each) => each['command'] === door.hook.command)) {
       throw new Error('道具を使う前の審査を、Codexに入れられなかった。ほかの権限を選ぶ');
     }
-    return trustSettings(config, approvers, { hooks, cwd, secrets: [dirname(door.path)] });
+    const hidden = [...HIDDEN, join(codexHome(), 'auth.json'), dirname(door.path)];
+    const { filesystem, isSealed } = sightOf(cwd, hidden);
+    return {
+      settings: trustSettings(config, approvers, { hooks, filesystem, isSealed }),
+      guide: `${TRUST_GUIDE}${isSealed ? SEALED_GUIDE : environmentGuide(cwd, new Date())}`,
+    };
   }
-  return { approvalPolicy: ASK, sandbox: RANGES[mode], config: { hooks } };
+  return { settings: { approvalPolicy: ASK, sandbox: RANGES[mode], config: { hooks } } };
 }

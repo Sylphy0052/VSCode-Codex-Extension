@@ -1,4 +1,5 @@
 /** 場所だけで、利用者に聞くと決まる物。認証情報と、守りの設定。 */
+import { readlinkSync, realpathSync } from 'node:fs';
 import { posix } from 'node:path';
 
 export interface Place {
@@ -20,6 +21,53 @@ export function locate(path: string, place: Pick<Place, 'cwd' | 'home'>): string
   return place.cwd === undefined
     ? undefined
     : posix.normalize(`${place.cwd.replace(/\\/g, '/')}/${plain}`);
+}
+
+/** これより長い場所は、どのOSでも開けない。 */
+const MAX_PATH = 4096;
+/** リンクが輪になっていれば、たどるのをやめる。 */
+const MAX_LINKS = 40;
+
+const linkOf = (path: string): string | undefined => {
+  try {
+    return readlinkSync(path).replace(/\\/g, '/');
+  } catch {
+    return undefined;
+  }
+};
+
+/** 絶対の場所の、リンクをたどった先。まだ無い物は、ある親までたどる。先がまだ無いリンクも、先を返す。 */
+export function realOf(path: string): string {
+  if (path.length > MAX_PATH) return path;
+  let [at, rest, links] = [path, '', 0];
+  for (;;) {
+    try {
+      return posix.join(realpathSync.native(at).replace(/\\/g, '/'), rest);
+    } catch {
+      const link = links < MAX_LINKS ? linkOf(at) : undefined;
+      const parent = posix.dirname(at);
+      if (link !== undefined) {
+        at = posix.resolve(parent, link);
+        links += 1;
+      } else if (parent === at) return path;
+      else [at, rest] = [parent, posix.join(posix.basename(at), rest)];
+    }
+  }
+}
+
+/** 1回の審査（`Place`1つ）で見た場所。長い文では、同じ場所が何万回も出る。 */
+const seen = new WeakMap<object, Map<string, readonly string[]>>();
+
+/** 見分ける場所。書いてある場所のほかに、リンクをたどった先も見る。 */
+function placesOf(path: string, place: Pick<Place, 'cwd' | 'home'>): readonly string[] {
+  const known = seen.get(place) ?? new Map<string, readonly string[]>();
+  seen.set(place, known);
+  const at = locate(path, place);
+  // 今いる場所が分からなくても、名前だけで分かる物がある
+  const places =
+    known.get(path) ?? (at === undefined ? [`/${path}`] : [...new Set([at, realOf(at)])]);
+  known.set(path, places);
+  return places;
 }
 
 /** `parent`より下か。同じ場所は含めない。 */
@@ -87,25 +135,31 @@ const HOME_SECRETS = (
 
 /** この下をまとめて探すと、認証情報が読めるか。 */
 export function holdsCredentials(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {
-  const at = locate(path, place);
-  if (at === undefined) return false;
-  return HOME_SECRETS.some((each) => contains(at, `${place.home}/${each}`));
+  if (locate(path, place) === undefined) return false;
+  return placesOf(path, place).some((at) =>
+    HOME_SECRETS.some((each) => contains(at, `${place.home}/${each}`)),
+  );
 }
 
-const matches = (path: string | undefined, patterns: readonly RegExp[]): boolean =>
-  path !== undefined && patterns.some((pattern) => pattern.test(path));
+const matches = (paths: readonly string[], patterns: readonly RegExp[]): boolean =>
+  paths.some((path) => patterns.some((pattern) => pattern.test(path)));
+
+/** リポジトリの中の名前だけで見る。手元の場所とは限らないので、リンクはたどらない。 */
+export const isCredentialName = (path: string): boolean => matches([`/${path}`], CREDENTIALS);
 
 export function isCredential(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {
-  // 今いる場所が分からなくても、名前だけで分かる物がある
-  return matches(locate(path, place) ?? `/${path}`, CREDENTIALS);
+  return matches(placesOf(path, place), CREDENTIALS);
 }
 
 /** 書き込むと、ほかのコマンドの代わりに動くか。動かすだけなら聞かないので、守りの設定とは分ける。 */
 export function isLauncher(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {
-  const at = locate(path, place);
-  return at !== undefined && HOME_GUARDS.some((each) => contains(`${place.home}/${each}`, at));
+  if (locate(path, place) === undefined) return false;
+  const homes = [place.home, realOf(place.home)];
+  return placesOf(path, place).some((at) =>
+    homes.some((home) => HOME_GUARDS.some((each) => contains(`${home}/${each}`, at))),
+  );
 }
 
 export function isGuard(path: string, place: Pick<Place, 'cwd' | 'home'>): boolean {
-  return matches(locate(path, place) ?? `/${path}`, GUARDS);
+  return matches(placesOf(path, place), GUARDS);
 }
