@@ -311,7 +311,7 @@ try {
   );
 } catch (error) {
   await shot('fail').catch(() => {});
-  console.log(`FAIL ${cli}\n${error.stack}`);
+  console.log(`FAIL ${cli}\n${clean(String(error.stack))}`);
   process.exitCode = 1;
 } finally {
   // 画面のプロセスが外から止められると、VS Codeは確認を出したまま終わらない
