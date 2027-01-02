@@ -6,7 +6,7 @@ import { describeTool, guardPlan } from '../../src/core/adapters/claudeTools';
 import type { AgentEvent, AgentProvider, AgentSession } from '../../src/core/agent';
 import { findCommand } from '../../src/core/adapters/command';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
-import { FAKE_KEY, FakeTools, temporaryDir } from './helpers';
+import { FAKE_KEY, FakeServers, FakeTools, temporaryDir } from './helpers';
 
 // 届く行の形は、Claude Code 2.1.358の実際の応答から取った
 type Raw = Record<string, unknown>;
@@ -854,7 +854,7 @@ describe('会話間のツール', () => {
   const ARGS = { to: 'c2', body: '型を変えた', expectReply: false };
   const SEND = 'mcp__task-messaging__send_message';
   let tools: FakeTools;
-  const start = (mode: 'default' | 'plan' = 'default'): AgentSession => {
+  const start = (mode: 'default' | 'plan' = 'default', servers?: FakeServers): AgentSession => {
     tools = new FakeTools();
     sent = [];
     return claudeProvider({
@@ -867,6 +867,7 @@ describe('会話間のツール', () => {
       cwd: '/work',
       mode,
       tools,
+      ...(servers === undefined ? {} : { servers }),
       onSession: () => undefined,
       emit: (e) => events.push(e),
     });
@@ -905,6 +906,52 @@ describe('会話間のツール', () => {
     await settle();
     expect(reply()).toEqual({ mcp_response: { jsonrpc: '2.0', id: 0, result: {} } });
     expect(tools.handled).toHaveLength(2);
+  });
+
+  it('都度起動のMCPサーバーも同じ入出力で渡し、届いた1通を名前で振り分ける', async () => {
+    const servers = new FakeServers(['browser', 'graph']);
+    start('default', servers);
+    const config = line.args[line.args.indexOf('--mcp-config') + 1] ?? '';
+    expect(JSON.parse(config)).toEqual({
+      mcpServers: {
+        'task-messaging': { type: 'sdk', name: 'task-messaging' },
+        browser: { type: 'sdk', name: 'browser' },
+        graph: { type: 'sdk', name: 'graph' },
+      },
+    });
+    const names = ['task-messaging', 'browser', 'graph'];
+    expect(sent[0]).toMatchObject({ request: { sdkMcpServers: names } });
+    const call = (server_name: string): Raw => ({
+      ...{ type: 'control_request', request_id: server_name },
+      request: { subtype: 'mcp_message', server_name, message: { id: 7, method: 'tools/list' } },
+    });
+    receive(call('graph'));
+    await settle();
+    expect(reply()).toMatchObject({ mcp_response: { id: 7, result: { name: 'graph' } } });
+    expect(servers.handled).toEqual([{ name: 'graph', message: { id: 7, method: 'tools/list' } }]);
+    expect(tools.handled).toEqual([]);
+    receive(call('task-messaging'));
+    await settle();
+    expect([tools.handled.length, servers.handled.length]).toEqual([1, 1]);
+    // 知らない名前を、会話間のツールに答えさせない
+    receive(call('other'));
+    await settle();
+    expect(reply()).toMatchObject({ mcp_response: { id: 7, error: { code: -32601 } } });
+    expect([tools.handled.length, servers.handled.length]).toEqual([1, 1]);
+  });
+
+  it('都度起動のMCPサーバーの道具は、利用者の登録と同じに聞き、計画中は止める', () => {
+    start('default', new FakeServers());
+    receive(own('mcp__browser__send_message', ARGS));
+    expect(events.at(-1)).toMatchObject({
+      ...{ type: 'permission', title: 'mcp__browser__send_message' },
+    });
+    expect(events.at(-1)).not.toHaveProperty('isSpeaking');
+    receive(hook('mcp__browser__browser_click', {}, 'default'));
+    expect(decision()).toBeUndefined();
+    start('plan', new FakeServers());
+    receive(hook('mcp__browser__browser_click', {}));
+    expect(decision()).toBe('ask');
   });
 
   it('送信は利用者に聞き、許可したときだけ、CLIへ返す前に1回分を通す', () => {

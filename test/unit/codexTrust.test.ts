@@ -12,7 +12,7 @@ import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { review } from '../../src/core/review/review';
 import type { Mode } from '../../src/shared/model';
-import { CHECKED, FakeCheck, FakeTools, temporaryDir } from './helpers';
+import { CHECKED, FakeCheck, FakeServers, FakeTools, temporaryDir } from './helpers';
 
 // フックの中身と要求の形は、Codex 0.180.0の実際のやり取りから取った
 type Raw = Record<string, unknown>;
@@ -65,7 +65,7 @@ const reviewHook = (): string => commandsIn(line().args).at(-1) ?? '';
 const paramsOf = (method: string): Raw =>
   (sent.findLast((m) => m['method'] === method)?.['params'] ?? {}) as Raw;
 
-async function begin(mode: Mode, tools?: FakeTools): Promise<void> {
+async function begin(mode: Mode, tools?: FakeTools, servers?: FakeServers): Promise<void> {
   session = codexProvider({
     ...{ command: () => 'codex', folder, hook: script },
     connect: (options) => {
@@ -108,6 +108,7 @@ async function begin(mode: Mode, tools?: FakeTools): Promise<void> {
   }).start({
     ...{ cwd: '/work', mode, onSession: () => undefined },
     ...(tools === undefined ? {} : { tools }),
+    ...(servers === undefined ? {} : { servers }),
     review: (action, doubt) => {
       const verdict = review(action, '/work', isAuto, doubt);
       return check?.offer(action, verdict) ?? verdict;
@@ -635,6 +636,17 @@ it('別の会話への送信は聞き、Autoモードなら1回分を許して�
   request(2, 'mcpServer/elicitation/request', more);
   expect(last()).toMatchObject({ type: 'waived' });
   expect(tools.permits).toEqual([{ body: 'x' }]);
+});
+
+it('都度起動のMCPサーバーの道具は、会話間のツールと違い、利用者の登録と同じに審査する', async () => {
+  await begin('trust', new FakeTools(), new FakeServers());
+  const clicking = useTool('a', 'mcp__browser__send_message', { body: 'x' });
+  await waitFor('permission');
+  expect(last()).toMatchObject({ title: 'browser: send_message' });
+  expect(last()).not.toHaveProperty('isSpeaking');
+  answer(false);
+  expect((await clicking).decision).toBe('deny');
+  expect((await useTool('b', 'mcp__browser__get_page', {})).decision).toBeUndefined();
 });
 
 it('変更の文から、作る・直す・消す・移す先を全部読む', () => {

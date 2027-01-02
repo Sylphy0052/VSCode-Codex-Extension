@@ -12,6 +12,7 @@ import type {
   AgentStart,
   BackgroundTask,
   FinishedTask,
+  ServerLink,
   SpeechReview,
   ToolLink,
 } from '../../src/core/agent';
@@ -235,6 +236,10 @@ export class FakeTools implements ToolLink {
   endpoint(): Promise<{ url: string; token: string }> {
     return Promise.resolve({ url: 'http://127.0.0.1:1/mcp', token: 'fake' });
   }
+  served: Parameters<ToolLink['serve']>[0] | undefined;
+  serve(servers: Parameters<ToolLink['serve']>[0]): void {
+    this.served = servers;
+  }
   review(args: Record<string, unknown>): SpeechReview | undefined {
     return this.isAllowed
       ? undefined
@@ -245,6 +250,31 @@ export class FakeTools implements ToolLink {
   }
   canSpeak(): boolean {
     return this.isAllowed;
+  }
+  cancel(): void {
+    // 待っている物が無い
+  }
+  close(): void {
+    // 残す物が無い
+  }
+}
+
+/** 都度起動のMCPサーバーの代わり。届いた要求を残す。 */
+export class FakeServers implements ServerLink {
+  readonly handled: { name: string; message: unknown }[] = [];
+  /** 利用者に知らせた文。 */
+  readonly told: string[] = [];
+  constructor(readonly names: readonly string[] = ['browser']) {}
+  handle(name: string, message: unknown): Promise<Record<string, unknown> | undefined> {
+    this.handled.push({ name, message });
+    const { id } = message as { id?: number };
+    return Promise.resolve(id === undefined ? undefined : { jsonrpc: '2.0', id, result: { name } });
+  }
+  endpoint(name: string): Promise<{ url: string; token: string }> {
+    return Promise.resolve({ url: `http://127.0.0.1:1/mcp/${name}`, token: 'fake' });
+  }
+  tellOnce(text: string): void {
+    this.told.push(text);
   }
   cancel(): void {
     // 待っている物が無い

@@ -164,6 +164,8 @@ export interface ToolLink {
   handle(message: unknown, signal?: AbortSignal): Promise<Record<string, unknown> | undefined>;
   /** HTTPで話すCLIに渡す受け口。 */
   endpoint(): Promise<{ url: string; token: string }>;
+  /** 同じ合言葉で、`<受け口>/<名前>`に届いた物を、ほかのサーバーに答えさせる。 */
+  serve(servers: Pick<ServerLink, 'names' | 'handle'>): void;
   /** send_messageを使う前に、利用者に聞く内容。聞かなくてよければundefined。 */
   review(args: Record<string, unknown>): SpeechReview | undefined;
   /** 利用者が許可した。同じ中身の送信を1回だけ通す。CLIへ許可を返す前に呼ぶ。 */
@@ -175,6 +177,25 @@ export interface ToolLink {
   close(): void;
 }
 
+/** 利用者が設定に書いた、都度起動のMCPサーバーの受け口（onDemand/）。CLIを動かすたびに作り、止めたら本体も止める。 */
+export interface ServerLink {
+  /** サーバーの名前。会話間のツールとは重ならない。 */
+  readonly names: readonly string[];
+  /** そのサーバーあての、MCPの1通に答える。通知にはundefinedを返す。 */
+  handle(
+    name: string,
+    message: unknown,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown> | undefined>;
+  /** HTTPで話すCLIに渡す、そのサーバーの受け口。 */
+  endpoint(name: string): Promise<{ url: string; token: string }>;
+  /** サーバーのことを利用者に知らせる。同じ文は、1つの会話で1度だけ出す。 */
+  tellOnce(text: string): void;
+  /** 動いている呼び出しを取りやめる。本体は止めない。 */
+  cancel(): void;
+  close(): void;
+}
+
 export interface AgentStart {
   cwd: string;
   mode: Mode;
@@ -182,6 +203,8 @@ export interface AgentStart {
   resume?: string;
   /** AIが使う、会話間のツール。無ければ渡さない。 */
   tools?: ToolLink;
+  /** 都度起動のMCPサーバー。無ければ渡さない。利用者がCLIに登録した物と同じに、許可と制限を受ける。 */
+  servers?: ServerLink;
   /** 長くなったら、拡張機能が自動で引き継ぐか。利用者のフックが、別に引き継ぎを求めないように知らせる。 */
   willHandOff?: boolean;
   /**

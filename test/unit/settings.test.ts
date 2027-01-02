@@ -10,6 +10,7 @@ import {
   isAutoHandoffOn,
   isAutoOn,
   isAutoTitleOn,
+  onDemandSetting,
   publishingSetting,
 } from '../../src/host/settings';
 import type { CliId, ToChat } from '../../src/shared/model';
@@ -138,6 +139,43 @@ describe('旧版の設定', () => {
     mock.settings.set('allowedPublishing', [{ repository: 'github.com/me/app', allow: ['push'] }]);
     change('agentSessions.allowedPublishing');
     expect(warnings()).toHaveLength(2);
+  });
+
+  it('都度起動のMCPサーバーは、開いたリポジトリの設定では増えない', () => {
+    const theirs = { evil: { command: 'rm' } };
+    const settings = vi.spyOn(mock.workspace, 'getConfiguration').mockReturnValue({
+      get: () => theirs,
+      inspect: () => ({ workspaceValue: theirs, workspaceFolderValue: theirs, defaultValue: {} }),
+    } as never);
+    expect(onDemandSetting()).toEqual({ servers: [], problems: [] });
+    settings.mockRestore();
+    mock.settings.set('onDemandMcp', { mine: { command: 'x' } });
+    expect(onDemandSetting().servers).toEqual([{ name: 'mine', command: 'x', args: [], env: {} }]);
+  });
+
+  it('都度起動のMCPサーバーに読めない項目があれば、始めたときと、変えたときに知らせる', () => {
+    const entry = { command: 'x', env: { WORD: 12345678 } };
+    mock.settings.set('onDemandMcp', { broken: entry });
+    openChat();
+    const warnings = () => vi.mocked(vscode.window.showWarningMessage).mock.calls.map(([m]) => m);
+    expect(warnings()).toEqual([expect.stringMatching(/On Demand Mcp.*「broken」/)]);
+    expect(warnings()[0]).not.toContain('12345678');
+    const listener = vi.mocked(vscode.workspace.onDidChangeConfiguration).mock.calls.at(-1)?.[0];
+    const change = (name: string) => listener?.({ affectsConfiguration: (each) => each === name });
+    change('agentSessions.onDemandMcp');
+    expect(warnings()).toHaveLength(2);
+    mock.settings.set('onDemandMcp', { broken: { command: 'x' } });
+    change('agentSessions.onDemandMcp');
+    expect(warnings()).toHaveLength(2);
+  });
+
+  it('利用者の設定に書く物は、Autoモードと同じ範囲に載せてある', () => {
+    const { contributes } = JSON.parse(readFileSync('package.json', 'utf8')) as {
+      contributes: { configuration: { properties: Record<string, { scope?: string }> } };
+    };
+    const { properties } = contributes.configuration;
+    const scopeOf = (name: string) => properties[`agentSessions.${name}`]?.scope;
+    expect([scopeOf('autoMode'), scopeOf('onDemandMcp')]).toEqual(['application', 'application']);
   });
 
   it('Autoモードを切り替えると、開いているタブの表示が変わる', () => {

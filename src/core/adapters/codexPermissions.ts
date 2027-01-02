@@ -26,6 +26,17 @@ const withoutApprovers = (hooks: Raw, approvers: readonly string[]): Raw => ({
   },
 });
 
+/** 計画中の、1つのMCPサーバーの許可。利用者の設定で許してある道具も、読むだけと名乗らなければ聞く。 */
+const strict = (settings: unknown): Raw => ({
+  default_tools_approval_mode: 'writes',
+  tools: Object.fromEntries(
+    Object.keys(record(record(settings)['tools'])).map((tool) => [
+      tool,
+      { approval_mode: 'writes' },
+    ]),
+  ),
+});
+
 /**
  * 計画中の設定。読むだけの範囲で動かし、範囲の外へ出る操作は必ず利用者に聞かせる。
  * - 利用者の許可ルール（`.rules`のallow）は、読むだけの指定を黙って抜ける。読めない場所を1つ含む権限の組にすると、
@@ -35,15 +46,6 @@ const withoutApprovers = (hooks: Raw, approvers: readonly string[]): Raw => ({
  * - プラグインと外部のアプリは、道具ごとの許可をまとめて上書きできないので、計画中は使わない
  */
 function planSettings(config: Raw, approvers: string[], hooks: Raw): Raw {
-  const strict = (settings: unknown): Raw => ({
-    default_tools_approval_mode: 'writes',
-    tools: Object.fromEntries(
-      Object.keys(record(record(settings)['tools'])).map((tool) => [
-        tool,
-        { approval_mode: 'writes' },
-      ]),
-    ),
-  });
   const servers = Object.entries(record(config['mcp_servers']));
   return {
     approvalPolicy: 'on-request',
@@ -184,6 +186,92 @@ export async function peerServer(tools: AgentStart['tools']): Promise<Raw | unde
       tools: { [SEND]: { approval_mode: 'prompt' } },
     },
   };
+}
+
+/** サーバーへのつなぎ方と、起動の決まり。都度起動では、利用者の登録から引き継がない。 */
+const CONNECTION = new Set(
+  (
+    'name command args env env_vars cwd url bearer_token bearer_token_env_var http_headers ' +
+    'env_http_headers http_headers_helper auth oauth oauth_client_id oauth_resource scopes ' +
+    'environment_id experimental_environment enabled startup_timeout_sec startup_timeout_ms'
+  ).split(' '),
+);
+/** 都度起動のサーバーの、始まりを待つ長さ。一覧の控えが無いと、本体の起動と一覧に60秒ずつかかることがある。 */
+const START_LIMIT_S = 130;
+
+/** 登録から引き継ぐ欄。許可と、使う道具の絞り込みと、待つ長さ。知らない欄も、制限を落とさないよう引き継ぐ。 */
+function inherited(registered: Raw): Raw {
+  const kept = Object.entries(registered).filter(
+    ([key, value]) => !CONNECTION.has(key) && value !== null && value !== undefined,
+  );
+  const own = registered['startup_timeout_sec'];
+  const limit = Math.max(typeof own === 'number' ? own : 0, START_LIMIT_S);
+  return { ...Object.fromEntries(kept), startup_timeout_sec: limit };
+}
+
+/**
+ * 登録を止める指定。つなぎ方も写す。起動の引数で渡した登録は、表ごと置き換わるので、`enabled`だけにすると
+ * 設定を読めずに会話が開けない。
+ */
+const switchedOff = ({ command, url }: Raw): Raw => ({
+  ...(typeof command === 'string' ? { command } : typeof url === 'string' ? { url } : {}),
+  enabled: false,
+});
+
+/** まだ使われていない名前。 */
+function spareName(name: string, taken: ReadonlySet<string>): string {
+  let spare = `${name}_on_demand`;
+  while (taken.has(spare)) spare += '_';
+  return spare;
+}
+
+/**
+ * このサーバーの名前に頼るフックがあるか。受け口は別の名前になるので、道具を止めるフックが当たらず、通ってしまう。
+ * 条件は正規表現なので、MCPの道具を指していそうな物は、広めに当てはまるとみなす。
+ */
+const isHooked = (name: string, hooks: readonly Raw[]): boolean =>
+  hooks.some(({ enabled, matcher, server }) => {
+    if (enabled === false) return false;
+    const on = text(matcher);
+    return server === name || on.includes('mcp_') || on.includes(name);
+  });
+
+/**
+ * 都度起動のMCPサーバーの受け口。会話間のツールと違い、聞かずに通す指定は足さない。
+ * 利用者の登録に同じ名前があれば、登録を止めて、受け口は別の名前で渡す。許可と制限は、受け口の側へ写す。
+ * 同じ名前で渡すと、Codexは設定ファイルの登録と欄ごとに混ぜ、`command`と`url`がそろって会話が開けない（0.180.0）。
+ * found: `hooks/list`が返した、作業場所のフック。名前に頼る物があれば、登録のほうをそのまま使わせる。
+ */
+export async function onDemandServers(
+  servers: AgentStart['servers'],
+  { config, found, mode }: { config: Raw; found: unknown; mode: Mode },
+): Promise<Raw> {
+  const made: Raw = {};
+  if (servers === undefined) return made;
+  const all = record(config['mcp_servers']);
+  const hooks = list(record(found)['hooks']).map(record);
+  const taken = new Set([...Object.keys(all), ...servers.names]);
+  for (const name of servers.names) {
+    const isRegistered = Object.hasOwn(all, name);
+    if (isRegistered && isHooked(name, hooks)) {
+      servers.tellOnce(
+        `Codexの登録に同じ名前のMCPサーバー（${name}）があり、フックの条件にMCPのツールの名前があるので、都度起動にしない。都度起動にするには、Codexの登録を消す`,
+      );
+      continue;
+    }
+    const { url, token } = await servers.endpoint(name);
+    const registered = record(all[name]);
+    const given = isRegistered ? spareName(name, taken) : name;
+    taken.add(given);
+    if (isRegistered) made[name] = switchedOff(registered);
+    made[given] = {
+      ...inherited(registered),
+      ...(mode === 'plan' ? strict(registered) : {}),
+      url,
+      http_headers: { Authorization: `Bearer ${token}` },
+    };
+  }
+  return made;
 }
 
 interface Permitted {

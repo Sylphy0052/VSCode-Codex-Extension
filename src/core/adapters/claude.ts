@@ -72,13 +72,21 @@ export function claudeProvider(options: ClaudeOptions): AgentProvider {
   };
 }
 
+/** この入出力で話すMCPサーバーの名前。会話間のツールと、都度起動の物。 */
+const serverNames = ({ tools, servers }: Pick<AgentStart, 'tools' | 'servers'>): string[] => [
+  ...(tools === undefined ? [] : [tools.name]),
+  ...(servers?.names ?? []),
+];
+
 /** 起動の引数。利用者の設定（許可、hook、CLAUDE.mdなど）は、端末で使うときと同じに読ませる。 */
-export function claudeArgs(start: Pick<AgentStart, 'mode' | 'resume' | 'tools'>): string[] {
-  const { tools } = start;
-  // `sdk`のMCPは、別の接続を作らず、この入出力で話す
-  const servers = tools && { mcpServers: { [tools.name]: { type: 'sdk', name: tools.name } } };
+export function claudeArgs(
+  start: Pick<AgentStart, 'mode' | 'resume' | 'tools' | 'servers'>,
+): string[] {
+  // `sdk`のMCPは、別の接続を作らず、この入出力で話す。利用者の登録に同じ名前があっても、こちらだけが使われる
+  const servers = serverNames(start).map((name) => [name, { type: 'sdk', name }]);
+  const config = { mcpServers: Object.fromEntries(servers) as Raw };
   return [
-    ...(servers === undefined ? [] : ['--mcp-config', JSON.stringify(servers)]),
+    ...(servers.length === 0 ? [] : ['--mcp-config', JSON.stringify(config)]),
     '--print',
     ...['--input-format', 'stream-json'],
     ...['--output-format', 'stream-json'],
@@ -190,7 +198,7 @@ class ClaudeSession implements AgentSession {
         PreToolUse: [{ hookCallbackIds: [GUARD], timeout: GUARD_WAIT_S }],
         PostToolUse: [{ matcher: 'Bash', hookCallbackIds: [RAN] }],
       },
-      ...(start.tools === undefined ? {} : { sdkMcpServers: [start.tools.name] }),
+      ...(serverNames(start).length === 0 ? {} : { sdkMcpServers: serverNames(start) }),
     });
     this.firstSettings = this.control({ subtype: 'get_settings' });
   }

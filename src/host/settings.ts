@@ -9,6 +9,7 @@
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
+import { readServers, type OnDemandServer } from '../core/onDemand/servers';
 import { readAllowed, type Allowed } from '../core/publish/allowed';
 import { DEFAULT_ENDPOINT } from '../core/webgpt/request';
 import type { WorkLogPlace } from '../core/workLog';
@@ -60,6 +61,10 @@ export const isAutoHandoffOn = (): boolean =>
 /** 事前に許した公開の範囲と、読めない項目。Autoモードと同じく、利用者の設定に書いた値だけを読む。 */
 export const publishingSetting = (): { allowed: Allowed[]; problems: string[] } =>
   readAllowed(own().inspect('allowedPublishing')?.globalValue);
+
+/** 都度起動のMCPサーバーと、読めない項目。開いたリポジトリがコマンドを起動できないよう、利用者の設定に書いた値だけを読む。 */
+export const onDemandSetting = (): { servers: OnDemandServer[]; problems: string[] } =>
+  readServers(own().inspect('onDemandMcp')?.globalValue);
 
 /** WebGPTとの議論を始める前に、毎回、確認の画面で聞くか。利用者の設定に書いた値だけを読む。 */
 export const isWebGptConfirmOn = (): boolean =>

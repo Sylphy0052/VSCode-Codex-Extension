@@ -25,6 +25,8 @@ export interface LineProcessOptions {
   environment?: NodeJS.ProcessEnv;
   /** シェルに起動させる。Windowsの`.cmd`に要る。引数を引用符で囲まないので、決まった形の物だけを渡す。 */
   shell?: boolean;
+  /** 利用者に見せる理由での呼び名。無ければ「CLI」。 */
+  label?: string;
   onMessage(message: unknown): void;
   /** 自分で止めたとき以外の終了で、1回だけ呼ぶ。 */
   onExit(exit: ProcessExit): void;
@@ -56,7 +58,7 @@ export class LineProcess {
     this.child.on('error', (error: NodeJS.ErrnoException) => {
       const reason =
         error.code === 'ENOENT'
-          ? `${options.command} が見つからない。CLIの導入と起動パスを確かめる`
+          ? `${options.command} が見つからない。${this.label}の導入と起動パスを確かめる`
           : `${options.command} を起動できない: ${error.message}`;
       this.end({ reason, code: null });
     });
@@ -66,9 +68,11 @@ export class LineProcess {
       this.parts = [];
       if (last.trim() !== '') this.receive(last);
       const how = signal === null ? `終了コード${code}` : `シグナル${signal}`;
-      // 伏せてから切る。貯める量を多めにして、頭で切れた認証情報が残る範囲へ入らないようにする
-      const detail = redact(this.stderr.trim()).slice(-MAX_STDERR);
-      this.end({ reason: `CLIが止まった（${how}）${detail === '' ? '' : `\n${detail}`}`, code });
+      const detail = this.lastErrors(MAX_STDERR);
+      this.end({
+        reason: `${this.label}が止まった（${how}）${detail === '' ? '' : `\n${detail}`}`,
+        code,
+      });
     };
     this.child.on('close', finish);
     this.child.on('exit', (code, signal) => {
@@ -79,6 +83,15 @@ export class LineProcess {
   /** 起動できなかったときはundefined。 */
   get pid(): number | undefined {
     return this.child.pid;
+  }
+
+  private get label(): string {
+    return this.options.label ?? 'CLI';
+  }
+
+  /** エラー出力の終わり。伏せてから切る。貯める量を多めにして、頭で切れた認証情報が残る範囲へ入らないようにする。 */
+  lastErrors(max: number, hide: (text: string) => string = redact): string {
+    return hide(this.stderr.trim()).slice(-max);
   }
 
   /** 送れたらtrue。止まった後は何もせずfalse。 */
@@ -134,7 +147,7 @@ export class LineProcess {
     this.parts.push(rest);
     this.length += rest.length;
     if (this.length > MAX_LINE) {
-      this.end({ reason: 'CLIの応答が長すぎるので止めた', code: null });
+      this.end({ reason: `${this.label}の応答が長すぎるので止めた`, code: null });
       this.kill('SIGKILL');
     }
   }

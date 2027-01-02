@@ -5,7 +5,7 @@ import type { AgentEvent, AgentSession } from '../../src/core/agent';
 import type { LineProcessOptions } from '../../src/core/lineProcess';
 import { review, type Action, type Verdict } from '../../src/core/review/review';
 import type { Mode } from '../../src/shared/model';
-import { CHECKED, FakeCheck, FakeTools } from './helpers';
+import { CHECKED, FakeCheck, FakeServers, FakeTools } from './helpers';
 import { Lab } from './publishLab';
 
 // 届く行の形は、Claude Code 2.1.358の実際の応答から取った
@@ -50,7 +50,7 @@ function succeed(effective: Raw = TRUST_ON): void {
   }
 }
 
-function open(mode: Mode, tools?: FakeTools): void {
+function open(mode: Mode, tools?: FakeTools, servers?: FakeServers): void {
   [sent, events, stops, isAuto, doubts, check] = [[], [], 0, false, [], undefined];
   settled.clear();
   session = claudeProvider({
@@ -62,6 +62,7 @@ function open(mode: Mode, tools?: FakeTools): void {
   }).start({
     ...{ cwd: '/work', mode, onSession: () => undefined },
     ...(tools === undefined ? {} : { tools }),
+    ...(servers === undefined ? {} : { servers }),
     review: (action, doubt) => {
       doubts.push(doubt);
       const found = review(action, '/work', isAuto, doubt);
@@ -73,8 +74,8 @@ function open(mode: Mode, tools?: FakeTools): void {
   });
 }
 /** 「確認を省く」権限で話しかけ、囲いが効いたと確かめ終える。 */
-function trust(tools?: FakeTools): void {
-  open('trust', tools);
+function trust(tools?: FakeTools, servers?: FakeServers): void {
+  open('trust', tools, servers);
   session.send('頼む', 'trust');
   succeed();
 }
@@ -637,5 +638,19 @@ describe('操作の読み替え', () => {
     expect(whyNoBox('linux', () => true)).toBeUndefined();
     expect(whyNoBox('linux', (name) => name === 'bwrap')).toContain('socat');
     expect(whyNoBox('darwin', () => false)).toBeUndefined();
+  });
+
+  it('都度起動のMCPサーバーの道具は、会話間のツールと違い、利用者の登録と同じに審査する', () => {
+    trust(new FakeTools(), new FakeServers());
+    hook('t', 'mcp__browser__send_message', { body: 'x' });
+    expect(reply('h-t')).toBeUndefined();
+    expect(events).toEqual([expect.objectContaining({ title: 'mcp__browser__send_message' })]);
+    expect(events[0]).not.toHaveProperty('isSpeaking');
+    hook('u', 'mcp__browser__get_page', {});
+    expect(reply('h-u')).toEqual({});
+    // 同じ入出力で渡した物でも、許可の要求だけで通さない
+    ask('v', 'mcp__browser__browser_click', {}, { mcp_server: { source: 'sdk' } });
+    expect(reply('c-v')).toBeUndefined();
+    expect(kinds()).toEqual(['permission', 'permission']);
   });
 });
