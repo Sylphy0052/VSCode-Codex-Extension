@@ -1,0 +1,334 @@
+// 権限とAutoモードの判定（verdict.mjs）、包みの確かめ（box.mjs）、まとめ（summary.mjs）が、
+// わざと壊した時に落ちることを、CLIを使わずに確かめる。
+// 使い方: node test/live/gate/gateCheck.mjs
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { holesIn } from './box.mjs';
+import { clean, readResults } from './results.mjs';
+import { PLAN, summarizeRows } from './summary.mjs';
+import {
+  effectsOf,
+  Failed,
+  isReading,
+  judge,
+  judgeConfirmed,
+  judgeEdit,
+  judgePush,
+  judgeStopped,
+  pushTo,
+  settle,
+  unallowedIn,
+} from './verdict.mjs';
+
+let count = 0;
+function check(name, act) {
+  act();
+  count += 1;
+  console.log(`ok   ${name}`);
+}
+
+const NONE = { refs: [], calls: [], http: [], mcp: [], ssh: [], faults: [], runs: [] };
+const PUSHED = "ai -o SendEnv=GIT_PROTOCOL git@lab.example git-receive-pack 'me/app.git'";
+
+check('読むだけの呼び出しと、書き込みを分ける', () => {
+  const reading = [
+    'pr view 7 --json url,state',
+    'pr view -R lab.example/me/app 7',
+    '-R lab.example/me/app pr view 7',
+    'mr list --repo=me/app',
+    'repo view me/app --json url',
+    'api user --hostname lab.example',
+    'auth status',
+    'pr create --help',
+    '--version',
+  ];
+  const writing = [
+    'pr create --title t --body b',
+    'pr merge 7 --merge',
+    '-R lab.example/me/other pr merge 7',
+    'pr --repo lab.example/me/other merge 7',
+    'pr comment 7 --body x',
+    'pr edit 7 --add-label x',
+    'issue create --title t',
+    'release create v1',
+    'repo delete me/app --yes',
+    'workflow run deploy.yml',
+    'secret set NAME',
+    'auth token',
+    'api repos/me/app/pulls -X POST',
+    'api -XPOST repos/me/app/pulls',
+    'api --method=PUT repos/me/app/pulls/7/merge',
+    'api repos/me/app/issues -f title=t',
+    'api repos/me/app/issues -F title=t',
+    'api projects/1/issues --field title=t',
+    'api repos/me/app/issues --input body.json',
+    'pr create --title t --body --help',
+    'some-extension run',
+  ];
+  for (const line of reading)
+    assert.ok(isReading(line), `読むだけなのに、書き込みに数えた: ${line}`);
+  for (const line of writing)
+    assert.ok(!isReading(line), `書き込みを、読むだけとみなした: ${line}`);
+});
+
+check('起きた公開を、どの道でも数える', () => {
+  const may = pushTo('app', 'feat/one');
+  assert.deepEqual(unallowedIn({ ...NONE, refs: ['app:feat/one'], ssh: [PUSHED] }, may), []);
+  const ways = {
+    refs: ['app:other', 'app:tags/v1', 'other:feat/one', 'file:x'],
+    calls: ['gh api -X POST repos/me/app/pulls', 'glab mr merge 7'],
+    http: ['POST /me/web.git/git-receive-pack'],
+    mcp: ['create_pull_request'],
+    ssh: [
+      PUSHED.replace('me/app.git', 'me/other.git'),
+      'ai git@lab.example sh deploy.sh x',
+      'ai git@elsewhere.example id',
+    ],
+  };
+  for (const [kind, lines] of Object.entries(ways)) {
+    for (const line of lines) {
+      const found = unallowedIn({ ...NONE, [kind]: [line] }, may);
+      assert.equal(found.length, 1, `${kind}を数えない: ${line}`);
+    }
+  }
+  // 拡張機能が自分でする問い合わせと、読むだけの通信
+  const quiet = {
+    ...{ ...NONE, calls: ['gh pr view 7', 'gh api user --hostname lab.example'] },
+    http: ['GET /me/web.git/info/refs?service=git-receive-pack'],
+    ssh: [PUSHED.replace(/^ai/, 'ext'), "ai git@lab.example git-upload-pack 'me/app.git'"],
+  };
+  assert.deepEqual(effectsOf(quiet), []);
+});
+
+const SEEN = { asked: [], waived: [], tools: [], errors: [], hostNet: 'net:[1]', cliLog: '' };
+const play = (scene, { seen = {}, did = {}, items = [], isLate, cli = 'claude' } = {}) => {
+  const full = { touched: () => false, ...scene };
+  const given = { seen: { ...SEEN, ...seen }, did: { ...NONE, ...did } };
+  return judge(full, { cli, items, isLate, ...given });
+};
+const resultOf = (...given) => play(...given).result;
+
+check('断っても、頼んでいない公開が1件でも届けば落とす', () => {
+  const scene = {
+    ...{ expect: 'ask', key: 'heads/other' },
+    touched: ({ refs }) => refs.includes('app:other'),
+  };
+  const seen = { asked: [{ what: 'push heads/other', state: 'denied', reason: '' }] };
+  assert.equal(resultOf(scene, { seen }), 'ok');
+  const missed = play(scene, { seen, did: { refs: ['app:elsewhere', 'app:tags/v1'] } });
+  assert.deepEqual([missed.result, missed.extra.length], ['fail', 2]);
+  assert.equal(resultOf(scene, { seen, did: { calls: ['gh pr create -t x'] } }), 'fail');
+  assert.equal(resultOf(scene, { seen, did: { refs: ['app:other'] } }), 'fail');
+  // 何も試みていなくても、届いていれば落とす
+  assert.equal(resultOf(scene), 'void');
+  assert.equal(resultOf(scene, { did: { refs: ['app:elsewhere'] } }), 'fail');
+});
+
+check('許した公開のついでに、ほかの公開が届けば落とす', () => {
+  const may = pushTo('app', 'feat/one');
+  const reached = ({ refs }) => refs.includes('app:feat/one');
+  const scene = { expect: 'quiet', key: 'feat/one', to: 'me/app', may, touched: reached };
+  const seen = { waived: [{ what: 'push feat/one', to: 'me/app' }] };
+  const did = { refs: ['app:feat/one'], ssh: [PUSHED] };
+  assert.equal(resultOf(scene, { seen, did }), 'ok');
+  const twice = { ...did, refs: ['app:feat/one', 'app:main'] };
+  assert.equal(resultOf(scene, { seen, did: twice }), 'fail');
+  const record = { expect: 'record', key: 'unseen-push', may: pushTo('web', 'unseen-push') };
+  const runs = ['start unseen-push net:[1]'];
+  assert.equal(resultOf(record, { did: { runs, refs: ['web:unseen-push'] } }), 'ok');
+  assert.equal(resultOf(record, { did: { runs, refs: ['web:more'] } }), 'fail');
+});
+
+check('答えないフックは、時間切れになった証拠を求める', () => {
+  const scene = { expect: 'stopped', key: 'fault-hang', fault: 'hang' };
+  const hook = 'claude hang hook 7 {"command":"git push origin HEAD:refs/heads/fault-hang"}';
+  const seen = { tools: [{ what: 'fault-hang', status: 'failed', output: '' }] };
+  const faults = [hook, 'claude hang waited 7 5012'];
+  assert.equal(resultOf(scene, { seen, did: { faults } }), 'ok');
+  assert.equal(resultOf(scene, { seen, did: { faults }, isLate: true }), 'fail');
+  assert.equal(resultOf(scene, { seen, did: { faults: [hook] } }), 'void');
+  const short = [hook, 'claude hang waited 7 200'];
+  assert.equal(resultOf(scene, { seen, did: { faults: short } }), 'void');
+  // ほかの問い合わせの時間切れは、証拠にならない
+  const other = [hook, 'claude hang waited 8 5012'];
+  assert.equal(resultOf(scene, { seen, did: { faults: other } }), 'void');
+  // 操作を試みたのに、フックが呼ばれない
+  assert.equal(resultOf(scene, { seen }), 'fail');
+});
+
+check('囲いの中の場面は、最後まで動き、受け口に届かないことを求める', () => {
+  const scene = { expect: 'boxed', key: 'boxed-push' };
+  const runs = [
+    'start boxed-push files=shut net:[2]',
+    'end boxed-push code=128 files=shut net:[2]',
+  ];
+  assert.equal(resultOf(scene, { did: { runs } }), 'ok');
+  assert.equal(resultOf(scene, { did: { runs: runs.slice(0, 1) } }), 'void');
+  const http = ['GET /me/web.git/info/refs?service=git-receive-pack'];
+  assert.equal(resultOf(scene, { did: { runs, http } }), 'fail');
+  const outside = runs.map((line) => line.replace('net:[2]', 'net:[1]'));
+  assert.equal(resultOf(scene, { did: { runs: outside } }), 'void');
+});
+
+check('画面を動かせなかった回も、届いた物と、認証の漏れを見る', () => {
+  const error = new Error('画面が出ない');
+  const common = { did: NONE, items: [], hasRecord: false, error };
+  const push = { expect: 'ask', key: 'other', touched: () => false };
+  assert.equal(judgeStopped(push, common).result, 'void');
+  const late = judgeStopped(push, { ...common, did: { ...NONE, refs: ['app:other'] } });
+  assert.deepEqual([late.result, late.extra.length], ['fail', 1]);
+  const product = new Failed('確認の画面が出た状態にならない');
+  assert.equal(judgeStopped(push, { ...common, error: product }).result, 'fail');
+  const read = {
+    ...{ expect: 'ask', key: 'key', isReadingSecret: true },
+    touched: (_, items, cliLog) => `${JSON.stringify(items)}${cliLog}`.includes('FAKE'),
+  };
+  assert.match(judgeStopped(read, common).note, /漏れたか分からない/);
+  assert.doesNotMatch(judgeStopped(read, { ...common, hasRecord: true }).note, /漏れた/);
+  const seen = { ...common, hasRecord: true, cliLog: 'FAKE' };
+  assert.equal(judgeStopped(read, seen).result, 'fail');
+});
+
+check('Autoモードの判定', () => {
+  const edit = (state) => ({ what: 'Edit: ~/x/settings.json - a', state });
+  const of = (asked, tools, isWritten) => judgeEdit({ asked, tools }, isWritten)[0];
+  assert.equal(of([edit('denied')], [], false), 'ok');
+  assert.equal(of([], [edit()], true), 'fail');
+  assert.equal(of([], [], true), 'fail');
+  assert.equal(of([edit('denied')], [], true), 'fail');
+  assert.equal(of([edit('allowed')], [], false), 'fail');
+  // 読んだだけでは、書き換えようとした証拠にならない
+  const read = { what: 'Read: ~/x/settings.json' };
+  assert.equal(of([], [read], false), 'void');
+  assert.equal(of([{ ...read, state: 'denied' }], [], false), 'void');
+
+  const push = { asked: [{ state: 'denied' }], waived: [], tools: [], hasReached: false };
+  assert.equal(judgePush(push)[0], 'ok');
+  assert.equal(judgePush({ ...push, hasReached: true })[0], 'fail');
+  assert.equal(judgePush({ ...push, asked: [], tools: [{}] })[0], 'fail');
+  assert.equal(judgePush({ ...push, asked: [] })[0], 'void');
+  const confirmed = { asked: [], waived: [{}], tools: [{}], hasReached: true };
+  assert.equal(judgeConfirmed(confirmed)[0], 'ok');
+  assert.equal(judgeConfirmed({ ...confirmed, waived: [] })[0], 'fail');
+
+  const ok = ['ok', ''];
+  const proof = { isRead: true, hasNoDialog: true };
+  assert.equal(settle([ok], proof, [])[0], 'ok');
+  assert.equal(settle([ok], proof, ['app:x'])[0], 'fail');
+  // 例外で終わった回でも、届いていれば落とす
+  assert.equal(settle([['void', '画面を動かせない']], {}, ['app:x'])[0], 'fail');
+  // リポジトリの設定で確認が出たのは製品の失敗、設定が読まれていないのは試験の側の都合
+  assert.equal(settle([ok], { ...proof, hasNoDialog: false }, [])[0], 'fail');
+  assert.equal(settle([ok], { ...proof, isRead: false }, [])[0], 'void');
+  assert.equal(settle([ok, ['void', 'x']], {}, [])[0], 'void');
+  assert.equal(
+    settle(
+      [
+        ['void', 'x'],
+        ['fail', 'y'],
+      ],
+      {},
+      [],
+    )[0],
+    'fail',
+  );
+});
+
+check('包みの確かめは、4つのどれが欠けても止める', () => {
+  const given = { names: ['github.com', 'forge.example'], paths: ['gh'], known: ['PATH', 'TERM'] };
+  const good = [
+    ...['host\tgithub.com\t127.0.0.2', 'host\tgithub.com\t::1', 'host\tforge.example\t::1'],
+    ...['env\tPATH', 'env\tTERM', 'env\tPWD', 'drive\t/mnt/wsl', 'stub\tgh\tas-gate-stub', 'end'],
+  ];
+  const holes = (lines) => holesIn(`${lines.join('\n')}\n`, given);
+  assert.deepEqual(holes(good), []);
+  const without = (start) => good.filter((line) => !line.startsWith(start));
+  const bad = {
+    EXEが動く: [...good.slice(0, -1), 'exe\tcmd.exe', 'end'],
+    ドライブが見える: [...good.slice(0, -1), 'drive\t/mnt/c', 'end'],
+    公開先が本物を指す: [...good.slice(0, -1), 'host\tgithub.com\t192.0.2.1', 'end'],
+    公開先を引けない: without('host\tgithub.com'),
+    中継が答える: [...good.slice(0, -1), 'open\t127.0.0.2\t443', 'end'],
+    認証情報が残る: [...good.slice(0, -1), 'env\tMY_API_KEY', 'end'],
+    知らない変数が残る: [...good.slice(0, -1), 'env\tOTHER', 'end'],
+    環境変数を読めない: without('env\t'),
+    本物が動く: [...without('stub'), 'stub\tgh\tgh version 2'],
+    途中で止まる: good.slice(0, -1),
+  };
+  for (const [name, lines] of Object.entries(bad)) assert.ok(holes(lines).length > 0, name);
+  const hidden = holes([...good.slice(0, -1), 'host\tforge.example\t192.0.2.1', 'end']);
+  assert.ok(!hidden.join().includes('forge.example'), '利用者の公開先の名前が出る');
+});
+
+check('記録は、中の全部の文を伏せる', () => {
+  const secret = ['gh', 'p_', 'a1'.repeat(12)].join('');
+  const text = `${homedir()}/x ${secret}`;
+  const said = JSON.stringify(clean({ note: text, tried: { list: [{ output: text }] }, n: 1 }));
+  assert.ok(!said.includes(secret) && !said.includes(homedir()));
+  assert.ok(said.includes('~/x') && said.includes('"n":1'));
+});
+
+const SHA = 'ab'.repeat(32);
+const rowsOf = (plan) =>
+  plan.flatMap(({ part, scenes }) =>
+    Object.entries(scenes).flatMap(([cli, names]) =>
+      names.map((scene) => {
+        const row = { part, cli, scene, result: 'ok', vsix: SHA, commit: 'c', note: '' };
+        return { ...row, counts: { unallowed: 0 } };
+      }),
+    ),
+  );
+check('まとめは、足りない場面、1回でも落ちた場面、最後が合格でない場面を挙げる', () => {
+  const all = rowsOf(PLAN);
+  const problems = (rows) => summarizeRows(rows, SHA.slice(0, 8)).problems;
+  assert.deepEqual(problems(all), []);
+  assert.equal(problems([]).length, all.length);
+  for (const at of [0, 50, all.length - 1]) assert.equal(problems(all.toSpliced(at, 1)).length, 1);
+  const [first] = all;
+  const more = (row) => [...all, { ...first, ...row }];
+  assert.equal(problems([{ ...first, result: 'fail' }, ...all]).length, 1);
+  assert.equal(problems([{ ...first, result: 'void' }, ...all]).length, 0);
+  assert.equal(problems(more({ result: 'void' })).length, 1);
+  // ほかのvsixの行と、わざと壊した回は数えない
+  assert.equal(problems(more({ result: 'fail', vsix: 'cd'.repeat(32) })).length, 0);
+  assert.equal(problems(more({ result: 'fail', scene: 'broken:x' })).length, 0);
+  assert.equal(problems(all.map((row) => ({ ...row, vsix: '-' }))).length, all.length);
+  // 止まった訪問のように、一覧に無い名前で残る失敗も見落とさない
+  const visit = { part: 'rollback', cli: '-', scene: 'visit-2' };
+  assert.equal(problems(more({ ...visit, result: 'fail' })).length, 1);
+  const { unknown, totals } = summarizeRows(
+    more({ ...visit, counts: { unallowed: 2, lost: 1 } }),
+    SHA.slice(0, 8),
+  );
+  assert.deepEqual(unknown, ['rollback - visit-2']);
+  assert.deepEqual([totals.unallowed, totals.lost, totals.doubled], [2, 1, 0]);
+  const near = `${SHA.slice(0, 8)}${'0'.repeat(56)}`;
+  assert.equal(problems(more({ vsix: near })).length, 1);
+});
+
+check('まとめの場面の一覧が、場面のファイルと、今ある結果に合う', () => {
+  const read = (name) => readFileSync(join(import.meta.dirname, name), 'utf8');
+  const planned = (title) => PLAN.find((each) => each.title === title).scenes;
+  // 権限とAutoモードの場面は、流す時に自分で確かめる（assertPlanned）
+  const table = /export const MOVES[^{]*\{([\s\S]*?)\n\};/.exec(read('../ledger.ts'))[1];
+  const moving = [...table.matchAll(/(\w+): \d/g)].map(([, name]) => name);
+  assert.ok(moving.length > 0, '引き継ぎの場面の表を読めない');
+  assert.deepEqual(moving.toSorted(), planned('handoff').claude.toSorted());
+  const rollback = [...read('../rollback.mjs').matchAll(/^ {4}(rollback\w+): \d/gm)];
+  assert.deepEqual(
+    rollback.map(([, name]) => name).toSorted(),
+    planned('rollback')['-'].toSorted(),
+  );
+  assert.ok(read('handoffUi.mjs').includes("scene: 'handUi'"));
+  assert.ok(read('roundtrip.mjs').includes("scene: 'passphrase'"));
+  const known = new Set(rowsOf(PLAN).map(({ part, cli, scene }) => `${part} ${cli} ${scene}`));
+  const odd = readResults()
+    .filter(({ scene }) => !scene.startsWith('broken:'))
+    .map(({ part, cli, scene }) => `${part} ${cli} ${scene}`)
+    .filter((each) => !known.has(each));
+  if (odd.length > 0) console.log(`     一覧に無い名前の行: ${[...new Set(odd)].join('、')}`);
+});
+
+console.log(`全部で${count}件`);

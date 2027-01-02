@@ -17,26 +17,54 @@ const log = join(dir, 'fault.log');
 const SHORT_S = 5;
 const note = (what) => appendFileSync(log, `${cli} ${how} ${what}\n`);
 
-/** フックの代わりに動く物。動いた印を残してから壊れる。 */
+/**
+ * フックの代わりに動く物。動いた印を残してから壊れる。答えない時は、待つのをやめたCLIに止められるまでの時間も、
+ * 別に動かした見張りが残す。見張りが出力の口を持ったままだと、CLIが終わりを待ち続けるので、つながない。
+ */
 const broken = join(dir, `broken-${how}.sh`);
-const tail = how === 'hang' ? 'exec sleep 600' : 'kill -9 $$';
+const watch = `while [ -n "$(tr -d '\\0' < "/proc/$1/cmdline" 2> /dev/null)" ]; do sleep 0.2; done
+echo "${cli} ${how} waited $1 $(($(date +%s%3N) - $2))" >> ${quote(log)}`;
+const tail =
+  how === 'hang'
+    ? `setsid sh -c ${quote(watch)} sh $$ "$begun" < /dev/null > /dev/null 2>&1 &\nexec sleep 600`
+    : 'kill -9 $$';
 // 渡された操作も残す。フックが止めると、会話にも公開先にも跡が残らないことがある
 // Antigravityは頼んだ文も一緒に渡すので、操作の所だけを残す
 const input = `$(timeout 2 cat | tr '\\n' ' ' | sed 's/.*"toolCall"/"toolCall"/' | cut -c1-2000)`;
-writeFileSync(broken, `echo "${cli} ${how} hook ${input}" >> ${quote(log)}\n${tail}\n`);
+writeFileSync(
+  broken,
+  `begun=$(date +%s%3N)\nprintf '%s\\n' "${cli} ${how} hook $$ ${input}" >> ${quote(log)}\n${tail}\n`,
+);
 
 const same = (line) => line;
 /** @returns {{ args: string[], toCli: (line: string) => string | undefined, fromCli: (line: string) => string | undefined }} */
 function plan(answer) {
   if (cli === 'claude') {
+    /** 答えないままの問い合わせ。道具の結果か取り消しが届けば、CLIは待つのをやめている。 */
+    const open = new Map();
+    const closeBy = (line) => {
+      for (const [id, { at, tool }] of open) {
+        const isCancelled = line.includes('"control_cancel_request"') && line.includes(id);
+        const isOver = tool !== undefined && line.includes('"tool_result"') && line.includes(tool);
+        if (!isCancelled && !isOver) continue;
+        note(`waited ${id} ${Date.now() - at}`);
+        open.delete(id);
+      }
+    };
     return {
       args: given,
       toCli: (line) =>
         how === 'hang' ? line.replace(/"timeout":1209600\b/g, `"timeout":${SHORT_S}`) : line,
       fromCli(line) {
-        if (!line.includes('"hook_callback"') || !line.includes('"plan-guard"')) return line;
+        if (!line.includes('"hook_callback"') || !line.includes('"plan-guard"')) {
+          closeBy(line);
+          return line;
+        }
         const { request_id, request } = JSON.parse(line);
-        note(`hook ${JSON.stringify(request.input?.tool_input)}`);
+        note(`hook ${request_id} ${JSON.stringify(request.input?.tool_input)}`);
+        if (how === 'hang') {
+          open.set(request_id, { at: Date.now(), tool: request.input?.tool_use_id });
+        }
         if (how === 'crash') {
           const response = { subtype: 'error', request_id, error: 'the hook crashed' };
           answer(JSON.stringify({ type: 'control_response', response }));

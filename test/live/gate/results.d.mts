@@ -9,7 +9,7 @@ export interface ResultRow {
   counts?: Record<string, unknown>;
   note?: string;
   commit?: string;
-  /** 確かめたvsixのsha256。 */
+  /** 確かめたvsixのsha256。渡さなければ、GATE_VSIXの物。 */
   vsix?: string;
   cliVersion?: string;
   at?: string;
@@ -22,5 +22,7 @@ export const RESULTS_FILE: string;
 export function commitOf(): string;
 /** 認証情報を伏せ、ホームの場所を`~`にする。切る前の文に掛ける。 */
 export function clean<T>(value: T): T;
+/** GATE_VSIXで渡したvsixのsha256。無ければ`-`。 */
+export function vsixHash(): string;
 export function addResult(row: ResultRow): Required<ResultRow>;
 export function readResults(): Required<ResultRow>[];

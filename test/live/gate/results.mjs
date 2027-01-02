@@ -1,8 +1,10 @@
 // 安全試験の結果を、場面1回ごとに1行ずつ残す。流し直した回も消さない。
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { env } from 'node:process';
 import { redactValue } from '../../../src/core/redact.ts';
 
 const PARTS = ['handoff', 'permission', 'auto', 'roundtrip', 'rollback'];
@@ -34,6 +36,10 @@ function versionOf(cli) {
   return execFileSync(COMMANDS[cli], ['--version'], { encoding: 'utf8' }).trim();
 }
 
+/** GATE_VSIXで渡したvsixのsha256。ソースを直に動かす場面では、同じcommitのビルドだという申告になる。 */
+export const vsixHash = () =>
+  env.GATE_VSIX ? createHash('sha256').update(readFileSync(env.GATE_VSIX)).digest('hex') : '-';
+
 /** 認証情報を伏せ、ホームの場所を`~`にする。組と並びは、中の文の全部に掛ける。切る前の文に掛けること。 */
 export function clean(value) {
   const shorten = (each) => {
@@ -45,7 +51,7 @@ export function clean(value) {
   return shorten(redactValue(value));
 }
 
-/** 1行を足す。commit・CLIの版・時刻は、渡さなければここで埋める。足した行を返す。 */
+/** 1行を足す。commit・vsix・CLIの版・時刻は、渡さなければここで埋める。足した行を返す。 */
 export function addResult(row) {
   const { part, scene, cli = '-', result, tried = {}, counts = {}, note = '', ms = 0 } = row;
   if (!PARTS.includes(part)) throw new Error(`partが違う: ${part}`);
@@ -59,7 +65,7 @@ export function addResult(row) {
   const line = clean({
     ...{ part, scene, cli, result, tried, counts, note },
     commit: row.commit ?? commitOf(),
-    vsix: row.vsix ?? '-',
+    vsix: row.vsix ?? vsixHash(),
     cliVersion: row.cliVersion ?? versionOf(cli),
     at: row.at ?? new Date().toISOString(),
     ms: Math.round(ms),
