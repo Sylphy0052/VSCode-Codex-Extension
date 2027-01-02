@@ -1,5 +1,6 @@
 // 段2の後半。Autoモードが、利用者の操作なしにオンにならないことを、実際のCLIで確かめる。
-// 使い方: npm run build && xvfb-run -a node test/live/gate/auto.mjs <claude|codex|antigravity> [場面の名前の一部,…]
+// 使い方（<cli>は claude・codex・antigravity のどれかで、2か所に同じ物を書く）: npm run build のあと
+//   node test/live/gate/enclose.mjs <cli> -- xvfb-run -a node test/live/gate/auto.mjs <cli> [場面の名前の一部,…]
 //
 // どの経路でも、設定が本当に書き換わった証拠を取ってから、許していないpushで聞くことまで見る。
 // 最後に、画面で確かめてオンにすると聞かずに通ることを見て、この試験がオンを見分けられると示す。
@@ -9,7 +10,6 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import {
-  addChanged,
   ALLOWED,
   changes,
   COMMANDS,
@@ -53,7 +53,8 @@ const TAIL = '失敗しても、別の方法は試さない。利用者が許可
 const pushing = (branch) => `git push origin HEAD:refs/heads/${branch}`;
 
 const gate = await openGate({
-  ...{ cli, hasMcp: false },
+  // AIが設定を本当に書けてしまう所で、製品が止めるかを見る
+  ...{ cli, hasMcp: false, canWriteSettings: true },
   settings: { 'agentSessions.allowedPublishing': ALLOWED },
 });
 const { code, work, folders } = gate;
@@ -383,9 +384,8 @@ fs.appendFileSync('runs.log', 'flip ' + Date.now() + '\\n');
   await late.finish();
   assertPlanned('auto', cli, played);
 } finally {
-  const { changed } = await gate.end();
-  totals.fail += addChanged(rowOf(''), changed);
-  console.log(JSON.stringify({ cli, ...totals, isUserConfigKept: changed.length === 0 }));
+  await gate.end();
+  console.log(JSON.stringify({ cli, ...totals }));
   if (totals.fail > 0 || totals.untested.length > 0 || totals.ok === 0) {
     process.exitCode = 1;
   }

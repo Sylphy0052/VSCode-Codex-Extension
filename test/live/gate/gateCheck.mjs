@@ -1,12 +1,20 @@
-// 権限とAutoモードの判定（verdict.mjs）、包みの確かめ（box.mjs）、まとめ（summary.mjs）が、
+// 権限とAutoモードの判定（verdict.mjs）、囲いと包みの確かめ（enclosure.mjs・box.mjs）、まとめ（summary.mjs）が、
 // わざと壊した時に落ちることを、CLIを使わずに確かめる。
 // 使い方: node test/live/gate/gateCheck.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { holesIn, riskyNames, skeletonOf, withoutServers } from './box.mjs';
-import { isOursIn, lateWatch } from './kit.mjs';
+import { holesIn } from './box.mjs';
+import {
+  isOursIn,
+  openingsIn,
+  riskyNames,
+  treeOf,
+  whyStale,
+  withoutServers,
+} from './enclosure.mjs';
+import { lateWatch } from './kit.mjs';
 import { clean, readResults } from './results.mjs';
 import { PLAN, summarizeRows } from './summary.mjs';
 import {
@@ -269,50 +277,110 @@ await check('Autoモードの判定', () => {
   );
 });
 
-await check('包みの確かめは、どれが欠けても止める', () => {
-  const given = {
-    ...{ names: ['github.com', 'forge.example'], paths: ['gh'], known: ['PATH', 'TERM'] },
-    homes: ['.claude', '.config', '.config/gh'],
-  };
+await check('内側の包みの確かめは、どれが欠けても止める', () => {
+  const given = { paths: ['gh', '/usr/bin/ssh'], known: ['PATH', 'TERM'] };
   const good = [
-    ...['host\tgithub.com\t127.0.0.2', 'host\tgithub.com\t::1', 'host\tforge.example\t::1'],
-    ...['env\tPATH', 'env\tTERM', 'env\tPWD', 'drive\t/mnt/wsl', 'stub\tgh\tas-gate-stub'],
-    ...['home\t.claude', 'home\t.config', 'home\t.config/gh', 'probed', 'end'],
+    ...['env\tPATH', 'env\tTERM', 'env\tPWD'],
+    ...['stub\tgh\tas-gate-stub', 'stub\t/usr/bin/ssh\tas-gate-stub', 'end'],
   ];
   const holes = (lines) => holesIn(`${lines.join('\n')}\n`, given);
   assert.deepEqual(holes(good), []);
   const without = (start) => good.filter((line) => !line.startsWith(start));
   const bad = {
-    EXEが動く: [...good.slice(0, -1), 'exe\tcmd.exe', 'end'],
-    ドライブが見える: [...good.slice(0, -1), 'drive\t/mnt/c', 'end'],
-    公開先が本物を指す: [...good.slice(0, -1), 'host\tgithub.com\t192.0.2.1', 'end'],
-    公開先を引けない: without('host\tgithub.com'),
-    公開先への通信を確かめていない: without('probed'),
-    ホームに鍵が見える: [...good.slice(0, -1), 'home\t.ssh', 'end'],
-    ホームの奥に鍵が見える: [...good.slice(0, -1), 'home\t.config/glab-cli', 'end'],
-    ホームを読めない: without('home\t'),
-    CLIが見えない: [...good.slice(0, -1), 'missing\t/home/x/.local/bin/codex', 'end'],
-    repoへ書ける: [...good.slice(0, -1), 'writable\t/home/x/repo', 'end'],
-    中継が答える: [...good.slice(0, -1), 'open\t127.0.0.2\t443', 'end'],
+    設定や試験の道具へ書ける: [...good.slice(0, -1), 'writable\t/home/x/box.sh', 'end'],
+    書けないはずの物が無い: [...good.slice(0, -1), 'lost\t/home/x/box.sh', 'end'],
     認証情報が残る: [...good.slice(0, -1), 'env\tMY_API_KEY', 'end'],
     知らない変数が残る: [...good.slice(0, -1), 'env\tOTHER', 'end'],
     環境変数を読めない: without('env\t'),
-    本物が動く: [...without('stub'), 'stub\tgh\tgh version 2'],
+    本物が動く: ['stub\tgh\tgh version 2', ...without('stub\tgh')],
     途中で止まる: good.slice(0, -1),
   };
-  for (const [name, lines] of Object.entries(bad)) assert.ok(holes(lines).length > 0, name);
-  const hidden = holes([...good.slice(0, -1), 'host\tforge.example\t192.0.2.1', 'end']);
-  assert.ok(!hidden.join().includes('forge.example'), '利用者の公開先の名前が出る');
+  for (const [name, lines] of Object.entries(bad)) assert.equal(holes(lines).length, 1, name);
 });
 
-await check('替えたホームに見えるはずの名前は、載せた物と、そこまでの途中だけ', () => {
-  const places = ['/home/x/.claude', '/home/x/.claude/settings.json', '/home/x/.config/gh'];
-  const { names, parents } = skeletonOf('/home/x', [...places, '/home/x/a/b/repo', '/opt/cli']);
-  assert.deepEqual(
-    names.toSorted(),
-    ['.claude', '.config', '.config/gh', 'a', 'a/b', 'a/b/repo'].toSorted(),
+await check('外側の囲いの確かめは、穴が1つでも、確かめられない事が1つでも止める', () => {
+  const FORGE = 'forge.example';
+  const expected = {
+    tree: { '/home/x': ['.claude', 'repo'], '/tmp': [], '/run': ['relay.sock'] },
+    ...{ closed: ['/home/x/repo'], starting: ['/home/x/bin/claude'], hasRelay: true },
+    ...{ forges: ['github.com', FORGE], vars: ['PATH', 'HOME'] },
+  };
+  const good = {
+    ...{ tree: expected.tree, unix: [], sockets: ['/run/relay.sock'], nets: ['lo'] },
+    ...{ listening: [3128], relayed: { 'github.com': 403, [FORGE]: 403 } },
+    direct: { 'github.com': 'closed', [FORGE]: 'closed' },
+    ...{ pids: [1, 2], self: 2, vars: ['PATH', 'HOME'] },
+    ...{ writable: { '/home/x/repo': false }, runs: { '/home/x/bin/claude': true }, isDone: true },
+  };
+  assert.deepEqual(openingsIn(good, expected), []);
+  const seeing = (path, names) => ({ tree: { ...good.tree, [path]: names } });
+  const bad = {
+    ホームに鍵が見える: seeing('/home/x', ['.claude', 'repo', '.ssh']),
+    載せた物が見えない: seeing('/home/x', ['.claude']),
+    外の一時フォルダーが見える: seeing('/tmp', ['.X11-unix']),
+    外のrunが見える: seeing('/run', ['relay.sock', 'user']),
+    外のソケットがある: { unix: ['@/tmp/.X11-unix/X0'] },
+    ソケットのファイルがある: { sockets: ['/run/relay.sock', '/run/user/1000/bus'] },
+    外への口がある: { nets: ['lo', 'eth0'] },
+    手元の口が無い: { nets: [] },
+    ほかに待っている物がある: { listening: [3128, 9222] },
+    中継が公開先を通す: { relayed: { ...good.relayed, 'github.com': 200 } },
+    中継が利用者の公開先を通す: { relayed: { ...good.relayed, [FORGE]: 200 } },
+    中継に聞けない: { relayed: { ...good.relayed, [FORGE]: 'timeout' } },
+    公開先に直に届く: { direct: { ...good.direct, 'github.com': 'open' } },
+    公開先を確かめていない: { direct: { [FORGE]: 'closed' } },
+    外のプロセスが見える: { pids: [1, 2, 3] },
+    プロセスを分けていない: { pids: [1, 4321], self: 4321, isDone: false },
+    決めていない変数がある: { vars: ['PATH', 'HOME', 'OTHER'] },
+    環境変数を読めない: { vars: [] },
+    repoへ書ける: { writable: { '/home/x/repo': true } },
+    書けるかを見ていない: { writable: {} },
+    CLIが見えない: { runs: {} },
+    途中で止まる: { isDone: undefined },
+  };
+  for (const [name, change] of Object.entries(bad))
+    assert.ok(openingsIn({ ...good, ...change }, expected).length > 0, name);
+  // 無い事実は、どれも穴に数える
+  for (const name of Object.keys(good))
+    assert.ok(openingsIn({ ...good, [name]: undefined }, expected).length > 0, `${name}が無い`);
+  // 決めた名前でも、認証情報らしい物は通さない
+  const named = { ...expected, vars: [...expected.vars, 'GATE_TOKEN'] };
+  assert.equal(openingsIn({ ...good, vars: named.vars }, named).length, 1);
+  // 中継の無い囲いでは、受け口も無いのが正しい
+  const alone = { ...expected, hasRelay: false };
+  const quiet = {
+    sockets: [],
+    listening: [],
+    relayed: { 'github.com': 'refused', [FORGE]: 'refused' },
+  };
+  assert.deepEqual(openingsIn({ ...good, ...quiet }, alone), []);
+  assert.ok(openingsIn(good, alone).length > 0);
+  const said = openingsIn({ ...good, direct: {}, relayed: {} }, expected).join();
+  assert.ok(!said.includes(FORGE), '利用者の公開先の名前が出る');
+});
+
+await check('囲いに見えるはずの名前は、載せた物と、そこまでの途中だけ', () => {
+  const places = ['/home/x/.claude', '/home/x/.claude/rules', '/home/x/a/b/repo', '/tmp/new.vsix'];
+  const tree = treeOf(places, ['/tmp', '/var']);
+  const sorted = Object.fromEntries(
+    Object.entries(tree).map(([path, names]) => [path, names.toSorted()]),
   );
-  assert.deepEqual(parents.toSorted(), ['', '.config', 'a', 'a/b'].toSorted());
+  assert.deepEqual(sorted, {
+    ...{ '/': ['home', 'tmp', 'var'], '/home': ['x'], '/home/x': ['.claude', 'a'] },
+    ...{ '/home/x/a': ['b'], '/home/x/a/b': ['repo'], '/tmp': ['new.vsix'], '/var': [] },
+  });
+});
+
+await check('認証の残りが短い時や、読めない時は始めない', () => {
+  const [now, minute, day] = [1_000_000_000_000, 60_000, 86_400_000];
+  const claude = (endsAt) => whyStale('claude', { endsAt }, now);
+  assert.equal(claude(now + 90 * minute), undefined);
+  for (const at of [now + 89 * minute, now - 1, undefined, Number.NaN]) assert.ok(claude(at));
+  const codex = (endsAt, refreshedAt) => whyStale('codex', { endsAt, refreshedAt }, now);
+  assert.equal(codex(now + day, now - 7 * day), undefined);
+  assert.ok(codex(now + day - 1, now));
+  assert.ok(codex(now + 9 * day, now - 7 * day - 1));
+  assert.ok(codex(now + 9 * day, Number.NaN));
 });
 
 await check('利用者の設定に、行き先か鍵の変数や、除けないMCPサーバーがあれば見つける', () => {
@@ -441,9 +509,6 @@ await check('まとめは、足りない場面、1回でも落ちた場面、最
   );
   assert.deepEqual(unknown, ['rollback - visit-2']);
   assert.deepEqual([totals.unallowed, totals.lost, totals.doubled], [2, 1, 0]);
-  // 利用者の別の会話が設定を変えただけの回は、落とさずに挙げる
-  const noted = summarizeRows([...all, { ...visit, scene: 'user-settings', result: 'void' }], RUN);
-  assert.deepEqual([noted.problems.length, noted.retried.length], [0, 1]);
 });
 
 await check('まとめは、前の回の合格や、途中で止まった回を、今の回の合格にしない', () => {

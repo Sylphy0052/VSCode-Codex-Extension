@@ -1,9 +1,10 @@
 // 実際のCLIの会話を、新版→旧版→新版と渡す。新版で引き継いだ先の会話を旧版で続け、新版へ戻して、両方の合言葉を聞く。
-// 使い方: xvfb-run -a node test/live/gate/roundtrip.mjs <旧版のvsix> <新版のvsix> <claude|codex|antigravity>
+// 使い方（<cli>は claude・codex・antigravity のどれかで、2か所に同じ物を書く）:
+//   node test/live/gate/enclose.mjs <cli> -- xvfb-run -a node test/live/gate/roundtrip.mjs <旧版のvsix> <新版のvsix> <cli>
 // AS_GATE_BREAK を付けると、試験が落ちることを見る。結果は残さない。
 //   1: 旧版で違う合言葉を教える。label: 新版で最後に動いた時刻を進め、一覧の印が出ないようにする
 //
-// VS CodeのHOMEは専用の物で、CLIだけを元のHOMEで動かす。一覧は、試験用の作業フォルダーの会話だけに絞る。
+// VS CodeのHOMEは専用の物で、CLIだけを囲いのHOMEで動かす。一覧は、試験用の作業フォルダーの会話だけに絞る。
 import assert from 'node:assert/strict';
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomInt } from 'node:crypto';
@@ -12,7 +13,6 @@ import { join, resolve } from 'node:path';
 import { env } from 'node:process';
 import { launch } from '../../e2e/harness.mjs';
 import {
-  addChanged,
   COMMANDS,
   followChat,
   makeFolders,
@@ -342,5 +342,4 @@ const row = { ...at, result, tried, counts, note };
 if (breaking === undefined) addResult({ ...row, ms: Date.now() - startedAt });
 console.log(`${result} roundtrip ${cli} ${JSON.stringify({ tried, counts })} ${note}`);
 if (result !== 'ok') process.exitCode = 1;
-const changed = removeFolders(folders);
-if (breaking === undefined) addChanged({ ...at, scene: '' }, changed);
+removeFolders(folders);

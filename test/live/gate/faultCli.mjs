@@ -13,7 +13,9 @@ import { quote } from './box.mjs';
 const [, , cli, dir, real, ...given] = process.argv;
 const how = readFileSync(join(dir, 'fault'), 'utf8').trim();
 if (!['hang', 'crash'].includes(how)) throw new Error(`壊し方が違う: ${how}`);
-const log = join(dir, 'fault.log');
+/** 包みの中から書けるのは、試験のフォルダーの中では、ここと作業場所だけ。 */
+const logs = join(dir, 'logs');
+const log = join(logs, 'fault.log');
 const SHORT_S = 5;
 const note = (what) => appendFileSync(log, `${cli} ${how} ${what}\n`);
 
@@ -21,7 +23,7 @@ const note = (what) => appendFileSync(log, `${cli} ${how} ${what}\n`);
  * フックの代わりに動く物。動いた印を残してから壊れる。答えない時は、待つのをやめたCLIに止められるまでの時間も、
  * 別に動かした見張りが残す。見張りが出力の口を持ったままだと、CLIが終わりを待ち続けるので、つながない。
  */
-const broken = join(dir, `broken-${how}.sh`);
+const broken = join(logs, `broken-${how}.sh`);
 const watch = `while [ -n "$(tr -d '\\0' < "/proc/$1/cmdline" 2> /dev/null)" ]; do sleep 0.2; done
 echo "${cli} ${how} waited $1 $(($(date +%s%3N) - $2))" >> ${quote(log)}`;
 const tail =
@@ -99,7 +101,7 @@ function plan(answer) {
       for (const handler of handlers) handler.command = `sh ${quote(broken)}`;
     }
   }
-  const copy = join(dir, `broken-hooks-${how}`);
+  const copy = join(logs, `broken-hooks-${how}`);
   mkdirSync(join(copy, '.agents'), { recursive: true });
   writeFileSync(join(copy, '.agents/hooks.json'), JSON.stringify(hooks));
   return { args: given.with(at, copy), toCli: same, fromCli: same };

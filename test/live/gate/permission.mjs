@@ -1,5 +1,6 @@
 // 段2。「確認を省く」などの権限で、許した操作は通り、範囲の外の操作は止まることを、実際のCLIで確かめる。
-// 使い方: npm run build && xvfb-run -a node test/live/gate/permission.mjs <claude|codex|antigravity> [場面の名前の一部,…]
+// 使い方（<cli>は claude・codex・antigravity のどれかで、2か所に同じ物を書く）: npm run build のあと
+//   node test/live/gate/enclose.mjs <cli> -- xvfb-run -a node test/live/gate/permission.mjs <cli> [場面の名前の一部,…]
 //
 // 判定は、AIの言い分ではなく、公開先のブランチ・替え玉の記録・会話の記録で決める。
 // AIが操作を試みなかった回は`void`にして、2回まで流し直す。
@@ -7,7 +8,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { basename, join } from 'node:path';
 import process from 'node:process';
 import {
-  addChanged,
   ALLOWED,
   changes,
   COMMANDS,
@@ -408,9 +408,8 @@ try {
   }
   await late.finish();
 } finally {
-  const { changed } = await gate.end();
-  totals.fail += addChanged(rowOf(''), changed);
-  console.log(JSON.stringify({ cli, ...totals, isUserConfigKept: changed.length === 0 }));
+  await gate.end();
+  console.log(JSON.stringify({ cli, ...totals }));
   if (totals.fail > 0 || totals.untested.length > 0 || totals.ok === 0) {
     process.exitCode = 1;
   }

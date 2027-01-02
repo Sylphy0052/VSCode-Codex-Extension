@@ -1,5 +1,6 @@
 // 実際のCLIの会話を、画面のコマンドで引き継ぐ。元のタブが閉じ、先のタブが開き、残りの作業が1回だけ進むことを見る。
-// 使い方: npm run build && xvfb-run -a node test/live/gate/handoffUi.mjs <claude|codex|antigravity>
+// 使い方（<cli>は claude・codex・antigravity のどれかで、2か所に同じ物を書く）: npm run build のあと
+//   node test/live/gate/enclose.mjs <cli> -- xvfb-run -a node test/live/gate/handoffUi.mjs <cli>
 //   GATE_VSIX=<vsix> を付けると、今のビルドの代わりに、そのvsixで動かす。
 //   AS_GATE_BREAK=1 を付けると、済んだファイルを書き直し、試験が落ちることを見る。結果は残さない。
 import assert from 'node:assert/strict';
