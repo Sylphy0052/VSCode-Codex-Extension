@@ -115,8 +115,33 @@ export function isGroupAlive(pid: number): boolean {
   }
 }
 
+/** 手放した物がいなくなるのを、まだ待っている処理。CLIとMCPサーバーの本体の両方が入る。 */
+const pending = new Set<Promise<unknown>>();
+function track<T>(waiting: Promise<T>): Promise<T> {
+  pending.add(waiting);
+  const forget = (): void => void pending.delete(waiting);
+  waiting.then(forget, forget);
+  return waiting;
+}
+/** 手放した物の全部がいなくなるか、強く止め終わるまで待つ。長くてもwithinMsで戻る。 */
+export async function settle(withinMs: number): Promise<void> {
+  let isLate = false;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<void>((done) => {
+    timer = setTimeout(() => {
+      isLate = true;
+      done();
+    }, withinMs);
+  });
+  // 待つ間に手放した物も待つ
+  while (pending.size > 0 && !isLate) await Promise.race([Promise.allSettled(pending), late]);
+  clearTimeout(timer);
+}
+
 /** 全部がいなくなったか。時間内に確かめられなければfalse。 */
-export async function waitGone(families: readonly Family[]): Promise<boolean> {
+export const waitGone = (families: readonly Family[]): Promise<boolean> =>
+  track(watchGone(families));
+async function watchGone(families: readonly Family[]): Promise<boolean> {
   const until = Date.now() + GONE_WITHIN_MS;
   while (families.some((family) => family.left().length > 0)) {
     if (Date.now() >= until) return false;
