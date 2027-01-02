@@ -164,6 +164,12 @@ describe('ブラウザーで開く資料', () => {
     symlinkSync(real, join(project, 'link.html'));
     const other = project.normalize('NFD');
     expect(findForBrowser(join(project, 'link.html'), base(other))).toHaveProperty('refusal');
+    // macOSは`ſ`と`s`も同じ字として扱う
+    const long = join(outsideDir(), 'projects');
+    mkdirSync(long);
+    symlinkSync(real, join(long, 'link.html'));
+    const old = long.replace(/s$/, 'ſ');
+    expect(findForBrowser(join(long, 'link.html'), base(old))).toHaveProperty('refusal');
   });
 
   it('改行や見えない文字が、`%`を戻した後や、リンクの先に出てきたら断る', () => {
@@ -174,6 +180,11 @@ describe('ブラウザーで開く資料', () => {
       expect(findForBrowser(written, base()), written).toEqual(refusal);
       expect(findToCopy(written, base()), written).toEqual(refusal);
     }
+    // 断る理由に、本当の場所として出さない
+    const outside = write(join(outsideDir(), 'a\u202elmth.html'));
+    symlinkSync(outside, join(work, 'turned.html'));
+    expect(findForBrowser('turned.html', base())).toEqual(refusal);
+    expect(findForBrowser('none%0Ax.html', base())).toEqual(refusal);
     expect(findToCopy('none%0Aecho%20x.html', base())).toEqual(refusal);
     expect(findToCopy('none%E2%80%AE.html', base())).toEqual(refusal);
   });

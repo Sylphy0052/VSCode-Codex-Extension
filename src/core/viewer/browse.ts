@@ -18,6 +18,7 @@ export function findForBrowser(
   if (isElsewhere(written, base)) return { refusal: 'ほかの機械の資料は、ブラウザーで開けない' };
   const full = readPlace(written, base)?.path;
   if (full === undefined) return { refusal: '場所として読めない' };
+  if (hasHidden(full)) return { refusal: HIDDEN };
   let real: string;
   let isFile: boolean;
   try {
@@ -30,6 +31,8 @@ export function findForBrowser(
         : `ファイルを確かめられない: ${full}`,
     };
   }
+  // 断る理由にも場所を出すので、先に見る
+  if (hasHidden(real)) return { refusal: HIDDEN };
   if (!isFile || !/\.html?$/i.test(real)) {
     return { refusal: `ブラウザーで開けるのは、HTMLのファイルだけ: ${real}` };
   }
@@ -43,13 +46,12 @@ export function findForBrowser(
   if (isWrittenInside && !isReallyInside && fold(real) !== fold(full)) {
     return { refusal: `会話の作業場の外を指すリンクなので、開かない。本当の場所: ${real}` };
   }
-  if (hasHidden(real)) return { refusal: HIDDEN };
   // リンクのまま開くと、後で先を差し替えられる
   return { path: real };
 }
 
 /** 綴りの違いを無くす。大文字と小文字、濁点の書き方を区別しない置き場所がある。 */
-const fold = (path: string): string => path.normalize('NFC').toLowerCase();
+const fold = (path: string): string => path.normalize('NFC').toUpperCase().toLowerCase();
 
 /** リンクをたどった先。無いか、たどれなければ、渡した場所のまま。 */
 function realOf(path: string): string {

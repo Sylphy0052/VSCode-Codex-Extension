@@ -9,8 +9,13 @@ export function fromWslPath(path: string): string {
 const QUOTED = /[`「"]([^`「」"*\n]{1,500}\.html?)[`」"]/gi;
 const BARE = /[^\s`"'<>()[\]（）「」『』、。|*]{1,500}\.html?(?![\w.-])/gi;
 
+/** 絵文字をつなぐ字と、アラビア文字の綴りに要る字。見た目に表れるので、隠れた字に数えない。 */
+const JOINER =
+  /(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])\u200d(?=\p{Extended_Pictographic})|(?<=\p{Script=Arabic})\u200c(?=\p{Script=Arabic})/gu;
+
 /** 画面に出した場所と、開く物や写す文を違って見せられる字を含むか。改行、見えない字、字の並ぶ向きを変える字。 */
-export const hasHidden = (path: string): boolean => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path);
+export const hasHidden = (path: string): boolean =>
+  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path.replace(JOINER, ''));
 
 export function htmlPaths(text: string): string[] {
   const quoted = [...text.matchAll(QUOTED)].map((m) => m[1] ?? '');
