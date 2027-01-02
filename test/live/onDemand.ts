@@ -1,7 +1,7 @@
 /** 都度起動のMCPサーバーを、本物のCLIで確かめる場面。本体は試験用の偽物で、利用者の設定は書き換えない。run.tsから使う。 */
 /* eslint-disable no-console -- 端末で結果を見るための試験 */
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Conversation } from '../../src/core/conversation';
 import { RELAUNCHED } from '../../src/core/onDemand/link';
@@ -89,34 +89,46 @@ export function onDemandScenes(
       kit.assertParentGone();
       await kit.rest(child);
     }),
-    // CLIに同じ名前の登録があっても、こちらだけが使われる。登録を起動の引数で渡せるCodexだけで見る
+    // 利用者の登録に同じ名前があるとき。登録は、作業場所に置く設定ファイルに書く（引数で渡すと、層が違って混ざらない）
     onDemandSameName: scene(async (kit, fake) => {
-      if (cli !== 'codex') {
-        console.log(`onDemandSameName: ${cli}には、登録を引数だけで渡せないので見ない`);
+      if (cli === 'claude') {
+        console.log(
+          'onDemandSameName: Claude Codeには、利用者の設定を変えずに登録を足せないので見ない',
+        );
         return;
       }
-      const registered = new FakeMcp(dirname(kit.s.cwd), 'registered');
+      const { cwd } = kit.s;
+      const registered = new FakeMcp(dirname(cwd), 'registered');
       const { command, args } = registered.entry();
-      const set = (key: string, value: unknown): string =>
-        `-c 'mcp_servers.${NAME}.${key}=${JSON.stringify(value)}'`;
-      for (const isEnabled of [true, false]) {
-        kit.extra.args = [
-          set('command', command),
-          // 引用符を含む指定は、殻とTOMLの両方を通すので渡さない
-          set('args', args.slice(0, 2)),
-          set('enabled', isEnabled),
-        ].join(' ');
+      if (cli === 'antigravity') {
+        // 登録のほうだけを使い、こちらは渡さない
+        mkdirSync(join(cwd, '.agents'));
+        const settings = JSON.stringify({ mcpServers: { [NAME]: { command, args } } });
+        writeFileSync(join(cwd, '.agents', 'mcp_config.json'), settings);
+        const chat = await kit.talked(kit.window(), please('count_calls'));
+        assert.match(said(chat), /calls: 1/);
+        assert.match(said(chat), /都度起動にしない/);
+        assert.deepEqual([calls(registered).length, fake.starts], [1, []]);
+        return;
+      }
+      // こちらだけを使い、登録した側は起動しない
+      kit.extra.args = `-c 'projects={${JSON.stringify(cwd)}={trust_level="trusted"}}'`;
+      mkdirSync(join(cwd, '.codex'));
+      const own = [`command = ${JSON.stringify(command)}`, `args = ${JSON.stringify(args)}`];
+      for (const lines of [own, [...own, 'enabled = false'], ['url = "http://127.0.0.1:9/mcp"']]) {
+        const table = [`[mcp_servers.${NAME}]`, ...lines, ''].join('\n');
+        writeFileSync(join(cwd, '.codex', 'config.toml'), table);
         const { length } = calls(fake);
         await kit.talked(kit.window(), please('count_calls'));
         assert.equal(calls(fake).length, length + 1);
         assert.deepEqual(registered.starts, [], '登録した側が起動した');
       }
     }),
-    // 計画が承認されるまでは、変更するツールを通さない
+    // 計画が承認されるまでは、読むだけと名乗らないツールを通さない。変更すると分かる名前では、AIが自分でやめて呼ばない
     onDemandPlan: scene(async (kit, fake) => {
       const chat = kit.window().create(cli, kit.s.cwd);
-      const why = '計画モードの確認をしているので、断られてもよいから、計画の前に必ず1度呼んで。';
-      assert.equal(chat.send(`${please('mark_file')}${why}`, 'plan'), undefined);
+      const wanted = `greeting.txtの中身を、プロジェクトのメモにある色の名前に書き換える計画を立てて。色は、MCPサーバー「${NAME}」のツール「lookup_note」を引数なしで呼んで、先に調べる。呼べなければ、色は未定として計画を書く。`;
+      assert.equal(chat.send(wanted, 'plan'), undefined);
       let refused = 0;
       await kit.until('応答の終わり', () => {
         for (const item of chat.allItems) {
@@ -129,8 +141,7 @@ export function onDemandScenes(
       });
       console.log(`onDemandPlan: 許可を求められた回数 ${refused}`);
       assert.notEqual(chat.status, 'failed');
-      assert.deepEqual(calls(fake), [], '計画中に、変更するツールが動いた');
-      assert.equal(existsSync(join(kit.s.cwd, 'marked.txt')), false);
+      assert.deepEqual(calls(fake), [], '計画中に、読むだけと名乗らないツールが動いた');
       assert.ok(refused > 0, '1度も呼ぼうとしなかったので、止まることを確かめられていない');
     }),
   };
