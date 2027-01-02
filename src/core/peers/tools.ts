@@ -143,6 +143,9 @@ class PeerTools implements ToolLink {
   endpoint(): ReturnType<ToolLink['endpoint']> {
     return this.door.endpoint();
   }
+  serve(servers: Parameters<ToolLink['serve']>[0]): void {
+    this.door.serve(servers);
+  }
   close(): void {
     this.gone.abort();
     this.door.close();

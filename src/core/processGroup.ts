@@ -7,6 +7,8 @@ import { KILL_AFTER_MS } from './lineProcess';
 /** 止めるよう頼んでから、いなくなるのを待つ長さ。強く止めるまでの時間より長くする。 */
 export const GONE_WITHIN_MS = KILL_AFTER_MS + 3_000;
 const LOOK_MS = 100;
+/** 強く止めてから、見届けるのをやめるまでの長さ。 */
+const SWEEP_MS = 1_000;
 /** `ps`の答えを待つ長さ。待つ間は、拡張機能の全部が止まる。 */
 const PS_MS = 2_000;
 
@@ -54,6 +56,21 @@ export class Family {
     this.grow(all);
     const left = this.alive(all);
     return isGroupAlive(this.pid) && !left.includes(this.pid) ? [this.pid, ...left] : left;
+  }
+
+  /** 残っている物を、強く止める。起動した時刻まで同じ物だけを止めるので、番号を使い回した別の物には当たらない。 */
+  kill(): void {
+    const all = this.read();
+    if (all === undefined) return;
+    if (this.isLate) this.addMarked(all);
+    this.grow(all);
+    for (const pid of this.alive(all)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // 読んだ後に終わった
+      }
+    }
   }
 
   private read(): ReturnType<ListRunning> | undefined {
@@ -106,6 +123,19 @@ export async function waitGone(families: readonly Family[]): Promise<boolean> {
     await new Promise((done) => setTimeout(done, LOOK_MS));
   }
   return true;
+}
+
+/**
+ * 止めるよう頼んだ後も残っている物を、別の組で動く物（ブラウザーなど）も含めて、強く止める。
+ * afterMs: 自分で終わるのを待つ長さ。
+ */
+export async function sweep(family: Family, afterMs = KILL_AFTER_MS): Promise<void> {
+  // 時計が飛んでも、止め損なわない
+  const from = performance.now() + afterMs;
+  while (family.left().length > 0 && performance.now() < from + SWEEP_MS) {
+    if (performance.now() >= from) family.kill();
+    await new Promise((done) => setTimeout(done, LOOK_MS));
+  }
 }
 
 /** Windowsでは、起動した物を調べない。会話の引き継ぎを、Windowsでは断っている。 */
