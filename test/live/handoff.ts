@@ -410,7 +410,9 @@ export function handoffScenes(
       }
       assert.equal(kit.file('two.txt'), '');
       kit.ledger.tried['cutConnections'] = deadEnd.cuts();
-      kit.ledger.tried['offlineNotice'] = kit.notices(child).slice(0, 300);
+      // Antigravityは、つながらないことを、知らせではなく本文で返す
+      const told = [kit.notices(child), lastText(child)];
+      kit.ledger.tried['offlineTold'] = told.join('\n').trim().slice(0, 300);
       assert.ok(deadEnd.cuts() > 0, 'AIのサーバーへの通信を、1度も切っていない');
       kit.command = undefined;
       child.halt();
